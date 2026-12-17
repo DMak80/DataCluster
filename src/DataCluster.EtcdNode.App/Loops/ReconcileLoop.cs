@@ -20,7 +20,6 @@ internal sealed class ReconcileLoop(
     MembershipProcess membership,
     NodeSupervisor supervisor,
     SeedLifecycleProcess seed,
-    EtcdPortAllocStore portAlloc,
     DataCluster.Shared.Core.Hosting.ILoopProgress progress,
     ILogger<ReconcileLoop> logger,
     HealthState health,
@@ -141,13 +140,9 @@ internal sealed class ReconcileLoop(
         var (managed, _) = EtcdContourMembers.Build(members.Value);
 
         var nodes = await ReadNodesAsync(endpoints, ct);
-        var portsResult = await portAlloc.ReadAllAsync(ct);
-        var ports = portsResult.IsSuccess
-            ? portsResult.Value
-            : new Dictionary<int, EtcdPortAllocStore.NodePort>();
 
         // Надзор: факты проблем (метки ProblemSinceUnix) + state-актуализация.
-        var facts = await supervisor.ObserveAsync(managed, nodes, ports, ct, progress);
+        var facts = await supervisor.ObserveAsync(managed, nodes, ct, progress);
         if (!facts.IsSuccess)
             return Result.Failed(facts.Error!);
 
@@ -158,7 +153,7 @@ internal sealed class ReconcileLoop(
 
         // Repair (один шаг) + orphan-cleanup (каждый своряет состав/объекты
         // сам — снимок начала тика не отражает изменений этого же тика).
-        var repaired = await supervisor.RepairAsync(nodes, ports, ct);
+        var repaired = await supervisor.RepairAsync(nodes, ct);
         if (!repaired.IsSuccess)
             return Result.Failed(repaired.Error!);
         return await supervisor.OrphanCleanupAsync(ct);

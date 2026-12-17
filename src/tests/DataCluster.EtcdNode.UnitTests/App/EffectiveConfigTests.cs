@@ -41,8 +41,6 @@ public class EtcdNodeEffectiveConfigTests
         {
             Mode = "Plain",
             Network = "pgw-contour-test",
-            AdvertisedHost = "host.docker.internal",
-            PortRange = new PortRangeOptions { From = 18001, To = 18002 },
             Images = new DockerImagesOptions { EtcdNode = "etcd-img" },
             Hosts = [new DockerHostOptions { Name = "local", Endpoint = "unix:///var/run/docker.sock" }],
         },
@@ -87,11 +85,8 @@ public class EtcdNodeEffectiveConfigTests
         var docker = root.GetProperty("docker");
         docker.GetProperty("mode").GetString().Should().Be("Plain");
         docker.GetProperty("network").GetString().Should().Be("pgw-contour-test");
-        docker.GetProperty("advertisedHost").GetString().Should().Be("host.docker.internal");
-        var portRange = docker.GetProperty("portRange");
-        portRange.GetProperty("from").GetInt32().Should().Be(18001);
-        portRange.GetProperty("to").GetInt32().Should().Be(18002);
         docker.GetProperty("images").GetProperty("etcdNode").GetString().Should().Be("etcd-img");
+        docker.EnumerateObject().Select(p => p.Name).Should().Equal("mode", "network", "images");
     }
 
     [Fact]

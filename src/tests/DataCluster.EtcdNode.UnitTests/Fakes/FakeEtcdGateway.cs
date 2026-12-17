@@ -21,10 +21,6 @@ internal sealed class FakeEtcdGateway(IReadOnlyDictionary<string, string> kv) : 
     // подтверждённого put — arch/etcdnode/02-snapshots.md §4).
     public HashSet<string> FailPutKeys { get; } = [];
 
-    // Подмена txn (инъекция RMW-гонки/сбоя из юнитов portalloc-стора):
-    // приоритетнее словарной семантики, без побочных эффектов.
-    public Func<TxnRequest, Result<TxnResult>>? TxnOverride;
-
     public Task<Result<IReadOnlyList<Kv>>> RangeAsync(string endpoint, string prefix, CancellationToken ct)
     {
         // Все ключи с данным префиксом, детерминированный порядок — по ключу.
@@ -64,9 +60,6 @@ internal sealed class FakeEtcdGateway(IReadOnlyDictionary<string, string> kv) : 
 
     public Task<Result<TxnResult>> TxnAsync(string endpoint, TxnRequest req, CancellationToken ct)
     {
-        if (TxnOverride is { } over)
-            return Task.FromResult(over(req));
-
         // Compare по словарю — как в FakeCoordinationGateway.
         var succeeded = req.Compare.All(c => c.Target switch
         {

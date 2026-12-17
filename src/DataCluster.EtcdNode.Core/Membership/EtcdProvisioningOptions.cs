@@ -5,7 +5,6 @@ namespace DataCluster.EtcdNode.Core.Membership;
 /// (EtcdNodeEnv.RenderAgentEnv), доставляемый managed-узлу с перезаписью
 /// идентичности (arch/etcdnode/01-agent.md §3).</summary>
 public sealed record EtcdProvisioningOptions(
-    string Mode, string Network, string Image, string? AdvertisedHost,
-    int PortFrom, int PortTo, string PlainHost,
+    string Mode, string Network, string Image, string PlainHost,
     int NodeBootSec, int NodeDeadSec, int HealthIntervalSec,
     IReadOnlyDictionary<string, string> AgentEnv);

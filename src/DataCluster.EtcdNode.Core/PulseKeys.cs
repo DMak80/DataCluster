@@ -13,8 +13,7 @@ public static class PulseKeys
     /// агента: /etcd/leader, префиксы /etcd/instances/, /etcd/api/ и ключ
     /// /etcd/snapshots (состояние самой выгрузки; иначе собственный статус-put
     /// экспортёра давал бы вечные внеочередные слепки). /etcd/config,
-    /// /etcd/nodes/*, /etcd/portalloc, /etcd/work, /etcd/locks/portalloc —
-    /// НЕ пульсы.</summary>
+    /// /etcd/nodes/*, /etcd/work — НЕ пульсы.</summary>
     public static bool IsPulse(string key)
         => key.StartsWith("/service/", StringComparison.Ordinal)
            || key == "/etcd/leader"

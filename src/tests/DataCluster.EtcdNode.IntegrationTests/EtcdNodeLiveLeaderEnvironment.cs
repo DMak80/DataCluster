@@ -44,9 +44,6 @@ public sealed class EtcdNodeLiveLeaderEnvironment : IAsyncLifetime
     public string ClientCertPem { get; private set; } = "";
     public string ClientKeyPem { get; private set; } = "";
 
-    public int PortRangeFrom { get; private set; }
-    public int PortRangeTo { get; private set; }
-
     public EtcdNodeLiveLeaderEnvironment()
     {
         _names = [$"node1-{RunTag}", $"node2-{RunTag}", $"node3-{RunTag}"];
@@ -66,7 +63,6 @@ public sealed class EtcdNodeLiveLeaderEnvironment : IAsyncLifetime
             .WithNetwork(_network)
             .WithNetworkAliases(name)
             .WithBindMount("/var/run/docker.sock", "/var/run/docker.sock")
-            .WithExtraHost("host.docker.internal", "host-gateway")
             .WithEnvironment("ETCD_ARGS",
                 $"--name={name} --data-dir=/etcd-data"
                 + $" --listen-client-urls=http://0.0.0.0:2379 --advertise-client-urls=http://{name}:2379"
@@ -79,12 +75,10 @@ public sealed class EtcdNodeLiveLeaderEnvironment : IAsyncLifetime
             .WithEnvironment("ETCDNODE_API_TLS_KEY", ServerKeyPem)
             .WithEnvironment("ETCDNODE_API_TLS_CLIENT_CA", ApiCaPem)
             .WithEnvironment("ETCDNODE_DOCKER__MODE", "Plain")
-            .WithEnvironment("ETCDNODE_DOCKER__HOSTS__0__NAME", "host.docker.internal")
+            .WithEnvironment("ETCDNODE_DOCKER__HOSTS__0__NAME", "local")
             .WithEnvironment("ETCDNODE_DOCKER__HOSTS__0__ENDPOINT", "unix:///var/run/docker.sock")
             .WithEnvironment("ETCDNODE_DOCKER__NETWORK", NetworkName)
             .WithEnvironment("ETCDNODE_DOCKER__IMAGES__ETCD_NODE", "datacluster/etcdnode:dev")
-            .WithEnvironment("ETCDNODE_DOCKER__PORT_RANGE__FROM", PortRangeFrom.ToString())
-            .WithEnvironment("ETCDNODE_DOCKER__PORT_RANGE__TO", PortRangeTo.ToString())
             .WithEnvironment("ETCDNODE_THRESHOLDS__NODE_BOOT_SEC", "60")
             .WithEnvironment("ETCDNODE_LOOPS__SCAN_INTERVAL_SEC", "1")
             .WithEnvironment("ETCDNODE_LOOPS__KEEPALIVE_SEC", "2")
@@ -163,9 +157,6 @@ public sealed class EtcdNodeLiveLeaderEnvironment : IAsyncLifetime
         (ServerCertPem, ServerKeyPem) = Api.TestPki.IssueCertificate(ApiCaPem, ApiCaKeyPem, _names[0],
             new[] { _names[1], _names[2], "etcd-node-1", "etcd-node-2", "etcd-node-3", "etcd-seed" });
         (ClientCertPem, ClientKeyPem) = Api.TestPki.IssueCertificate(ApiCaPem, ApiCaKeyPem, "panel");
-        var window = FreePortWindow(20);
-        PortRangeFrom = window[0];
-        PortRangeTo = window[^1];
         await _network.CreateAsync(ct);
         _node1 = BuildNode(_names[0]);
         _node2 = BuildNode(_names[1]);
@@ -308,29 +299,6 @@ public sealed class EtcdNodeLiveLeaderEnvironment : IAsyncLifetime
                 "datacluster/etcdnode:dev image is missing — static assets are not prepared. "
                 + "Run: DOTNET_CLI_UI_LANGUAGE=en dotnet run --project src/tests/DataCluster.E2ePrepare -c Release");
         }
-    }
-
-    private static int[] FreePortWindow(int count)
-    {
-        var run = new List<int>();
-        for (var candidate = 31100; candidate <= 31999; candidate++)
-        {
-            var listener = new System.Net.Sockets.TcpListener(System.Net.IPAddress.Loopback, candidate);
-            try
-            {
-                listener.Start();
-                listener.Stop();
-                run.Add(candidate);
-                if (run.Count == count)
-                    return [.. run];
-            }
-            catch (System.Net.Sockets.SocketException)
-            {
-                run.Clear();
-            }
-        }
-        throw new InvalidOperationException(
-            $"no free continuous port window of {count} ports in 31100..31999 for live-leader contour");
     }
 
     private IContainer Node(string name) => name switch

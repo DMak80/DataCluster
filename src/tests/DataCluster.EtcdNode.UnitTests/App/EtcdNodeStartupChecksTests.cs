@@ -18,11 +18,9 @@ public class EtcdNodeStartupChecksTests
             NodeName = "etcd1",
         };
 
-        // plain-топология: один docker-хост, порт-диапазон и образ заданы
+        // plain-топология: один docker-хост, сеть контура и образ заданы
         o.Docker.Hosts = [new DockerHostOptions { Name = "local", Endpoint = "unix:///var/run/docker.sock" }];
         o.Docker.Network = "contour-net";
-        o.Docker.PortRange.From = 23000;
-        o.Docker.PortRange.To = 23999;
         o.Docker.Images.EtcdNode = "datacluster/etcdnode:dev";
 
         // API достижим клиентами по https
@@ -114,21 +112,6 @@ public class EtcdNodeStartupChecksTests
         // Assert — NodeBootSec ≤ 100
         EtcdNodeStartupChecks.Thresholds(valid).Should().BeTrue();
         EtcdNodeStartupChecks.Thresholds(over).Should().BeFalse();
-    }
-
-    [Theory]
-    [InlineData(23000, 23999, true)]
-    [InlineData(23999, 23999, false)]
-    [InlineData(24000, 23999, false)]
-    public void PortRange_FromLessThanTo(int from, int to, bool expected)
-    {
-        // Arrange
-        var o = Valid();
-        o.Docker.PortRange.From = from;
-        o.Docker.PortRange.To = to;
-
-        // Assert — From ≥ To недопустим
-        EtcdNodeStartupChecks.PortRange(o).Should().Be(expected);
     }
 
     [Fact]

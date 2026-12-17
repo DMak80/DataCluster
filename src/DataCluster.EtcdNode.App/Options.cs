@@ -42,15 +42,12 @@ public sealed class DockerOptions
     public DockerHostOptions[] Hosts { get; set; } = [];
     public string? SwarmManager { get; set; }
     public string Network { get; set; } = "";
-    public PortRangeOptions PortRange { get; set; } = new();
     public DockerImagesOptions Images { get; set; } = new();
     public DataCluster.Shared.Docker.DockerTlsOptions? Tls { get; set; }
     public DataCluster.Shared.Docker.SshTunnelOptions? Ssh { get; set; }
-    public string? AdvertisedHost { get; set; }
 }
 
 public sealed class DockerHostOptions { public string Name { get; set; } = ""; public string Endpoint { get; set; } = ""; }
-public sealed class PortRangeOptions { public int From { get; set; } = 18100; public int To { get; set; } = 18199; }
 public sealed class DockerImagesOptions { public string EtcdNode { get; set; } = "datacluster/etcdnode:dev"; }
 public sealed class LoopsOptions
 {
@@ -128,12 +125,6 @@ public static class EtcdNodeEnv
                 Hosts = ReadHosts(getenv),
                 SwarmManager = NonEmpty(getenv("ETCDNODE_DOCKER__SWARM_MANAGER")),
                 Network = getenv("ETCDNODE_DOCKER__NETWORK") ?? "",
-                AdvertisedHost = NonEmpty(getenv("ETCDNODE_DOCKER__ADVERTISED_HOST")),
-                PortRange = new PortRangeOptions
-                {
-                    From = Int(getenv, "ETCDNODE_DOCKER__PORT_RANGE__FROM", 18100),
-                    To = Int(getenv, "ETCDNODE_DOCKER__PORT_RANGE__TO", 18199),
-                },
                 Images = new DockerImagesOptions
                 {
                     EtcdNode = NonEmpty(getenv("ETCDNODE_DOCKER__IMAGES__ETCD_NODE")) ?? "datacluster/etcdnode:dev",
@@ -171,8 +162,6 @@ public static class EtcdNodeEnv
             ["ETCDNODE_API_ADVERTISE_URL"] = o.Api.AdvertiseUrl,
             ["ETCDNODE_DOCKER__MODE"] = o.Docker.Mode,
             ["ETCDNODE_DOCKER__NETWORK"] = o.Docker.Network,
-            ["ETCDNODE_DOCKER__PORT_RANGE__FROM"] = o.Docker.PortRange.From.ToString(),
-            ["ETCDNODE_DOCKER__PORT_RANGE__TO"] = o.Docker.PortRange.To.ToString(),
             ["ETCDNODE_DOCKER__IMAGES__ETCD_NODE"] = o.Docker.Images.EtcdNode,
             ["ETCDNODE_THRESHOLDS__NODE_BOOT_SEC"] = o.Thresholds.NodeBootSec.ToString(),
             ["ETCDNODE_THRESHOLDS__NODE_DEAD_SEC"] = o.Thresholds.NodeDeadSec.ToString(),
@@ -196,7 +185,6 @@ public static class EtcdNodeEnv
             env[$"ETCDNODE_DOCKER__HOSTS__{i}__ENDPOINT"] = o.Docker.Hosts[i].Endpoint;
         }
         PutIf(env, "ETCDNODE_DOCKER__SWARM_MANAGER", o.Docker.SwarmManager);
-        PutIf(env, "ETCDNODE_DOCKER__ADVERTISED_HOST", o.Docker.AdvertisedHost);
         PutIf(env, "ETCDNODE_API_TLS_CERT", o.Api.Tls.ServerCertPem);
         PutIf(env, "ETCDNODE_API_TLS_KEY", o.Api.Tls.ServerKeyPem);
         PutIf(env, "ETCDNODE_API_TLS_CLIENT_CA", o.Api.Tls.ClientCaPem);

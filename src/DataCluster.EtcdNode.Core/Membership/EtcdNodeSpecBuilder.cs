@@ -8,11 +8,11 @@ namespace DataCluster.EtcdNode.Core.Membership;
 public static class EtcdNodeSpecBuilder
 {
     public static (string[] Cmd, IReadOnlyDictionary<string, string> Env) Build(
-        int k, EtcdProvisioningOptions options, int clientHostPort, string? initialCluster = null)
+        int k, EtcdProvisioningOptions options, string? initialCluster = null)
     {
-        var clientAdvertise = options.AdvertisedHost is { Length: > 0 } host
-            ? $"http://etcd-node-{k}:2379,http://{host}:{clientHostPort}"
-            : $"http://etcd-node-{k}:2379";
+        // client advertise — имя узла сети контура (arch/etcdnode/04-placement.md):
+        // публикаций нет, наружных host-адресов нет.
+        var clientAdvertise = $"http://etcd-node-{k}:2379";
         var args = new List<string>
         {
             $"--name=etcd-node-{k}",

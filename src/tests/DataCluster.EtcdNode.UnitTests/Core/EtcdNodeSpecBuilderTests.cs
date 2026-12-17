@@ -23,48 +23,35 @@ public class EtcdNodeSpecBuilderTests
     };
 
     private static (string[] Cmd, IReadOnlyDictionary<string, string> Env) Build(
-        int k, string? advertisedHost, int clientHostPort, string? initialCluster = null)
+        int k, string? initialCluster = null)
     {
         var opts = new EtcdProvisioningOptions(
-            "Plain", "pgw-contour-test", "img", advertisedHost,
-            18100, 18199, "local", 100, 300, 15, Template());
-        return EtcdNodeSpecBuilder.Build(k, opts, clientHostPort, initialCluster);
+            "Plain", "pgw-contour-test", "img", "local", 100, 300, 15, Template());
+        return EtcdNodeSpecBuilder.Build(k, opts, initialCluster);
     }
 
-    private static string Args(int k, string? advertisedHost, int clientHostPort)
-        => Build(k, advertisedHost, clientHostPort).Env["ETCD_ARGS"];
+    private static string Args(int k, string? initialCluster = null)
+        => Build(k, initialCluster).Env["ETCD_ARGS"];
 
     [Fact]
     public void EnvCarriesEtcdArgs()
     {
-        // Arrange/Act — узел 1 без advertised host
-        var args = Args(1, null, 23791);
+        // Arrange/Act — узел 1
+        var args = Args(1);
 
-        // Assert — флаги etcd уходят одной env-строкой
+        // Assert — флаги etcd уходят одной env-строкой; client advertise —
+        // ТОЛЬКО имя узла сети контура (host-публикаций нет)
         args.Should().Contain("--name=etcd-node-1");
         args.Should().Contain("--initial-cluster-state=existing");
         args.Should().Contain("--advertise-client-urls=http://etcd-node-1:2379");
-    }
-
-    [Fact]
-    public void WithAdvertisedHost_ClientUrlsInArgs()
-    {
-        // Arrange — узел 1 с публичным хостом и динамическим клиент-портом
-        const string expectedUrls =
-            "--advertise-client-urls=http://etcd-node-1:2379,http://10.0.0.5:23791";
-
-        // Act
-        var args = Args(1, "10.0.0.5", 23791);
-
-        // Assert — client-список из двух URL ровно в порядке «имя, host:порт»
-        args.Should().Contain(expectedUrls);
+        args.Should().NotContain("host.docker.internal");
     }
 
     [Fact]
     public void InitialClusterPassed()
     {
         // Arrange/Act — join с полным составом
-        var (_, env) = Build(2, null, 23792, initialCluster: "seed=http://seed:2380");
+        var (_, env) = Build(2, initialCluster: "seed=http://seed:2380");
 
         // Assert — initial-cluster уходит в ETCD_ARGS
         env["ETCD_ARGS"].Should().Contain("--initial-cluster=seed=http://seed:2380");
@@ -74,7 +61,7 @@ public class EtcdNodeSpecBuilderTests
     public void HeartbeatElectionQuota_ExactValues()
     {
         // Arrange/Act — сборка спеки узла
-        var args = Args(3, null, 23793);
+        var args = Args(3);
 
         // Assert — heartbeat 250 мс, election 2000 мс, квота 8 ГБ — точные значения
         args.Should().Contain("--heartbeat-interval=250");
@@ -86,7 +73,7 @@ public class EtcdNodeSpecBuilderTests
     public void CmdEmpty_ImageCmdUsed()
     {
         // Arrange/Act — сборка спеки узла
-        var (cmd, _) = Build(1, null, 23791);
+        var (cmd, _) = Build(1);
 
         // Assert — Cmd НЕ передаётся: контейнер стартует CMD образа (supervisord)
         cmd.Should().BeEmpty();
@@ -96,7 +83,7 @@ public class EtcdNodeSpecBuilderTests
     public void AgentEnvPresent()
     {
         // Arrange/Act — сборка спеки без CA-бандла
-        var (_, env) = Build(1, null, 23791);
+        var (_, env) = Build(1);
 
         // Assert — полная конфигурация агента EtcdNode в env контейнера
         env["ETCDNODE_NODE_NAME"].Should().Be("etcd-node-1");
@@ -108,7 +95,7 @@ public class EtcdNodeSpecBuilderTests
     [Fact]
     public void ManagedEnv_CopiesFullTemplate_AndOverridesIdentity()
     {
-        var (_, env) = Build(2, "10.0.0.5", 23792);
+        var (_, env) = Build(2);
 
         env["ETCDNODE_ROLE"].Should().Be("managed");
         env["ETCDNODE_NODE_NAME"].Should().Be("etcd-node-2");
@@ -124,9 +111,9 @@ public class EtcdNodeSpecBuilderTests
     {
         var template = new Dictionary<string, string>(Template()) { ["ETCDNODE_S3_CA_PEM"] = "PEM" };
         var opts = new EtcdProvisioningOptions(
-            "Plain", "pgw-contour-test", "img", null, 18100, 18199, "local", 100, 300, 15, template);
+            "Plain", "pgw-contour-test", "img", "local", 100, 300, 15, template);
 
-        var (_, env) = EtcdNodeSpecBuilder.Build(1, opts, 23791);
+        var (_, env) = EtcdNodeSpecBuilder.Build(1, opts);
 
         env["ETCDNODE_S3_CA_PEM"].Should().Be("PEM");
     }

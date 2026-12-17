@@ -2,7 +2,6 @@ using DataCluster.EtcdNode.Core.Membership;
 using DataCluster.EtcdNode.Core.Docker.Drivers;
 using DataCluster.EtcdNode.Core.Etcd;
 using DataCluster.Shared.Etcd.Client;
-using DataCluster.Shared.Etcd.Coordination;
 
 namespace DataCluster.EtcdNode.Core.Provisioning.Processes;
 
@@ -18,11 +17,9 @@ public sealed class MembershipProcess(
     string[] endpoints,
     EtcdWorkJournal journal,
     IEtcdNodeDriver driver,
-    EtcdPortAllocStore portAlloc,
     EtcdNodeProvisioner provisioner,
     ClaimStore claims,
-    EtcdProvisioningOptions options,
-    PortAllocLock portLock)
+    EtcdProvisioningOptions options)
 {
     private const string Op = "membership";
 
@@ -90,9 +87,8 @@ public sealed class MembershipProcess(
             return await AddAsync(members.Value, managed, nodes, ct);
 
         // Состав сошёлся — reconcile-чистка осиротевших ключей (takeover-
-        // доводка): листы /etcd/nodes/<k>/* и записи portalloc без члена в
-        // составе и без docker-объекта — краш-окно вывода не оставляет
-        // вечных ключей.
+        // доводка): листы /etcd/nodes/<k>/* без члена в составе и без
+        // docker-объекта — краш-окно вывода не оставляет вечных ключей.
         return await CleanupOrphanKeysAsync(nodes, ct);
     }
 
@@ -111,7 +107,7 @@ public sealed class MembershipProcess(
             var swarmNodes = await driver.GetSwarmNodesAsync(ct);
             if (!swarmNodes.IsSuccess)
                 return Result.Failed(swarmNodes.Error!);
-            var placed = await PlacementFailoverAsync(swarmNodes.Value, nodes, ct);
+            var placed = PlacementFailoverAsync(swarmNodes.Value, nodes);
             if (!placed.IsSuccess)
                 return Result.Failed(placed.Error!);
             host = placed.Value;
@@ -123,70 +119,41 @@ public sealed class MembershipProcess(
 
         await journal.WriteAsync(Op, "add-learner", claims.InstanceId, null, ct);
 
-        // Глобальный portalloc-клэйм (arch/etcdnode/05-membership.md, паттерн t90): окно
-        // аллокации client-порта + member-add; клэйм у соседнего инстанса —
-        // PortLockBusyException → transient-отказ тика (ретрай следующим).
-        var acquired = await portLock.TryAcquireAsync(ct);
-        if (!acquired.IsSuccess)
-            return Result.Failed(acquired.Error!);
-        if (!acquired.Value)
-            return Result.Failed(new PortLockBusyException(portLock.Key));
-        EtcdPortAllocStore.NodePort port;
-        DataCluster.Shared.Etcd.Client.EtcdMember addedMember;
-        try
+        // Листы узла (до member-add: узел виден в домене с самого начала);
+        // отказ записи — transient-отказ тика (иначе узел застрял бы в
+        // NOT_INITIALIZED: resume матчит только PROVISIONING).
+        var statePut = await PutFailoverAsync(EtcdDomainKeys.StateKey(k), $"\"{ManagedNodeStates.NotInitialized}\"", ct);
+        if (!statePut.IsSuccess)
+            return Result.Failed(statePut.Error!);
+        var placedPut = await PutFailoverAsync(EtcdDomainKeys.PlacedOnKey(k), $"\"{host}\"", ct);
+        if (!placedPut.IsSuccess)
+            return Result.Failed(placedPut.Error!);
+
+        // Член: learner по peer-URL имени сети (детект-паттерн).
+        var added = await MemberFailoverAsync(
+            (e, c) => gateway.MemberAddAsync(
+                e, [$"http://etcd-node-{k}:2380"], isLearner: true, c), ct);
+        if (!added.IsSuccess)
         {
-            // Client-порт: portalloc RMW + docker-занятость.
-            var busy = await driver.GetBusyPortsAsync(ct);
-            if (!busy.IsSuccess)
-                return Result.Failed(busy.Error!);
-            var allocated = await portAlloc.AllocateAsync(
-                k, host, options.PortFrom, options.PortTo, busy.Value, ct);
-            if (!allocated.IsSuccess)
-                return Result.Failed(allocated.Error!);
-            port = allocated.Value;
-
-            // Листы узла (до member-add: узел виден в домене с самого начала);
-            // отказ записи — transient-отказ тика (иначе узел застрял бы в
-            // NOT_INITIALIZED: resume матчит только PROVISIONING).
-            var statePut = await PutFailoverAsync(EtcdDomainKeys.StateKey(k), $"\"{ManagedNodeStates.NotInitialized}\"", ct);
-            if (!statePut.IsSuccess)
-                return Result.Failed(statePut.Error!);
-            var placedPut = await PutFailoverAsync(EtcdDomainKeys.PlacedOnKey(k), $"\"{host}\"", ct);
-            if (!placedPut.IsSuccess)
-                return Result.Failed(placedPut.Error!);
-
-            // Член: learner по peer-URL имени сети (детект-паттерн).
-            var added = await MemberFailoverAsync(
-                (e, c) => gateway.MemberAddAsync(
-                    e, [$"http://etcd-node-{k}:2380"], isLearner: true, c), ct);
-            if (!added.IsSuccess)
-            {
-                // Откат: члена нет — порт не закреплён за узлом (без снятия
-                // утекал бы навсегда), листы чистим.
-                await portAlloc.ReleaseAsync(k, ct);
-                await CleanupKeysAsync(k, ct);
-                return Result.Failed(added.Error!);
-            }
-
-            addedMember = added.Value;
+            // Откат: члена нет — листы чистим (публикаций у узла нет —
+            // откатывать больше нечего).
+            await CleanupKeysAsync(k, ct);
+            return Result.Failed(added.Error!);
         }
-        finally
-        {
-            await portLock.ReleaseAsync();
-        }
+        var addedMember = added.Value;
 
         var provisioningPut = await PutFailoverAsync(EtcdDomainKeys.StateKey(k), $"\"{ManagedNodeStates.Provisioning}\"", ct);
         if (!provisioningPut.IsSuccess)
             return Result.Failed(provisioningPut.Error!);
 
-        // Контейнер (сеть контура, флаги EtcdNodeSpecBuilder, client-порт);
-        // initial-cluster — полный состав для join (без него etcd не может
-        // fetch cluster info при state=existing).
+        // Контейнер (сеть контура, флаги EtcdNodeSpecBuilder, адресация —
+        // имена сети); initial-cluster — полный состав для join (без него etcd
+        // не может fetch cluster info при state=existing).
         var initialCluster = EtcdNodeSpecBuilder.InitialCluster(allMembers, k);
-        var (cmd, env) = EtcdNodeSpecBuilder.Build(k, options, port.Client, initialCluster);
+        var (cmd, env) = EtcdNodeSpecBuilder.Build(k, options, initialCluster);
         var spec = new EtcdNodeSpec(
-            k, host, port.Client, options.Image, cmd, env, options.Network);
-        var ensured = await provisioner.EnsureNodeAsync(spec, options.AdvertisedHost, ct);
+            k, host, options.Image, cmd, env, options.Network);
+        var ensured = await provisioner.EnsureNodeAsync(spec, ct);
         if (!ensured.IsSuccess)
         {
             // Бюджет исчерпан: откат члена, retry следующим тиком новым номером.
@@ -204,7 +171,7 @@ public sealed class MembershipProcess(
 
     // Takeover-доводка PROVISIONING-узла (arch/etcdnode/05-membership.md): контейнер мог не
     // доехать (краш-окно после member-add до ensure) — доводим его путём
-    // добавления (порт — из portalloc, закреплён с member-add), затем promote.
+    // добавления (member уже добавлен), затем promote.
     private async Task<Result> ResumeAsync(ManagedMember member, CancellationToken ct)
     {
         var inspect = await driver.InspectNodeAsync(member.K, ct);
@@ -212,21 +179,18 @@ public sealed class MembershipProcess(
             return Result.Failed(inspect.Error!);
         if (inspect.Value is not { Running: true })
         {
-            var ports = await portAlloc.ReadAllAsync(ct);
-            if (!ports.IsSuccess)
-                return Result.Failed(ports.Error!);
-            if (!ports.Value.TryGetValue(member.K, out var port))
-                return Result.Failed(new ApplicationException(
-                    $"etcd-node-{member.K}: PROVISIONING member without portalloc entry"));
+            var nodes = await ReadNodesAsync(ct);
+            var host = nodes.FirstOrDefault(n => n.K == member.K)?.PlacedOn is { Length: > 0 } placed
+                ? placed
+                : options.PlainHost;
             var members = await MemberListFailoverAsync(ct);
             if (!members.IsSuccess)
                 return Result.Failed(members.Error!);
-            var host = port.Host is { Length: > 0 } h ? h : options.PlainHost;
             var initialCluster = EtcdNodeSpecBuilder.InitialCluster(members.Value, member.K);
-            var (cmd, env) = EtcdNodeSpecBuilder.Build(member.K, options, port.Client, initialCluster);
+            var (cmd, env) = EtcdNodeSpecBuilder.Build(member.K, options, initialCluster);
             var spec = new EtcdNodeSpec(
-                member.K, host, port.Client, options.Image, cmd, env, options.Network);
-            var ensured = await provisioner.EnsureNodeAsync(spec, options.AdvertisedHost, ct);
+                member.K, host, options.Image, cmd, env, options.Network);
+            var ensured = await provisioner.EnsureNodeAsync(spec, ct);
             if (!ensured.IsSuccess)
                 return Result.Failed(ensured.Error!);
         }
@@ -271,7 +235,7 @@ public sealed class MembershipProcess(
         return Result.Success();
     }
 
-    // Вывод члена + снос + чистка ключей/portalloc (идемпотентно по факту).
+    // Вывод члена + снос + чистка ключей (идемпотентно по факту).
     private async Task<Result> RemoveAsync(int k, ulong memberId, string phase, bool removeVolume, CancellationToken ct)
     {
         await journal.WriteAsync(Op, phase, claims.InstanceId, null, ct);
@@ -285,26 +249,20 @@ public sealed class MembershipProcess(
             return Result.Failed(node.Error!);
 
         await CleanupKeysAsync(k, ct);
-        var released = await portAlloc.ReleaseAsync(k, ct);
-        if (!released.IsSuccess)
-            return Result.Failed(released.Error!);
 
         await journal.WriteAsync(Op, "done", claims.InstanceId, null, ct);
         return Result.Success();
     }
 
-    // Reconcile-чистка (takeover-доводка): листы /etcd/nodes/<k>/* и записи
-    // portalloc, у которых НЕТ члена в составе и НЕТ docker-объекта — чистятся
-    // (краш-окно вывода — после member-remove до чистки ключей/portalloc —
-    // больше не оставляет вечных ключей). Состав и docker-объекты — свежие,
-    // НА МОМЕНТ решения (снимок начала тика мог устареть).
+    // Reconcile-чистка (takeover-доводка): листы /etcd/nodes/<k>/*, у которых
+    // НЕТ члена в составе и НЕТ docker-объекта — чистятся (краш-окно вывода —
+    // после member-remove до чистки ключей — больше не оставляет вечных
+    // ключей). Состав и docker-объекты — свежие, НА МОМЕНТ решения (снимок
+    // начала тика мог устареть).
     private async Task<Result> CleanupOrphanKeysAsync(
         IReadOnlyList<EtcdNodesParser.ManagedNodeState> nodes, CancellationToken ct)
     {
-        var ports = await portAlloc.ReadAllAsync(ct);
-        if (!ports.IsSuccess)
-            return Result.Failed(ports.Error!);
-        if (nodes.Count == 0 && ports.Value.Count == 0)
+        if (nodes.Count == 0)
             return Result.Success();
 
         var members = await MemberListFailoverAsync(ct);
@@ -321,7 +279,6 @@ public sealed class MembershipProcess(
             .ToHashSet();
 
         var candidates = nodes.Select(n => n.K)
-            .Concat(ports.Value.Keys)
             .Where(k => !memberKs.Contains(k) && !dockerKs.Contains(k))
             .Distinct()
             .OrderBy(k => k)
@@ -330,9 +287,6 @@ public sealed class MembershipProcess(
         {
             await journal.WriteAsync(Op, "cleanup-orphans", claims.InstanceId, null, ct);
             await CleanupKeysAsync(k, ct);
-            var released = await portAlloc.ReleaseAsync(k, ct);
-            if (!released.IsSuccess)
-                return Result.Failed(released.Error!);
         }
 
         return Result.Success();
@@ -348,15 +302,11 @@ public sealed class MembershipProcess(
         return int.TryParse(kPart, out var k) && k > 0 ? k : 0;
     }
 
-    private async Task<Result<string>> PlacementFailoverAsync(
-        IReadOnlyList<string> swarmNodes, IReadOnlyList<EtcdNodesParser.ManagedNodeState> nodes, CancellationToken ct)
-    {
-        var placedOn = nodes.Where(n => n.PlacedOn is { Length: > 0 }).Select(n => n.PlacedOn!).ToList();
-        var portKvs = await portAlloc.ReadAllAsync(ct);
-        if (portKvs.IsSuccess)
-            placedOn.AddRange(portKvs.Value.Values.Select(v => v.Host));
-        return PlacementPlanner.PickHost(swarmNodes, placedOn);
-    }
+    private static Result<string> PlacementFailoverAsync(
+        IReadOnlyList<string> swarmNodes, IReadOnlyList<EtcdNodesParser.ManagedNodeState> nodes)
+        => PlacementPlanner.PickHost(
+            swarmNodes,
+            nodes.Where(n => n.PlacedOn is { Length: > 0 }).Select(n => n.PlacedOn!).ToList());
 
     private async Task<IReadOnlyList<EtcdNodesParser.ManagedNodeState>> ReadNodesAsync(CancellationToken ct)
     {

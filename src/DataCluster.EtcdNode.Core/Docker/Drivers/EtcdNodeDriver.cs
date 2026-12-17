@@ -5,27 +5,26 @@ namespace DataCluster.EtcdNode.Core.Docker.Drivers;
 public sealed record HostEndpoint(string Name, string Endpoint);
 
 /// <summary>Спецификация managed-узла etcd (arch/etcdnode/04-placement.md): имя etcd-node-&lt;k&gt;,
-/// host-публикация ТОЛЬКО client-порта; peer — имена сети контура.</summary>
+/// host-публикаций нет — вся адресация имена сети контура; peer — имена сети контура.</summary>
 public sealed record EtcdNodeSpec(
     int K,
     string Host,
-    int ClientHostPort,
     string Image,
     string[] Cmd,
     IReadOnlyDictionary<string, string> Env,
     string Network);
 
-/// <summary>Факт узла: размещение/живость/фактический client host-порт.</summary>
-public sealed record EtcdNodeInspection(string? PlacedOn, bool Running, int? ClientHostPort);
+/// <summary>Факт узла: размещение/живость (arch/etcdnode/04-placement.md).</summary>
+public sealed record EtcdNodeInspection(string? PlacedOn, bool Running);
 
 // Управление managed-узлом etcd в обоих режимах (порт драйверов s3w —
 // arch/etcdnode/README.md §2): объекты — контейнер/сервис etcd-node-<k> с томом данных
 // etcd-node-<k>-data (/etcd-data) и томом слепков etcd-node-<k>-snapshots
 // (/snapshots, кэш агента EtcdNode), label-пара etcdnode=member. Наружу
-// публикуется ТОЛЬКО client-порт 2379; peer-трафик — имена в сети контура.
-// Идемпотентность: существующий объект сверяется по имени и не пересоздаётся
-// (решение о сверке/замене — у процессов); 404 на удалении / 409 на создании —
-// успех (движок).
+// публикаций нет (arch/etcdnode/04-placement.md): client/peer/API — имена
+// сети контура. Идемпотентность: существующий объект сверяется по имени и
+// не пересоздаётся (решение о сверке/замене — у процессов); 404 на удалении /
+// 409 на создании — успех (движок).
 /// <summary>Явный self-stop контейнера своего узла для seed STOPPING
 /// (d-seed-lifecycle): docker stop; идемпотентен (304/404 — успех).
 /// POST /api/restart использует НЕ этот интерфейс, а IContainerShutdown.</summary>
@@ -36,9 +35,6 @@ public interface IContainerSelfStop
 
 public interface IEtcdNodeDriver : IContainerSelfStop
 {
-    // Занятые host-порты docker-публикаций (для PortAllocator).
-    Task<Result<IReadOnlySet<int>>> GetBusyPortsAsync(CancellationToken ct);
-
     // Имена узлов-кандидатов размещения: plain — конфигурация хостов;
     // swarm — ready-ноды по Hostname.
     Task<Result<IReadOnlyList<string>>> GetSwarmNodesAsync(CancellationToken ct);
@@ -65,7 +61,7 @@ public sealed class PlainEtcdNodeDriver(
     IReadOnlyList<HostEndpoint> hosts,
     DockerEngineFactory factory) : IEtcdNodeDriver
 {
-    // Контейнерный порт client-грани etcd → выделенный host-порт (arch/etcdnode/04-placement.md).
+    // Контейнерный порт client-грани etcd (пробы — по имени узла сети контура).
     public const int ClientPortConst = 2379;
 
     // Label-пара контейнеров etcdnode-домена (arch/etcdnode/04-placement.md: label "etcdnode").
@@ -75,24 +71,6 @@ public sealed class PlainEtcdNodeDriver(
     private readonly Dictionary<string, IDockerEngine> _engines = hosts.ToDictionary(
         h => h.Name,
         h => factory.Create(h.Endpoint, hostAlias: h.Name));
-
-    public async Task<Result<IReadOnlySet<int>>> GetBusyPortsAsync(CancellationToken ct)
-    {
-        return await Result<IReadOnlySet<int>>.FromAsync(async () =>
-        {
-            var busy = new HashSet<int>();
-            foreach (var engine in _engines.Values)
-            {
-                var ports = await engine.BusyPortsAsync(ct);
-                if (!ports.IsSuccess)
-                    throw ports.Error!;
-                foreach (var pair in ports.Value)
-                    busy.Add(pair.Port);
-            }
-
-            return (IReadOnlySet<int>)busy;
-        });
-    }
 
     public Task<Result<IReadOnlyList<string>>> GetSwarmNodesAsync(CancellationToken ct)
         => Task.FromResult(Result<IReadOnlyList<string>>.Success((IReadOnlyList<string>)[hosts[0].Name]));
@@ -139,7 +117,7 @@ public sealed class PlainEtcdNodeDriver(
 
             var containerSpec = new ContainerSpec(
                 spec.Image,
-                [new PortMap(ClientPortConst, spec.ClientHostPort)],
+                [], // публикаций нет (arch/etcdnode/04-placement.md): адресация — имена сети
                 name,
                 Env: spec.Env,
                 Cmd: spec.Cmd,
@@ -151,8 +129,7 @@ public sealed class PlainEtcdNodeDriver(
                 RestartPolicy: "unless-stopped",
                 LabelKey: LabelKey,
                 Label: LabelValue,
-                Binds: ["/var/run/docker.sock:/var/run/docker.sock"],
-                ExtraHosts: ["host.docker.internal:host-gateway"]);
+                Binds: ["/var/run/docker.sock:/var/run/docker.sock"]);
 
             var created = await engine.CreateContainerAsync(containerSpec, name, ct);
             if (!created.IsSuccess)
@@ -213,12 +190,18 @@ public sealed class PlainEtcdNodeDriver(
         var name = NodeName(k);
         foreach (var (host, engine) in _engines)
         {
-            var endpoint = await engine.InspectNodeEndpointAsync(name, ClientPortConst, ct);
-            if (!endpoint.IsSuccess)
-                return Result<EtcdNodeInspection?>.Failed(endpoint.Error!);
-            if (endpoint.Value is { } found)
-                return Result<EtcdNodeInspection?>.Success(
-                    new EtcdNodeInspection(host, found.Running, found.ClientHostPort));
+            var inspect = await engine.InspectContainerAsync(name, ct);
+            if (!inspect.IsSuccess)
+            {
+                // 404 — контейнера на этом хосте нет; узел один: продолжаем
+                // перебор хостов, у остальных движков — то же.
+                if (inspect.Error is DataCluster.Shared.Docker.DockerHttpException { StatusCode: 404 })
+                    continue;
+                return Result<EtcdNodeInspection?>.Failed(inspect.Error!);
+            }
+
+            return Result<EtcdNodeInspection?>.Success(
+                new EtcdNodeInspection(host, inspect.Value.Running == true));
         }
 
         return Result<EtcdNodeInspection?>.Success(null);
@@ -291,15 +274,6 @@ public sealed class SwarmEtcdNodeDriver(
     private readonly Dictionary<string, IDockerEngine> _nodeEngines = (hosts ?? [])
         .ToDictionary(h => h.Name, h => factory.Create(h.Endpoint, hostAlias: h.Name));
 
-    public async Task<Result<IReadOnlySet<int>>> GetBusyPortsAsync(CancellationToken ct)
-    {
-        var ports = await _engine.BusyPortsAsync(ct);
-        if (!ports.IsSuccess)
-            return Result<IReadOnlySet<int>>.Failed(ports.Error!);
-        return Result<IReadOnlySet<int>>.Success(
-            (IReadOnlySet<int>)ports.Value.Select(p => p.Port).ToHashSet());
-    }
-
     public async Task<Result<IReadOnlyList<string>>> GetSwarmNodesAsync(CancellationToken ct)
     {
         return await Result<IReadOnlyList<string>>.FromAsync(async () =>
@@ -342,7 +316,7 @@ public sealed class SwarmEtcdNodeDriver(
 
             var template = new ContainerSpec(
                 spec.Image,
-                [new PortMap(PlainEtcdNodeDriver.ClientPortConst, spec.ClientHostPort)],
+                [], // публикаций нет (arch/etcdnode/04-placement.md): адресация — имена сети
                 PlainEtcdNodeDriver.NodeName(spec.K),
                 Env: spec.Env,
                 Cmd: spec.Cmd,
@@ -351,8 +325,7 @@ public sealed class SwarmEtcdNodeDriver(
                 SnapshotsVolumeName: PlainEtcdNodeDriver.SnapshotsVolumeName(spec.K),
                 SnapshotsVolumeDest: "/snapshots",
                 LabelKey: PlainEtcdNodeDriver.LabelKey,
-                Label: PlainEtcdNodeDriver.LabelValue,
-                ExtraHosts: ["host.docker.internal:host-gateway"]);
+                Label: PlainEtcdNodeDriver.LabelValue);
             var serviceSpec = new ServiceSpec(
                 PlainEtcdNodeDriver.NodeName(spec.K),
                 template,
@@ -400,16 +373,29 @@ public sealed class SwarmEtcdNodeDriver(
     public async Task<Result<EtcdNodeInspection?>> InspectNodeAsync(int k, CancellationToken ct)
     {
         var name = PlainEtcdNodeDriver.NodeName(k);
-        var endpoint = await _engine.InspectNodeEndpointAsync(name, PlainEtcdNodeDriver.ClientPortConst, ct);
-        if (!endpoint.IsSuccess)
-            return Result<EtcdNodeInspection?>.Failed(endpoint.Error!);
-        if (endpoint.Value is not { } found)
-            return Result<EtcdNodeInspection?>.Success(null);
+        // Факт узла — running-таск сервиса И его контейнер с ОДНОГО снимка:
+        // размещение (Host таска) и ContainerId таска; manager и имя сервиса
+        // контейнером не являются (имя контейнера таска — <сервис>.<слот>.<id>).
+        var tasks = await _engine.ListTasksAsync(name, ct);
+        if (!tasks.IsSuccess)
+            return Result<EtcdNodeInspection?>.Failed(tasks.Error!);
+        var running = tasks.Value.FirstOrDefault(t => t.State == "running" && t.ContainerId is { Length: > 0 });
+        if (running is null || running.Host is not { } taskHost
+            || !_nodeEngines.TryGetValue(taskHost, out var nodeEngine)
+            || running.ContainerId is not { Length: > 0 } containerId)
+            return Result<EtcdNodeInspection?>.Success(null); // running-таска/движка ноды нет — факта нет
 
-        return found.TaskHost is { } host
-            ? Result<EtcdNodeInspection?>.Success(
-                new EtcdNodeInspection(host, found.Running, found.ClientHostPort))
-            : Result<EtcdNodeInspection?>.Success(null); // хоста таска нет — факта нет
+        var inspect = await nodeEngine.InspectContainerAsync(containerId, ct);
+        if (!inspect.IsSuccess)
+        {
+            // 404 — контейнера таска уже нет: положительное свидетельство смерти.
+            if (inspect.Error is DataCluster.Shared.Docker.DockerHttpException { StatusCode: 404 })
+                return Result<EtcdNodeInspection?>.Success(null);
+            return Result<EtcdNodeInspection?>.Failed(inspect.Error!);
+        }
+
+        return Result<EtcdNodeInspection?>.Success(
+            new EtcdNodeInspection(running.Host, inspect.Value.Running == true));
     }
 
     // Объекты узлов в swarm — СЕРВИСЫ + тома данных (префикс + label

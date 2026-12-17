@@ -62,10 +62,19 @@ public sealed class SingleLeaderTests(EtcdNodeLiveLeaderEnvironment env)
             finalManaged.Should().OnlyContain(m => !m.Member.IsLearner);
             finalManaged.Select(m => m.Member.Name).Should().OnlyContain(n => n != null && n.StartsWith("etcd-node-", StringComparison.Ordinal));
             managedKs = finalManaged.Select(m => m.K).ToList();
-            // N24: managed-контейнер несёт extra host host-gateway (не наследует
-            // WithExtraHost фикстуры) — проба/repair из managed-лидера резолвят хост.
-            var extraHosts = await env.DockerCliAsync("inspect --format \"{{json .HostConfig.ExtraHosts}}\" etcd-node-1");
-            extraHosts.Should().Contain("host.docker.internal:host-gateway");
+            // N24/N8: managed-узлы НЕ публикуют портов на хост (только
+            // внутренняя docker-сеть): PortBindings и NetworkSettings.Ports пусты.
+            foreach (var k in managedKs)
+            {
+                var bindings = await env.DockerCliAsync(
+                    $"inspect --format \"{{{{len .HostConfig.PortBindings}}}}\" etcd-node-{k}");
+                bindings.Trim().Should().Be("0",
+                    $"etcd-node-{k} must not publish any host ports (HostConfig.PortBindings)");
+                var portsJson = await env.DockerCliAsync(
+                    $"inspect --format \"{{{{json .NetworkSettings.Ports}}}}\" etcd-node-{k}");
+                portsJson.Trim().Should().NotContain("HostPort",
+                    $"etcd-node-{k} must have no published host ports (NetworkSettings.Ports): {portsJson.Trim()}");
+            }
 
             // Один клейм /etcd/leader; его держатель — агент одного из узлов
             // контура; статус слепков пишет тот же лидер (один процесс на узел).
@@ -111,7 +120,6 @@ public sealed class SingleLeaderTests(EtcdNodeLiveLeaderEnvironment env)
             var (leftManaged, _) = EtcdContourMembers.Build(afterRemoval.Value);
             leftManaged.Should().BeEmpty("managed members must be removed from raft before container cleanup (N20)");
             await env.CleanupOwnManagedObjectsAsync(ct);
-            await env.Gateway.DeleteAsync(env.Endpoint, EtcdDomainKeys.PortAllocKey, prefix: false, ct);
             await env.Gateway.DeleteAsync(env.Endpoint, EtcdDomainKeys.WorkKey, prefix: false, ct);
         }
     }

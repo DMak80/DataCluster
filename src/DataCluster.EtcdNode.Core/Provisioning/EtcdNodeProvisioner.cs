@@ -5,8 +5,7 @@ namespace DataCluster.EtcdNode.Core.Provisioning;
 /// <summary>Провижининг managed-узла etcd (arch/etcdnode/05-membership.md): контейнер/сервис
 /// драйвером в сети контура установки поставки (сеть создаёт поставка — воркер
 /// её не создаёт; контейнер/сервис — с сетью из ключа) → health-поллинг
-/// клиентской грани (хост размещения
-/// portalloc, см. ProbeHost) до бюджета NodeBootSec с прогресс-отметками
+/// клиентской грани по имени узла (http://etcd-node-<k>:2379) до бюджета NodeBootSec с прогресс-отметками
 /// итераций (ILoopProgress — watchdog не сносит reconcile в законном
 /// ожидании загрузки, arch/etcdnode/06-node-supervision.md §3). Идемпотентен: каждый шаг перепроверяет
 /// факт (Ensure* драйвера — no-op при наличии).</summary>
@@ -16,16 +15,16 @@ public sealed class EtcdNodeProvisioner(
     int nodeBootSec,
     DataCluster.Shared.Core.Hosting.ILoopProgress? progress = null)
 {
-    public async Task<Result> EnsureNodeAsync(EtcdNodeSpec spec, string? advertisedHost, CancellationToken ct)
+    public async Task<Result> EnsureNodeAsync(EtcdNodeSpec spec, CancellationToken ct)
     {
         var node = await driver.EnsureNodeAsync(spec, ct);
         if (!node.IsSuccess)
             return node;
 
-        // Health-поллинг клиентской грани: client-порт опубликован на
-        // docker-хосте размещения (spec.Host — host из portalloc; пустой и
-        // стендовый "local" — localhost).
-        var probeEndpoint = $"http://{ProbeHost(spec.Host)}:{spec.ClientHostPort}";
+        // Health-поллинг клиентской грани по имени узла сети контура
+        // (arch/etcdnode/04-placement.md): доступ только внутри сети контура,
+        // host-публикаций нет.
+        var probeEndpoint = $"http://{PlainEtcdNodeDriver.NodeName(spec.K)}:{PlainEtcdNodeDriver.ClientPortConst}";
         var deadline = DateTimeOffset.UtcNow.AddSeconds(Math.Max(1, nodeBootSec));
         Result last = Result.Success();
         while (DateTimeOffset.UtcNow < deadline)
@@ -41,13 +40,4 @@ public sealed class EtcdNodeProvisioner(
         return Result.Failed(new ApplicationException(
             $"etcd-node-{spec.K}: client endpoint {probeEndpoint} did not come up within {nodeBootSec} s: {last.Error?.Message}"));
     }
-
-    // Хост пробы клиентской грани — host размещения узла из portalloc
-    // (arch/etcdnode/06-node-supervision.md; мультихост-канон: проба адресует хост размещения, а не
-    // окружение самого воркера). Пустой хост и стендовое имя "local" —
-    // локальный docker-демон → localhost.
-    private static string ProbeHost(string? portAllocHost)
-        => portAllocHost is { Length: > 0 } host && !string.Equals(host, "local", StringComparison.Ordinal)
-            ? host
-            : "localhost";
 }

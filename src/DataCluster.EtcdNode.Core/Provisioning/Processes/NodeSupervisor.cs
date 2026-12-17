@@ -19,7 +19,6 @@ public sealed class NodeSupervisor(
     EtcdWorkJournal journal,
     IEtcdNodeDriver driver,
     EtcdNodeProvisioner provisioner,
-    EtcdPortAllocStore portAlloc,
     ClaimStore claims,
     EtcdProvisioningOptions options,
     TimeProvider clock)
@@ -36,7 +35,6 @@ public sealed class NodeSupervisor(
     public async Task<Result<IReadOnlyList<ManagedDeadFact>>> ObserveAsync(
         IReadOnlyList<ManagedMember> managed,
         IReadOnlyList<EtcdNodesParser.ManagedNodeState> nodes,
-        IReadOnlyDictionary<int, EtcdPortAllocStore.NodePort> ports,
         CancellationToken ct,
         DataCluster.Shared.Core.Hosting.ILoopProgress? progress = null)
     {
@@ -47,21 +45,22 @@ public sealed class NodeSupervisor(
         {
             var started = m.Member.Name is { Length: > 0 };
             var healthy = false;
-            if (ports.TryGetValue(m.K, out var port))
+            var gateOk = !_lastProbed.TryGetValue(m.K, out var probed) || now - probed >= options.HealthIntervalSec;
+            if (gateOk)
             {
-                var gateOk = !_lastProbed.TryGetValue(m.K, out var probed) || now - probed >= options.HealthIntervalSec;
-                if (!gateOk)
-                {
-                    // Гейт пробы закрыт (проба была недавно): данных нет — нет
-                    // факта, наблюдение узла пропускается (ProblemSince не
-                    // фиксируется: «молчит дольше NodeDeadSec» честнее без
-                    // фантомных проблем, arch/etcdnode/06-node-supervision.md).
-                    continue;
-                }
-
                 _lastProbed[m.K] = now;
-                var status = await gateway.StatusAsync($"http://{ProbeHost(port.Host)}:{port.Client}", ct);
+                // Проба по имени узла сети контура (arch/etcdnode/04-placement.md).
+                var status = await gateway.StatusAsync(
+                    $"http://{PlainEtcdNodeDriver.NodeName(m.K)}:{PlainEtcdNodeDriver.ClientPortConst}", ct);
                 healthy = status.IsSuccess;
+            }
+            else
+            {
+                // Гейт пробы закрыт (проба была недавно): данных нет — нет
+                // факта, наблюдение узла пропускается (ProblemSince не
+                // фиксируется: «молчит дольше NodeDeadSec» честнее без
+                // фантомных проблем, arch/etcdnode/06-node-supervision.md).
+                continue;
             }
 
             if (started && healthy)
@@ -96,11 +95,10 @@ public sealed class NodeSupervisor(
     }
 
     /// <summary>Repair (один шаг за тик): заявленный узел без живого контейнера
-    /// — пересоздание (volume жив, порт закреплён); расхождение client-порта
-    /// контейнера — remove + recreate.</summary>
+    /// — пересоздание (volume жив); размещение — факт inspect, отсутствие
+    /// docker-объекта — конфигурация Plain.</summary>
     public async Task<Result> RepairAsync(
         IReadOnlyList<EtcdNodesParser.ManagedNodeState> nodes,
-        IReadOnlyDictionary<int, EtcdPortAllocStore.NodePort> ports,
         CancellationToken ct)
     {
         // Состав перечитывается НА МОМЕНТ решения (как OrphanCleanupAsync):
@@ -118,30 +116,22 @@ public sealed class NodeSupervisor(
         {
             if (node.State is not (ManagedNodeStates.Running or ManagedNodeStates.Unreachable))
                 continue;
-            if (!managedKs.Contains(node.K) || !ports.TryGetValue(node.K, out var port))
+            if (!managedKs.Contains(node.K))
                 continue;
 
             var inspect = await driver.InspectNodeAsync(node.K, ct);
             if (!inspect.IsSuccess)
                 return Result.Failed(inspect.Error!);
-            var expectedPort = port.Client;
-            if (inspect.Value is { Running: true, ClientHostPort: { } actualPort } && actualPort == expectedPort)
-                continue; // жив и совпадает — ничего не делаем
-
-            if (inspect.Value is not null && inspect.Value.ClientHostPort != expectedPort)
-            {
-                // Порт разошёлся (чужая публикация) — пересоздать контейнер.
-                var removed = await driver.RemoveNodeAsync(node.K, removeVolume: false, ct);
-                if (!removed.IsSuccess)
-                    return Result.Failed(removed.Error!);
-            }
+            if (inspect.Value is { Running: true })
+                continue; // жив — ничего не делаем
+            var placedOn = inspect.Value?.PlacedOn;
 
             await PutStateAsync(node.K, ManagedNodeStates.Provisioning, ct);
             var initialCluster = EtcdNodeSpecBuilder.InitialCluster(members.Value, node.K);
-            var (cmd, env) = EtcdNodeSpecBuilder.Build(node.K, options, expectedPort, initialCluster);
+            var (cmd, env) = EtcdNodeSpecBuilder.Build(node.K, options, initialCluster);
             var spec = new EtcdNodeSpec(
-                node.K, port.Host, expectedPort, options.Image, cmd, env, options.Network);
-            var ensured = await provisioner.EnsureNodeAsync(spec, options.AdvertisedHost, ct);
+                node.K, placedOn ?? options.PlainHost, options.Image, cmd, env, options.Network);
+            var ensured = await provisioner.EnsureNodeAsync(spec, ct);
             if (!ensured.IsSuccess)
                 return Result.Failed(ensured.Error!);
             await PutStateAsync(node.K, ManagedNodeStates.Running, ct);
@@ -184,7 +174,6 @@ public sealed class NodeSupervisor(
             var removed = await driver.RemoveNodeAsync(k, removeVolume: true, ct);
             if (!removed.IsSuccess)
                 return Result.Failed(removed.Error!);
-            await portAlloc.ReleaseAsync(k, ct);
         }
 
         return Result.Success();
@@ -206,16 +195,6 @@ public sealed class NodeSupervisor(
         return Result<IReadOnlyList<DataCluster.Shared.Etcd.Client.EtcdMember>>.Failed(
             last.Error ?? new EtcdUnreachableException("etcd endpoints are not set"));
     }
-
-    // Хост пробы клиентской грани — host размещения из portalloc (arch/etcdnode/06-node-supervision.md;
-    // мультихост-канон: проба адресует хост размещения узла, а не окружение
-    // самого воркера). NodePort.Host пишет AllocateAsync при закреплении порта
-    // (Plain — имя хоста таблицы, Swarm — swarm-нода); пустой хост и
-    // стендовое имя "local" — локальный docker-демон → localhost.
-    private static string ProbeHost(string? portAllocHost)
-        => portAllocHost is { Length: > 0 } host && !string.Equals(host, "local", StringComparison.Ordinal)
-            ? host
-            : "localhost";
 
     private async Task PutStateAsync(int k, string state, CancellationToken ct)
     {

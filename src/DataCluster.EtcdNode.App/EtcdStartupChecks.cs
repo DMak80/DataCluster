@@ -29,11 +29,6 @@ internal static class EtcdNodeStartupChecks
         => o.Thresholds.NodeBootSec > 0 && o.Thresholds.NodeBootSec <= 100
            && o.Thresholds.NodeDeadSec > 0 && o.Thresholds.HealthIntervalSec > 0;
 
-    // Диапазон клиентских портов: 0 < From < To ≤ 65535.
-    public static bool PortRange(EtcdNodeOptions o)
-        => o.Docker.PortRange.From > 0 && o.Docker.PortRange.From < o.Docker.PortRange.To
-           && o.Docker.PortRange.To <= 65535;
-
     // Параметры DR-слепков (arch/etcdnode/01-agent.md §3): положительные;
     // RetentionFiles ≥ 3 строго и ≤ RetentionObjects (RetentionObjects ≥ 1).
     public static bool NodeSnapshot(EtcdNodeOptions o)
@@ -58,8 +53,6 @@ internal static class EtcdNodeStartupChecks
             "ETCDNODE_DOCKER__*: invalid topology (Plain: exactly one host + non-empty Network; Swarm: SwarmManager)");
         if (!Thresholds(o)) throw new InvalidOperationException(
             $"ETCDNODE_THRESHOLDS__NODE_BOOT_SEC={o.Thresholds.NodeBootSec}, ETCDNODE_THRESHOLDS__NODE_DEAD_SEC={o.Thresholds.NodeDeadSec}, ETCDNODE_THRESHOLDS__HEALTH_INTERVAL_SEC={o.Thresholds.HealthIntervalSec}: invalid thresholds");
-        if (!PortRange(o)) throw new InvalidOperationException(
-            $"ETCDNODE_DOCKER__PORT_RANGE__FROM={o.Docker.PortRange.From}, ETCDNODE_DOCKER__PORT_RANGE__TO={o.Docker.PortRange.To}: require 0 < From < To <= 65535");
         if (!Loops(o)) throw new InvalidOperationException(
             $"ETCDNODE_LOOPS__SCAN_INTERVAL_SEC={o.Loops.ScanIntervalSec}, ETCDNODE_LOOPS__KEEPALIVE_SEC={o.Loops.KeepaliveSec}, ETCDNODE_LOOPS__WATCHDOG__MULTIPLIER={o.Loops.Watchdog.Multiplier}, ETCDNODE_LOOPS__WATCHDOG__CHECK_INTERVAL_SEC={o.Loops.Watchdog.CheckIntervalSec}: invalid loops");
         if (!NodeSnapshot(o)) throw new InvalidOperationException(

@@ -57,11 +57,6 @@ public sealed class EtcdNodeEnvironment : IAsyncLifetime
     public string ClientCertPem { get; private set; } = "";
     public string ClientKeyPem { get; private set; } = "";
 
-    // Динамическое свободное окно клиентских host-портов managed-узлов
-    // (зонд на рантайме; не пересекается с dev-стендом и 18100–18199).
-    public int PortRangeFrom { get; private set; }
-    public int PortRangeTo { get; private set; }
-
     public EtcdNodeEnvironment()
     {
         _network = new NetworkBuilder()
@@ -96,25 +91,18 @@ public sealed class EtcdNodeEnvironment : IAsyncLifetime
             .WithEnvironment("ETCDNODE_API_TLS_KEY", ServerKeyPem)
             .WithEnvironment("ETCDNODE_API_TLS_CLIENT_CA", ApiCaPem)
             .WithEnvironment("ETCDNODE_DOCKER__MODE", "Plain")
-            // имя хоста размещения = адрес docker-хоста, достижимый из контейнеров
-            // контура для health-проб опубликованного client-порта (EtcdNodeProvisioner/
-            // NodeSupervisor ProbeHost); на Docker Desktop macOS/Linux — host.docker.internal,
-            // иначе — адрес docker-хоста, резолвимый из сети контура.
-            .WithEnvironment("ETCDNODE_DOCKER__HOSTS__0__NAME", "host.docker.internal")
+            // имя docker-хоста размещения ( placement-таблица Plain-драйвера);
+            // пробы узлов — по именам сети контура, host-адресация не нужна.
+            .WithEnvironment("ETCDNODE_DOCKER__HOSTS__0__NAME", "local")
             // Общий контур НЕ монтирует docker.sock (N27): production orphan-cleanup
             // глобален по канону, поэтому агенты общего контура не имеют docker-доступа
             // (вызовы к несуществующему сокету → Failed, удалений чужих объектов нет).
             .WithEnvironment("ETCDNODE_DOCKER__HOSTS__0__ENDPOINT", "unix:///run/etcdnode-no-docker.sock")
             .WithEnvironment("ETCDNODE_DOCKER__NETWORK", NetworkName)
             .WithEnvironment("ETCDNODE_DOCKER__IMAGES__ETCD_NODE", "datacluster/etcdnode:dev")
-            .WithEnvironment("ETCDNODE_DOCKER__PORT_RANGE__FROM", PortRangeFrom.ToString())
-            .WithEnvironment("ETCDNODE_DOCKER__PORT_RANGE__TO", PortRangeTo.ToString())
             .WithEnvironment("ETCDNODE_THRESHOLDS__NODE_BOOT_SEC", "60")
             .WithEnvironment("ETCDNODE_LOOPS__SCAN_INTERVAL_SEC", "1")
             .WithEnvironment("ETCDNODE_LOOPS__KEEPALIVE_SEC", "2")
-            // N22: host.docker.internal должен резолвиться и на обычном Linux
-            // Docker Engine (без встроенного DNS Docker Desktop).
-            .WithExtraHost("host.docker.internal", "host-gateway")
             // MinIntervalSec: канон-дефолт 5; поведенческим кейсам нужно ускорение 1
             .WithEnvironment("ETCDNODE_SNAPSHOTS__MIN_INTERVAL_SEC", "1")
             // Retry 5 c (не 1): при битой/отсутствующей цели агент-лидер
@@ -198,9 +186,6 @@ public sealed class EtcdNodeEnvironment : IAsyncLifetime
         (ServerCertPem, ServerKeyPem) = Api.TestPki.IssueCertificate(ApiCaPem, ApiCaKeyPem, "node1",
             "node2", "node3", "etcd-seed", "etcd-node-1", "etcd-node-2", "etcd-node-3");
         (ClientCertPem, ClientKeyPem) = Api.TestPki.IssueCertificate(ApiCaPem, ApiCaKeyPem, "panel");
-        var window = FreePortWindow(20);
-        PortRangeFrom = window[0];
-        PortRangeTo = window[^1];
         await _network.CreateAsync(ct);
         _node1 = BuildNode("node1");
         _node2 = BuildNode("node2");
@@ -374,32 +359,6 @@ public sealed class EtcdNodeEnvironment : IAsyncLifetime
     // обёртки томов не создавали: тома смонтированы builder'ом контейнера).
     private static async Task RemoveVolumeAsync(string name)
         => await DockerAsync($"volume rm {name}", okWhenMissing: false);
-
-    // Динамическое свободное окно host-портов для managed-узлов: первый
-    // непрерывный свободный отрезок длины count в 30100..30999 (не пересекается
-    // с dev-стендом и 18100–18199); иначе — InvalidOperationException.
-    private static int[] FreePortWindow(int count)
-    {
-        var run = new List<int>();
-        for (var candidate = 30100; candidate <= 30999; candidate++)
-        {
-            var listener = new System.Net.Sockets.TcpListener(System.Net.IPAddress.Loopback, candidate);
-            try
-            {
-                listener.Start();
-                listener.Stop();
-                run.Add(candidate);
-                if (run.Count == count)
-                    return [.. run];
-            }
-            catch (System.Net.Sockets.SocketException)
-            {
-                run.Clear();
-            }
-        }
-        throw new InvalidOperationException(
-            $"no free continuous port window of {count} ports in 30100..30999 for integration contour");
-    }
 
     // docker CLI для тестовых проверок (sentinel-изоляция и т.п.).
     public Task<string> DockerCliAsync(string args) => DockerAsync(args, okWhenMissing: false);

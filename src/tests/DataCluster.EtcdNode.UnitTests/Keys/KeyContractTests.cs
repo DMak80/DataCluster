@@ -15,7 +15,6 @@ public class KeyContractTests
         EtcdDomainKeys.NodesPrefix.Should().Be("/etcd/nodes/");
         EtcdDomainKeys.StateKey(3).Should().Be("/etcd/nodes/3/state");
         EtcdDomainKeys.PlacedOnKey(3).Should().Be("/etcd/nodes/3/placed_on");
-        EtcdDomainKeys.PortAllocKey.Should().Be("/etcd/portalloc");
         EtcdDomainKeys.WorkKey.Should().Be("/etcd/work");
         EtcdDomainKeys.SnapshotsKey.Should().Be("/etcd/snapshots");
         EtcdDomainKeys.LeaderKey.Should().Be("/etcd/leader");
@@ -23,7 +22,6 @@ public class KeyContractTests
         EtcdDomainKeys.ApiPrefix.Should().Be("/etcd/api/");
         EtcdDomainKeys.CertKey.Should().Be("/workers/api_tls/etcdnode");
         EtcdDomainKeys.LocalEndpoint.Should().Be("http://localhost:2379");
-        EtcdPortAllocStore.Key.Should().Be("/etcd/portalloc");
         EtcdWorkJournal.Key.Should().Be("/etcd/work");
         EtcdSnapshotStatusJson.Key.Should().Be("/etcd/snapshots");
     }

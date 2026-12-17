@@ -60,17 +60,12 @@ var apiCertThumbprint = apiTls.ServerCert is { } appliedCert
     : null;
 
 // Единый лидер-клейм и координация: ClaimStore /etcd -> /etcd/leader,
-// /etcd/instances/<id>, /etcd/api/<id>; PortAllocLock -> /etcd/locks/portalloc.
+// /etcd/instances/<id>, /etcd/api/<id>.
 builder.Services.AddSingleton(sp => new ClaimStore(
     "/etcd", localEndpoints, sp.GetRequiredService<IEtcdGateway>(),
     sp.GetRequiredService<TimeProvider>(), options.Api.AdvertiseUrl, apiCertThumbprint,
     instanceId: options.NodeName));
-builder.Services.AddSingleton(sp => new PortAllocLock(
-    "/etcd", localEndpoints, sp.GetRequiredService<IEtcdGateway>(),
-    sp.GetRequiredService<TimeProvider>(), sp.GetRequiredService<ClaimStore>().InstanceId));
 builder.Services.AddSingleton(sp => new EtcdWorkJournal(
-    sp.GetRequiredService<IEtcdGateway>(), localEndpoints));
-builder.Services.AddSingleton(sp => new EtcdPortAllocStore(
     sp.GetRequiredService<IEtcdGateway>(), localEndpoints));
 
 // Метрики: один Meter EtcdNode; журнал /etcd/work -> OnJournalPhase("etcd", op, phase).
@@ -106,8 +101,7 @@ builder.Services.AddSingleton(sp => new RestartHandler(
     sp.GetRequiredService<ILoggerFactory>().CreateLogger<RestartHandler>()));
 
 builder.Services.AddSingleton(new EtcdProvisioningOptions(
-    options.Docker.Mode, options.Docker.Network, options.Docker.Images.EtcdNode, options.Docker.AdvertisedHost,
-    options.Docker.PortRange.From, options.Docker.PortRange.To,
+    options.Docker.Mode, options.Docker.Network, options.Docker.Images.EtcdNode,
     options.Docker.Hosts.Length > 0 ? options.Docker.Hosts[0].Name : "local",
     options.Thresholds.NodeBootSec, options.Thresholds.NodeDeadSec, options.Thresholds.HealthIntervalSec,
     EtcdNodeEnv.RenderAgentEnv(options)));
@@ -117,13 +111,12 @@ builder.Services.AddSingleton(sp => new EtcdNodeProvisioner(
 builder.Services.AddSingleton(sp => new MembershipProcess(
     sp.GetRequiredService<IEtcdGateway>(), localEndpoints,
     sp.GetRequiredService<EtcdWorkJournal>(), sp.GetRequiredService<IEtcdNodeDriver>(),
-    sp.GetRequiredService<EtcdPortAllocStore>(), sp.GetRequiredService<EtcdNodeProvisioner>(),
-    sp.GetRequiredService<ClaimStore>(), sp.GetRequiredService<EtcdProvisioningOptions>(),
-    sp.GetRequiredService<PortAllocLock>()));
+    sp.GetRequiredService<EtcdNodeProvisioner>(),
+    sp.GetRequiredService<ClaimStore>(), sp.GetRequiredService<EtcdProvisioningOptions>()));
 builder.Services.AddSingleton(sp => new NodeSupervisor(
     sp.GetRequiredService<IEtcdGateway>(), localEndpoints,
     sp.GetRequiredService<EtcdWorkJournal>(), sp.GetRequiredService<IEtcdNodeDriver>(),
-    sp.GetRequiredService<EtcdNodeProvisioner>(), sp.GetRequiredService<EtcdPortAllocStore>(),
+    sp.GetRequiredService<EtcdNodeProvisioner>(),
     sp.GetRequiredService<ClaimStore>(), sp.GetRequiredService<EtcdProvisioningOptions>(),
     sp.GetRequiredService<TimeProvider>()));
 builder.Services.AddSingleton(sp => new SeedLifecycleProcess(

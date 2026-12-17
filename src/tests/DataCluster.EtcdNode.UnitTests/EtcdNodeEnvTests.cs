@@ -43,8 +43,6 @@ public class EtcdNodeEnvTests
         o.Snapshots.RetentionObjects.Should().Be(3);
         o.Snapshots.MaintenanceIntervalMin.Should().Be(60);
         o.Docker.Mode.Should().Be("Plain");
-        o.Docker.PortRange.From.Should().Be(18100);
-        o.Docker.PortRange.To.Should().Be(18199);
         o.Docker.Images.EtcdNode.Should().Be("datacluster/etcdnode:dev");
     }
 
@@ -64,9 +62,6 @@ public class EtcdNodeEnvTests
         env["ETCDNODE_DOCKER_SSH_KEY"] = "SKEY";
         env["ETCDNODE_DOCKER_SSH_FINGERPRINT"] = "SHA256:abc";
         env["ETCDNODE_DOCKER__MODE"] = "Plain";
-        env["ETCDNODE_DOCKER__ADVERTISED_HOST"] = "host.docker.internal";
-        env["ETCDNODE_DOCKER__PORT_RANGE__FROM"] = "18200";
-        env["ETCDNODE_DOCKER__PORT_RANGE__TO"] = "18299";
         env["ETCDNODE_DOCKER__IMAGES__ETCD_NODE"] = "img:test";
         env["ETCDNODE_DOCKER__NETWORK"] = "contour-net";
         env["ETCDNODE_THRESHOLDS__NODE_BOOT_SEC"] = "55";
@@ -99,9 +94,6 @@ public class EtcdNodeEnvTests
         o.Docker.Tls.ClientKeyPem.Should().Be("DKEY");
         o.Docker.Ssh!.KeyPem.Should().Be("SKEY");
         o.Docker.Ssh.FingerprintSha256.Should().Be("SHA256:abc");
-        o.Docker.AdvertisedHost.Should().Be("host.docker.internal");
-        o.Docker.PortRange.From.Should().Be(18200);
-        o.Docker.PortRange.To.Should().Be(18299);
         o.Docker.Images.EtcdNode.Should().Be("img:test");
         o.Docker.Network.Should().Be("contour-net");
         o.Thresholds.NodeBootSec.Should().Be(55);
@@ -188,5 +180,18 @@ public class EtcdNodeEnvTests
         var env = Base();
         env["ETCDNODE_SNAPSHOTS__INTERVAL_MIN"] = "abc";
         EtcdNodeEnv.Load(Reader(env)).Snapshots.IntervalMin.Should().Be(60);
+    }
+
+    // Host-публикаций нет (arch/etcdnode/04-placement.md): шаблон env
+    // managed-узла не несёт диапазона портов и host-advertise — ни один
+    // ключ возвращён быть не должен (негативный ассерт против возврата).
+    [Fact]
+    public void RenderAgentEnv_NoPortRangeAndAdvertisedHostKeys()
+    {
+        var env = EtcdNodeEnv.RenderAgentEnv(EtcdNodeEnv.Load(Reader(Base())));
+
+        env.Keys.Should().NotContain(k =>
+            k.StartsWith("ETCDNODE_DOCKER__PORT_RANGE", StringComparison.Ordinal));
+        env.Should().NotContainKey("ETCDNODE_DOCKER__ADVERTISED_HOST");
     }
 }

@@ -21,42 +21,12 @@ public sealed class MembershipProcessTests(EtcdMembershipEnvironment env)
     private sealed record Rig(
         MembershipProcess Membership,
         NodeSupervisor Supervisor,
-        EtcdPortAllocStore Ports,
         PlainEtcdNodeDriver Driver,
         EtcdProvisioningOptions Options,
         ClaimStore Claims);
 
-    private static int[] FreePortWindow(int count)
-    {
-        var taken = new HashSet<int>();
-        using var probe = new System.Net.Sockets.TcpListener(System.Net.IPAddress.Loopback, 0);
-        var result = new List<int>();
-        var candidate = 18100;
-        while (result.Count < count && candidate < 19100)
-        {
-            var listener = new System.Net.Sockets.TcpListener(System.Net.IPAddress.Loopback, candidate);
-            try
-            {
-                listener.Start();
-                listener.Stop();
-                result.Add(candidate);
-            }
-            catch (System.Net.Sockets.SocketException)
-            {
-                // порт занят (стенд/соседние серии) — следующая кандидатура
-            }
-
-            candidate++;
-        }
-
-        probe.Start();
-        probe.Stop();
-        return [.. result];
-    }
-
     private Rig NewRig(int nodeDeadSec = 6)
     {
-        var window = FreePortWindow(10);
         var apiCa = Api.TestPki.GenerateCa("etcdnode-member-it");
         var (apiCert, apiKey) = Api.TestPki.IssueCertificate(apiCa.CaPem, apiCa.CaKeyPem, "etcd-node-it",
             Enumerable.Range(1, 7).Select(i => $"etcd-node-{i}").Append("etcd-seed").Append("localhost").ToArray());
@@ -87,22 +57,23 @@ public sealed class MembershipProcessTests(EtcdMembershipEnvironment env)
             ["ETCDNODE_SNAPSHOTS__MAINTENANCE_INTERVAL_MIN"] = "60",
         };
         var options = new EtcdProvisioningOptions(
-            "Plain", env.NetworkName, "datacluster/etcdnode:dev", null,
-            window[0], window[^1], "local", 60, nodeDeadSec, 1, agentEnv);
+            "Plain", env.NetworkName, "datacluster/etcdnode:dev", "local",
+            60, nodeDeadSec, 1, agentEnv);
         var driver = new PlainEtcdNodeDriver(
             [new HostEndpoint("local", "unix:///var/run/docker.sock")],
             new DataCluster.Shared.Docker.DockerEngineFactory());
         var journal = new EtcdWorkJournal(env.Gateway, [env.Endpoint]);
         var claims = new ClaimStore("/etcd", [env.Endpoint], env.Gateway, TimeProvider.System, instanceId: "it-rig");
-        var ports = new EtcdPortAllocStore(env.Gateway, [env.Endpoint]);
-        var provisioner = new EtcdNodeProvisioner(driver, env.Gateway, 60);
-        var portLock = new PortAllocLock(
-            "/etcd", [env.Endpoint], env.Gateway, TimeProvider.System, claims.InstanceId);
+        // Пробы — через пер-узловой фейк гейтвея (хост-процесс теста не
+        // резолвит DNS docker-сети): живой узел → Success, мёртвый/нет → Failed;
+        // штатные etcd-операции — рерайтер на endpoint риг-среды.
+        var gateway = new RigGateway(env.Gateway, env.Endpoint, driver);
+        var provisioner = new EtcdNodeProvisioner(driver, gateway, 60);
         var membership = new MembershipProcess(
-            env.Gateway, [env.Endpoint], journal, driver, ports, provisioner, claims, options, portLock);
+            gateway, [env.Endpoint], journal, driver, provisioner, claims, options);
         var supervisor = new NodeSupervisor(
-            env.Gateway, [env.Endpoint], journal, driver, provisioner, ports, claims, options, TimeProvider.System);
-        return new Rig(membership, supervisor, ports, driver, options, claims);
+            gateway, [env.Endpoint], journal, driver, provisioner, claims, options, TimeProvider.System);
+        return new Rig(membership, supervisor, driver, options, claims);
     }
 
     private static async Task DeclareAsync(EtcdMembershipEnvironment env, int nodes)
@@ -150,8 +121,7 @@ public sealed class MembershipProcessTests(EtcdMembershipEnvironment env)
             }
 
             var nodes = EtcdNodesParser.Parse(nodesRange.Value ?? []);
-            var ports = await rig.Ports.ReadAllAsync(ct);
-            var facts = await rig.Supervisor.ObserveAsync(managed, nodes, ports.Value, ct);
+            var facts = await rig.Supervisor.ObserveAsync(managed, nodes, ct);
             lastFacts = facts;
 
             // История тиков: первые 2, затем каждый 8-й (≈12 c) — срез
@@ -296,7 +266,7 @@ public sealed class MembershipProcessTests(EtcdMembershipEnvironment env)
 
     // Самоочистка кейса: ЧЛЕНЫ (строго, с ретраями — контейнеры ещё на месте,
     // кворум жив; иначе remove 503-ит вечно) → контейнеры/тома → листы/
-    // portalloc/журнал/config → ассерт чистоты состава (канон e2e-isolation:
+    // журнал/config → ассерт чистоты состава (канон e2e-isolation:
     // следующий кейс не должен наследовать мёртвые члены). Упорный (raft-
     // транзиент) отказ вывода → пересоздание seed-контура фикстурой: серия
     // получает чистый raft-состав, отравление не течёт в следующие кейсы.
@@ -348,7 +318,6 @@ public sealed class MembershipProcessTests(EtcdMembershipEnvironment env)
         await rig.Claims.DisposeAsync();
         await env.Gateway.DeleteAsync(env.Endpoint, "/etcd/nodes/", prefix: true, ct);
         await env.Gateway.DeleteAsync(env.Endpoint, EtcdDomainKeys.ConfigKey, prefix: false, ct);
-        await env.Gateway.DeleteAsync(env.Endpoint, EtcdPortAllocStore.Key, prefix: false, ct);
         await env.Gateway.DeleteAsync(env.Endpoint, DataCluster.EtcdNode.Core.Provisioning.EtcdWorkJournal.Key, prefix: false, ct);
 
         // 4) Ассерт чистоты: managed-членов не осталось (после возможного
@@ -356,50 +325,6 @@ public sealed class MembershipProcessTests(EtcdMembershipEnvironment env)
         var final = await ManagedAsync(env);
         final.Should().BeEmpty(
             $"managed members must be removed by cleanup (left: {string.Join(",", final.Select(m => m.K))}) — иначе кворум контура отравлен для следующих кейсов; remove-попытки: {string.Join(" | ", removeErrors)}");
-    }
-
-    // AAA: клэйм /etcd/locks/portalloc у соседнего инстанса — окно
-    // аллокации порта не входит: тик завершается transient-отказом
-    // (PortLockBusyException), состав не меняется; снятие клэйма — следующий
-    // тик доводит состав (arch/etcdnode/05-membership.md/§5, t90-паттерн)
-    [Fact]
-    public async Task AddAsync_PortAllocLockHeld_TransientRefusal()
-    {
-        var rig = NewRig();
-        try
-        {
-            await DeclareAsync(env, 1);
-            var neighbor = new PortAllocLock(
-                "/etcd", [env.Endpoint], env.Gateway, TimeProvider.System, "neighbor-inst");
-            var held = await neighbor.TryAcquireAsync(TestContext.Current.CancellationToken);
-            held.IsSuccess.Should().BeTrue(held.Error?.Message);
-            held.Value.Should().BeTrue("the portalloc lock key is free before the tick");
-
-            // Act: тик с недобором при занятом соседом клэйме.
-            var ports = await rig.Ports.ReadAllAsync(TestContext.Current.CancellationToken);
-            var facts = await rig.Supervisor.ObserveAsync([], [], ports.Value, TestContext.Current.CancellationToken);
-            var tick = await rig.Membership.TickAsync(facts.Value, TestContext.Current.CancellationToken);
-
-            // Assert: transient-отказ, члены/ключи не менялись.
-            tick.IsSuccess.Should().BeFalse();
-            tick.Error.Should().BeOfType<PortLockBusyException>(
-                "a tick without the global portalloc claim must refuse transiently and retry next tick");
-            (await ManagedAsync(env)).Should().BeEmpty("no member is added while the neighbor holds the claim");
-            (await rig.Ports.ReadAllAsync(TestContext.Current.CancellationToken)).Value.Should().BeEmpty(
-                "no port is allocated while the neighbor holds the claim");
-
-            // Снятие клэйма — доводка проходит (клэйм свободно берётся тиком).
-            await neighbor.ReleaseAsync();
-            await RunUntilAsync(rig, env, async () =>
-            {
-                var managed = await ManagedAsync(env);
-                return managed.Count == 1 && managed.All(m => m.Member.Name is { Length: > 0 });
-            }, budgetSec: 360, "1 managed started member after the lock is released");
-        }
-        finally
-        {
-            await CleanupAsync(rig, env);
-        }
     }
 
     // AAA: nodes=2 → seed + 2 managed, все started (learner → promote),
@@ -519,9 +444,9 @@ public sealed class MembershipProcessTests(EtcdMembershipEnvironment env)
 
             // Assert: состава 2 managed, мёртвого ЧЛЕНА нет (заменил новый).
             // НОМЕР может быть переиспользован — канон NextNumber = max+1 по
-            // чистому составу (листы/ключи выведенного сняты RemoveAsync,
-            // portalloc released): «новость» замены — НОВЫЙ member-ID, не
-            // номер (переиспользование номера после полного вывода — штатно).
+            // чистому составу (листы/ключи выведенного сняты RemoveAsync):
+            // «новость» замены — НОВЫЙ member-ID, не номер (переиспользование
+            // номера после полного вывода — штатно).
             var managed2 = await ManagedAsync(env);
             managed2.Should().HaveCount(2);
             managed2.Select(m => m.Member.Id).Should().NotContain(dead.Member.Id);
@@ -645,19 +570,12 @@ public sealed class MembershipProcessTests(EtcdMembershipEnvironment env)
                 return managed.Count == 1 && managed.All(m => !m.Member.IsLearner && m.Member.Name is { Length: > 0 });
             }, budgetSec: 30, "1 managed voting started member for seed lifecycle");
 
-            // N19: client host-порт живого managed-узла k=1 читаем из portalloc
-            // СЕЙЧАС, пока seed ещё жив (env.Endpoint отвечает); после member remove
-            // endpoint seed мёртв и portalloc через него уже не прочитать.
-            var ports = await rig.Ports.ReadAllAsync(ct);
-            ports.IsSuccess.Should().BeTrue(ports.Error?.Message);
-            ports.Value.TryGetValue(1, out var livePort);
-            livePort.Should().NotBeNull("etcd-node-1 client host port is allocated in portalloc"); // N34: null-state для nullable-анализа
-            var liveEndpoint = $"http://localhost:{livePort!.Client}";
-
-            // Тонкий декоратор IEtcdGateway: endpoint "http://localhost:2379" и
-            // "http://etcd-node-<k>:2379" → env.Endpoint (хост-процесс теста не
-            // резолвит имена сети контура); остальные endpoint'ы — без изменений.
-            var gateway = new EndpointRewritingGateway(env.Gateway, env.Endpoint);
+            // Декоратор гейтвея — ОДИН И ТОТ ЖЕ для supervisor/provisioner и
+            // SeedLifecycleProcess: probe-URL http://etcd-node-<k>:2379 (включая
+            // пробу кандидата в PickHealthyManaged) — пер-узловой фейк по факту
+            // узла; member-API и http://localhost:2379 — рерайтер на endpoint
+            // риг-среды (хост-процесс теста не резолвит имена сети контура).
+            var gateway = new RigGateway(env.Gateway, env.Endpoint, rig.Driver);
             var stop = new RecordingSelfStop();
             var seed = new SeedLifecycleProcess(gateway, stop, "etcd-seed");
 
@@ -670,15 +588,13 @@ public sealed class MembershipProcessTests(EtcdMembershipEnvironment env)
 
             seed.State.Should().Be(SeedLifecycleState.Stopped, $"seed state {seed.State}; ticks run against real etcd");
             stop.Calls.Should().ContainSingle().Which.Should().Be("etcd-seed", "self-stop goes through IContainerSelfStop");
-            // N19: после member remove endpoint seed (env.Endpoint) больше не обслуживает
-            // кластер — состав читаем через ЖИВОЙ managed-узел etcd-node-1 (liveEndpoint
-            // получен из portalloc ДО вывода seed, см. выше).
-            var members = await env.Gateway.MemberListAsync(liveEndpoint, ct);
-            members.IsSuccess.Should().BeTrue(members.Error?.Message);
-            members.Value.Should().NotContain(m => m.PeerUrls.Contains("http://etcd-seed:2380"),
+            // После member remove endpoint seed (env.Endpoint) больше не
+            // обслуживает кластер, а probe-URL узла через рерайтер уводился бы
+            // на мёртвый seed — состав читаем ИЗНУТРИ сети (docker exec etcdctl).
+            var members = RunDocker("exec etcd-node-1 etcdctl member list");
+            members.Should().NotContain("etcd-seed",
                 "seed removed itself from the real etcd member list");
-            members.Value.Should().ContainSingle(m =>
-                m.PeerUrls.Contains("http://etcd-node-1:2380") && !m.IsLearner,
+            members.Should().Contain("http://etcd-node-1:2380",
                 "the managed voting node stays in the real etcd cluster after seed removal");
         }
         finally
@@ -700,14 +616,37 @@ public sealed class MembershipProcessTests(EtcdMembershipEnvironment env)
         }
     }
 
-    private sealed class EndpointRewritingGateway(IEtcdGateway inner, string targetEndpoint) : IEtcdGateway
+    // Декоратор гейтвея рига: probe-URL http://etcd-node-<k>:2379 — пер-узловой
+    // фейк по ФАКТУ узла (InspectNodeAsync: живой контейнер → Success,
+    // мёртвый/отсутствующий → Failed) — рерайт probe-URL на seed ЗАПРЕЩЁН
+    // (пробы всегда успешны, смерть узла не видна); http://localhost:2379 и
+    // прочие endpoint'ы — рерайтер на endpoint риг-среды.
+    private sealed class RigGateway(IEtcdGateway inner, string targetEndpoint, PlainEtcdNodeDriver driver)
+        : IEtcdGateway
     {
+        private static readonly string ProbePrefix = "http://etcd-node-";
+        private static readonly string ProbeSuffix = ":2379";
+
+        private static bool IsProbe(string endpoint)
+            => endpoint.StartsWith(ProbePrefix, StringComparison.Ordinal)
+               && endpoint.EndsWith(ProbeSuffix, StringComparison.Ordinal);
+
+        private async Task<Result<EtcdStatusPayload>> ProbeAsync(string endpoint, CancellationToken ct)
+        {
+            var kPart = endpoint[ProbePrefix.Length..^ProbeSuffix.Length];
+            if (!int.TryParse(kPart, out var k))
+                return Result<EtcdStatusPayload>.Failed(
+                    new ApplicationException($"bad probe endpoint: {endpoint}"));
+            var inspect = await driver.InspectNodeAsync(k, ct);
+            if (!inspect.IsSuccess)
+                return Result<EtcdStatusPayload>.Failed(inspect.Error!);
+            return inspect.Value is { Running: true }
+                ? Result<EtcdStatusPayload>.Success(new EtcdStatusPayload("rig-probe", null, null, null, null, null))
+                : Result<EtcdStatusPayload>.Failed(new ApplicationException($"etcd-node-{k} is not running"));
+        }
+
         private string Rewrite(string endpoint)
-            => endpoint == "http://localhost:2379"
-               || (endpoint.StartsWith("http://etcd-node-", StringComparison.Ordinal)
-                   && endpoint.EndsWith(":2379", StringComparison.Ordinal))
-                ? targetEndpoint
-                : endpoint;
+            => endpoint == "http://localhost:2379" ? targetEndpoint : endpoint;
 
         public Task<Result<IReadOnlyList<Kv>>> RangeAsync(string endpoint, string prefix, CancellationToken ct)
             => inner.RangeAsync(Rewrite(endpoint), prefix, ct);
@@ -737,7 +676,7 @@ public sealed class MembershipProcessTests(EtcdMembershipEnvironment env)
             => inner.SnapshotSaveAsync(Rewrite(endpoint), ct);
 
         public Task<Result<EtcdStatusPayload>> StatusAsync(string endpoint, CancellationToken ct)
-            => inner.StatusAsync(Rewrite(endpoint), ct);
+            => IsProbe(endpoint) ? ProbeAsync(endpoint, ct) : inner.StatusAsync(Rewrite(endpoint), ct);
 
         public Task<Result<IReadOnlyList<EtcdMember>>> MemberListAsync(string endpoint, CancellationToken ct)
             => inner.MemberListAsync(Rewrite(endpoint), ct);

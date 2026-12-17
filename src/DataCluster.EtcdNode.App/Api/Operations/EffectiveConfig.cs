@@ -41,12 +41,6 @@ public static class EtcdNodeEffectiveConfig
         {
             mode = o.Docker.Mode,
             network = o.Docker.Network,
-            advertisedHost = o.Docker.AdvertisedHost,
-            portRange = new
-            {
-                from = o.Docker.PortRange.From,
-                to = o.Docker.PortRange.To,
-            },
             images = new
             {
                 etcdNode = o.Docker.Images.EtcdNode,

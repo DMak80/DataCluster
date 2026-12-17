@@ -6,7 +6,6 @@ public static class EtcdDomainKeys
     public const string ConfigKey = "/etcd/config";
     public const string NodesPrefix = "/etcd/nodes/";
     public const string LeaderKey = "/etcd/leader";
-    public const string PortAllocKey = "/etcd/portalloc";
     public const string WorkKey = "/etcd/work";
     public const string SnapshotsKey = "/etcd/snapshots";
     public const string InstancesPrefix = "/etcd/instances/";

@@ -4,7 +4,7 @@ namespace DataCluster.Shared.Etcd.UnitTests;
 
 // Канон in-memory-фейка etcd для тестов координации : txn-compare
 // version/value, lease grant/revoke/keepalive. Перенесён из Pg-копии
-// CoordinationTests; расширен TxnFault (инъекция сбоя txn), Seed (прямой посев
+// CoordinationTests; расширен Seed (прямой посев
 // ключа) и PutFault (инъекция сбоя Put — кейс «неудачный Put — без эвента»).
 internal sealed class FakeCoordinationGateway : IEtcdGateway
 {
@@ -22,9 +22,6 @@ internal sealed class FakeCoordinationGateway : IEtcdGateway
 
     // Асинхронный гейт put (детерминированная гонка): если задан — await до записи.
     public Func<string, Task>? PutGate;
-
-    // Инъекция сбоя txn (Race/сбой etcd): если задан — возвращает её результат.
-    public Func<TxnRequest, Result<TxnResult>>? TxnFault;
 
     // Инъекция сбоя Put (etcd недоступен): если задан — возвращает её результат.
     public Func<string, Result>? PutFault;
@@ -88,8 +85,6 @@ internal sealed class FakeCoordinationGateway : IEtcdGateway
 
     public Task<Result<TxnResult>> TxnAsync(string endpoint, TxnRequest req, CancellationToken ct)
     {
-        if (TxnFault is { } f)
-            return Task.FromResult(f(req));
         Txns.Add(req);
         var succeeded = req.Compare.All(c => c.Target switch
         {
