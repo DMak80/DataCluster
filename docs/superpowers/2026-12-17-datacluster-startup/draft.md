@@ -173,7 +173,13 @@ network, image, TLS/SSH-секреты). `/settings/swarm/**` — задел н�
 (swarm-бэкенд, roadmap); в текущей задаче не реализуется.
 
 Ключ выбора бэкенда: **`/settings/mode = docker|swarm`** (сейчас
-`docker`; `swarm` — задел на будущее).
+`docker`; `swarm` — задел на будущее). Docker-секреты (TLS/SSH) — в
+`/settings/docker/**`.
+
+Компонентные настройки — по компоненту: **`/settings/etcdnode/**`**
+(`thresholds/**`, `loops/**`, `snapshots/**`). У других воркеров будут свои
+аналогичные ветки (`/settings/pgworker/**` и т.п.): слепки — только
+etcdNode; циклы и пороги у каждого воркера свои.
 
 ### 2.11. Пороги / циклы / слепки (что это)
 
