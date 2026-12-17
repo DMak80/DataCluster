@@ -175,6 +175,27 @@ network, image, TLS/SSH-секреты). `/settings/swarm/**` — задел н�
 Ключ выбора бэкенда: **`/settings/mode = docker|swarm`** (сейчас
 `docker`; `swarm` — задел на будущее).
 
+### 2.11. Пороги / циклы / слепки (что это)
+
+| Параметр | Смысл | Дефолт |
+|---|---|---|
+| `thresholds.nodeBootSec` | бюджет запуска нового managed-узла: дольше — узел считается не поднявшимся | 100 с |
+| `thresholds.nodeDeadSec` | сколько узел должен быть недоступен, чтобы считаться мёртвым (замена) | 300 с |
+| `thresholds.healthIntervalSec` | интервал health-проб managed-узлов | 15 с |
+| `loops.scanIntervalSec` | тик лидера: доводка состава, надзор, DR-слепки | 5 с |
+| `loops.keepaliveSec` | продление lease своих ключей (`/etcd/instances`, `/etcd/api`, лидер-клейм) | 5 с |
+| `loops.watchdog.enabled/multiplier/checkIntervalSec` | сторож циклов: цикл не подаёт признак прогресса дольше multiplier×интервал — сигнал зависания | true / 2 / 15 с |
+| `snapshots.intervalMin` | плановый интервал DR-слепков | 60 мин |
+| `snapshots.minIntervalSec` | минимальный интервал между слепками (даже при важных изменениях) | 5 с |
+| `snapshots.retryIntervalSec` | повтор после неудачной выгрузки | 300 с |
+| `snapshots.timeoutSec` | таймаут операций S3 при выгрузке | 30 с |
+| `snapshots.retentionFiles` | сколько локальных слепков хранить в томе | 3 |
+| `snapshots.retentionObjects` | сколько объектов слепков хранить в S3 | 3 |
+| `snapshots.maintenanceIntervalMin` | интервал обслуживания etcd (compact + defrag) | 60 мин |
+
+Это «настройки поведения», не обязательные для старта: дефолты канона
+достаточны; панель может показать их как расширенные параметры.
+
 ## 3. Открытые вопросы
 
 1. ~~Роль веб-панели~~ — решено: панель сама выполняет старт (bootstrap до
