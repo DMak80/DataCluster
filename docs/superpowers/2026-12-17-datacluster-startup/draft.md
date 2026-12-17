@@ -131,6 +131,22 @@
   (без PgWorker/KafkaWorker/ValkeyWorker/S3Worker), реальная оркестрация
   шагов старта вместо заглушек, имена DataCluster/DC_.
 
+### 2.8. Что есть в env, но НЕ в etcd (сверка с текущим каноном)
+
+Уже в etcd: `/etcd/config` (N), `/workers/api_tls/etcdnode` (серверный
+серт/ключ API), `/s3/clusters/<C>/*` (S3-цель). В env, но не в etcd:
+
+| Группа | Переменные |
+|---|---|
+| Идентичность узла | `ETCDNODE_ROLE`, `ETCDNODE_NODE_NAME`, `ETCD_ARGS` (имя, data-dir, peer/client URL, initial-cluster) |
+| API | `ETCDNODE_API_ADVERTISE_URL`; `ETCDNODE_API_TLS_CLIENT_CA` (клиентский CA; в ключе `/workers/api_tls/etcdnode` его нет) |
+| Docker-транспорт | `ETCDNODE_DOCKER__MODE`, `HOSTS__*__NAME/ENDPOINT`, `SWARM_MANAGER`, `NETWORK`, `IMAGES__ETCD_NODE` |
+| Docker-секреты | `ETCDNODE_DOCKER_TLS_{CA,CERT,KEY}`, `ETCDNODE_DOCKER_SSH_{KEY,FINGERPRINT}` (+ `*_PATH`) |
+| Пороги | `ETCDNODE_THRESHOLDS__{NODE_BOOT_SEC,NODE_DEAD_SEC,HEALTH_INTERVAL_SEC}` |
+| Циклы | `ETCDNODE_LOOPS__{SCAN_INTERVAL_SEC,KEEPALIVE_SEC}`, `WATCHDOG__*` |
+| Слепки | `ETCDNODE_SNAPSHOTS__{INTERVAL_MIN,MIN_INTERVAL_SEC,RETRY_INTERVAL_SEC,TIMEOUT_SEC,RETENTION_FILES,RETENTION_OBJECTS,MAINTENANCE_INTERVAL_MIN}` |
+| Прочее | `ETCDNODE_S3_CA_PEM`, `ETCDNODE_API_TLS_ALLOW_INSECURE_HTTP` (тестовый) |
+
 ## 3. Открытые вопросы
 
 1. ~~Роль веб-панели~~ — решено: панель сама выполняет старт (bootstrap до
