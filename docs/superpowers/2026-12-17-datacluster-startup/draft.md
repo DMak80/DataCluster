@@ -138,7 +138,7 @@
 
 | Группа | Переменные |
 |---|---|
-| Идентичность узла | `ETCDNODE_ROLE`, `ETCDNODE_NODE_NAME`, `ETCD_ARGS` (имя, data-dir, peer/client URL, initial-cluster) |
+| Идентичность узла | `ETCDNODE_ROLE` (поведение: seed самовыводится / managed создаётся лидером / external — наблюдение), `ETCDNODE_NODE_NAME` (id ключей `/etcd/instances/<id>`, `/etcd/api/<id>`, имя контейнера/DNS, логи), `ETCD_ARGS` (флаги процесса etcd в том же контейнере: имя, data-dir, peer/client URL, initial-cluster, token) — нужны ДО старта etcd, в etcd лежать не могут |
 | API | `ETCDNODE_API_ADVERTISE_URL`; `ETCDNODE_API_TLS_CLIENT_CA` (клиентский CA; в ключе `/workers/api_tls/etcdnode` его нет) |
 | Docker-транспорт | `ETCDNODE_DOCKER__MODE`, `HOSTS__*__NAME/ENDPOINT`, `SWARM_MANAGER`, `NETWORK`, `IMAGES__ETCD_NODE` |
 | Docker-секреты | `ETCDNODE_DOCKER_TLS_{CA,CERT,KEY}`, `ETCDNODE_DOCKER_SSH_{KEY,FINGERPRINT}` (+ `*_PATH`) |
