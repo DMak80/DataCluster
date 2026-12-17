@@ -90,9 +90,25 @@
   состава) **до старта остальных узлов**. Это меняет текущий канон (сейчас
   seed декларацию не пишет): нужна arch-first правка — seed инициализирует
   `/etcd/config` из параметров, затем лидер доводит состав.
-- Открытый вопрос: состав параметров seed-узла (минимум — число managed-узлов
-  N; нужен ли более общий набор) и семантика записи (только если ключа нет,
-  либо перезапись при каждом старте).
+### 2.7. Параметры старта → etcd-ключи (набросок)
+
+По канону (`arch/etcdnode/00-etcd-contract.md`, `07-api.md`,
+`02-snapshots.md`) для нормального старта/работы контура нужны ключи:
+
+| Параметр | etcd-ключ | Формат | Кто пишет сейчас | Кто пишет после |
+|---|---|---|---|---|
+| Число managed-узлов N | `/etcd/config` | `{"nodes":N,"created_unix":T}` | API `PUT /api/etcd/config` (панель/оператор) | seed при старте из параметра |
+| Серверный серт/ключ API | `/workers/api_tls/etcdnode` | `{"cert_pem","key_pem","updated_unix","updated_by"}` | панель | seed из параметров (bootstrap) |
+| Client CA (mTLS) | env `ETCDNODE_API_TLS_CLIENT_CA` (в env managed-узлов) | PEM | seed env → managed env | так же |
+| S3-цель DR-слепков | `/s3/clusters/<C>/{config,endpoints,secrets}` | JSON (признак `etcd_backup=true`, endpoints, креды `backups`) | S3Worker / поставка | seed из параметров (cross-domain — требует решения в каноне) |
+| Пороги/циклы/слепки | env агента | env | поставка | панель → seed env → managed env |
+
+Открытые вопросы:
+- подтвердить состав: seed пишет `/etcd/config`,
+  `/workers/api_tls/etcdnode` и (если задана) S3-цель;
+- семантика записи: только если ключа нет, либо перезапись при каждом старте;
+- S3-ключи — домен S3Worker; запись из EtcdNode seed — cross-domain
+  (нужна arch-first правка с явным правилом).
 - **Основа (решено):** берём незакоммиченный `StartupPanel` из pg
   (`src/StartupPanel.Api`, `src/StartupPanel.Core`, `wwwroot/index.html`) и
   развиваем: форма параметров (`/api/startup`), контрольные точки
