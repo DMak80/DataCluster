@@ -19,21 +19,19 @@
 | `/etcd/nodes/<k>/state` | строка `NOT_INITIALIZED\|PROVISIONING\|RUNNING\|UNREACHABLE\|REMOVING` | агент-лидер | панель | жизненный цикл managed-узла |
 | `/etcd/nodes/<k>/placed_on` | строка — имя docker-хоста (Plain — единственный; Swarm — swarm-нода) | агент-лидер | панель | фактическое размещение (после резолва размещения, [04-placement.md](04-placement.md) §4) |
 | `/etcd/leader` | lease TTL 15 с | агент-лидер | агент | единый лидер-клейм на кластер: состав/надзор и DR-слепки/обслуживание |
-| `/etcd/locks/portalloc` | lease TTL 15 с | агент-лидер | агент | глобальный portalloc-клэйм |
 | `/etcd/instances/<id>` | lease TTL 15 с; значение — имя узла (`etcd-node-<k>`, `etcd-seed`, внешние `etcdN`) | каждый агент — свой `<id>` | диагностика | живость агента; `<id>` — имя узла |
 | `/etcd/api/<id>` | lease TTL 15 с, JSON `{"url","instance","since_unix","cert_thumbprint"?}` | каждый агент — свой `<id>` | панель | дискавери API; URL — `https://<имя узла>:8080` (`https://etcd-node-<k>:8080`, `https://etcd-seed:8080`) |
-| `/etcd/portalloc` | JSON `{"<k>":{"host":"h1","client":18100}}` | агент-лидер | агент | закрепление host-портов клиентской грани managed-узлов (peer — имена сети, без host-портов; переживает rebuild) |
 | `/etcd/work` | JSON `{"op","phase","updated_unix","instance","last_error"?}` | агент-лидер | диагностика | журнал фаз состава и надзора (journal-before-manipulations) |
 | `/etcd/snapshots` | JSON `{"state":"OK"\|"FAILED","last_uploaded_unix"?,"last_object"?,"last_sha256"?,"size_bytes"?,"interval_min"?,"error"?}` | агент-лидер | панель | статус DR-выгрузки (семантика покрытия — §3) |
 | `/workers/api_tls/etcdnode` | JSON `{"cert_pem":"<PEM>","key_pem":"<PEM>","updated_unix":<unix>,"updated_by":"<username>"}` | панель | каждый агент | серверный серт mTLS API |
 
 `/etcd/*` пишет только агент EtcdNode: каждый узел — свои
 `/etcd/instances/<id>` и `/etcd/api/<id>`, лидер — общие ключи
-(`/etcd/nodes/*`, `/etcd/portalloc`, `/etcd/work`, `/etcd/snapshots`,
-`/etcd/locks/portalloc`), API-обработчик любого агента — `/etcd/config`.
+(`/etcd/nodes/*`, `/etcd/work`, `/etcd/snapshots`), API-обработчик любого
+агента — `/etcd/config`.
 Панель читает `/etcd/config`, `/etcd/nodes/*`, `/etcd/snapshots`,
 `/etcd/api/*`; `/workers/api_tls/etcdnode` пишет панель. Координационные
-ключи `/etcd/{leader,instances,locks/portalloc,portalloc,work}` вне
+ключи `/etcd/{leader,instances,work}` вне
 панельного контракта. Unknown-ключи — не ошибка (толерантные парсеры, как
 pg/kafka/valkey/s3).
 
@@ -45,8 +43,6 @@ pg/kafka/valkey/s3).
 - **Журнал** — journal-before-manipulations: запись фазы предшествует
   docker/member-мутации; takeover продолжает фазу по фактам, а не по журналу
   вслепую. Ключ журнала — БЕЗ суффикса кластера (домен один).
-- **portalloc** — закрепление переживает rebuild; довыделение — только под
-  глобальным клэймом; освобождение — вместе с remove члена.
 - **Состояния узла** — пишет только агент-лидер; переходы описаны в
   [processes/enums.md](processes/enums.md).
 - **Единый лидер** — txn-захват `/etcd/leader` `version==0` под lease TTL

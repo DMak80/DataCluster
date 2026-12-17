@@ -67,9 +67,9 @@ supervisord, роли узла, env-конфигурация, API и адрес�
   из member list (имена сети `http://etcd-node-<j>:2379` — канон адресации
   контура, [04-placement.md](04-placement.md) §3); состав перечитывается с
   localhost на старте тика.
-- **Наружу узел публикует** только client-порт 2379 (host-публикация — по
-  portalloc, [04-placement.md](04-placement.md) §5); peer-порт 2380 — только
-  внутри сети контура. API `:8080` — внутри сети контура.
+- **Host-публикаций нет**: client-порт 2379, peer-порт 2380 и API `:8080`
+  доступны только внутри сети контура — все адреса — DNS-имена сети
+  ([04-placement.md](04-placement.md) §3).
 - **Наблюдаемость агента**: ключи `/etcd/instances/<id>`, `/etcd/api/<id>`,
   `/etcd/snapshots` (лидер), `/healthz` и `/metrics` на `:8080`
   ([08-operability.md](08-operability.md) §4) и логи контейнера.
@@ -104,9 +104,6 @@ ETCDNODE_DOCKER__HOSTS__0__NAME=h1
 ETCDNODE_DOCKER__HOSTS__0__ENDPOINT=tcp://host:2375
 ETCDNODE_DOCKER__SWARM_MANAGER=<endpoint manager-узла swarm>
 ETCDNODE_DOCKER__NETWORK=<имя единой сети контура>
-ETCDNODE_DOCKER__ADVERTISED_HOST=<advertised-хост клиентской грани>
-ETCDNODE_DOCKER__PORT_RANGE__FROM=18100
-ETCDNODE_DOCKER__PORT_RANGE__TO=18199
 ETCDNODE_DOCKER__IMAGES__ETCD_NODE=datacluster/etcdnode:dev
 ETCDNODE_THRESHOLDS__NODE_BOOT_SEC=100
 ETCDNODE_THRESHOLDS__NODE_DEAD_SEC=300
@@ -140,8 +137,7 @@ ETCDNODE_S3_CA_PEM=<?>              # содержимое PEM per-install CA ht
   `ETCDNODE_ROLE` — одно из значений таблицы, `ETCDNODE_NODE_NAME` непуст,
   `ETCDNODE_API_ADVERTISE_URL` непуст и `https` (или `AllowInsecureHttp`
   для WAF-тестов), docker-топология (Plain — ровно один хост + непустая
-  `Network`; Swarm — `SwarmManager`), `PortRange` (0 < From < To ≤ 65535),
-  пороги и интервалы валидны; `RetentionFiles` ≥ 3 строго и ≤
+  `Network`; Swarm — `SwarmManager`), пороги и интервалы валидны; `RetentionFiles` ≥ 3 строго и ≤
   `RetentionObjects` (`RetentionObjects` ≥ 1).
 
 ## 4. Жизненный цикл агента

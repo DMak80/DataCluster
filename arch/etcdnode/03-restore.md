@@ -2,7 +2,7 @@
 
 Уровень 3. Операторский runbook восстановления etcd-контура из DR-слепков.
 Снапшоты etcd (контроль-плейн: декларации кластеров, маршрутизация,
-секреты, клэймы, portalloc) снимают и выгружают агенты EtcdNode
+секреты, клэймы) снимают и выгружают агенты EtcdNode
 ([02-snapshots.md](02-snapshots.md)) в фиксированный bucket `etcd-backups`
 на нодах etcd-backup S3-кластера (признак `etcd_backup=true` в
 `/s3/clusters/`; bucket

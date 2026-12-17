@@ -42,9 +42,9 @@
 |---|---|
 | `membership` | [A](a-membership.md) (все структурные фазы) и [B](b-node-supervisor.md) (фаза `orphan-cleanup`) |
 
-Набор `phase`: `add-learner` (секция portalloc + member add), `promoting`
+Набор `phase`: `add-learner` (member add), `promoting`
 (promote learner), `removing` (вывод перебора), `replacing` (авто-замена),
-`cleanup-orphans` (чистка осиротевших ключей/portalloc), `orphan-cleanup`
+`cleanup-orphans` (чистка осиротевших ключей), `orphan-cleanup`
 (снос осиротевших docker-объектов), `done`. Фаза — маркер возобновляемости:
 takeover продолжает её по фактам (member в списке? learner voting? контейнер
 жив?), а не по журналу вслепую. Фазы отказа несут `last_error`.

@@ -14,8 +14,8 @@ A0 кворум-гейт: /v3/maintenance/status → LeaderMemberId; лидер�
    наблюдательный тик (состав не трогаем); member list — с localhost:2379 своего узла; членов делим на managed (peer-URL паттерн
    http://etcd-node-<k>:2380) и external
 A1 декларация: /etcd/config нет/битая — только наблюдение (N=0), тик успешен
-A2 резюм: managed-член в state=PROVISIONING — доводим (контейнер по
-   закреплённому порту, затем promote); иначе — A3
+A2 резюм: managed-член в state=PROVISIONING — доводим (контейнер без
+   host-публикаций, затем promote); иначе — A3
 A3 авто-замена: мёртвый managed-член (порог NodeDeadSec, окружение не
    восстановлено, не лидер) → вывод (фаза replacing, том сносится);
    недобор доберёт следующим тиком
@@ -25,22 +25,19 @@ A5 недобор (managed < N): добавление —
    фаза add-learner:
      k = следующий свободный номер (имена не переиспользуются);
      placement (Plain — единственный хост; Swarm — анти-аффинити/least-loaded);
-     секция под глобальным portalloc-клэймом: выбор client-порта из
-     PortRange по docker-занятости ∪ portalloc → put portalloc →
      листы /etcd/nodes/<k>/{state=NOT_INITIALIZED, placed_on} →
      member add learner (peer-urls по имени узла);
-     отказы: клэйм занят — transient-тик; member-add не прошёл — порт и
-     листы освобождаются (без утечки закрепления) → тик Failed;
+     отказы: member-add не прошёл — листы узла удаляются → тик Failed;
    state=PROVISIONING → контейнер (флаги [04-placement.md](../04-placement.md) §2, initial-cluster — полный
-   состав + сам узел, единая сеть контура установки, client-порт) →
+   состав + сам узел, единая сеть контура установки, без host-публикаций) →
    health-ожидание
    (бюджет NodeBootSec); не поднялся — член выводится (том не создан),
    повтор следующим тиком новым номером;
    фаза promoting: promote learner (etcd отвергает промоут отстающего —
    transient, ретрай тиком; уже-voting — сверка по факту ДО вызова) →
    state=RUNNING → фаза done
-A6 состав сошёлся: очистка осиротевших КЛЮЧЕЙ — листы /etcd/nodes/<k>/* и
-   записи portalloc без члена в составе и без docker-объекта (краш-окно
+A6 состав сошёлся: очистка осиротевших КЛЮЧЕЙ — листы /etcd/nodes/<k>/*
+   без члена в составе и без docker-объекта (краш-окно
    вывода не оставляет вечных ключей); фаза cleanup-orphans
 ```
 

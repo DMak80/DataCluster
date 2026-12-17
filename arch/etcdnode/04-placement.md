@@ -2,8 +2,8 @@
 
 Уровень 3. Как устроен managed-узел контура: контейнер `etcd-node-<k>`
 образа `datacluster/etcdnode:dev` (etcd + агент EtcdNode под supervisord), флаги
-etcd, volume данных и слепков, имена, адресация по именам сети и публикации
-client-портов, размещение в Plain/Swarm, portalloc. Модель агента и контейнера —
+etcd, volume данных и слепков, имена, адресация по именам сети без
+host-публикаций, размещение в Plain/Swarm. Модель агента и контейнера —
 [01-agent.md](01-agent.md); контракт ключей — [00-etcd-contract.md](00-etcd-contract.md);
 процессы, использующие модель, — [доводка состава](05-membership.md),
 [надзор](06-node-supervision.md).
@@ -14,8 +14,7 @@ client-портов, размещение в Plain/Swarm, portalloc. Модел�
   `ETCDNODE_DOCKER_TLS_*`, `ETCDNODE_DOCKER_SSH_*`.
 - **Конфиг** агента (env контейнера — [01-agent.md](01-agent.md) §3):
   `EtcdNode:Docker { Mode, Hosts[{Name,Endpoint}], SwarmManager,
-  Network, PortRange{From=18100,To=18199}, Images{EtcdNode}, Tls, Ssh,
-  AdvertisedHost }`.
+  Network, Images{EtcdNode}, Tls, Ssh }`.
 - **Режимы**: `Plain` — контур на ОДНОМ docker-хосте (`Hosts[]` — ровно один
   хост, fail-fast старта при большем: «мультихост — Swarm»); `Swarm` —
   managed-узлы поднимаются сервисами с placement constraint на
@@ -45,7 +44,7 @@ client-портов, размещение в Plain/Swarm, portalloc. Модел�
   | `--listen-peer-urls` | `http://0.0.0.0:2380` |
   | `--initial-advertise-peer-urls` | `http://etcd-node-<k>:2380` — только имя узла в сети контура |
   | `--listen-client-urls` | `http://0.0.0.0:2379` |
-  | `--advertise-client-urls` | СПИСОК `http://etcd-node-<k>:2379` + (при заданном `AdvertisedHost`) `http://<advertised-host>:<client-port>` |
+  | `--advertise-client-urls` | `http://etcd-node-<k>:2379` — единственный адрес клиентской грани узла |
   | `--initial-cluster` | полный состав started-членов + сам узел (без него etcd не может fetch cluster info при `existing`) |
   | `--initial-cluster-state` | `existing` — managed-узел всегда стартует присоединяясь (`new` — только seed-узел `etcd-seed`, [processes/d-seed-lifecycle.md](processes/d-seed-lifecycle.md)) |
   | `--heartbeat-interval` | `250` |
@@ -65,20 +64,11 @@ client-портов, размещение в Plain/Swarm, portalloc. Модел�
   установку; сеть создаёт поставка, агент только ensure-подключает
   (идемпотентно, 409 = успех).
 - **Peer-адресация — только по именам узлов** (`http://etcd-node-<k>:2380`):
-  имя docker-хоста и
-  `AdvertisedHost` в peer-адресах НЕ фигурируют. Peer-порт 2380 на хост НЕ
+  имя docker-хоста в peer-адресах НЕ фигурирует. Peer-порт 2380 на хост НЕ
   публикуется — межузловой трафик остаётся внутри сети.
-- **Клиентский порт 2379 публикуется** на host-порт из `PortRange` —
-  единственный канал потребителей вне сети; закрепление
-  `/etcd/portalloc` переживает rebuild ([00-etcd-contract.md](00-etcd-contract.md) §1).
-- `--advertise-client-urls` — список «имя сети + advertised-host:client-port»:
-  потребители внутри сети ходят по имени, потребители на хосте — по
-  публикации; в список попадают только резолвимые URL (правило NXDOMAIN).
-- **Смена адресов публикаций** (`AdvertisedHost`, `PortRange`): peer-URL
-  членов не меняются, переиздание client-публикаций переживает rebuild;
-  `advertise-client-urls` существующего члена фиксируется в кластере —
-  плановая смена клиентского адреса отдельного члена вне штатных операций
-  (замена члена пишет адреса нового, [08-operability.md](08-operability.md) §3).
+- **Host-публикаций нет**: client-порт 2379, peer-порт 2380 и API `:8080`
+  доступны только внутри сети контура — потребители ходят по именам сети;
+  наружу (на хост) не публикуется ни один порт узла.
 
 ## 4. Размещение
 
@@ -87,26 +77,12 @@ client-портов, размещение в Plain/Swarm, portalloc. Модел�
   Реестра хостов в etcd нет.
 - **Swarm** — managed-узлы разносятся по swarm-нодам: анти-аффинити кворума
   (по разным нодам при числе нод ≥ N), иначе least-loaded по числу занятых
-  тасков/портов, tie-break по имени; факт выбора — в journal и панели.
+  тасков, tie-break по имени; факт выбора — в journal и панели.
 - **`placed_on` фиксирован** (том данных привязан к машине): перепривязка на
   месте не допускается; перенос — замена члена
   ([05-membership.md](05-membership.md) §3).
 
-## 5. Portalloc
-
-- **Диапазон** `18100–18199`, **1 client-порт на узел**; закрепление —
-  `/etcd/portalloc` (переживает rebuild,
-  [00-etcd-contract.md](00-etcd-contract.md) §1).
-- **Занятость** для довыделения = docker-публикации ∪ записи portalloc;
-  довыделение и member-add выполняются в одной секции под глобальным
-  клэймом `/etcd/locks/portalloc` (взаимоисключение «выбор порта →
-  запись порта → member add»): не взял клэйм — transient-отказ тика, ретрай
-  следующим; смерть держателя гасит lease ≤ 15 с.
-- **Освобождение** — только вместе с remove члена; осиротевшая запись
-  (члена и docker-объекта нет) чистится reconcile-доводкой
-  ([05-membership.md](05-membership.md) §5).
-
-## 6. Агент в узле контура
+## 5. Агент в узле контура
 
 - Контейнер `etcdNode` (managed `etcd-node-<k>`, seed `etcd-seed`, внешний
   `etcd1/2/3`) несёт агент EtcdNode с `docker.sock` (или swarm-manager) и

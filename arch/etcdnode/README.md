@@ -18,7 +18,7 @@ supervisord, модель — [01-agent.md](01-agent.md)). Контейнер `e
   ([02-snapshots.md](02-snapshots.md)), ретенция, обслуживание контура
   (compact + defrag);
 - доводку состава до декларации `/etcd/config`: добавление/вывод/замена
-  членов etcd, learner/promote, portalloc, надзор за managed-узлами и их
+  членов etcd, learner/promote, надзор за managed-узлами и их
   пересоздание, orphan-cleanup ([05-membership.md](05-membership.md),
   [06-node-supervision.md](06-node-supervision.md));
 - HTTP API с mTLS (`/api/*`, `/healthz`, `/metrics` на `:8080`), keepalive/
@@ -57,7 +57,7 @@ managed-узлы не создаются; внешние узлы автомат
   пересоздаются и автоматически не выводятся (кроме seed по условию
   вывода); при `N=0` — режим наблюдения.
 - **Несколько агентов работают одновременно**: координация — lease-клэймы
-  в etcd (`/etcd/leader`, `/etcd/locks/portalloc`), смерть лидера не роняет
+  в etcd (`/etcd/leader`), смерть лидера не роняет
   процессы (takeover ≤ TTL 15 с + тик); операции идемпотентны, значимое
   состояние — в etcd.
 - **Не входит**: disaster-recovery при потере кворума (2/3 недоступны —
@@ -71,12 +71,12 @@ managed-узлы не создаются; внешние узлы автомат
 | Функция | Содержание | Документ |
 |---|---|---|
 | Контракт домена | ключи `/etcd/*`, их форматы, писатели, читатели и инварианты записи | [00-etcd-contract.md](00-etcd-contract.md) |
-| Модель агента и контейнера | образ, supervisord, роли seed/external/managed, env-конфигурация, API/порты, тома, адресация | [01-agent.md](01-agent.md) |
+| Модель агента и контейнера | образ, supervisord, роли seed/external/managed, env-конфигурация, API и внутренние порты, тома, адресация | [01-agent.md](01-agent.md) |
 | DR-слепки и выгрузка | расписание с фильтром важности изменений, снятие с localhost, экспорт, доводка, обслуживание контура | [02-snapshots.md](02-snapshots.md) |
 | Восстановление из S3 | операторский runbook: диагностика, целостность, restore, контроль | [03-restore.md](03-restore.md) |
-| Модель managed-узла и размещение | контейнер `etcd-node-<k>`, флаги etcd, тома, публикации, Plain/Swarm, portalloc | [04-placement.md](04-placement.md) |
+| Модель managed-узла и размещение | контейнер `etcd-node-<k>`, флаги etcd, тома, адресация по именам сети, Plain/Swarm | [04-placement.md](04-placement.md) |
 | Доводка состава и кворум | недобор (learner → promote), rolling-вывод, авто-замена мёртвого члена, external-члены | [05-membership.md](05-membership.md) |
-| Надзор managed-узлов | health-пробы, пересоздание, конвергенция порта, снос осиротевших объектов | [06-node-supervision.md](06-node-supervision.md) |
+| Надзор managed-узлов | health-пробы, пересоздание, снос осиротевших объектов | [06-node-supervision.md](06-node-supervision.md) |
 | Внешний HTTP API | декларация состава, restart, `GET /api/config`, mTLS, дискавери | [07-api.md](07-api.md) |
 | Эксплуатация | циклы и единое лидерство, надёжность, наблюдаемость, конфигурация, риски, HA-контур и вывод seed, восстановление | [08-operability.md](08-operability.md) |
 
@@ -100,7 +100,7 @@ managed-узлы не создаются; внешние узлы автомат
 ## 5. Свойства, на которые опираются все функции
 
 - Идемпотентность каждого шага: повторная сверка факта (member в списке?
-  контейнер есть? порт закреплён?) — [08-operability.md](08-operability.md) §2.
+  контейнер есть?) — [08-operability.md](08-operability.md) §2.
 - Journal-before-manipulations, фиксированный порядок операций, клэймы и
   txn-сравнения — [00-etcd-contract.md](00-etcd-contract.md) §2.
 - Операции состава — только при здоровом кворуме контура; недобор и замена
