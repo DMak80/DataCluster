@@ -100,7 +100,7 @@
 | Число managed-узлов N | `/etcd/config` | `{"nodes":N,"created_unix":T}` | API `PUT /api/etcd/config` (панель/оператор) | seed при старте из параметра |
 | Серверный серт/ключ API | `/workers/api_tls/etcdnode` | `{"cert_pem","key_pem","updated_unix","updated_by"}` | панель | seed из параметров (bootstrap) |
 | Client CA (mTLS) | env `ETCDNODE_API_TLS_CLIENT_CA` (в env managed-узлов) | PEM | seed env → managed env | так же |
-| S3-цель DR-слепков | `/s3/clusters/<C>/{config,endpoints,secrets}` | JSON (признак `etcd_backup=true`, endpoints, креды `backups`) | S3Worker / поставка | seed из параметров (cross-domain — требует решения в каноне) |
+| S3-цель DR-слепков | `/s3/clusters/<C>/{config,endpoints,secrets}` | JSON (признак `etcd_backup=true`, endpoints, креды `backups`) | админ-панель (по своей инициативе, позже) | **вне старта**: при старте не создаётся; панель администрирования создаёт ключи позже, после чего DR-слепки идут автоматически |
 | Пороги/циклы/слепки | env агента | env | поставка | панель → seed env → managed env |
 
 **Решено:** запись делает только seed-контейнер, и только для начального
@@ -115,8 +115,8 @@ hostname).
 
 Открытые вопросы:
 - семантика записи: только если ключа нет, либо перезапись при каждом старте;
-- S3-ключи — домен S3Worker; запись из EtcdNode seed — cross-domain
-  (нужна arch-first правка с явным правилом);
+- (S3-ключи при старте НЕ создаются — см. выше; запись остаётся за
+  админ-панелью/S3-доменом.)
 - структура ключа конфигурации: один JSON (например, `/etcd/settings`) или
   группы (`/etcd/settings/docker`, `/etcd/settings/loops`, …);
 - граница секретов: что из конфига можно писать в etcd (TLS-ключ API уже
