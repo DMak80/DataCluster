@@ -1,0 +1,8 @@
+bin/
+obj/
+artifacts/
+TestResults/
+.worktrees/
+.DS_Store
+deploy/etcd/etcd.env
+deploy/etcd/data/

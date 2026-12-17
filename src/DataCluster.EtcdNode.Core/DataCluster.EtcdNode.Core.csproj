@@ -1,0 +1,20 @@
+<Project Sdk="Microsoft.NET.Sdk">
+    <ItemGroup>
+        <ProjectReference Include="..\DataCluster.Shared.Core\DataCluster.Shared.Core.csproj"/>
+        <ProjectReference Include="..\DataCluster.Shared.Etcd\DataCluster.Shared.Etcd.csproj"/>
+        <ProjectReference Include="..\DataCluster.Shared.Docker\DataCluster.Shared.Docker.csproj"/>
+        <ProjectReference Include="..\DataCluster.Shared.Tls\DataCluster.Shared.Tls.csproj"/>
+    </ItemGroup>
+    <ItemGroup>
+        <Using Include="DataCluster.Shared.Core"/>
+        <Using Include="DataCluster.Shared.Docker"/>
+        <Using Include="DataCluster.Shared.Etcd.Coordination"/>
+    </ItemGroup>
+    <ItemGroup>
+        <PackageReference Include="AWSSDK.S3"/>
+    </ItemGroup>
+    <ItemGroup>
+        <InternalsVisibleTo Include="DataCluster.EtcdNode.UnitTests"/>
+        <InternalsVisibleTo Include="DataCluster.EtcdNode.IntegrationTests"/>
+    </ItemGroup>
+</Project>

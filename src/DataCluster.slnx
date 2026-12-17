@@ -1,0 +1,15 @@
+<Solution>
+    <Folder Name="/common/">
+        <File Path="Directory.Build.props" />
+        <File Path="Directory.Packages.props" />
+        <Project Path="DataCluster.Shared.Metrics/DataCluster.Shared.Metrics.csproj" />
+        <Project Path="DataCluster.Shared.Core/DataCluster.Shared.Core.csproj" />
+        <Project Path="DataCluster.Shared.Etcd/DataCluster.Shared.Etcd.csproj" />
+        <Project Path="DataCluster.Shared.Tls/DataCluster.Shared.Tls.csproj" />
+        <Project Path="DataCluster.Shared.Docker/DataCluster.Shared.Docker.csproj" />
+    </Folder>
+    <Folder Name="/etcdnode/">
+        <Project Path="DataCluster.EtcdNode.Core/DataCluster.EtcdNode.Core.csproj" />
+        <Project Path="DataCluster.EtcdNode.App/DataCluster.EtcdNode.App.csproj" />
+    </Folder>
+</Solution>
