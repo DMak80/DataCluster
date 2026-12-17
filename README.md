@@ -48,16 +48,21 @@ docker network create datacluster-contour-<guid>
 # 3. env
 cp deploy/etcd/etcd.env.example deploy/etcd/etcd.env
 #   заполнить: DC_CONTOUR_NETWORK, DATA_DIR (каталог данных seed),
-#   окно портов managed-узлов (ETCDNODE_DOCKER__PORT_RANGE__FROM/TO),
 #   три PEM-переменных ETCDNODE_API_TLS_* из deploy/tls (одной строкой с \n),
 #   TLS_DIR=../tls
 
 # 4. Подъём
 cd deploy/etcd && docker compose -p datacluster-<guid> --env-file etcd.env up -d
+#   наружу портов нет: seed, managed-узлы и API работают только по DNS-именам
+#   (etcd-seed, etcd-node-<k>) внутри единой docker-сети контура
 
 # 5. Доводка состава: PUT /api/etcd/config {"nodes":N} по mTLS (клиентский
 #    серт seed, https://etcd-seed:8080); seed выводится автоматически после
 #    достижения состава (arch/etcdnode/processes/d-seed-lifecycle.md)
+
+# Проверки — из контейнера в этой же сети: `docker exec etcd-seed etcdctl …`
+# (или docker run с curl в сети контура); API — только по mTLS
+# (--cacert/--cert/--key с клиентским сертом)
 ```
 
 Гашение: удалить managed-контейнеры `etcd-node-<k>` и их тома,

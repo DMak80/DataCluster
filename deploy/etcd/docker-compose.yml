@@ -28,10 +28,6 @@ services:
       # Сеть контура — единый ключ поставки DC_CONTOUR_NETWORK (то же имя в networks.contour).
       ETCDNODE_DOCKER__NETWORK: ${DC_CONTOUR_NETWORK:?set DC_CONTOUR_NETWORK (contour network name)}
     networks: [contour]        # единая сеть контура установки (external)
-    extra_hosts:
-      # Имя docker-хоста для ProbeHost/health-проб managed-узлов (агент лидера
-      # ходит на http://{ProbeHost(port.Host)}:{port.Client} из контейнера).
-      - "host.docker.internal:host-gateway"
     logging:
       driver: json-file
       options: { max-size: "10m", max-file: "3" }
