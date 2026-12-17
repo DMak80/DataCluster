@@ -147,6 +147,18 @@
 | Слепки | `ETCDNODE_SNAPSHOTS__{INTERVAL_MIN,MIN_INTERVAL_SEC,RETRY_INTERVAL_SEC,TIMEOUT_SEC,RETENTION_FILES,RETENTION_OBJECTS,MAINTENANCE_INTERVAL_MIN}` |
 | Прочее | `ETCDNODE_S3_CA_PEM`, `ETCDNODE_API_TLS_ALLOW_INSECURE_HTTP` (тестовый) |
 
+### 2.9. Цепочка старта контейнера (почему часть параметров остаётся в env)
+
+1. Контейнер стартует → supervisord → процесс etcd с флагами `ETCD_ARGS`
+   (env; etcd ещё не запущен, поэтому из etcd их взять нельзя).
+2. Агент стартует и подключается к СВОЕМУ etcd `http://localhost:2379`.
+3. Агент читает общую конфигурацию из etcd и применяет её (docker-транспорт,
+   пороги, циклы, слепки, TLS и т.п.).
+4. Идентичность: `ETCDNODE_NODE_NAME` можно брать из hostname контейнера,
+   `ETCDNODE_ROLE` (seed/managed/external) — минимальный env-флаг, без него
+   контейнер не знает, что он seed (пишет конфиг, самовыводится) или managed.
+   `ETCD_ARGS` — всегда env (нужны до etcd).
+
 ## 3. Открытые вопросы
 
 1. ~~Роль веб-панели~~ — решено: панель сама выполняет старт (bootstrap до
