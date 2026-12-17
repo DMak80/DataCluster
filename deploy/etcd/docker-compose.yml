@@ -1,0 +1,58 @@
+# Seed-узел etcd-контура контроль-плейна DataCluster (arch/etcdnode/08-operability.md §7,
+# arch/etcdnode/README.md): контейнер etcdNode (образ datacluster/etcdnode:dev: etcd +
+# supervisord + объединённый агент EtcdNode) в режиме seed. Поднимается
+# оператором ОДИН раз для бутстрапа контура; состав до целевого доводит
+# агент-лидер (PUT /api/etcd/config nodes=N), после достижения состава и
+# здоровья managed-узлов seed выводится автоматически (move-leader etcd при
+# необходимости, member remove, self-stop — arch/etcdnode/processes/d-seed-lifecycle.md).
+#   # образ собирается на хосте из publish-вывода EtcdNode.App (локальный, в registry НЕ класть):
+#   dotnet publish src/DataCluster.EtcdNode.App -c Release -r <rid> --self-contained -o artifacts/etcdnode/publish --nologo
+#   docker build -f docker/etcdnode/Dockerfile --build-arg ETCDNODE_PUBLISH_DIR=artifacts/etcdnode/publish -t datacluster/etcdnode:dev .
+#   # создать единую сеть контура установки (имя из DC_CONTOUR_NETWORK) — один раз, ДО подъёма
+#   docker network create "$DC_CONTOUR_NETWORK"
+#   # скопировать docker-compose.yml + etcd.env (из etcd.env.example) + TLS-пакет (deploy/tls)
+#   docker compose -p <проект> --env-file etcd.env up -d
+# Адресация контура — ТОЛЬКО имена узлов в единой сети контура установки:
+# seed http://etcd-seed:2380, managed http://etcd-node-<k>:2380; API агента
+# :8080 внутри сети контура.
+# ВАЖНО: env_file передаёт переменные ТОЛЬКО внутрь контейнера; интерполяция
+# ${…} в этом YAML (container_name/volumes/image/network) идёт из --env-file —
+# запуск всегда `docker compose --env-file etcd.env up -d`.
+services:
+  etcd-seed:
+    image: datacluster/etcdnode:dev
+    container_name: etcd-seed
+    restart: unless-stopped
+    env_file: etcd.env
+    environment:
+      # Сеть контура — единый ключ поставки DC_CONTOUR_NETWORK (то же имя в networks.contour).
+      ETCDNODE_DOCKER__NETWORK: ${DC_CONTOUR_NETWORK:?set DC_CONTOUR_NETWORK (contour network name)}
+    networks: [contour]        # единая сеть контура установки (external)
+    extra_hosts:
+      # Имя docker-хоста для ProbeHost/health-проб managed-узлов (агент лидера
+      # ходит на http://{ProbeHost(port.Host)}:{port.Client} из контейнера).
+      - "host.docker.internal:host-gateway"
+    logging:
+      driver: json-file
+      options: { max-size: "10m", max-file: "3" }
+    volumes:
+      - ${DATA_DIR:?set DATA_DIR (host dir for etcd data)}:/etcd-data
+      - etcd-seed-snapshots:/snapshots
+      # docker.sock хоста: self-stop seed и работа любых будущих лидеров
+      # (managed-контейнеры/сеть контура — Plain-транспорт агента).
+      - /var/run/docker.sock:/var/run/docker.sock
+      # per-install TLS-пакет (deploy/tls/gen.sh: ca.pem, server.crt/key) — env-фоллбек API.
+      - ${TLS_DIR:?set TLS_DIR (per-install TLS package)}:/tls:ro
+    healthcheck:
+      test: ["CMD", "etcdctl", "--endpoints=http://localhost:2379", "endpoint", "health"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+networks:
+  contour:
+    name: ${DC_CONTOUR_NETWORK:?set DC_CONTOUR_NETWORK (contour network name)}
+    external: true
+volumes:
+  etcd-seed-snapshots:
+    name: etcd-seed-snapshots

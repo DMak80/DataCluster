@@ -1,0 +1,115 @@
+# EtcdNode — агент etcd-узла и оркестратор etcd-контура установки
+
+Уровень 2. Описание компонента, его обязанностей и перечень функций.
+Уровень 3 — документы функций (`00`–`08`), уровень 4 — процессы и
+перечисления в `processes/` (ссылки на них — из документов уровня 3).
+
+## 1. Назначение
+
+**EtcdNode** — единый компонент etcd-контура установки: контейнер `etcdNode`
+(образ `datacluster/etcdnode:dev`: etcd + один агент `EtcdNode.App` под
+supervisord, модель — [01-agent.md](01-agent.md)). Контейнер `etcdNode`
+несёт каждый узел контура: managed-узлы `etcd-node-<k>`, seed `etcd-seed` и
+внешние узлы (роль `external`, например `etcd1/2/3`). Отдельного
+контейнера/сервиса/образа оркестратора-воркера нет.
+
+Агент отвечает за свой etcd-узел и за контур:
+- DR-слепки etcd со СВОЕГО узла, выгрузка в etcd-backup S3-кластер
+  ([02-snapshots.md](02-snapshots.md)), ретенция, обслуживание контура
+  (compact + defrag);
+- доводку состава до декларации `/etcd/config`: добавление/вывод/замена
+  членов etcd, learner/promote, portalloc, надзор за managed-узлами и их
+  пересоздание, orphan-cleanup ([05-membership.md](05-membership.md),
+  [06-node-supervision.md](06-node-supervision.md));
+- HTTP API с mTLS (`/api/*`, `/healthz`, `/metrics` на `:8080`), keepalive/
+  lease, журнал фаз ([07-api.md](07-api.md)).
+
+Один лидер на кластер: единый лидер-клейм `/etcd/leader` (lease TTL 15 с)
+исполняет и состав/надзор, и DR-слепки/обслуживание; не-лидер продлевает
+lease, держит API и пытается перехватить лидерство (takeover ≤ TTL + тик).
+Любой агент может стать лидером. Все обращения агента к etcd — к своему узлу
+`http://localhost:2379` (списка endpoints в конфиге агента нет).
+
+**Граница бутстрапа**: контур поднимается с ОДНОГО seed-контейнера
+`etcdNode` в режиме seed (имя `etcd-seed`, `ETCDNODE_ROLE=seed`,
+`--initial-cluster-state=new`, external-член); оператор/панель ставит
+декларацию `PUT /api/etcd/config {"nodes":N}`, после чего лидер доводит
+состав до N managed-узлов `etcd-node-<k>`; seed выводится автоматически при
+выполнении условия вывода (процесс — [08-operability.md](08-operability.md)
+§7 и `processes/d-seed-lifecycle.md`). Реестра хостов в etcd нет; при
+`N=0`/отсутствии декларации агенты работают в режиме наблюдения,
+managed-узлы не создаются; внешние узлы автоматически не выводятся.
+
+## 2. Обязанности и границы
+
+- **Единственный писатель** домена `/etcd/*` (контракт —
+  [00-etcd-contract.md](00-etcd-contract.md)); панель ходит только через
+  HTTP API агента ([07-api.md](07-api.md)). Исключение — серверный серт API
+  `/workers/api_tls/etcdnode` пишет панель.
+- **Единственный**, кто меняет состав кластера etcd (member add/remove/
+  promote), создаёт/удаляет managed-контейнеры и их volume: образ узла —
+  `datacluster/etcdnode:dev`, конфигурация доставляется env
+  ([01-agent.md](01-agent.md), [04-placement.md](04-placement.md)).
+- **Агент работает на каждом узле контура** (managed, seed, external):
+  каждый поднимает mTLS API на `:8080` и пишет свои `/etcd/instances/<id>` и
+  `/etcd/api/<id>`; функции агента, включая API и слепки, доступны на всех
+  узлах. Внешние узлы (`etcd1/2/3`, seed) в managed-состав не входят, не
+  пересоздаются и автоматически не выводятся (кроме seed по условию
+  вывода); при `N=0` — режим наблюдения.
+- **Несколько агентов работают одновременно**: координация — lease-клэймы
+  в etcd (`/etcd/leader`, `/etcd/locks/portalloc`), смерть лидера не роняет
+  процессы (takeover ≤ TTL 15 с + тик); операции идемпотентны, значимое
+  состояние — в etcd.
+- **Не входит**: disaster-recovery при потере кворума (2/3 недоступны —
+  автоматика без кворума невозможна); восстановление контура из слепка
+  ([03-restore.md](03-restore.md)); Patroni-ноды и прочие потребители
+  контура (их адресация — env поставки); S3-кластеры и их секреты — вне
+  зоны ответственности EtcdNode.
+
+## 3. Функции
+
+| Функция | Содержание | Документ |
+|---|---|---|
+| Контракт домена | ключи `/etcd/*`, их форматы, писатели, читатели и инварианты записи | [00-etcd-contract.md](00-etcd-contract.md) |
+| Модель агента и контейнера | образ, supervisord, роли seed/external/managed, env-конфигурация, API/порты, тома, адресация | [01-agent.md](01-agent.md) |
+| DR-слепки и выгрузка | расписание с фильтром важности изменений, снятие с localhost, экспорт, доводка, обслуживание контура | [02-snapshots.md](02-snapshots.md) |
+| Восстановление из S3 | операторский runbook: диагностика, целостность, restore, контроль | [03-restore.md](03-restore.md) |
+| Модель managed-узла и размещение | контейнер `etcd-node-<k>`, флаги etcd, тома, публикации, Plain/Swarm, portalloc | [04-placement.md](04-placement.md) |
+| Доводка состава и кворум | недобор (learner → promote), rolling-вывод, авто-замена мёртвого члена, external-члены | [05-membership.md](05-membership.md) |
+| Надзор managed-узлов | health-пробы, пересоздание, конвергенция порта, снос осиротевших объектов | [06-node-supervision.md](06-node-supervision.md) |
+| Внешний HTTP API | декларация состава, restart, `GET /api/config`, mTLS, дискавери | [07-api.md](07-api.md) |
+| Эксплуатация | циклы и единое лидерство, надёжность, наблюдаемость, конфигурация, риски, HA-контур и вывод seed, восстановление | [08-operability.md](08-operability.md) |
+
+Точные автоматы — в процессах уровня 4 (`processes/`), перечисления — в
+`processes/enums.md`.
+
+## 4. Взаимодействие
+
+- **Потребители API (панель администрирования) → EtcdNode**: только HTTP
+  API (`/api`, mTLS) — [07-api.md](07-api.md).
+- **EtcdNode → etcd**: свой узел `http://localhost:2379` (координация,
+  member-API `/v3/cluster/*`, слепок `/v3/snapshot/save`); статус/экспорт/
+  обслуживание слепков — localhost + client-грани членов из member list
+  ([01-agent.md](01-agent.md) §2, [00-etcd-contract.md](00-etcd-contract.md)).
+- **EtcdNode → docker**: managed-контейнеры, self-stop seed и единая сеть
+  контура установки — [04-placement.md](04-placement.md).
+- **EtcdNode → S3**: DR-слепки в etcd-backup кластер — [02-snapshots.md](02-snapshots.md) §1.
+- **Prometheus → EtcdNode**: `/metrics` на порту `:8080` каждого агента —
+  открытая грань без клиентского серта ([07-api.md](07-api.md)).
+
+## 5. Свойства, на которые опираются все функции
+
+- Идемпотентность каждого шага: повторная сверка факта (member в списке?
+  контейнер есть? порт закреплён?) — [08-operability.md](08-operability.md) §2.
+- Journal-before-manipulations, фиксированный порядок операций, клэймы и
+  txn-сравнения — [00-etcd-contract.md](00-etcd-contract.md) §2.
+- Операции состава — только при здоровом кворуме контура; недобор и замена
+  идут через learner (кворум не проседает ни на одном шаге) —
+  [05-membership.md](05-membership.md).
+- Состав/надзор и DR-слепки/обслуживание — под одним общим лидер-клеймом
+  `/etcd/leader` ([08-operability.md](08-operability.md) §1).
+- Локальный data-dir узла и том слепков — кэш доводки без гарантий
+  durability; гарантии строятся от кворума и от выгруженных в S3 слепков
+  ([02-snapshots.md](02-snapshots.md) §2; [08-operability.md](08-operability.md) §3).
+- Смерть агента не роняет узел: supervisord перезапускает процесс, etcd-член
+  живёт независимо ([01-agent.md](01-agent.md) §1).

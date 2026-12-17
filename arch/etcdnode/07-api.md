@@ -1,0 +1,57 @@
+# EtcdNode: внешний HTTP API
+
+Уровень 3. Функция «внешний интерфейс»: приём декларации состава, управление
+контейнером узла, серверный серт и дискавери. Ключи домена —
+[00-etcd-contract.md](00-etcd-contract.md); модель агента —
+[01-agent.md](01-agent.md).
+
+## 1. Грань и аутентификация
+
+Та же mTLS-грань, что `/healthz` и `/metrics` (порт `:8080`): клиентский
+сертификат на TLS-хендшейке опционален, но для префикса `/api` обязателен — клиенты
+(панель) аутентифицируются клиентским сертом per-install API-CA; запрос
+`/api` без валидного серта — 401. `/healthz` и `/metrics` — открытая грань
+доверенной docker-сети (паттерн Patroni REST; скрейп метрик — `https` +
+`ca_file`).
+
+Грань поднимает **каждый агент** в каждом контейнере `etcdNode` (managed,
+seed, external) на `:8080`; URL — `https://<имя узла>:8080`
+(`https://etcd-node-<k>:8080`, `https://etcd-seed:8080`, стенд —
+`https://etcd1:8080` и т. д.).
+
+## 2. Эндпоинты
+
+| Метод+путь | Назначение | Коды |
+|---|---|---|
+| `PUT /api/etcd/config` | декларация состава: тело `{"nodes":N}` → put `/etcd/config` (замещение целиком; 0 — managed-узлов нет, только наблюдение). Валидация `N` — целое 0..7; гвард кворума — итоговое число членов (external + N) ≥ 3; понижение N запускает rolling-вывод managed-узлов (по одному за тик, [05-membership.md](05-membership.md) §3) | 200 / 400 / 409 / 503 |
+| `POST /api/restart` | штатный graceful-stop контейнера `etcdNode` (агент и etcd): 202, затем остановка контейнера; docker-политика `unless-stopped` поднимает контейнер заново; серт и конфиг применяются при следующем старте; lease гаснут ≤ 15 с, если узел был лидером — лидерство уходит другому агенту | 202 |
+| `GET /api/config` | эффективный конфиг агента (read-only, mTLS-зона `/api`): тело-объект `source:"env"` + группы camelCase — `thresholds{nodeBootSec,nodeDeadSec,healthIntervalSec}`, `loops{scanIntervalSec,keepaliveSec,watchdog{...}}`, `nodeSnapshot{intervalMin,minIntervalSec,maintenanceIntervalMin,retentionFiles,retentionObjects,retryIntervalSec,timeoutSec}` (параметры агента EtcdNode из env контейнера — [01-agent.md](01-agent.md) §3), `docker{mode,network,advertisedHost,portRange{from,to},images{etcdNode}}`. Наружу НЕ выходят: `Api`/TLS, `Docker.Tls`/`Ssh`, S3 CA-бандл. Применяется рестартом контейнера; etcd не читается | 200 |
+
+Протокол записи декларации: RMW по `mod_revision` (ключа нет — txn
+`version==0`), `created_unix` исходной декларации сохраняется; проигранная
+гонка — 503, клиент повторяет ([00-etcd-contract.md](00-etcd-contract.md) §2).
+Запись декларации выполняет API-обработчик любого живого агента.
+
+## 3. Серверный серт и дискавери
+
+**Серверный серт API** — ключ `/workers/api_tls/etcdnode` (канон ключа —
+[00-etcd-contract.md](00-etcd-contract.md) §1; пишет только панель): каждый агент читает ключ при старте и поднимает
+грань на этом серте; env-секреты `ETCDNODE_API_TLS_{CERT,KEY,CLIENT_CA}` —
+бутстрап-фолбэк при отсутствии ключа. Серт — материал входящей грани:
+исходящие коммуникации агента (etcd, docker, S3) его не используют.
+
+**Дискавери API** — lease-ключ `/etcd/api/<id>` (TTL 15 с;
+[00-etcd-contract.md](00-etcd-contract.md) §1): каждый агент ставит его сам
+при старте; `<id>` — имя узла (`etcd-node-<k>`, `etcd-seed`, `etcd1/2/3`);
+URL — из `EtcdNode:Api:AdvertiseUrl` (env `ETCDNODE_API_ADVERTISE_URL`,
+достижим панелью, `https`). Панель зовёт любой живой ключ (failover на
+следующий; все умерли — 503 + critical-алерт `worker-api-unreachable`,
+target `etcdnode`).
+
+## 4. Потребители
+
+- **AdminPanel** — единственный штатный клиент мутаций (декларация состава,
+  restart) и читатель `GET /api/config`; наблюдает `/healthz`, `/metrics`,
+  `/etcd/api/*` и проекцию домена.
+- **Приложения** в API не ходят: потребители контура подключаются к etcd по
+  env endpoints поставки (их адресация — вне домена задачи).
