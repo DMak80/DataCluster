@@ -1,0 +1,69 @@
+using DataCluster.EtcdNode.App;
+
+namespace DataCluster.EtcdNode.UnitTests.App;
+
+// Шаблон env managed-узла (arch/etcdnode/01-agent.md §3, «Доставка»): полная
+// конфигурация лидера (включая секреты транспорта/TLS) без endpoints etcd;
+// идентичность узла перезаписывает EtcdNodeSpecBuilder.
+public class EtcdNodeEnvRenderTests
+{
+    private static EtcdNodeOptions Options()
+    {
+        var env = new Dictionary<string, string?>
+        {
+            ["ETCDNODE_ROLE"] = "seed",
+            ["ETCDNODE_NODE_NAME"] = "etcd-seed",
+            ["ETCDNODE_API_ADVERTISE_URL"] = "https://etcd-seed:8080",
+            ["ETCDNODE_API_TLS_CERT"] = "CERT",
+            ["ETCDNODE_API_TLS_KEY"] = "KEY",
+            ["ETCDNODE_API_TLS_CLIENT_CA"] = "CA",
+            ["ETCDNODE_DOCKER__MODE"] = "Plain",
+            ["ETCDNODE_DOCKER__HOSTS__0__NAME"] = "local",
+            ["ETCDNODE_DOCKER__HOSTS__0__ENDPOINT"] = "unix:///var/run/docker.sock",
+            ["ETCDNODE_DOCKER__NETWORK"] = "contour",
+            ["ETCDNODE_DOCKER__SWARM_MANAGER"] = "tcp://mgr:2376",
+            ["ETCDNODE_DOCKER_TLS_CA"] = "DCA",
+            ["ETCDNODE_DOCKER_TLS_CERT"] = "DCERT",
+            ["ETCDNODE_DOCKER_TLS_KEY"] = "DKEY",
+            ["ETCDNODE_DOCKER_TLS_CA_PATH"] = "/tls/ca.pem",
+            ["ETCDNODE_DOCKER_SSH_KEY"] = "SKEY",
+            ["ETCDNODE_DOCKER_SSH_KEY_PATH"] = "/ssh/key.pem",
+            ["ETCDNODE_DOCKER_SSH_FINGERPRINT"] = "SHA256:abc",
+            ["ETCDNODE_THRESHOLDS__NODE_BOOT_SEC"] = "55",
+            ["ETCDNODE_LOOPS__SCAN_INTERVAL_SEC"] = "3",
+            ["ETCDNODE_SNAPSHOTS__INTERVAL_MIN"] = "11",
+            ["ETCDNODE_S3_CA_PEM"] = "PEM",
+        };
+        return EtcdNodeEnv.Load(k => env.TryGetValue(k, out var v) ? v : null);
+    }
+
+    [Fact]
+    public void RenderAgentEnv_ContainsFullConfiguration_NoEtcdEndpoints()
+    {
+        var env = EtcdNodeEnv.RenderAgentEnv(Options());
+
+        env["ETCDNODE_ROLE"].Should().Be("seed");
+        env["ETCDNODE_NODE_NAME"].Should().Be("etcd-seed");
+        env["ETCDNODE_API_ADVERTISE_URL"].Should().Be("https://etcd-seed:8080");
+        env["ETCDNODE_API_TLS_CERT"].Should().Be("CERT");
+        env["ETCDNODE_API_TLS_KEY"].Should().Be("KEY");
+        env["ETCDNODE_API_TLS_CLIENT_CA"].Should().Be("CA");
+        env["ETCDNODE_DOCKER__MODE"].Should().Be("Plain");
+        env["ETCDNODE_DOCKER__HOSTS__0__NAME"].Should().Be("local");
+        env["ETCDNODE_DOCKER__HOSTS__0__ENDPOINT"].Should().Be("unix:///var/run/docker.sock");
+        env["ETCDNODE_DOCKER__NETWORK"].Should().Be("contour");
+        env["ETCDNODE_DOCKER__SWARM_MANAGER"].Should().Be("tcp://mgr:2376");
+        env["ETCDNODE_DOCKER_TLS_CA"].Should().Be("DCA");
+        env["ETCDNODE_DOCKER_TLS_CERT"].Should().Be("DCERT");
+        env["ETCDNODE_DOCKER_TLS_KEY"].Should().Be("DKEY");
+        env["ETCDNODE_DOCKER_TLS_CA_PATH"].Should().Be("/tls/ca.pem");
+        env["ETCDNODE_DOCKER_SSH_KEY"].Should().Be("SKEY");
+        env["ETCDNODE_DOCKER_SSH_KEY_PATH"].Should().Be("/ssh/key.pem");
+        env["ETCDNODE_DOCKER_SSH_FINGERPRINT"].Should().Be("SHA256:abc");
+        env["ETCDNODE_THRESHOLDS__NODE_BOOT_SEC"].Should().Be("55");
+        env["ETCDNODE_LOOPS__SCAN_INTERVAL_SEC"].Should().Be("3");
+        env["ETCDNODE_SNAPSHOTS__INTERVAL_MIN"].Should().Be("11");
+        env["ETCDNODE_S3_CA_PEM"].Should().Be("PEM");
+        env.Keys.Should().NotContain(k => k.StartsWith("ETCDNODE_ETCD", StringComparison.Ordinal));
+    }
+}

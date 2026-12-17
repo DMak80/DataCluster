@@ -1,0 +1,192 @@
+using DataCluster.EtcdNode.App;
+
+namespace DataCluster.EtcdNode.UnitTests;
+
+// Ручное чтение env ETCDNODE_* (arch/etcdnode/01-agent.md §3): единственный
+// источник конфигурации агента; getenv-инъекция — без глобального env.
+public class EtcdNodeEnvTests
+{
+    private static Dictionary<string, string?> Base() => new()
+    {
+        ["ETCDNODE_ROLE"] = "external",
+        ["ETCDNODE_NODE_NAME"] = "etcd1",
+        ["ETCDNODE_API_ADVERTISE_URL"] = "https://etcd1:8080",
+        ["ETCDNODE_DOCKER__HOSTS__0__NAME"] = "local",
+        ["ETCDNODE_DOCKER__HOSTS__0__ENDPOINT"] = "unix:///var/run/docker.sock",
+        ["ETCDNODE_DOCKER__NETWORK"] = "pgw-contour",
+    };
+
+    private static Func<string, string?> Reader(Dictionary<string, string?> env)
+        => key => env.TryGetValue(key, out var value) ? value : null;
+
+    [Fact]
+    public void Load_MinimalValidEnv_AppliesCanonicalDefaults()
+    {
+        var o = EtcdNodeEnv.Load(Reader(Base()));
+
+        o.Role.Should().Be(EtcdNodeRole.External);
+        o.NodeName.Should().Be("etcd1");
+        o.Api.AdvertiseUrl.Should().Be("https://etcd1:8080");
+        o.Thresholds.NodeBootSec.Should().Be(100);
+        o.Thresholds.NodeDeadSec.Should().Be(300);
+        o.Thresholds.HealthIntervalSec.Should().Be(15);
+        o.Loops.ScanIntervalSec.Should().Be(5);
+        o.Loops.KeepaliveSec.Should().Be(5);
+        o.Loops.Watchdog.Enabled.Should().BeTrue();
+        o.Loops.Watchdog.Multiplier.Should().Be(2);
+        o.Loops.Watchdog.CheckIntervalSec.Should().Be(15);
+        o.Snapshots.IntervalMin.Should().Be(60);
+        o.Snapshots.MinIntervalSec.Should().Be(5);
+        o.Snapshots.RetryIntervalSec.Should().Be(300);
+        o.Snapshots.TimeoutSec.Should().Be(30);
+        o.Snapshots.RetentionFiles.Should().Be(3);
+        o.Snapshots.RetentionObjects.Should().Be(3);
+        o.Snapshots.MaintenanceIntervalMin.Should().Be(60);
+        o.Docker.Mode.Should().Be("Plain");
+        o.Docker.PortRange.From.Should().Be(18100);
+        o.Docker.PortRange.To.Should().Be(18199);
+        o.Docker.Images.EtcdNode.Should().Be("datacluster/etcdnode:dev");
+    }
+
+    [Fact]
+    public void Load_FullEnv_ReadsAllSectionsAndSecrets()
+    {
+        var env = Base();
+        env["ETCDNODE_ROLE"] = "seed";
+        env["ETCDNODE_NODE_NAME"] = "etcd-seed";
+        env["ETCDNODE_API_ADVERTISE_URL"] = "https://etcd-seed:8080";
+        env["ETCDNODE_API_TLS_CERT"] = "CERT";
+        env["ETCDNODE_API_TLS_KEY"] = "KEY";
+        env["ETCDNODE_API_TLS_CLIENT_CA"] = "CA";
+        env["ETCDNODE_DOCKER_TLS_CA"] = "DCA";
+        env["ETCDNODE_DOCKER_TLS_CERT"] = "DCERT";
+        env["ETCDNODE_DOCKER_TLS_KEY"] = "DKEY";
+        env["ETCDNODE_DOCKER_SSH_KEY"] = "SKEY";
+        env["ETCDNODE_DOCKER_SSH_FINGERPRINT"] = "SHA256:abc";
+        env["ETCDNODE_DOCKER__MODE"] = "Plain";
+        env["ETCDNODE_DOCKER__ADVERTISED_HOST"] = "host.docker.internal";
+        env["ETCDNODE_DOCKER__PORT_RANGE__FROM"] = "18200";
+        env["ETCDNODE_DOCKER__PORT_RANGE__TO"] = "18299";
+        env["ETCDNODE_DOCKER__IMAGES__ETCD_NODE"] = "img:test";
+        env["ETCDNODE_DOCKER__NETWORK"] = "contour-net";
+        env["ETCDNODE_THRESHOLDS__NODE_BOOT_SEC"] = "55";
+        env["ETCDNODE_THRESHOLDS__NODE_DEAD_SEC"] = "666";
+        env["ETCDNODE_THRESHOLDS__HEALTH_INTERVAL_SEC"] = "7";
+        env["ETCDNODE_LOOPS__SCAN_INTERVAL_SEC"] = "3";
+        env["ETCDNODE_LOOPS__KEEPALIVE_SEC"] = "4";
+        env["ETCDNODE_LOOPS__WATCHDOG__ENABLED"] = "false";
+        env["ETCDNODE_LOOPS__WATCHDOG__MULTIPLIER"] = "5";
+        env["ETCDNODE_LOOPS__WATCHDOG__CHECK_INTERVAL_SEC"] = "6";
+        env["ETCDNODE_SNAPSHOTS__INTERVAL_MIN"] = "11";
+        env["ETCDNODE_SNAPSHOTS__MIN_INTERVAL_SEC"] = "22";
+        env["ETCDNODE_SNAPSHOTS__MAINTENANCE_INTERVAL_MIN"] = "33";
+        env["ETCDNODE_SNAPSHOTS__RETENTION_FILES"] = "44";
+        env["ETCDNODE_SNAPSHOTS__RETENTION_OBJECTS"] = "55";
+        env["ETCDNODE_SNAPSHOTS__RETRY_INTERVAL_SEC"] = "66";
+        env["ETCDNODE_SNAPSHOTS__TIMEOUT_SEC"] = "77";
+        env["ETCDNODE_S3_CA_PEM"] = "S3CA";
+
+        var o = EtcdNodeEnv.Load(Reader(env), "/tmp/ca.pem");
+
+        o.Role.Should().Be(EtcdNodeRole.Seed);
+        o.S3CaPemPath.Should().Be("/tmp/ca.pem");
+        o.S3CaPem.Should().Be("S3CA");
+        o.Api.Tls.ServerCertPem.Should().Be("CERT");
+        o.Api.Tls.ServerKeyPem.Should().Be("KEY");
+        o.Api.Tls.ClientCaPem.Should().Be("CA");
+        o.Docker.Tls!.CaPem.Should().Be("DCA");
+        o.Docker.Tls.ClientCertPem.Should().Be("DCERT");
+        o.Docker.Tls.ClientKeyPem.Should().Be("DKEY");
+        o.Docker.Ssh!.KeyPem.Should().Be("SKEY");
+        o.Docker.Ssh.FingerprintSha256.Should().Be("SHA256:abc");
+        o.Docker.AdvertisedHost.Should().Be("host.docker.internal");
+        o.Docker.PortRange.From.Should().Be(18200);
+        o.Docker.PortRange.To.Should().Be(18299);
+        o.Docker.Images.EtcdNode.Should().Be("img:test");
+        o.Docker.Network.Should().Be("contour-net");
+        o.Thresholds.NodeBootSec.Should().Be(55);
+        o.Thresholds.NodeDeadSec.Should().Be(666);
+        o.Thresholds.HealthIntervalSec.Should().Be(7);
+        o.Loops.ScanIntervalSec.Should().Be(3);
+        o.Loops.KeepaliveSec.Should().Be(4);
+        o.Loops.Watchdog.Enabled.Should().BeFalse();
+        o.Loops.Watchdog.Multiplier.Should().Be(5);
+        o.Loops.Watchdog.CheckIntervalSec.Should().Be(6);
+        o.Snapshots.IntervalMin.Should().Be(11);
+        o.Snapshots.MinIntervalSec.Should().Be(22);
+        o.Snapshots.MaintenanceIntervalMin.Should().Be(33);
+        o.Snapshots.RetentionFiles.Should().Be(44);
+        o.Snapshots.RetentionObjects.Should().Be(55);
+        o.Snapshots.RetryIntervalSec.Should().Be(66);
+        o.Snapshots.TimeoutSec.Should().Be(77);
+    }
+
+    [Theory]
+    [InlineData("ETCDNODE_ROLE", null)]
+    [InlineData("ETCDNODE_ROLE", "worker")]
+    [InlineData("ETCDNODE_NODE_NAME", "")]
+    [InlineData("ETCDNODE_API_ADVERTISE_URL", "http://etcd1:8080")]
+    [InlineData("ETCDNODE_LOOPS__SCAN_INTERVAL_SEC", "0")]
+    [InlineData("ETCDNODE_SNAPSHOTS__INTERVAL_MIN", "0")]
+    [InlineData("ETCDNODE_SNAPSHOTS__RETENTION_FILES", "2")]
+    [InlineData("ETCDNODE_SNAPSHOTS__RETENTION_OBJECTS", "0")]
+    public void Load_InvalidValue_FailFast(string key, string? value)
+    {
+        var env = Base();
+        if (value is null) env.Remove(key); else env[key] = value;
+        // http advertise допустим только при AllowInsecureHttp=true
+        if (key == "ETCDNODE_API_ADVERTISE_URL") env.Remove("ETCDNODE_API_TLS_ALLOW_INSECURE_HTTP");
+
+        var act = () => EtcdNodeEnv.Load(Reader(env));
+        act.Should().Throw<InvalidOperationException>().WithMessage($"*{key}*");
+    }
+
+    [Fact]
+    public void Load_RetentionFiles_AboveRetentionObjects_FailFast()
+    {
+        var env = Base();
+        env["ETCDNODE_SNAPSHOTS__RETENTION_FILES"] = "4";
+        env["ETCDNODE_SNAPSHOTS__RETENTION_OBJECTS"] = "3";
+
+        var act = () => EtcdNodeEnv.Load(Reader(env));
+        act.Should().Throw<InvalidOperationException>()
+            .WithMessage("*ETCDNODE_SNAPSHOTS__RETENTION_FILES*");
+    }
+
+    [Fact]
+    public void Load_AllowInsecureHttp_AllowsHttpAdvertiseOnly()
+    {
+        var env = Base();
+        env["ETCDNODE_API_ADVERTISE_URL"] = "http://localhost:8080";
+        env["ETCDNODE_API_TLS_ALLOW_INSECURE_HTTP"] = "true";
+        EtcdNodeEnv.Load(Reader(env)).Api.Tls.AllowInsecureHttp.Should().BeTrue();
+    }
+
+    [Fact]
+    public void Load_DockerTopology_PlainsSingleHostAndSwarmManager()
+    {
+        var twoHosts = Base();
+        twoHosts["ETCDNODE_DOCKER__HOSTS__1__NAME"] = "remote";
+        twoHosts["ETCDNODE_DOCKER__HOSTS__1__ENDPOINT"] = "tcp://remote:2376";
+        var actPlain = () => EtcdNodeEnv.Load(Reader(twoHosts));
+        actPlain.Should().Throw<InvalidOperationException>().WithMessage("*ETCDNODE_DOCKER*");
+
+        var swarm = Base();
+        swarm["ETCDNODE_DOCKER__MODE"] = "Swarm";
+        swarm["ETCDNODE_DOCKER__SWARM_MANAGER"] = "tcp://mgr:2376";
+        EtcdNodeEnv.Load(Reader(swarm)).Docker.Mode.Should().Be("Swarm");
+        swarm.Remove("ETCDNODE_DOCKER__SWARM_MANAGER");
+        var actSwarm = () => EtcdNodeEnv.Load(Reader(swarm));
+        actSwarm.Should().Throw<InvalidOperationException>().WithMessage("*ETCDNODE_DOCKER*");
+    }
+
+    // Битое числовое значение — дефолт Int-fallback (существующая семантика),
+    // невалидный собранный набор ловит Load.
+    [Fact]
+    public void Load_BitNumeric_UsesDefault()
+    {
+        var env = Base();
+        env["ETCDNODE_SNAPSHOTS__INTERVAL_MIN"] = "abc";
+        EtcdNodeEnv.Load(Reader(env)).Snapshots.IntervalMin.Should().Be(60);
+    }
+}

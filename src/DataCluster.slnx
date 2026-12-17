@@ -12,4 +12,13 @@
         <Project Path="DataCluster.EtcdNode.Core/DataCluster.EtcdNode.Core.csproj" />
         <Project Path="DataCluster.EtcdNode.App/DataCluster.EtcdNode.App.csproj" />
     </Folder>
+    <Folder Name="/tests/">
+        <Project Path="tests/DataCluster.E2ePrepare/DataCluster.E2ePrepare.csproj" />
+        <Project Path="tests/DataCluster.EtcdNode.UnitTests/DataCluster.EtcdNode.UnitTests.csproj" />
+        <Project Path="tests/DataCluster.EtcdNode.IntegrationTests/DataCluster.EtcdNode.IntegrationTests.csproj" />
+        <Project Path="tests/DataCluster.Shared.Core.UnitTests/DataCluster.Shared.Core.UnitTests.csproj" />
+        <Project Path="tests/DataCluster.Shared.Docker.UnitTests/DataCluster.Shared.Docker.UnitTests.csproj" />
+        <Project Path="tests/DataCluster.Shared.Etcd.UnitTests/DataCluster.Shared.Etcd.UnitTests.csproj" />
+        <Project Path="tests/DataCluster.Shared.Metrics.UnitTests/DataCluster.Shared.Metrics.UnitTests.csproj" />
+    </Folder>
 </Solution>

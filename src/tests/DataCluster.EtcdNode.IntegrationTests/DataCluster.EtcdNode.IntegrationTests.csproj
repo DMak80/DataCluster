@@ -1,0 +1,35 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+    <ItemGroup>
+        <Using Include="FluentAssertions"/>
+        <Using Include="Xunit"/>
+    </ItemGroup>
+
+    <ItemGroup>
+        <PackageReference Include="coverlet.collector">
+            <PrivateAssets>all</PrivateAssets>
+            <IncludeAssets>runtime; build; native; contentfiles; analyzers; buildtransitive</IncludeAssets>
+        </PackageReference>
+        <PackageReference Include="FluentAssertions"/>
+        <PackageReference Include="Microsoft.AspNetCore.Mvc.Testing"/>
+        <PackageReference Include="Microsoft.NET.Test.Sdk"/>
+        <PackageReference Include="Testcontainers"/>
+        <PackageReference Include="xunit.runner.visualstudio">
+            <PrivateAssets>all</PrivateAssets>
+            <IncludeAssets>runtime; build; native; contentfiles; analyzers; buildtransitive</IncludeAssets>
+        </PackageReference>
+        <PackageReference Include="xunit.v3"/>
+    </ItemGroup>
+
+    <ItemGroup>
+        <ProjectReference Include="..\..\DataCluster.Shared.Etcd\DataCluster.Shared.Etcd.csproj"/>
+        <ProjectReference Include="..\..\DataCluster.EtcdNode.Core\DataCluster.EtcdNode.Core.csproj"/>
+        <ProjectReference Include="..\..\DataCluster.EtcdNode.App\DataCluster.EtcdNode.App.csproj"/>
+    </ItemGroup>
+
+    <ItemGroup>
+        <Using Include="DataCluster.Shared.Core"/>
+        <Using Include="DataCluster.Shared.Etcd.Client"/>
+    </ItemGroup>
+
+</Project>

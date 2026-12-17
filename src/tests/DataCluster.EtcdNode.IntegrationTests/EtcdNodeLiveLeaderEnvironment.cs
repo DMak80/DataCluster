@@ -1,0 +1,522 @@
+using System.Text;
+using Amazon.S3;
+using DotNet.Testcontainers.Builders;
+using DotNet.Testcontainers.Containers;
+using DotNet.Testcontainers.Networks;
+using Xunit;
+
+namespace DataCluster.EtcdNode.IntegrationTests;
+
+// Отдельный live-leader контур (N27): три внешних узла-агента С docker-доступом
+// (bind /var/run/docker.sock), полной конфигурацией ETCDNODE_* и уникальными
+// на прогон именами node1-{RunTag}.. (совпадают с ETCDNODE_NODE_NAME и network
+// alias). Используется SingleLeaderTests: живой лидер исполняет и доводку
+// состава (создаёт managed-контейнеры etcd-node-<k>), и DR-слепки.
+// Production orphan-cleanup глобален по канону (N27), поэтому до старта —
+// fail-fast проверка отсутствия чужих etcd-node-* контейнеров/томов на хосте.
+public sealed class EtcdNodeLiveLeaderEnvironment : IAsyncLifetime
+{
+    public string RunTag { get; } = Guid.NewGuid().ToString("N")[..8];
+
+    public string NetworkName => $"etcdl-{RunTag}-net";
+
+    private readonly INetwork _network;
+    private readonly string[] _names;
+    private readonly Dictionary<string, int> _etcdPorts = [];
+    private readonly Dictionary<string, int> _apiPorts = [];
+    private IContainer? _node1;
+    private IContainer? _node2;
+    private IContainer? _node3;
+    private IContainer? _ownS3;
+
+    private readonly HttpClient _http = new() { Timeout = TimeSpan.FromSeconds(10) };
+
+    // Динамический: после рестарта контейнера (политика unless-stopped) Docker
+    // Desktop может выдать новые host-порты — читаем фактический маппинг каждый раз.
+    public string Endpoint => EndpointOf(_names[0]);
+
+    public EtcdGateway Gateway { get; }
+
+    public string ApiCaPem { get; private set; } = "";
+    public string ApiCaKeyPem { get; private set; } = "";
+    public string ServerCertPem { get; private set; } = "";
+    public string ServerKeyPem { get; private set; } = "";
+    public string ClientCertPem { get; private set; } = "";
+    public string ClientKeyPem { get; private set; } = "";
+
+    public int PortRangeFrom { get; private set; }
+    public int PortRangeTo { get; private set; }
+
+    public EtcdNodeLiveLeaderEnvironment()
+    {
+        _names = [$"node1-{RunTag}", $"node2-{RunTag}", $"node3-{RunTag}"];
+        _network = new NetworkBuilder().WithName(NetworkName).Build();
+        Gateway = new EtcdGateway(_http);
+    }
+
+    public string NodeName(int i) => _names[i - 1];
+
+    private string InitialCluster =>
+        string.Join(",", _names.Select(n => $"{n}=http://{n}:2380"));
+
+    private IContainer BuildNode(string name)
+    {
+        return new ContainerBuilder("datacluster/etcdnode:dev")
+            .WithName(name)
+            .WithNetwork(_network)
+            .WithNetworkAliases(name)
+            .WithBindMount("/var/run/docker.sock", "/var/run/docker.sock")
+            .WithExtraHost("host.docker.internal", "host-gateway")
+            .WithEnvironment("ETCD_ARGS",
+                $"--name={name} --data-dir=/etcd-data"
+                + $" --listen-client-urls=http://0.0.0.0:2379 --advertise-client-urls=http://{name}:2379"
+                + $" --listen-peer-urls=http://0.0.0.0:2380 --initial-advertise-peer-urls=http://{name}:2380"
+                + $" --initial-cluster={InitialCluster} --initial-cluster-state=new")
+            .WithEnvironment("ETCDNODE_ROLE", "external")
+            .WithEnvironment("ETCDNODE_NODE_NAME", name)
+            .WithEnvironment("ETCDNODE_API_ADVERTISE_URL", $"https://{name}:8080")
+            .WithEnvironment("ETCDNODE_API_TLS_CERT", ServerCertPem)
+            .WithEnvironment("ETCDNODE_API_TLS_KEY", ServerKeyPem)
+            .WithEnvironment("ETCDNODE_API_TLS_CLIENT_CA", ApiCaPem)
+            .WithEnvironment("ETCDNODE_DOCKER__MODE", "Plain")
+            .WithEnvironment("ETCDNODE_DOCKER__HOSTS__0__NAME", "host.docker.internal")
+            .WithEnvironment("ETCDNODE_DOCKER__HOSTS__0__ENDPOINT", "unix:///var/run/docker.sock")
+            .WithEnvironment("ETCDNODE_DOCKER__NETWORK", NetworkName)
+            .WithEnvironment("ETCDNODE_DOCKER__IMAGES__ETCD_NODE", "datacluster/etcdnode:dev")
+            .WithEnvironment("ETCDNODE_DOCKER__PORT_RANGE__FROM", PortRangeFrom.ToString())
+            .WithEnvironment("ETCDNODE_DOCKER__PORT_RANGE__TO", PortRangeTo.ToString())
+            .WithEnvironment("ETCDNODE_THRESHOLDS__NODE_BOOT_SEC", "60")
+            .WithEnvironment("ETCDNODE_LOOPS__SCAN_INTERVAL_SEC", "1")
+            .WithEnvironment("ETCDNODE_LOOPS__KEEPALIVE_SEC", "2")
+            .WithEnvironment("ETCDNODE_SNAPSHOTS__MIN_INTERVAL_SEC", "1")
+            .WithEnvironment("ETCDNODE_SNAPSHOTS__RETRY_INTERVAL_SEC", "5")
+            .WithEnvironment("ETCDNODE_SNAPSHOTS__TIMEOUT_SEC", "10")
+            .WithEnvironment("ETCDNODE_SNAPSHOTS__INTERVAL_MIN", "360")
+            .WithEnvironment("ETCDNODE_SNAPSHOTS__RETENTION_FILES", "3")
+            .WithEnvironment("ETCDNODE_SNAPSHOTS__RETENTION_OBJECTS", "3")
+            .WithEnvironment("ETCDNODE_SNAPSHOTS__MAINTENANCE_INTERVAL_MIN", "60")
+            .WithVolumeMount($"{NetworkName}-{name}-data", "/etcd-data")
+            .WithVolumeMount($"{NetworkName}-{name}-snapshots", "/snapshots")
+            .WithPortBinding(2379, assignRandomHostPort: true)
+            .WithPortBinding(8080, assignRandomHostPort: true)
+            .Build();
+    }
+
+    public string EndpointOf(string name)
+        => $"http://localhost:{_etcdPorts[name]}";
+
+    public string ApiEndpointOf(string name)
+        => $"https://localhost:{_apiPorts[name]}";
+
+    // Фактический host-порт после рестарта контейнера: Docker Desktop при
+    // policy-рестарте пере-выделяет эфемерные порты (testcontainers кэширует
+    // первоначальный маппинг), поэтому читаем `docker port` заново.
+    public async Task RefreshNodePortsAsync(string name, CancellationToken ct)
+    {
+        var etcd = (await DockerCliAsync($"port {name} 2379/tcp")).Trim()
+            .Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)[0];
+        var api = (await DockerCliAsync($"port {name} 8080/tcp")).Trim()
+            .Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)[0];
+        _etcdPorts[name] = int.Parse(etcd.Split(':')[^1], System.Globalization.CultureInfo.InvariantCulture);
+        _apiPorts[name] = int.Parse(api.Split(':')[^1], System.Globalization.CultureInfo.InvariantCulture);
+        await Task.CompletedTask;
+    }
+
+    public HttpClient CreateApiClient(string name)
+    {
+        var handler = new SocketsHttpHandler
+        {
+            SslOptions = new()
+            {
+                EnabledSslProtocols = System.Security.Authentication.SslProtocols.Tls12,
+                RemoteCertificateValidationCallback = (_, cert, _, _) =>
+                    cert is System.Security.Cryptography.X509Certificates.X509Certificate2 c
+                    && DataCluster.Shared.Tls.TlsChain.ValidateChain(c, DataCluster.Shared.Tls.TlsMaterial.LoadPem(ApiCaPem)),
+            },
+        };
+        var pem = System.Security.Cryptography.X509Certificates.X509Certificate2.CreateFromPem(ClientCertPem, ClientKeyPem);
+        handler.SslOptions.ClientCertificates = new System.Security.Cryptography.X509Certificates.X509CertificateCollection
+        {
+            System.Security.Cryptography.X509Certificates.X509CertificateLoader.LoadPkcs12(
+                pem.Export(System.Security.Cryptography.X509Certificates.X509ContentType.Pkcs12), null),
+        };
+        return new HttpClient(handler) { BaseAddress = new Uri(ApiEndpointOf(name)) };
+    }
+
+    public async ValueTask InitializeAsync()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        // Fail-fast precondition (N27): production orphan-cleanup глобален;
+        // тест не запускается поверх чужих etcd-node-* и сам их не удаляет.
+        var foreignContainers = (await DockerAsync(
+            "ps -a --filter name=etcd-node- --format \"{{.Names}}\"", okWhenMissing: false)).Trim();
+        var foreignVolumes = (await DockerAsync(
+            "volume ls --filter name=etcd-node- --format \"{{.Name}}\"", okWhenMissing: false)).Trim();
+        if (foreignContainers.Length > 0 || foreignVolumes.Length > 0)
+            throw new InvalidOperationException(
+                "foreign etcd-node-* objects exist on the docker host — stop the foreign contour or clean it manually "
+                + $"before running live-leader tests; containers=[{foreignContainers.Replace('\n', ',')}] "
+                + $"volumes=[{foreignVolumes.Replace('\n', ',')}]");
+
+        await EnsureEtcdNodeImageAsync(ct);
+        (ApiCaPem, ApiCaKeyPem) = Api.TestPki.GenerateCa("etcdnode-live-api");
+        (ServerCertPem, ServerKeyPem) = Api.TestPki.IssueCertificate(ApiCaPem, ApiCaKeyPem, _names[0],
+            new[] { _names[1], _names[2], "etcd-node-1", "etcd-node-2", "etcd-node-3", "etcd-seed" });
+        (ClientCertPem, ClientKeyPem) = Api.TestPki.IssueCertificate(ApiCaPem, ApiCaKeyPem, "panel");
+        var window = FreePortWindow(20);
+        PortRangeFrom = window[0];
+        PortRangeTo = window[^1];
+        await _network.CreateAsync(ct);
+        _node1 = BuildNode(_names[0]);
+        _node2 = BuildNode(_names[1]);
+        _node3 = BuildNode(_names[2]);
+        await _node1.StartAsync(ct);
+        await _node2.StartAsync(ct);
+        await _node3.StartAsync(ct);
+        foreach (var name in _names)
+        {
+            _etcdPorts[name] = Node(name).GetMappedPublicPort(2379);
+            _apiPorts[name] = Node(name).GetMappedPublicPort(8080);
+        }
+        await WaitReadyAsync(ct);
+        await WaitApiReadyAsync(ct);
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        if (_node1 is not null && _node2 is not null && _node3 is not null)
+        {
+            await Gateway.DeleteAsync(Endpoint, "/etcd/", prefix: true, CancellationToken.None);
+            await Gateway.DeleteAsync(Endpoint, "/s3/clusters/", prefix: true, CancellationToken.None);
+            await Gateway.DeleteAsync(Endpoint, "/workers/api_tls/etcdnode", prefix: false, CancellationToken.None);
+        }
+
+        var telemetryDir = $"/tmp/datacluster-etcdl-it-{RunTag}";
+        foreach (var name in _names)
+        {
+            try
+            {
+                var containerName = Node(name).Name.TrimStart('/');
+                var logs = await DockerAsync($"logs --tail 20000 {containerName}", okWhenMissing: true);
+                if (logs.Length > 0)
+                {
+                    Directory.CreateDirectory(telemetryDir);
+                    await File.WriteAllTextAsync($"{telemetryDir}/{name}.log", logs);
+                }
+            }
+            catch (Exception)
+            {
+                // телеметрия — лучшее усилие, teardown продолжается
+            }
+        }
+
+        _http.Dispose();
+        if (_node1 is { } node1) await node1.DisposeAsync();
+        if (_node2 is { } node2) await node2.DisposeAsync();
+        if (_node3 is { } node3) await node3.DisposeAsync();
+        if (_ownS3 is { } ownS3) await ownS3.DisposeAsync();
+        foreach (var name in _names)
+        {
+            await RemoveVolumeAsync($"{NetworkName}-{name}-data");
+            await RemoveVolumeAsync($"{NetworkName}-{name}-snapshots");
+        }
+        await _network.DeleteAsync();
+        await AssertCleanAsync();
+    }
+
+    private async Task AssertCleanAsync()
+    {
+        var attached = await DockerAsync(
+            $"network inspect {NetworkName} --format \"{{{{len .Containers}}}}\"", okWhenMissing: true);
+        attached.Trim().Should().BeOneOf("", "0",
+            $"containers of {NetworkName} must be disposed before network teardown");
+        (await DockerAsync($"network inspect {NetworkName}", okWhenMissing: true))
+            .Should().BeEmpty($"network {NetworkName} must be deleted by teardown");
+        foreach (var name in _names)
+        {
+            (await DockerAsync($"volume inspect {NetworkName}-{name}-data", okWhenMissing: true))
+                .Should().BeEmpty($"volume {NetworkName}-{name}-data must be deleted by teardown");
+            (await DockerAsync($"volume inspect {NetworkName}-{name}-snapshots", okWhenMissing: true))
+                .Should().BeEmpty($"volume {NetworkName}-{name}-snapshots must be deleted by teardown");
+        }
+    }
+
+    private static async Task<string> DockerAsync(string args, bool okWhenMissing)
+    {
+        var psi = new System.Diagnostics.ProcessStartInfo("docker", args)
+        {
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+        };
+        using var process = System.Diagnostics.Process.Start(psi)!;
+        var stdoutTask = process.StandardOutput.ReadToEndAsync(CancellationToken.None);
+        var stderrTask = process.StandardError.ReadToEndAsync(CancellationToken.None);
+        await process.WaitForExitAsync(CancellationToken.None);
+        if (process.ExitCode == 0)
+            return await stdoutTask;
+        if (okWhenMissing)
+            return "";
+        throw new ApplicationException($"docker {args} exited {process.ExitCode}: {await stderrTask}");
+    }
+
+    private static async Task RemoveVolumeAsync(string name)
+        => await DockerAsync($"volume rm {name}", okWhenMissing: false);
+
+    public Task<string> DockerCliAsync(string args) => DockerAsync(args, okWhenMissing: false);
+
+    // Own-only уборка managed-объектов live-leader теста (N4/N20): только
+    // контейнеры, подключённые к НАШЕЙ сети NetworkName, с именем etcd-node-<k>;
+    // тома — только для найденных k; ошибки не проглатываются молча — после
+    // удаления проверяется отсутствие своих контейнеров/томов.
+    public async Task CleanupOwnManagedObjectsAsync(CancellationToken ct)
+    {
+        var filter = $"ps -a --filter network={NetworkName} --filter name=etcd-node- --format \"{{{{.Names}}}}\"";
+        var names = await DockerAsync(filter, okWhenMissing: true);
+        var ownKs = new HashSet<int>();
+        foreach (var name in names.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+        {
+            var m = System.Text.RegularExpressions.Regex.Match(name, @"^etcd-node-(\d+)$");
+            if (!m.Success) continue;
+            ownKs.Add(int.Parse(m.Groups[1].Value, System.Globalization.CultureInfo.InvariantCulture));
+            await DockerAsync($"rm -f {name}", okWhenMissing: true);
+        }
+        foreach (var k in ownKs)
+        {
+            foreach (var vol in new[] { $"etcd-node-{k}-data", $"etcd-node-{k}-snapshots" })
+                await DockerAsync($"volume rm {vol}", okWhenMissing: true);
+        }
+        var remaining = await DockerAsync(filter, okWhenMissing: true);
+        remaining.Trim().Should().BeEmpty($"own managed containers of {NetworkName} must be removed");
+        foreach (var k in ownKs)
+        {
+            (await DockerAsync($"volume inspect etcd-node-{k}-data", okWhenMissing: true))
+                .Trim().Should().BeEmpty($"etcd-node-{k}-data must be removed");
+            (await DockerAsync($"volume inspect etcd-node-{k}-snapshots", okWhenMissing: true))
+                .Trim().Should().BeEmpty($"etcd-node-{k}-snapshots must be removed");
+        }
+    }
+
+    private static async Task EnsureEtcdNodeImageAsync(CancellationToken ct)
+    {
+        try
+        {
+            await DockerAsync("image inspect datacluster/etcdnode:dev", okWhenMissing: false);
+        }
+        catch (ApplicationException)
+        {
+            throw new ApplicationException(
+                "datacluster/etcdnode:dev image is missing — static assets are not prepared. "
+                + "Run: DOTNET_CLI_UI_LANGUAGE=en dotnet run --project src/tests/DataCluster.E2ePrepare -c Release");
+        }
+    }
+
+    private static int[] FreePortWindow(int count)
+    {
+        var run = new List<int>();
+        for (var candidate = 31100; candidate <= 31999; candidate++)
+        {
+            var listener = new System.Net.Sockets.TcpListener(System.Net.IPAddress.Loopback, candidate);
+            try
+            {
+                listener.Start();
+                listener.Stop();
+                run.Add(candidate);
+                if (run.Count == count)
+                    return [.. run];
+            }
+            catch (System.Net.Sockets.SocketException)
+            {
+                run.Clear();
+            }
+        }
+        throw new InvalidOperationException(
+            $"no free continuous port window of {count} ports in 31100..31999 for live-leader contour");
+    }
+
+    private IContainer Node(string name) => name switch
+    {
+        var n when n == _names[0] => _node1 ?? throw new InvalidOperationException($"{name} is not built"),
+        var n when n == _names[1] => _node2 ?? throw new InvalidOperationException($"{name} is not built"),
+        var n when n == _names[2] => _node3 ?? throw new InvalidOperationException($"{name} is not built"),
+        _ => throw new ArgumentOutOfRangeException(nameof(name), name, null),
+    };
+
+    // Put-хелпер live-leader теста.
+    public Task<Result> PutAsync(string key, string value)
+        => Gateway.PutAsync(Endpoint, key, value, null, TestContext.Current.CancellationToken);
+
+    public Task<Result<Kv?>> GetAsync(string key)
+        => Gateway.GetAsync(Endpoint, key, TestContext.Current.CancellationToken);
+
+    // N23: ожидание готовности /healthz (200 + Healthy/Degraded) с бюджетом 30 с.
+    public static async Task<HttpResponseMessage> WaitHealthReadyAsync(HttpClient client, CancellationToken ct)
+    {
+        var deadline = DateTimeOffset.UtcNow.AddSeconds(30);
+        Exception? lastError = null;
+        while (DateTimeOffset.UtcNow < deadline)
+        {
+            try
+            {
+                var response = await client.GetAsync("/healthz", ct);
+                if (response.StatusCode == System.Net.HttpStatusCode.OK)
+                {
+                    var body = (await response.Content.ReadAsStringAsync(ct)).Trim();
+                    if (body is "Healthy" or "Degraded") return response;
+                }
+                response.Dispose();
+            }
+            catch (HttpRequestException e) { lastError = e; }
+            catch (TaskCanceledException e) when (!ct.IsCancellationRequested) { lastError = e; }
+            await Task.Delay(500, ct);
+        }
+        throw new TimeoutException($"agent API /healthz did not become ready within 30 s: {lastError?.Message}");
+    }
+
+    public string OwnS3Endpoint { get; private set; } = "";
+
+    public async Task StartOwnS3Async()
+    {
+        if (_ownS3 is not null)
+            return;
+        var ct = TestContext.Current.CancellationToken;
+        _ownS3 = new ContainerBuilder("owns3:dev")
+            .WithNetwork(_network)
+            .WithNetworkAliases("owns3")
+            .WithEnvironment("OWNS3_ROOT_USER", "it-root")
+            .WithEnvironment("OWNS3_ROOT_PASSWORD", "it-root-password")
+            .WithEnvironment("OWNS3_ACCESS_KEYS__0__ACCESSKEY", "eb-key")
+            .WithEnvironment("OWNS3_ACCESS_KEYS__0__SECRETKEY", "eb-secret")
+            .WithEnvironment("OWNS3_ACCESS_KEYS__0__POLICY", "read-write")
+            .WithPortBinding(9000, assignRandomHostPort: true)
+            .Build();
+        await _ownS3.StartAsync(ct);
+        OwnS3Endpoint = $"http://localhost:{_ownS3.GetMappedPublicPort(9000)}";
+        await WaitOwnS3ReadyAsync(ct);
+    }
+
+    public async Task SeedEtcdBackupClusterAsync()
+    {
+        await StartOwnS3Async();
+        var ct = TestContext.Current.CancellationToken;
+        await EnsureSnapshotBucketAsync();
+        var port = _ownS3!.GetMappedPublicPort(9000);
+        await Gateway.PutAsync(Endpoint, "/s3/clusters/eb/config",
+            $$"""{"platform":"owns3","nodes":1,"created_unix":1756500000,"etcd_backup":true}""",
+            lease: null, ct);
+        await Gateway.PutAsync(Endpoint, "/s3/clusters/eb/endpoints",
+            $"owns3:9000,localhost:{port}", lease: null, ct);
+        await Gateway.PutAsync(Endpoint, "/s3/clusters/eb/secrets",
+            """{"root_user":"it-root","root_password":"it-root-password","access_keys":[{"name":"backups","access_key":"eb-key","secret_key":"eb-secret","policy":"read-write"}]}""",
+            lease: null, ct);
+    }
+
+    private async Task EnsureSnapshotBucketAsync()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var config = new AmazonS3Config
+        {
+            ServiceURL = OwnS3Endpoint,
+            ForcePathStyle = true,
+            Timeout = TimeSpan.FromSeconds(7.5),
+            MaxErrorRetry = 0,
+        };
+        using var s3 = new AmazonS3Client(
+            new Amazon.Runtime.BasicAWSCredentials("it-root", "it-root-password"), config);
+        try
+        {
+            await s3.PutBucketAsync(new Amazon.S3.Model.PutBucketRequest
+            {
+                BucketName = DataCluster.Shared.Core.EtcdSnapshotBucket.Name,
+                UseClientRegion = false,
+            }, ct);
+        }
+        catch (AmazonS3Exception ex) when (ex.Message.Contains("already", StringComparison.OrdinalIgnoreCase))
+        {
+            // bucket уже существует — идемпотентно
+        }
+    }
+
+    private async Task WaitOwnS3ReadyAsync(CancellationToken ct)
+    {
+        using var probeClient = new HttpClient { Timeout = TimeSpan.FromSeconds(3) };
+        for (var i = 0; i < 30; i++)
+        {
+            try
+            {
+                using var probe = await probeClient.GetAsync(OwnS3Endpoint + "/healthz", ct);
+                if (probe.IsSuccessStatusCode)
+                    return;
+            }
+            catch (HttpRequestException)
+            {
+                // нода ещё поднимается — ждём следующей попытки
+            }
+            await Task.Delay(1000, ct);
+        }
+        throw new InvalidOperationException($"ownS3 at {OwnS3Endpoint} did not come up within 30 s");
+    }
+
+    private async Task WaitReadyAsync(CancellationToken ct)
+    {
+        using var probeClient = new HttpClient { Timeout = TimeSpan.FromSeconds(3) };
+        for (var i = 0; i < 30; i++)
+        {
+            try
+            {
+                using var probe = await probeClient.PostAsync(
+                    Endpoint + "/v3/maintenance/status",
+                    new StringContent("{}", Encoding.UTF8, "application/json"), ct);
+                if (probe.IsSuccessStatusCode)
+                    return;
+            }
+            catch (HttpRequestException)
+            {
+                // контур ещё поднимается — ждём следующей попытки
+            }
+            await Task.Delay(1000, ct);
+        }
+        throw new InvalidOperationException($"etcd at {Endpoint} did not come up within 30 probes");
+    }
+
+    private async Task WaitApiReadyAsync(CancellationToken ct)
+    {
+        var deadline = DateTimeOffset.UtcNow.AddSeconds(30);
+        foreach (var name in _names)
+        {
+            using var handler = new HttpClientHandler
+            {
+                ServerCertificateCustomValidationCallback = (_, _, _, _) => true,
+            };
+            using var http = new HttpClient(handler) { Timeout = TimeSpan.FromSeconds(2) };
+            var url = ApiEndpointOf(name) + "/healthz";
+            string? lastError = null;
+            var ready = false;
+            while (!ready && DateTimeOffset.UtcNow < deadline)
+            {
+                try
+                {
+                    using var response = await http.GetAsync(url, ct);
+                    ready = true;
+                }
+                catch (HttpRequestException e)
+                {
+                    lastError = e.Message;
+                    await Task.Delay(500, ct);
+                }
+                catch (TaskCanceledException e) when (!ct.IsCancellationRequested)
+                {
+                    lastError = e.Message;
+                    await Task.Delay(500, ct);
+                }
+            }
+            if (!ready)
+                throw new TimeoutException($"agent API {name} at {url} did not listen within 30 s: {lastError}");
+        }
+    }
+}
+
+[CollectionDefinition(Name, DisableParallelization = true)]
+public sealed class EtcdNodeLiveLeaderCollection : ICollectionFixture<EtcdNodeLiveLeaderEnvironment>
+{
+    public const string Name = "etcdnode-live-leader-env";
+}
