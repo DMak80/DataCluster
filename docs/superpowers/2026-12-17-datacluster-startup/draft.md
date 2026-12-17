@@ -108,8 +108,10 @@
 берут всё уже из etcd.
 
 **Принцип (решено):** etcd — единая точка правды конфигурации. seed пишет
-свой env-конфиг в etcd; managed-узлы читают конфигурацию из etcd и почти не
-нуждаются в env (в env остаётся только идентичность узла/флаги etcd).
+свой env-конфиг в etcd; managed-узлы читают конфигурацию из etcd.
+Правило: **где можно взять из etcd — берём из etcd, иначе — параметры
+контейнера**. Минимальный env: `ETCD_ARGS` + `ETCDNODE_ROLE` (имя — из
+hostname).
 
 Открытые вопросы:
 - семантика записи: только если ключа нет, либо перезапись при каждом старте;
@@ -139,7 +141,7 @@
 | Группа | Переменные |
 |---|---|
 | Идентичность узла | `ETCDNODE_ROLE` (поведение: seed самовыводится / managed создаётся лидером / external — наблюдение), `ETCDNODE_NODE_NAME` (id ключей `/etcd/instances/<id>`, `/etcd/api/<id>`, имя контейнера/DNS, логи), `ETCD_ARGS` (флаги процесса etcd в том же контейнере: имя, data-dir, peer/client URL, initial-cluster, token) — нужны ДО старта etcd, в etcd лежать не могут |
-| API | `ETCDNODE_API_ADVERTISE_URL`; `ETCDNODE_API_TLS_CLIENT_CA` (клиентский CA; в ключе `/workers/api_tls/etcdnode` его нет) |
+| API | `ETCDNODE_API_ADVERTISE_URL` (вычисляется: `https://<имя узла>:8080`); `ETCDNODE_API_TLS_CLIENT_CA` (клиентский CA — предлагается хранить в etcd) |
 | Docker-транспорт | `ETCDNODE_DOCKER__MODE`, `HOSTS__*__NAME/ENDPOINT`, `SWARM_MANAGER`, `NETWORK`, `IMAGES__ETCD_NODE` |
 | Docker-секреты | `ETCDNODE_DOCKER_TLS_{CA,CERT,KEY}`, `ETCDNODE_DOCKER_SSH_{KEY,FINGERPRINT}` (+ `*_PATH`) |
 | Пороги | `ETCDNODE_THRESHOLDS__{NODE_BOOT_SEC,NODE_DEAD_SEC,HEALTH_INTERVAL_SEC}` |
