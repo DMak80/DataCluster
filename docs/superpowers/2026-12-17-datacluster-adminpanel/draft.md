@@ -44,6 +44,10 @@
 - Набросок ключей: `/settings/services/<name>/image`, `/settings/services/<name>/count`, `/settings/services/<name>/ports/<i>/{container,host}`, `/settings/services/<name>/env/<KEY>`; сеть — общая `/settings/docker/network`.
 - Seed пишет декларацию `adminpanel` на bootstrap (txn только отсутствующих ключей, как весь `/settings/**`).
 
+### 0.7. Пароль и ZIP
+
+- ZIP содержит только серты и настройки; хэш пароля в архив НЕ попадает. При старте нового контура оператор вводит пароль заново; существующий хэш в etcd seed не перезаписывает.
+
 ## 1. Открытые вопросы
 
 1. ~~Набор страниц~~ — решено: etcd-контур, Воркеры (только etcdnode), Алерты, Overview (обрезанный до etcd).
