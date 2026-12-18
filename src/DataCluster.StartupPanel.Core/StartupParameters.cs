@@ -1,10 +1,13 @@
 using System.Text.Json.Serialization;
 
+using DataCluster.StartupPanel.Core.Docker;
+
 namespace DataCluster.StartupPanel.Core;
 
 /// <summary>Параметры старта из формы оператора (arch/startup-panel/03-startup-process.md):
-/// сеть контура, N managed-узлов (1..7), режим TLS. Остальное — фиксированные
-/// дефолты канона (<see cref="StartupDefaults"/>) и в форму не входят.</summary>
+/// сеть контура, N managed-узлов (1..7), режим TLS, docker-подключение
+/// (<see cref="DockerSettings"/> — arch/startup-panel/02-api.md §2.1). Остальное —
+/// фиксированные дефолты канона (<see cref="StartupDefaults"/>) и в форму не входят.</summary>
 public sealed class StartupParameters
 {
     /// <summary>Имя единой docker-сети контура (панель создаёт её сама).</summary>
@@ -18,15 +21,19 @@ public sealed class StartupParameters
     [JsonConverter(typeof(JsonStringEnumConverter))]
     public StartupTlsMode TlsMode { get; set; } = StartupTlsMode.Generate;
 
+    /// <summary>Docker-подключение панели (endpoint/TLS/SSH —
+    /// arch/startup-panel/02-api.md §2.1): им пользуются /api/check и весь прогон старта.</summary>
+    public DockerSettings Docker { get; set; } = new();
+
     /// <summary>Валидация формы (arch/startup-panel/02-api.md §2):
-    /// имя сети непустое, N 1..7. Текст ошибки — для `detail`/HTTP 400.</summary>
+    /// имя сети непустое, N 1..7, docker-подключение. Текст ошибки — для `detail`/HTTP 400.</summary>
     public string? Validate()
     {
         if (string.IsNullOrWhiteSpace(Network))
             return "Имя сети контура не задано";
         if (NodeCount is < 1 or > 7)
             return "Число managed-узлов должно быть от 1 до 7";
-        return null;
+        return Docker.Validate();
     }
 }
 

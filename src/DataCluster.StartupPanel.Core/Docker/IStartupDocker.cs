@@ -7,10 +7,13 @@ namespace DataCluster.StartupPanel.Core.Docker;
 /// оркестратор работает ТОЛЬКО с фасадом — юнит-тесты фейкат фасад, а не весь
 /// IDockerEngine; docker-семантика (идемпотентность 404/409, Engine API v1.44)
 /// остаётся в Shared.Docker.</summary>
-public interface IStartupDocker
+public interface IStartupDocker : IAsyncDisposable
 {
     /// <summary>Проверка доступности демона.</summary>
     Task<Result> PingAsync(CancellationToken ct);
+
+    /// <summary>Версия и архитектура сервера docker (GET /version).</summary>
+    Task<Result<DockerServerVersion>> GetServerVersionAsync(CancellationToken ct);
 
     /// <summary>Наличие образа на демоне (404 = false).</summary>
     Task<Result<bool>> ImageExistsAsync(string image, CancellationToken ct);

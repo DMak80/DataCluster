@@ -4,20 +4,25 @@ using DataCluster.Shared.Docker;
 namespace DataCluster.StartupPanel.Core.Docker;
 
 /// <summary>Адаптер фасада панели над IDockerEngine (arch/startup-panel/01-module.md §3):
-/// движок — через DockerEngineFactory, endpoint `unix:///var/run/docker.sock`
-/// (Engine API v1.44 закреплён фабрикой).</summary>
+/// движок создаётся фабрикой ИЗ параметров docker-подключения
+/// (<see cref="DockerSettings"/> — arch/startup-panel/02-api.md §2.1; дефолт —
+/// локальный сокет; Engine API v1.44 закреплён фабрикой).</summary>
 public sealed class ContourDocker : IStartupDocker, IAsyncDisposable
 {
     private readonly DockerEngineFactory _factory;
     private readonly IDockerEngine _engine;
 
-    public ContourDocker(DockerEngineFactory? factory = null)
+    public ContourDocker(DockerSettings? settings = null, DockerEngineFactory? factory = null)
     {
-        _factory = factory ?? new DockerEngineFactory();
-        _engine = _factory.Create(StartupDefaults.PlainHostEndpoint);
+        settings ??= new DockerSettings();
+        _factory = factory ?? settings.CreateFactory();
+        _engine = _factory.Create(settings.Endpoint);
     }
 
     public Task<Result> PingAsync(CancellationToken ct) => _engine.PingAsync(ct);
+
+    public Task<Result<DockerServerVersion>> GetServerVersionAsync(CancellationToken ct)
+        => _engine.GetVersionAsync(ct);
 
     public Task<Result<bool>> ImageExistsAsync(string image, CancellationToken ct)
         => _engine.ImageExistsAsync(image, ct);

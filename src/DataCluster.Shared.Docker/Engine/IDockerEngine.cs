@@ -10,6 +10,9 @@ namespace DataCluster.Shared.Docker;
 public interface IDockerEngine : IAsyncDisposable
 {
     Task<Result> PingAsync(CancellationToken ct);
+
+    /// <summary>Версия и архитектура сервера docker (GET /version: Version/Arch).</summary>
+    Task<Result<DockerServerVersion>> GetVersionAsync(CancellationToken ct);
     Task<Result<IReadOnlyList<DockerContainer>>> ListContainersAsync(string namePrefix, bool all, CancellationToken ct);
     Task<Result<DockerContainerInspect>> InspectContainerAsync(string id, CancellationToken ct);
     Task<Result<string>> GetContainerLogsAsync(string idOrName, int tail, CancellationToken ct);
@@ -65,6 +68,10 @@ public interface IDockerEngine : IAsyncDisposable
 // Контейнер из /containers/json (Names — с ведущим "/"; Labels — label'ы
 // контейнера, напр. s3worker=<C> — точность перечисления объектов кластера,
 // null — ответ без labels, фейк-движки).
+/// <summary>Факт о сервере docker (GET /version): версия демона и
+/// архитектура процессора хоста.</summary>
+public sealed record DockerServerVersion(string Version, string Architecture);
+
 public sealed record DockerContainer(
     string Id, string[] Names, string State, string Image,
     IReadOnlyDictionary<string, string>? Labels = null);

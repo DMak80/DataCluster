@@ -50,6 +50,7 @@ public class EtcdNodeDriverContainerSpecTests
         private static Task<Result> Ns() => Task.FromResult(Result.Failed(new NotSupportedException()));
         private static Task<Result<T>> Ns<T>() => Task.FromResult(Result<T>.Failed(new NotSupportedException()));
         public Task<Result> PingAsync(CancellationToken ct) => Ns();
+        public Task<Result<DockerServerVersion>> GetVersionAsync(CancellationToken ct) => Ns<DockerServerVersion>();
         public Task<Result<DockerContainerInspect>> InspectContainerAsync(string id, CancellationToken ct) => Ns<DockerContainerInspect>();
         public Task<Result<string>> GetContainerLogsAsync(string idOrName, int tail, CancellationToken ct) => Ns<string>();
         public Task<Result> StopContainerAsync(string idOrName, int timeoutSec, CancellationToken ct) => Ns();

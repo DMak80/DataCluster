@@ -40,6 +40,7 @@ public class PanelSelfStopTests
     private sealed class GuardedDocker(IStartupDocker inner, List<string> stopped) : IStartupDocker
     {
         public Task<Result> PingAsync(CancellationToken ct) => inner.PingAsync(ct);
+        public Task<Result<DockerServerVersion>> GetServerVersionAsync(CancellationToken ct) => inner.GetServerVersionAsync(ct);
         public Task<Result<bool>> ImageExistsAsync(string image, CancellationToken ct) => inner.ImageExistsAsync(image, ct);
         public Task<Result> EnsureNetworkAsync(string name, CancellationToken ct) => inner.EnsureNetworkAsync(name, ct);
         public Task<Result> DeleteNetworkAsync(string name, CancellationToken ct) => inner.DeleteNetworkAsync(name, ct);
@@ -58,5 +59,6 @@ public class PanelSelfStopTests
         public Task<Result<IReadOnlyList<string>>> ListVolumesAsync(string namePrefix, CancellationToken ct) => inner.ListVolumesAsync(namePrefix, ct);
         public Task<Result> EnsureVolumeAsync(string name, CancellationToken ct) => inner.EnsureVolumeAsync(name, ct);
         public Task<Result> DeleteVolumeAsync(string name, CancellationToken ct) => inner.DeleteVolumeAsync(name, ct);
+        public ValueTask DisposeAsync() => inner.DisposeAsync();
     }
 }

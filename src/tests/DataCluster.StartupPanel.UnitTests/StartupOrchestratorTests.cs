@@ -13,8 +13,10 @@ public class StartupOrchestratorTests
     {
         docker ??= new FakeStartupDocker { Images = { StartupDefaults.Image } };
         var state = new StartupRunState();
+        // Фасад прогона — из docker-подключения параметров: фабрика подменяет
+        // создание движка fake-фасадом (arch/startup-panel/01-module.md §3).
         var orchestrator = new StartupOrchestrator(
-            docker, new StartupParametersStore(), state, new ContourCleanup(docker));
+            new StartupParametersStore(), state, _ => docker);
         return (docker, orchestrator, state);
     }
 
@@ -66,7 +68,7 @@ public class StartupOrchestratorTests
         var store = new StartupParametersStore();
         var docker = new FakeStartupDocker { Images = { StartupDefaults.Image } };
         var state = new StartupRunState();
-        var orchestrator = new StartupOrchestrator(docker, store, state, new ContourCleanup(docker));
+        var orchestrator = new StartupOrchestrator(store, state, _ => docker);
 
         orchestrator.TryStart(Valid()).Should().BeTrue();
         await WaitFinishedAsync(orchestrator);
@@ -109,6 +111,28 @@ public class StartupOrchestratorTests
         state.Snapshot().Run.Should().Be(StartupRunStatus.Completed);
         Step(state, StepIds.AlreadyRunning).State.Should().Be(StartupStepState.Ok);
         docker.Created.Should().Contain(c => c.Name == "etcd-seed");
+    }
+
+    [Fact]
+    public async Task EngineCreationFails_RunFailsAndRunningResets()
+    {
+        // Ошибка создания движка (ssh-туннель, TLS-материал) — прогон Failed,
+        // _running сброшен: следующий старт не 409 (arch/startup-panel/02-api.md §2.2).
+        var state = new StartupRunState();
+        var orchestrator = new StartupOrchestrator(
+            new StartupParametersStore(), state,
+            _ => throw new ApplicationException("ssh tunnel failed"));
+
+        orchestrator.TryStart(Valid()).Should().BeTrue();
+        await WaitFinishedAsync(orchestrator);
+
+        state.Snapshot().Run.Should().Be(StartupRunStatus.Failed);
+        state.Snapshot().LastError.Should().Contain("ssh tunnel failed");
+        Step(state, StepIds.DockerCheck).State.Should().Be(StartupStepState.Failed);
+
+        orchestrator.IsRunning.Should().BeFalse();
+        orchestrator.TryStart(Valid()).Should().BeTrue("прогон не должен навсегда остаться Running");
+        await WaitFinishedAsync(orchestrator);
     }
 
     [Fact]

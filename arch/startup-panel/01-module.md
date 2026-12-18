@@ -10,7 +10,7 @@
 | Часть | Назначение |
 |---|---|
 | `DataCluster.StartupPanel.Api` (Web) | Kestrel-хост, HTTP endpoints ([02-api.md](02-api.md)), static `wwwroot` |
-| `DataCluster.StartupPanel.Core` | параметры/дефолты, TLS-генератор, ZIP-кодек, docker-оркестрация, состояние прогона, self-stop |
+| `DataCluster.StartupPanel.Core` | параметры/дефолты (включая docker-подключение — [02-api.md](02-api.md) §2.1), TLS-генератор, ZIP-кодек, docker-оркестрация, состояние прогона, self-stop |
 | `wwwroot/index.html` | страница оператора: форма, кнопки «Старт»/«Стоп», Export/Import, таблица 11 шагов с online-статусами |
 
 Зависимости Core: `DataCluster.Shared.Docker` (типы `ContainerSpec`/
@@ -22,10 +22,11 @@
 
 - Образ `datacluster/startup-panel:dev`, контейнер панели ВНЕ сети ДЦ —
   сеть контура панель создаёт сама; развёртывание — [05-deployment.md](05-deployment.md).
-- Доступ к docker — ТОЛЬКО через bind `docker.sock`, endpoint
-  `unix:///var/run/docker.sock`, Engine API v1.44 (закреплён в
-  `DockerEngineFactory`); CLI docker в контейнере отсутствует и не
-  используется.
+- Движок docker создаётся фабрикой `DockerEngineFactory` ИЗ параметров
+  docker-подключения формы ([02-api.md](02-api.md) §2.1; Engine API v1.44
+  закреплён фабрикой): дефолт endpoint `unix:///var/run/docker.sock`
+  (bind `docker.sock`), опционально tcp+mTLS или ssh-туннель. CLI docker
+  в контейнере отсутствует и не используется.
 - Настройки панели (параметры формы + TLS-пакет) — ТОЛЬКО в памяти
   процесса: без volume, без автосохранения; перезапуск сбрасывает к
   дефолтам; перенос — ZIP export/import ([04-tls-zip.md](04-tls-zip.md)).
@@ -36,10 +37,13 @@
 
 Core держит узкий фасад `IStartupDocker` (ping, наличие образа, сеть,
 контейнеры по префиксу, инспект, create/start/stop/remove, тома) и адаптер
-`ContourDocker` над `IDockerEngine` (`DockerEngineFactory`). Оркестратор
-([03-startup-process.md](03-startup-process.md)) работает ТОЛЬКО с фасадом —
-юнит-тесты фейкат фасад, а не весь движок; docker-семантика (идемпотентность
-404/409, API v1.44) остаётся в `Shared.Docker`.
+`ContourDocker` над `IDockerEngine`: движок создаётся через
+`DockerEngineFactory` из параметров docker-подключения (`DockerSettings`:
+endpoint, TLS, SSH; дефолт — локальный сокет). Оркестратор
+([03-startup-process.md](03-startup-process.md)) и проверка образов работают
+ТОЛЬКО с фасадом, созданным из параметров прогона/запроса, — юнит-тесты
+фейкат фасад, а не весь движок; docker-семантика (идемпотентность 404/409,
+API v1.44) остаётся в `Shared.Docker`.
 
 ## 4. Инварианты
 

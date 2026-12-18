@@ -1,4 +1,5 @@
 using DataCluster.Shared.Docker;
+using DataCluster.StartupPanel.Core.Images;
 using DataCluster.StartupPanel.Core.State;
 
 namespace DataCluster.StartupPanel.Core.Docker;
@@ -7,27 +8,27 @@ namespace DataCluster.StartupPanel.Core.Docker;
 /// последовательный автомат 11 шагов на фасаде IStartupDocker, online-обновление
 /// доски StartupRunState, дедлайны ожиданий — дефолты канона (NodeBootSec),
 /// опрос — ScanIntervalSec; при ошибке любого шага — полная own-only зачистка
-/// (ContourCleanup) и прогон Failed; фоновое исполнение, одновременно один прогон.</summary>
+/// (ContourCleanup) и прогон Failed; фоновое исполнение, одновременно один прогон.
+/// Фасад создаётся НА КАЖДЫЙ прогон из параметров docker-подключения формы
+/// (arch/startup-panel/02-api.md §2.1; дефолт — локальный сокет).</summary>
 public sealed class StartupOrchestrator
 {
-    private readonly IStartupDocker _docker;
     private readonly StartupParametersStore _store;
     private readonly StartupRunState _state;
-    private readonly ContourCleanup _cleanup;
+    private readonly Func<DockerSettings, IStartupDocker> _dockerFactory;
     private int _running;
     private string _currentStep = StepIds.DockerCheck;
     private string _network = "";
+    private string? _engineError;
 
     public StartupOrchestrator(
-        IStartupDocker docker,
         StartupParametersStore store,
         StartupRunState state,
-        ContourCleanup? cleanup = null)
+        Func<DockerSettings, IStartupDocker>? dockerFactory = null)
     {
-        _docker = docker;
         _store = store;
         _state = state;
-        _cleanup = cleanup ?? new ContourCleanup(docker);
+        _dockerFactory = dockerFactory ?? (settings => new ContourDocker(settings));
     }
 
     /// <summary>Идёт ли сейчас прогон (второй старт — конфликт 409).</summary>
@@ -51,36 +52,46 @@ public sealed class StartupOrchestrator
     private async Task RunAsync(StartupParameters parameters)
     {
         _network = parameters.Network;
+        // Фасад прогона — из docker-подключения формы (02-api.md §2.1).
+        // Создание движка может упасть (ssh-туннель, TLS-материал) — оно
+        // ДОЛЖНО приводить к Failed, а не оставлять прогон Running.
+        await using IStartupDocker? docker = TryCreateEngine(parameters);
         try
         {
-            await DockerCheckAsync();
-            if (!await AlreadyRunningAsync(parameters))
+            if (docker is null)
+                throw new ApplicationException(_engineError ?? "docker-подключение не создано");
+            var cleanup = new ContourCleanup(docker);
+            await DockerCheckAsync(docker);
+            if (!await AlreadyRunningAsync(docker, parameters))
             {
-                await CleanupRepeatAsync(parameters.Network);
-                await NetworkAsync(parameters.Network);
+                await CleanupRepeatAsync(cleanup, parameters.Network);
+                await NetworkAsync(docker, parameters.Network);
                 await TlsSettingsAsync(parameters);
-                await SeedCreateAsync(parameters);
-                await EtcdInitAsync();
-                await ManagedNodesAsync(parameters.NodeCount);
-                await SeedExitAsync();
-                await SeedRemoveAsync();
-                await VerifyAsync(parameters.NodeCount);
+                await SeedCreateAsync(docker, parameters);
+                await EtcdInitAsync(docker);
+                await ManagedNodesAsync(docker, parameters.NodeCount);
+                await SeedExitAsync(docker);
+                await SeedRemoveAsync(docker);
+                await VerifyAsync(docker, parameters.NodeCount);
             }
 
             _state.MarkCompleted();
         }
         catch (Exception e)
         {
-            // Полная зачистка созданного этим прогоном; сама зачистка не должна
-            // скрыть первопричину — её сбой добавляется в текст ошибки.
+            // Полная зачистка созданного этим прогоном (движок мог не создаться —
+            // тогда зачищать нечего); сама зачистка не должна скрыть первопричину.
             var message = e.Message;
-            try
+            if (docker is not null)
             {
-                await _cleanup.RunAsync(parameters.Network, CancellationToken.None);
-            }
-            catch (Exception cleanupError)
-            {
-                message += $"; зачистка тоже упала: {cleanupError.Message}";
+                try
+                {
+                    await new ContourCleanup(docker).RunAsync(parameters.Network, CancellationToken.None);
+                }
+                catch (Exception cleanupError)
+                {
+                    message += $"; зачистка тоже упала: {cleanupError.Message}";
+                }
             }
 
             _state.MarkFailed(_currentStep, message);
@@ -91,33 +102,50 @@ public sealed class StartupOrchestrator
         }
     }
 
+    /// <summary>Создание движка из параметров подключения: исключение (ssh-туннель,
+    /// TLS-материал) — не исключение прогона, а его Failed с текстом ошибки.</summary>
+    private IStartupDocker? TryCreateEngine(StartupParameters parameters)
+    {
+        try
+        {
+            return _dockerFactory(parameters.Docker);
+        }
+        catch (Exception e)
+        {
+            _engineError = $"docker-подключение не создано: {e.Message}";
+            return null;
+        }
+    }
+
     // ===== Шаги (порядок канона arch/startup-panel/03-startup-process.md §3) =====
 
-    private async Task DockerCheckAsync()
+    private async Task DockerCheckAsync(IStartupDocker docker)
     {
         const string step = StepIds.DockerCheck;
         _currentStep = step;
         _state.MarkRunning(step);
-        var ping = await _docker.PingAsync(CancellationToken.None);
+        var ping = await docker.PingAsync(CancellationToken.None);
         if (!ping.IsSuccess)
             throw new ApplicationException($"docker недоступен: {ping.Error!.Message}");
-        var image = await _docker.ImageExistsAsync(StartupDefaults.Image, CancellationToken.None);
-        if (!image.IsSuccess)
-            throw new ApplicationException($"проверка образа упала: {image.Error!.Message}");
-        if (!image.Value)
+
+        // Образ узла — тот же механизм, что у POST /api/check (02-api.md §2.2);
+        // отсутствие образа блокирует старт ДО создания чего-либо.
+        var checks = await new ImageChecker(docker).CheckAllAsync(CancellationToken.None);
+        var nodeImage = checks.Single(c => c.Image == StartupDefaults.Image);
+        if (!nodeImage.Present)
             throw new ApplicationException(
-                $"образ {StartupDefaults.Image} отсутствует на docker-хосте — соберите его (E2ePrepare)");
+                nodeImage.Error ?? $"образ {StartupDefaults.Image} отсутствует на docker-хосте — соберите его (E2ePrepare)");
         _state.MarkOk(step, $"образ {StartupDefaults.Image} на месте");
     }
 
     /// <summary>Шаг 2: «уже запущено?» — true завершает прогон (Completed),
     /// false — старт продолжается шагом 3.</summary>
-    private async Task<bool> AlreadyRunningAsync(StartupParameters parameters)
+    private async Task<bool> AlreadyRunningAsync(IStartupDocker docker, StartupParameters parameters)
     {
         const string step = StepIds.AlreadyRunning;
         _currentStep = step;
         _state.MarkRunning(step);
-        var running = await RunningManagedAsync(parameters.Network);
+        var running = await RunningManagedAsync(docker, parameters.Network);
         if (running.Count > 0)
         {
             _state.CompleteAlreadyRunning("Контур уже запущен — действий не требуется");
@@ -128,21 +156,21 @@ public sealed class StartupOrchestrator
         return false;
     }
 
-    private async Task CleanupRepeatAsync(string network)
+    private async Task CleanupRepeatAsync(ContourCleanup cleanup, string network)
     {
         const string step = StepIds.CleanupRepeat;
         _currentStep = step;
         _state.MarkRunning(step);
-        await _cleanup.RunAsync(network, CancellationToken.None);
+        await cleanup.RunAsync(network, CancellationToken.None);
         _state.MarkOk(step);
     }
 
-    private async Task NetworkAsync(string network)
+    private async Task NetworkAsync(IStartupDocker docker, string network)
     {
         const string step = StepIds.Network;
         _currentStep = step;
         _state.MarkRunning(step);
-        var result = await _docker.EnsureNetworkAsync(network, CancellationToken.None);
+        var result = await docker.EnsureNetworkAsync(network, CancellationToken.None);
         if (!result.IsSuccess)
             throw new ApplicationException($"сеть {network}: {result.Error!.Message}");
         _state.MarkOk(step, network);
@@ -164,7 +192,7 @@ public sealed class StartupOrchestrator
         _state.MarkOk(step, $"TLS: {parameters.TlsMode}, N={parameters.NodeCount}");
     }
 
-    private async Task SeedCreateAsync(StartupParameters parameters)
+    private async Task SeedCreateAsync(IStartupDocker docker, StartupParameters parameters)
     {
         const string step = StepIds.SeedCreate;
         _currentStep = step;
@@ -175,16 +203,16 @@ public sealed class StartupOrchestrator
         // Временные тома seed'а создаёт панель (удаляет зачистка/seed-remove).
         foreach (var volume in new[] { SeedSpecBuilder.SeedDataVolume, SeedSpecBuilder.SeedSnapshotsVolume })
         {
-            var ensured = await _docker.EnsureVolumeAsync(volume, CancellationToken.None);
+            var ensured = await docker.EnsureVolumeAsync(volume, CancellationToken.None);
             if (!ensured.IsSuccess)
                 throw new ApplicationException($"том {volume}: {ensured.Error!.Message}");
         }
 
         var spec = SeedSpecBuilder.BuildSpec(parameters, tls);
-        var created = await _docker.CreateContainerAsync(spec, SeedSpecBuilder.SeedName, CancellationToken.None);
+        var created = await docker.CreateContainerAsync(spec, SeedSpecBuilder.SeedName, CancellationToken.None);
         if (!created.IsSuccess)
             throw new ApplicationException($"создание {SeedSpecBuilder.SeedName}: {created.Error!.Message}");
-        var started = await _docker.StartContainerAsync(SeedSpecBuilder.SeedName, CancellationToken.None);
+        var started = await docker.StartContainerAsync(SeedSpecBuilder.SeedName, CancellationToken.None);
         if (!started.IsSuccess)
             throw new ApplicationException($"старт {SeedSpecBuilder.SeedName}: {started.Error!.Message}");
         _state.MarkOk(step, SeedSpecBuilder.SeedName);
@@ -192,14 +220,14 @@ public sealed class StartupOrchestrator
 
     /// <summary>Шаг 7: bootstrap дошёл до доводки состава — появился первый
     /// работающий managed-контейнер (docker-факт, панель API узлов не зовёт).</summary>
-    private async Task EtcdInitAsync()
+    private async Task EtcdInitAsync(IStartupDocker docker)
     {
         const string step = StepIds.EtcdInit;
         _currentStep = step;
         _state.MarkRunning(step);
         var network = _network;
         var appeared = await WaitUntilAsync(
-            async () => (await RunningManagedAsync(network)).Count > 0,
+            async () => (await RunningManagedAsync(docker, network)).Count > 0,
             CancellationToken.None);
         if (!appeared)
             throw new ApplicationException(
@@ -208,14 +236,14 @@ public sealed class StartupOrchestrator
     }
 
     /// <summary>Шаг 8: все N managed-узлов Running.</summary>
-    private async Task ManagedNodesAsync(int nodeCount)
+    private async Task ManagedNodesAsync(IStartupDocker docker, int nodeCount)
     {
         const string step = StepIds.ManagedNodes;
         _currentStep = step;
         _state.MarkRunning(step);
         var network = _network;
         var allUp = await WaitUntilAsync(
-            async () => (await RunningManagedAsync(network)).Count >= nodeCount,
+            async () => (await RunningManagedAsync(docker, network)).Count >= nodeCount,
             CancellationToken.None);
         if (!allUp)
             throw new ApplicationException(
@@ -224,14 +252,14 @@ public sealed class StartupOrchestrator
     }
 
     /// <summary>Шаг 9: штатный self-stop seed'а — контейнер Exited.</summary>
-    private async Task SeedExitAsync()
+    private async Task SeedExitAsync(IStartupDocker docker)
     {
         const string step = StepIds.SeedExit;
         _currentStep = step;
         _state.MarkRunning(step);
         var exited = await WaitUntilAsync(async () =>
         {
-            var list = await _docker.ListContainersAsync(
+            var list = await docker.ListContainersAsync(
                 ContourCleanup.SeedPrefix, all: true, CancellationToken.None);
             if (!list.IsSuccess)
                 return false;
@@ -243,29 +271,29 @@ public sealed class StartupOrchestrator
         _state.MarkOk(step, $"{SeedSpecBuilder.SeedName} остановлен штатно");
     }
 
-    private async Task SeedRemoveAsync()
+    private async Task SeedRemoveAsync(IStartupDocker docker)
     {
         const string step = StepIds.SeedRemove;
         _currentStep = step;
         _state.MarkRunning(step);
-        (await _docker.RemoveContainerAsync(SeedSpecBuilder.SeedName, force: true, CancellationToken.None))
+        (await docker.RemoveContainerAsync(SeedSpecBuilder.SeedName, force: true, CancellationToken.None))
             .Throw();
         foreach (var volume in new[] { SeedSpecBuilder.SeedDataVolume, SeedSpecBuilder.SeedSnapshotsVolume })
-            (await _docker.DeleteVolumeAsync(volume, CancellationToken.None)).Throw();
+            (await docker.DeleteVolumeAsync(volume, CancellationToken.None)).Throw();
         _state.MarkOk(step);
     }
 
-    private async Task VerifyAsync(int nodeCount)
+    private async Task VerifyAsync(IStartupDocker docker, int nodeCount)
     {
         const string step = StepIds.Verify;
         _currentStep = step;
         _state.MarkRunning(step);
         var network = _network;
-        var running = await RunningManagedAsync(network);
+        var running = await RunningManagedAsync(docker, network);
         if (running.Count != nodeCount)
             throw new ApplicationException(
                 $"проверка не пройдена: работающих etcdNode {running.Count}, ожидается {nodeCount}");
-        var seed = await _docker.ListContainersAsync(
+        var seed = await docker.ListContainersAsync(
             ContourCleanup.SeedPrefix, all: true, CancellationToken.None);
         if (!seed.IsSuccess)
             throw new ApplicationException($"проверка seed: {seed.Error!.Message}");
@@ -278,16 +306,16 @@ public sealed class StartupOrchestrator
 
     /// <summary>Работающие managed-контейнеры В СЕТИ параметров (docker-факты:
     /// list running по префиксу + инспект сетей — контур других сетей не считается).</summary>
-    private async Task<List<DockerContainer>> RunningManagedAsync(string network)
+    private async Task<List<DockerContainer>> RunningManagedAsync(IStartupDocker docker, string network)
     {
-        var list = await _docker.ListContainersAsync(
+        var list = await docker.ListContainersAsync(
             ContourCleanup.ManagedPrefix, all: false, CancellationToken.None);
         if (!list.IsSuccess)
             throw new ApplicationException($"листинг контейнеров: {list.Error!.Message}");
         var running = new List<DockerContainer>();
         foreach (var container in list.Value)
         {
-            var inspect = await _docker.InspectContainerAsync(container.Id, CancellationToken.None);
+            var inspect = await docker.InspectContainerAsync(container.Id, CancellationToken.None);
             if (!inspect.IsSuccess)
                 throw new ApplicationException($"инспект {container.Id}: {inspect.Error!.Message}");
             if (inspect.Value.Networks?.Contains(network) == true)

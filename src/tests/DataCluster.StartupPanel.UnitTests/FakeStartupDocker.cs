@@ -25,6 +25,17 @@ public sealed class FakeStartupDocker : IStartupDocker
         ? PingHook()
         : Task.FromResult(PingOk ? Result.Success() : Result.Failed(new ApplicationException("daemon down")));
 
+    public Func<Task<Result<DockerServerVersion>>>? VersionHook { get; set; }
+
+    public string ServerVersion { get; set; } = "27.3.1";
+
+    public string ServerArchitecture { get; set; } = "arm64";
+
+    public Task<Result<DockerServerVersion>> GetServerVersionAsync(CancellationToken ct) => VersionHook is not null
+        ? VersionHook()
+        : Task.FromResult(Result<DockerServerVersion>.Success(
+            new DockerServerVersion(ServerVersion, ServerArchitecture)));
+
     public Task<Result<bool>> ImageExistsAsync(string image, CancellationToken ct) => ImageHook is not null
         ? ImageHook()
         : Task.FromResult(Result<bool>.Success(Images.Contains(image)));
@@ -146,4 +157,6 @@ public sealed class FakeStartupDocker : IStartupDocker
         RemovedVolumes.Add(name);
         return Task.FromResult(Result.Success());
     }
+
+    public ValueTask DisposeAsync() => ValueTask.CompletedTask;
 }

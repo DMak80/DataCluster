@@ -16,9 +16,14 @@ public static class StartupZipCodec
     private const string SettingsEntry = "settings.json";
     private const string TlsPrefix = "tls/";
 
+    // camelCase — канон settings.json (arch/startup-panel/04-tls-zip.md §2, как
+    // JSON API); импорт регистронезависимый: архив в PascalCase (прежние
+    // выгрузки) не должен молча превращаться в дефолты.
     private static readonly JsonSerializerOptions Json = new()
     {
         DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull,
+        PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
+        PropertyNameCaseInsensitive = true,
         Converters = { new JsonStringEnumConverter() },
     };
 

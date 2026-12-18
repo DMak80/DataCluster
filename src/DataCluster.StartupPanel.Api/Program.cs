@@ -1,6 +1,7 @@
 using System.Text.Json.Serialization;
 using DataCluster.StartupPanel.Core;
 using DataCluster.StartupPanel.Core.Docker;
+using DataCluster.StartupPanel.Core.Images;
 using DataCluster.StartupPanel.Core.State;
 using DataCluster.StartupPanel.Core.Tls;
 using DataCluster.StartupPanel.Core.Zip;
@@ -16,12 +17,12 @@ var builder = WebApplication.CreateBuilder(args);
 builder.Services.ConfigureHttpJsonOptions(options =>
     options.SerializerOptions.Converters.Add(new JsonStringEnumConverter()));
 
-// docker доступ — через bind docker.sock (endpoint фасада), контур
-// оркестрируется фоновым прогоном; доска состояния — общая.
+// docker доступ: движок /api/check и прогона создаётся из параметров
+// подключения формы (дефолт — bind docker.sock); синглтон-фасад — ТОЛЬКО
+// для self-stop (диагностика собственного контейнера, не контура).
 builder.Services.AddSingleton<StartupParametersStore>();
 builder.Services.AddSingleton<StartupRunState>();
-builder.Services.AddSingleton<IStartupDocker, ContourDocker>();
-builder.Services.AddSingleton<ContourCleanup>();
+builder.Services.AddSingleton<IStartupDocker>(new ContourDocker());
 builder.Services.AddSingleton<StartupOrchestrator>();
 builder.Services.AddSingleton<PanelSelfStop>();
 
@@ -40,7 +41,7 @@ app.MapGet("/api/startup", (StartupParametersStore store) => store.Current);
 // Сохранить параметры: валидация формы (сеть непустая, N 1..7) — 400 при ошибке.
 app.MapPut("/api/startup", (StartupParametersStore store, StartupParameters parameters) =>
 {
-    var error = parameters.Validate();
+    var error = parameters.Validate();  // сеть, N, docker-подключение (02-api.md §2.1)
     if (error is not null)
         return Results.ValidationProblem(new Dictionary<string, string[]> { ["parameters"] = [error] });
     store.Update(parameters);
@@ -79,6 +80,37 @@ app.MapPost("/api/stop", (HttpContext http, PanelSelfStop selfStop) =>
     return Results.Ok(new { stopping = true });
 });
 
+// Единственный образ контура — узел datacluster/etcdnode:dev, origin local
+// (arch/startup-panel/02-api.md §2.2).
+app.MapGet("/api/images", () => SystemImageList.Images);
+
+// Проверка docker-соединения и образов по параметрам подключения из тела
+// (arch/startup-panel/02-api.md §2.2; пустое тело — дефолтное подключение,
+// локальный сокет). docker.ok=false — images пустой; 400 — параметры невалидны.
+app.MapPost("/api/check", async (DockerCheckRequest? request = null, CancellationToken ct = default) =>
+{
+    // Пустое тело — дефолтное подключение (arch/startup-panel/02-api.md §2.2).
+    var settings = request?.Docker ?? new DockerSettings();
+    if (settings.Validate() is { } validationError)
+        return Results.ValidationProblem(new Dictionary<string, string[]> { ["docker"] = [validationError] });
+
+    // Ошибка создания движка (ssh-туннель, TLS-материал) — контрактная
+    // docker.ok=false, не 500 (arch/startup-panel/02-api.md §2.2).
+    ContourDocker? docker = null;
+    try
+    {
+        docker = new ContourDocker(settings);
+    }
+    catch (Exception e)
+    {
+        return Results.Ok(new DockerCheckResult(
+            new DockerCheckOutcome(false, $"docker-подключение: {e.Message}", null, null), []));
+    }
+
+    await using (docker)
+        return Results.Ok(await DockerCheckRunner.RunAsync(docker, ct));
+});
+
 // Export: ZIP настроек + сертов текущего пакета (без TLS — только настройки).
 app.MapGet("/api/export", (StartupParametersStore store) =>
 {
@@ -113,3 +145,7 @@ app.MapPost("/api/import", async (HttpRequest request, StartupParametersStore st
 });
 
 app.Run();
+
+// Тело POST /api/check (arch/startup-panel/02-api.md §2.1): docker-подключение;
+// null-секции — без TLS/SSH (дефолт endpoint — локальный сокет).
+public sealed record DockerCheckRequest(DockerSettings? Docker);

@@ -32,6 +32,15 @@ public sealed class DockerEngine(HttpClient httpClient, string? hostAlias) : IDo
     public async Task<Result> PingAsync(CancellationToken ct)
         => await Result.FromAsync(async () => await SendAsync(HttpMethod.Get, "/_ping", ct: ct));
 
+    // GET /version — версия демона и архитектура хоста (факт для preflight-проверок).
+    public async Task<Result<DockerServerVersion>> GetVersionAsync(CancellationToken ct)
+        => await Result<DockerServerVersion>.FromAsync(async () =>
+        {
+            var dto = await GetAsync<VersionDto>("/version", ct)
+                      ?? throw new ApplicationException("version response is empty");
+            return new DockerServerVersion(dto.Version ?? string.Empty, dto.Arch ?? string.Empty);
+        });
+
     public async Task<Result<IReadOnlyList<DockerContainer>>> ListContainersAsync(
         string namePrefix, bool all, CancellationToken ct)
     {
@@ -1431,5 +1440,12 @@ public sealed class DockerEngine(HttpClient httpClient, string? hostAlias) : IDo
         [JsonPropertyName("PublishedPort")] public int? PublishedPort { get; set; }
 
         [JsonPropertyName("PublishMode")] public string? PublishMode { get; set; }
+    }
+
+    private sealed class VersionDto
+    {
+        [JsonPropertyName("Version")] public string? Version { get; set; }
+
+        [JsonPropertyName("Arch")] public string? Arch { get; set; }
     }
 }

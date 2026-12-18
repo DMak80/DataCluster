@@ -28,9 +28,12 @@
                    color: #fff; font-size: 13px; font-weight: 700; flex: none; }
         .form-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px 24px; }
         label { display: block; font-size: 13px; color: var(--muted); margin-bottom: 4px; }
-        input, select { width: 100%; padding: 8px 10px; font-size: 14px;
-                        border: 1px solid var(--line); border-radius: 8px; background: #fbfcfe; }
-        input:focus, select:focus { outline: 2px solid var(--accent); border-color: var(--accent); }
+        input, select, textarea { width: 100%; padding: 8px 10px; font-size: 14px;
+                                  border: 1px solid var(--line); border-radius: 8px; background: #fbfcfe; }
+        input:focus, select:focus, textarea:focus { outline: 2px solid var(--accent); border-color: var(--accent); }
+        textarea { font-family: ui-monospace, "SF Mono", Menlo, monospace; font-size: 12px;
+                   resize: vertical; min-height: 54px; }
+        .subheader { font-size: 13px; font-weight: 600; margin: 14px 0 8px; color: var(--ink); }
         .hint { color: var(--muted); font-size: 12px; margin: 10px 0 0; }
         .btn { display: inline-block; border: 0; border-radius: 8px; cursor: pointer;
                padding: 9px 18px; font-size: 14px; font-weight: 600;
@@ -52,6 +55,20 @@
         .badge.Ok { background: #ecfdf3; color: var(--ok); }
         .badge.Failed { background: #fee2e2; color: var(--bad); }
         .detail { color: var(--muted); font-size: 12px; }
+        .images-table { width: 100%; border-collapse: collapse; font-size: 13px; }
+        .images-table th { text-align: left; color: var(--muted); font-weight: 500;
+                           padding: 6px 8px; border-bottom: 1px solid var(--line); }
+        .images-table td { padding: 6px 8px; border-bottom: 1px solid #eef1f5; }
+        .state-present { color: var(--ok); font-weight: 600; }
+        .state-missing { color: var(--bad); font-weight: 600; }
+        .state-error { color: var(--warn); font-weight: 600; }
+        .state-idle { color: var(--muted); }
+        .origin-badge { display: inline-block; font-size: 11px; padding: 1px 8px;
+                        border-radius: 999px; background: #e8edf7; color: #3b5bdb; }
+        .origin-badge.local { background: #ecfdf3; color: #15803d; }
+        #docker-status { font-size: 1.2rem; font-weight: 700; }
+        .status-ok { color: var(--ok); }
+        .status-error { color: var(--bad); }
         .footer-note { color: var(--muted); font-size: 12px; text-align: center; margin-top: 8px; }
     </style>
 </head>
@@ -86,9 +103,57 @@
                     <input id="tls-file" type="file" accept=".zip" />
                 </div>
             </div>
+
+        </div>
+
+        <div class="card">
+            <h2><span class="step-no">2</span> Docker-подключение</h2>
+            <div class="form-grid">
+                <div>
+                    <label for="docker-connection-type">Способ подключения</label>
+                    <select id="docker-connection-type">
+                        <option value="Unix">unix — локальный сокет</option>
+                        <option value="Tcp">tcp — Engine API (+TLS)</option>
+                        <option value="Ssh">ssh — туннель</option>
+                    </select>
+                </div>
+                <div>
+                    <label for="docker-endpoint">Endpoint Engine API</label>
+                    <input id="docker-endpoint" placeholder="unix:///var/run/docker.sock" />
+                </div>
+            </div>
+            <p class="hint" id="docker-type-hint"></p>
+            <div id="docker-tls-fields" class="form-grid" style="display:none">
+                <div>
+                    <label for="docker-tls-ca">TLS: CA демона (PEM)</label>
+                    <textarea id="docker-tls-ca" placeholder="-----BEGIN CERTIFICATE-----"></textarea>
+                </div>
+                <div>
+                    <label for="docker-tls-cert">TLS: клиентский серт (PEM)</label>
+                    <textarea id="docker-tls-cert" placeholder="-----BEGIN CERTIFICATE-----"></textarea>
+                </div>
+                <div>
+                    <label for="docker-tls-key">TLS: клиентский ключ (PEM)</label>
+                    <textarea id="docker-tls-key" placeholder="-----BEGIN PRIVATE KEY-----"></textarea>
+                </div>
+            </div>
+            <div id="docker-ssh-fields" class="form-grid" style="display:none">
+                <div>
+                    <label for="docker-ssh-key">SSH: приватный ключ (PEM)</label>
+                    <textarea id="docker-ssh-key" placeholder="-----BEGIN OPENSSH PRIVATE KEY-----"></textarea>
+                </div>
+                <div>
+                    <label for="docker-ssh-fingerprint">SSH fingerprint хост-ключа (опционально)</label>
+                    <input id="docker-ssh-fingerprint" placeholder="SHA256:…" />
+                </div>
+            </div>
+            <div class="toolbar" style="margin-top: 12px">
+                <button class="btn ghost" id="check-connection">Проверить соединение</button>
+                <span id="docker-status" class="hint" style="margin: 0"></span>
+            </div>
             <p class="hint">
-                Пороги/циклы/слепки — фиксированные дефолты канона (редактируются
-                только админ-панелью). Настройки хранятся в памяти панели.
+                Эти же параметры использует прогон старта (шаг «Проверка docker и образа»).
+                Настройки хранятся в памяти панели.
             </p>
         </div>
 
@@ -108,7 +173,21 @@
         </div>
 
         <div class="card">
-            <h2><span class="step-no">2</span> Шаги старта</h2>
+            <h2><span class="step-no">3</span> Образы</h2>
+            <span id="images-summary" class="hint"></span>
+            <table class="images-table" style="margin-top: 8px">
+                <thead><tr><th>Образ</th><th>Происхождение</th><th>Состояние</th></tr></thead>
+                <tbody id="images-body"></tbody>
+            </table>
+            <p class="hint">
+                Единственный образ, используемый контуром, — узел datacluster/etcdnode:dev
+                (сборка E2ePrepare). Заполняется кнопкой «Проверить соединение»;
+                отсутствие образа блокирует старт.
+            </p>
+        </div>
+
+        <div class="card">
+            <h2><span class="step-no">4</span> Шаги старта</h2>
             <table class="steps-table">
                 <thead><tr><th>#</th><th>Шаг</th><th>Состояние</th><th>Детали</th></tr></thead>
                 <tbody id="steps-body"></tbody>
@@ -129,11 +208,52 @@
             el.className = cls || '';
         };
 
+        const collectDocker = () => {
+            const type = $('docker-connection-type').value;
+            const settings = { connectionType: type, endpoint: $('docker-endpoint').value.trim() };
+            if (type === 'Tcp') {
+                const ca = $('docker-tls-ca').value.trim();
+                const cert = $('docker-tls-cert').value.trim();
+                const key = $('docker-tls-key').value.trim();
+                if (ca || cert || key) settings.tls = { caPem: ca, clientCertPem: cert, clientKeyPem: key };
+            } else if (type === 'Ssh') {
+                settings.ssh = { keyPem: $('docker-ssh-key').value.trim() };
+                const fingerprint = $('docker-ssh-fingerprint').value.trim();
+                if (fingerprint) settings.ssh.fingerprintSha256 = fingerprint;
+            }
+            return settings;
+        };
+
+        const dockerTypeHints = {
+            Unix: 'Локальный сокет через bind docker.sock. Пример endpoint: unix:///var/run/docker.sock',
+            Tcp: 'Engine API по TCP с mTLS (CA + клиентский серт + ключ, все три PEM). Пример endpoint: tcp://192.168.0.5:2376',
+            Ssh: 'Туннель к демону по SSH (ключ обязателен, fingerprint опционален). Пример endpoint: ssh://user@192.168.0.5',
+        };
+
+        const applyDockerFieldsVisibility = () => {
+            const type = $('docker-connection-type').value;
+            $('docker-tls-fields').style.display = type === 'Tcp' ? '' : 'none';
+            $('docker-ssh-fields').style.display = type === 'Ssh' ? '' : 'none';
+            $('docker-type-hint').textContent = dockerTypeHints[type] || '';
+        };
+
+        const fillDocker = (docker) => {
+            $('docker-connection-type').value = docker?.connectionType ?? 'Unix';
+            $('docker-endpoint').value = docker?.endpoint ?? 'unix:///var/run/docker.sock';
+            $('docker-tls-ca').value = docker?.tls?.caPem ?? '';
+            $('docker-tls-cert').value = docker?.tls?.clientCertPem ?? '';
+            $('docker-tls-key').value = docker?.tls?.clientKeyPem ?? '';
+            $('docker-ssh-key').value = docker?.ssh?.keyPem ?? '';
+            $('docker-ssh-fingerprint').value = docker?.ssh?.fingerprintSha256 ?? '';
+            applyDockerFieldsVisibility();
+        };
+
         const loadParameters = async () => {
             const p = await (await fetch('/api/startup')).json();
             $('network').value = p.network ?? '';
             $('node-count').value = p.nodeCount ?? 3;
             $('tls-mode').value = p.tlsMode ?? 'Generate';
+            fillDocker(p.docker);
         };
 
         const saveParameters = async () => {
@@ -141,6 +261,7 @@
                 network: $('network').value.trim(),
                 nodeCount: parseInt($('node-count').value, 10),
                 tlsMode: $('tls-mode').value,
+                docker: collectDocker(),
             };
             const response = await fetch('/api/startup', {
                 method: 'PUT',
@@ -206,6 +327,71 @@
             else if (state.run === 'Completed') message('Контур запущен', 'ok');
         };
 
+        const originLabel = () => 'локальная сборка';
+
+        const renderImages = (images) => {
+            const tbody = $('images-body');
+            tbody.innerHTML = '';
+            images.forEach((item) => {
+                const row = document.createElement('tr');
+                const state = item.error ? 'Error' : (item.present === true ? 'Present'
+                    : item.present === false ? 'Missing' : 'Idle');
+                const stateText = state === 'Present' ? 'Present'
+                    : state === 'Missing' ? 'Missing'
+                    : state === 'Error' ? `Error: ${item.error}` : '—';
+                const imageCell = document.createElement('td');
+                imageCell.textContent = item.image;
+                const originCell = document.createElement('td');
+                const badge = document.createElement('span');
+                badge.className = `origin-badge ${item.origin}`;
+                badge.textContent = originLabel(item.origin);
+                originCell.appendChild(badge);
+                const stateCell = document.createElement('td');
+                stateCell.className = `state-${state.toLowerCase()}`;
+                stateCell.textContent = stateText;
+                row.appendChild(imageCell);
+                row.appendChild(originCell);
+                row.appendChild(stateCell);
+                tbody.appendChild(row);
+            });
+        };
+
+        const loadImages = async () => {
+            const images = await (await fetch('/api/images')).json();
+            renderImages(images);
+        };
+
+        const checkConnection = async () => {
+            const response = await fetch('/api/check', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ docker: collectDocker() }),
+            });
+            const body = await response.json();
+            if (!response.ok) {
+                const errs = body.errors ? Object.values(body.errors).flat().join('; ') : 'ошибка валидации';
+                setDockerStatus(`проверка не выполнена: ${errs}`, 'status-error');
+                return;
+            }
+            renderImages(body.images || []);
+            if (!body.docker.ok) {
+                setDockerStatus(`docker: недоступен — ${body.docker.error}`, 'status-error');
+                return;
+            }
+            const present = (body.images || []).filter((i) => i.present === true).length;
+            setDockerStatus(
+                `docker: ok — версия ${body.docker.version}, архитектура ${body.docker.architecture}`,
+                'status-ok');
+            $('images-summary').textContent =
+                `на месте ${present} из ${(body.images || []).length}`;
+        };
+
+        const setDockerStatus = (text, cls) => {
+            const el = $('docker-status');
+            el.textContent = text;
+            el.className = cls;
+        };
+
         let pollTimer = null;
         const pollState = async () => {
             try {
@@ -227,7 +413,11 @@
         $('stop').onclick = stop;
         $('export').onclick = exportZip;
         $('import').onclick = importZip;
+        $('check-connection').onclick = checkConnection;
+        $('docker-connection-type').onchange = applyDockerFieldsVisibility;
+        applyDockerFieldsVisibility();
         loadParameters();
+        loadImages();
         pollState();
     </script>
 </body>
