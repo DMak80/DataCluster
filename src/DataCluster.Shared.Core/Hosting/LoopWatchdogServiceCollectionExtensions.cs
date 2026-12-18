@@ -12,7 +12,8 @@ public static class LoopWatchdogServiceCollectionExtensions
     public static IServiceCollection AddLoopWatchdog(
         this IServiceCollection services,
         WatchdogOptions options,
-        Action<IServiceProvider, string>? restartMark = null)
+        Action<IServiceProvider, string>? restartMark = null,
+        Func<WatchdogOptions>? optionsProvider = null)
     {
         if (!options.Enabled)
             return services;
@@ -23,7 +24,8 @@ public static class LoopWatchdogServiceCollectionExtensions
             sp.GetRequiredService<ILogger<LoopWatchdog>>(),
             sp.GetRequiredService<TimeProvider>(),
             options,
-            restartMark is null ? null : loop => restartMark(sp, loop)));
+            restartMark is null ? null : loop => restartMark(sp, loop),
+            optionsProvider));
         services.AddHostedService(sp => sp.GetRequiredService<LoopWatchdog>());
         return services;
     }

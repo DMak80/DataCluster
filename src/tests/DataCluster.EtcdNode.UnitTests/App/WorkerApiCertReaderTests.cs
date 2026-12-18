@@ -48,4 +48,24 @@ public class WorkerApiCertReaderTests
         result.Status.Should().Be(ManagedCertStatus.Missing);
         handler.RequestBody.Should().NotBeNull("the request must be sent before the client is disposed");
     }
+
+    [Fact]
+    public void ParsePayload_WithClientCaPem_ReturnsTriple()
+    {
+        var (cert, key, ca) = WorkerApiCertReader.ParsePayload(
+            """{"cert_pem":"C","key_pem":"K","client_ca_pem":"CA"}""");
+        cert.Should().Be("C");
+        key.Should().Be("K");
+        ca.Should().Be("CA", "client_ca_pem of the managed key is read (arch/etcdnode/07-api.md §3)");
+    }
+
+    [Fact]
+    public void ParsePayload_WithoutClientCaPem_FieldOptional()
+    {
+        var (cert, key, ca) = WorkerApiCertReader.ParsePayload(
+            """{"cert_pem":"C","key_pem":"K"}""");
+        cert.Should().Be("C");
+        key.Should().Be("K");
+        ca.Should().BeNull("old keys without client_ca_pem stay valid — env fallback (arch/etcdnode/00-etcd-contract.md §1)");
+    }
 }

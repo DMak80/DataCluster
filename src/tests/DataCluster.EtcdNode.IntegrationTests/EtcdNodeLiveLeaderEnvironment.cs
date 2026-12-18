@@ -170,7 +170,49 @@ public sealed class EtcdNodeLiveLeaderEnvironment : IAsyncLifetime
             _apiPorts[name] = Node(name).GetMappedPublicPort(8080);
         }
         await WaitReadyAsync(ct);
+        // Посев /settings/** + серта API (arch/etcdnode/00-etcd-contract.md §5):
+        // managed-узлы, создаваемые живым лидером, стартуют с минимальным env и
+        // читают конфигурацию из etcd; агенты, поднявшиеся до посева (fail-fast
+        // на пустом префиксе), перезапускаются supervisord'ом (autorestart=true).
+        await SeedContourSettingsAsync(ct);
         await WaitApiReadyAsync(ct);
+    }
+
+    // Посев ветки настроек контура (значения env-шаблона узлов) и ключа
+    // /workers/api_tls/etcdnode (серверный серт + client_ca_pem).
+    private async Task SeedContourSettingsAsync(CancellationToken ct)
+    {
+        var put = (string key, string value)
+            => Gateway.PutAsync(Endpoint, key, value, null, ct);
+        await put(DataCluster.EtcdNode.Core.Etcd.SettingsKeys.Mode, "docker");
+        await put(DataCluster.EtcdNode.Core.Etcd.SettingsKeys.DockerHostName(0), "local");
+        await put(DataCluster.EtcdNode.Core.Etcd.SettingsKeys.DockerHostEndpoint(0), "unix:///var/run/docker.sock");
+        await put(DataCluster.EtcdNode.Core.Etcd.SettingsKeys.DockerNetwork, NetworkName);
+        await put(DataCluster.EtcdNode.Core.Etcd.SettingsKeys.DockerImage, "datacluster/etcdnode:dev");
+        await put(DataCluster.EtcdNode.Core.Etcd.SettingsKeys.ThresholdsNodeBootSec, "60");
+        await put(DataCluster.EtcdNode.Core.Etcd.SettingsKeys.ThresholdsNodeDeadSec, "300");
+        await put(DataCluster.EtcdNode.Core.Etcd.SettingsKeys.ThresholdsHealthIntervalSec, "15");
+        await put(DataCluster.EtcdNode.Core.Etcd.SettingsKeys.LoopsScanIntervalSec, "1");
+        await put(DataCluster.EtcdNode.Core.Etcd.SettingsKeys.LoopsKeepaliveSec, "2");
+        await put(DataCluster.EtcdNode.Core.Etcd.SettingsKeys.LoopsWatchdogEnabled, "true");
+        await put(DataCluster.EtcdNode.Core.Etcd.SettingsKeys.LoopsWatchdogMultiplier, "2");
+        await put(DataCluster.EtcdNode.Core.Etcd.SettingsKeys.LoopsWatchdogCheckIntervalSec, "15");
+        await put(DataCluster.EtcdNode.Core.Etcd.SettingsKeys.SnapshotsIntervalMin, "360");
+        await put(DataCluster.EtcdNode.Core.Etcd.SettingsKeys.SnapshotsMinIntervalSec, "1");
+        await put(DataCluster.EtcdNode.Core.Etcd.SettingsKeys.SnapshotsRetryIntervalSec, "5");
+        await put(DataCluster.EtcdNode.Core.Etcd.SettingsKeys.SnapshotsTimeoutSec, "10");
+        await put(DataCluster.EtcdNode.Core.Etcd.SettingsKeys.SnapshotsRetentionFiles, "3");
+        await put(DataCluster.EtcdNode.Core.Etcd.SettingsKeys.SnapshotsRetentionObjects, "3");
+        await put(DataCluster.EtcdNode.Core.Etcd.SettingsKeys.SnapshotsMaintenanceIntervalMin, "60");
+        await Gateway.PutAsync(Endpoint, "/workers/api_tls/etcdnode",
+            System.Text.Json.JsonSerializer.Serialize(new
+            {
+                cert_pem = ServerCertPem,
+                key_pem = ServerKeyPem,
+                client_ca_pem = ApiCaPem,
+                updated_unix = DateTimeOffset.UtcNow.ToUnixTimeSeconds(),
+                updated_by = "it-live",
+            }), null, ct);
     }
 
     public async ValueTask DisposeAsync()

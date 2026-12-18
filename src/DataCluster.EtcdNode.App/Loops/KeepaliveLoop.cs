@@ -12,7 +12,7 @@ namespace DataCluster.EtcdNode.App.Loops;
 /// Единственный владелец старта/диспоуза ClaimStore в процессе.
 /// </summary>
 internal sealed class KeepaliveLoop(
-    EtcdNodeOptions options,
+    EtcdNodeOptionsProvider options,
     ClaimStore claims,
     ILogger<KeepaliveLoop> logger,
     HealthState health,
@@ -39,7 +39,7 @@ internal sealed class KeepaliveLoop(
                 StatusError = Result.Success();
                 health.MarkKeepaliveTick();
                 metrics.LoopTick("keepalive", ok: true);
-                await Task.Delay(TimeSpan.FromSeconds(options.Loops.KeepaliveSec), stoppingToken);
+                await Task.Delay(TimeSpan.FromSeconds(options.Current.Loops.KeepaliveSec), stoppingToken);
             }
         }
         catch (OperationCanceledException)

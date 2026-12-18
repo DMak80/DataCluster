@@ -14,7 +14,7 @@ namespace DataCluster.EtcdNode.App.Api;
 public enum ManagedCertStatus { Found, Missing, Unreachable, Broken }
 
 // Результат чтения managed-серверного серта: PEM-пара при Found, Error — при Broken/Unreachable.
-public sealed record ManagedCertRead(ManagedCertStatus Status, string? CertPem, string? KeyPem, string? Error);
+public sealed record ManagedCertRead(ManagedCertStatus Status, string? CertPem, string? KeyPem, string? Error, string? ClientCaPem = null);
 
 // Ридер ключа /workers/api_tls/<worker> ДО поднятия Kestrel (arch/etcdnode/07-api.md §1):
 // одиночный /v3/kv/range к первому живому endpoint (формат gateway — EtcdGateway).
@@ -61,10 +61,10 @@ public static class WorkerApiCertReader
                 return new(ManagedCertStatus.Missing, null, null, null);
             try
             {
-                var (certPem, keyPem) = ParsePayload(result.Value.Value);
+                var (certPem, keyPem, clientCaPem) = ParsePayload(result.Value.Value);
                 // PEM обязан быть валидной парой — проверяем сразу (fail-fast старта).
                 using var _ = CreateCertPair(certPem, keyPem);
-                return new(ManagedCertStatus.Found, certPem, keyPem, null);
+                return new(ManagedCertStatus.Found, certPem, keyPem, null, clientCaPem);
             }
             catch (Exception e)
             {
@@ -76,8 +76,10 @@ public static class WorkerApiCertReader
             lastError ?? "endpoints are not configured");
     }
 
-    // JSON {cert_pem, key_pem} → пара; битый JSON/отсутствие полей — исключение.
-    public static (string CertPem, string KeyPem) ParsePayload(string json)
+    // JSON {cert_pem, key_pem, client_ca_pem?} → пара + опциональный CA
+    // клиентских сертов (поле опционально — ключ без него валиден,
+    // arch/etcdnode/00-etcd-contract.md §1); битый JSON/отсутствие полей — исключение.
+    public static (string CertPem, string KeyPem, string? ClientCaPem) ParsePayload(string json)
     {
         using var doc = JsonDocument.Parse(json);
         var root = doc.RootElement;
@@ -87,7 +89,11 @@ public static class WorkerApiCertReader
             || !root.TryGetProperty("key_pem", out var key)
             || key.ValueKind != JsonValueKind.String)
             throw new ApplicationException("key value must be JSON {cert_pem, key_pem}");
-        return (cert.GetString()!, key.GetString()!);
+        string? clientCa = root.TryGetProperty("client_ca_pem", out var ca)
+                           && ca.ValueKind == JsonValueKind.String
+            ? ca.GetString()
+            : null;
+        return (cert.GetString()!, key.GetString()!, clientCa);
     }
 
     // Проверка пары PEM: серт + ключ обязаны синтаксически собираться вместе.

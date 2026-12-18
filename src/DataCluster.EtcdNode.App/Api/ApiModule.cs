@@ -42,10 +42,11 @@ public static class ApiModule
         });
 
         // GET /api/config — эффективный конфиг установки (arch/etcdnode/07-api.md §1):
-        // read-only, mTLS-зона /api, без etcd-чтений и секретов.
-        endpoints.MapGet("/api/config", (EtcdNodeOptions options)
+        // read-only, mTLS-зона /api, без etcd-чтений и секретов. Источник —
+        // ТЕКУЩИЙ снапшот настроек (live-обновления видны без рестарта).
+        endpoints.MapGet("/api/config", (EtcdNodeOptionsProvider provider)
             => {
-                var response = Results.Ok(EtcdNodeEffectiveConfig.From(options));
+                var response = Results.Ok(EtcdNodeEffectiveConfig.From(provider.Current));
                 metrics.Track("get-config", GetStatusCode(response));
                 return response;
             });

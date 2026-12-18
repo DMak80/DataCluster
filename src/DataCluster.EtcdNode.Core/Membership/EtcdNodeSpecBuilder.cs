@@ -3,8 +3,9 @@ using DataCluster.Shared.Etcd.Client;
 namespace DataCluster.EtcdNode.Core.Membership;
 
 /// <summary>Спецификация managed-узла etcd-node-&lt;k&gt; (arch/etcdnode/04-placement.md §2):
-/// CMD образа — supervisord; ETCD_ARGS — флаги etcd; полная конфигурация агента —
-/// шаблон AgentEnv лидера + идентичность узла (role/name/advertise).</summary>
+/// CMD образа — supervisord; ETCD_ARGS — флаги etcd; env — минимальный
+/// (ETCD_ARGS + роль), конфигурация агента — /settings/** в etcd
+/// (arch/etcdnode/01-agent.md §3).</summary>
 public static class EtcdNodeSpecBuilder
 {
     public static (string[] Cmd, IReadOnlyDictionary<string, string> Env) Build(
@@ -31,12 +32,14 @@ public static class EtcdNodeSpecBuilder
             "--quota-backend-bytes=8589934592",
         ]);
 
-        var env = new Dictionary<string, string>(options.AgentEnv)
+        // Минимальный env managed-узла (arch/etcdnode/01-agent.md §3): РОВНО
+        // ETCD_ARGS + ETCDNODE_ROLE=managed. Имя узла/advertise-URL агент
+        // вычисляет из hostname контейнера (спека — ContainerSpec.Hostname =
+        // имени узла); остальная конфигурация — /settings/** в etcd.
+        var env = new Dictionary<string, string>(StringComparer.Ordinal)
         {
             ["ETCD_ARGS"] = string.Join(' ', args),
             ["ETCDNODE_ROLE"] = "managed",
-            ["ETCDNODE_NODE_NAME"] = $"etcd-node-{k}",
-            ["ETCDNODE_API_ADVERTISE_URL"] = $"https://etcd-node-{k}:8080",
         };
         return ([], env); // Cmd пуст: контейнер стартует CMD образа (supervisord)
     }

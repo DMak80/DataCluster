@@ -9,6 +9,11 @@
 Вход тика — факты наблюдения надзора ([B](b-node-supervisor.md)). Журнал —
 `/etcd/work`, `op=membership`.
 
+Параметры процесса (`NodeBootSec`, `NodeDeadSec`, интервалы) читаются из
+`/settings/**` ([00-etcd-contract.md](../00-etcd-contract.md) §5) с
+env-фоллбеком; live-применение обновлённых значений —
+[01-agent.md](../01-agent.md) §3.
+
 ```
 A0 кворум-гейт: /v3/maintenance/status → LeaderMemberId; лидера нет —
    наблюдательный тик (состав не трогаем); member list — с localhost:2379 своего узла; членов делим на managed (peer-URL паттерн

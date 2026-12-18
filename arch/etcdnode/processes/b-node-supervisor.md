@@ -10,6 +10,11 @@
 наблюдение — ДО `MembershipProcess` ([A](a-membership.md)), repair и
 orphan-cleanup — после него. Фазы журнала `/etcd/work`: `orphan-cleanup`.
 
+Параметры процесса (`HealthIntervalSec`, `NodeDeadSec`) читаются из
+`/settings/**` ([00-etcd-contract.md](../00-etcd-contract.md) §5) с
+env-фоллбеком; live-применение обновлённых значений —
+[01-agent.md](../01-agent.md) §3.
+
 ```
 B1 наблюдение (Observe): для каждого managed-члена —
    гейт пробы HealthIntervalSec по последней пробе узла (гейт закрыт —

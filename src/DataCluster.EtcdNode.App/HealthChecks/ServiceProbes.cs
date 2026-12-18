@@ -1,6 +1,7 @@
 using DataCluster.EtcdNode.App;
 using DataCluster.EtcdNode.Core.Etcd;
 using DataCluster.Shared.Etcd.Client;
+using Microsoft.Extensions.Logging;
 
 namespace DataCluster.EtcdNode.App.HealthChecks;
 
@@ -8,16 +9,24 @@ namespace DataCluster.EtcdNode.App.HealthChecks;
 /// Активные пробы внешних зависимостей для /healthz (arch/etcdnode/08-operability.md §4):
 /// etcd-reachable (range по всем endpoints) и docker-hosts (ping каждого хоста
 /// plain-таблицы / manager swarm). Пробы с коротким таймаутом — health не висит.
+/// Docker-цели и фабрика движков — из ТЕКУЩЕГО снапшота настроек
+/// (arch/etcdnode/04-placement.md §2): live-изменение /settings/docker**
+/// применяется к пробам при следующем проходе (фабрика и клиенты
+/// пересобираются по сигнатуре docker-настроек, как SettingsAwareEtcdNodeDriver).
 /// </summary>
 public sealed class ServiceProbes(
     IEtcdGateway etcd,
-    EtcdNodeOptions options,
-    DockerEngineFactory factory)
+    EtcdNodeOptionsProvider provider,
+    ILoggerFactory loggerFactory)
 {
     private static readonly TimeSpan ProbeTimeout = TimeSpan.FromSeconds(2);
 
+    private readonly ILogger<DockerEngineFactory> _factoryLogger =
+        loggerFactory.CreateLogger<DockerEngineFactory>();
     private readonly object _sync = new();
     private readonly Dictionary<string, IDockerEngine> _engines = []; // кэш клиентов
+    private DockerEngineFactory? _factory;
+    private string _signature = "";
 
     /// <summary>etcd жив: хотя бы один endpoint отвечает на range по /etcd/.
     /// Catch-all: сетевое исключение — тоже Failed-результат, чек получает
@@ -50,7 +59,7 @@ public sealed class ServiceProbes(
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
         timeout.CancelAfter(ProbeTimeout);
 
-        var docker = options.Docker;
+        var docker = provider.Current.Docker;
         var targets = string.Equals(docker.Mode, "Swarm", StringComparison.OrdinalIgnoreCase)
             ? docker.SwarmManager is { Length: > 0 } manager
                 ? [("swarm-manager", manager)]
@@ -76,6 +85,40 @@ public sealed class ServiceProbes(
         return results;
     }
 
+    // Фабрика из текущего снапшота: пересобирается при смене сигнатуры
+    // docker-настроек; клиенты прежних настроек сбрасываются.
+    private DockerEngineFactory Factory
+    {
+        get
+        {
+            lock (_sync)
+            {
+                var docker = provider.Current.Docker;
+                var signature = Signature(docker);
+                if (_factory is null || !string.Equals(signature, _signature, StringComparison.Ordinal))
+                {
+                    _factory = new DockerEngineFactory(
+                        docker.Tls, docker.Ssh, _factoryLogger, loggerFactory);
+                    _engines.Clear();
+                    _signature = signature;
+                }
+
+                return _factory;
+            }
+        }
+    }
+
+    // Сигнатура docker-конфигурации: всё, от чего зависят фабрика и клиенты.
+    private static string Signature(DockerOptions d) => string.Join("|",
+        d.Mode,
+        d.SwarmManager ?? "",
+        string.Join(";", d.Hosts.Select(h => $"{h.Name}={h.Endpoint}")),
+        d.Tls?.CaPem ?? d.Tls?.CaPath ?? "",
+        d.Tls?.ClientCertPem ?? d.Tls?.ClientCertPath ?? "",
+        d.Tls?.ClientKeyPem ?? d.Tls?.ClientKeyPath ?? "",
+        d.Ssh?.KeyPem ?? d.Ssh?.KeyPath ?? "",
+        d.Ssh?.FingerprintSha256 ?? "");
+
     private async Task<Result> PingAsync(string name, string endpoint, CancellationToken ct)
     {
         try
@@ -85,7 +128,7 @@ public sealed class ServiceProbes(
             {
                 if (!_engines.TryGetValue(name, out engine!))
                 {
-                    engine = factory.Create(endpoint);
+                    engine = Factory.Create(endpoint);
                     _engines[name] = engine;
                 }
             }

@@ -68,7 +68,8 @@ public sealed class MembershipProcessTests(EtcdMembershipEnvironment env)
         // резолвит DNS docker-сети): живой узел → Success, мёртвый/нет → Failed;
         // штатные etcd-операции — рерайтер на endpoint риг-среды.
         var gateway = new RigGateway(env.Gateway, env.Endpoint, driver);
-        var provisioner = new EtcdNodeProvisioner(driver, gateway, 60);
+        var provisioner = new EtcdNodeProvisioner(driver, gateway, options);
+        SeedSettingsAsync(env, options, apiCert, apiKey, apiCa.CaPem).GetAwaiter().GetResult();
         var membership = new MembershipProcess(
             gateway, [env.Endpoint], journal, driver, provisioner, claims, options);
         var supervisor = new NodeSupervisor(
@@ -701,5 +702,45 @@ public sealed class MembershipProcessTests(EtcdMembershipEnvironment env)
 
         public Task<Result> DefragmentAsync(string endpoint, CancellationToken ct)
             => inner.DefragmentAsync(Rewrite(endpoint), ct);
+    }
+
+    // Посев ветки /settings/** и серта API (arch/etcdnode/00-etcd-contract.md §5):
+    // managed-узлы стартуют с минимальным env и читают конфигурацию из etcd —
+    // поэтому rig сеет настройки (значения прежнего env-шаблона) до доводки.
+    private static async Task SeedSettingsAsync(
+        EtcdMembershipEnvironment env, EtcdProvisioningOptions options,
+        string apiCert, string apiKey, string clientCaPem)
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var put = (string key, string value) => env.Gateway.PutAsync(env.Endpoint, key, value, null, ct);
+        await put(DataCluster.EtcdNode.Core.Etcd.SettingsKeys.Mode, "docker");
+        await put(DataCluster.EtcdNode.Core.Etcd.SettingsKeys.DockerHostName(0), "local");
+        await put(DataCluster.EtcdNode.Core.Etcd.SettingsKeys.DockerHostEndpoint(0), "unix:///var/run/docker.sock");
+        await put(DataCluster.EtcdNode.Core.Etcd.SettingsKeys.DockerNetwork, env.NetworkName);
+        await put(DataCluster.EtcdNode.Core.Etcd.SettingsKeys.DockerImage, "datacluster/etcdnode:dev");
+        await put(DataCluster.EtcdNode.Core.Etcd.SettingsKeys.ThresholdsNodeBootSec, options.NodeBootSec.ToString());
+        await put(DataCluster.EtcdNode.Core.Etcd.SettingsKeys.ThresholdsNodeDeadSec, options.NodeDeadSec.ToString());
+        await put(DataCluster.EtcdNode.Core.Etcd.SettingsKeys.ThresholdsHealthIntervalSec, options.HealthIntervalSec.ToString());
+        await put(DataCluster.EtcdNode.Core.Etcd.SettingsKeys.LoopsScanIntervalSec, "5");
+        await put(DataCluster.EtcdNode.Core.Etcd.SettingsKeys.LoopsKeepaliveSec, "5");
+        await put(DataCluster.EtcdNode.Core.Etcd.SettingsKeys.LoopsWatchdogEnabled, "true");
+        await put(DataCluster.EtcdNode.Core.Etcd.SettingsKeys.LoopsWatchdogMultiplier, "2");
+        await put(DataCluster.EtcdNode.Core.Etcd.SettingsKeys.LoopsWatchdogCheckIntervalSec, "15");
+        await put(DataCluster.EtcdNode.Core.Etcd.SettingsKeys.SnapshotsIntervalMin, "360");
+        await put(DataCluster.EtcdNode.Core.Etcd.SettingsKeys.SnapshotsMinIntervalSec, "5");
+        await put(DataCluster.EtcdNode.Core.Etcd.SettingsKeys.SnapshotsRetryIntervalSec, "300");
+        await put(DataCluster.EtcdNode.Core.Etcd.SettingsKeys.SnapshotsTimeoutSec, "30");
+        await put(DataCluster.EtcdNode.Core.Etcd.SettingsKeys.SnapshotsRetentionFiles, "3");
+        await put(DataCluster.EtcdNode.Core.Etcd.SettingsKeys.SnapshotsRetentionObjects, "3");
+        await put(DataCluster.EtcdNode.Core.Etcd.SettingsKeys.SnapshotsMaintenanceIntervalMin, "60");
+        await env.Gateway.PutAsync(env.Endpoint, EtcdDomainKeys.CertKey,
+            System.Text.Json.JsonSerializer.Serialize(new
+            {
+                cert_pem = apiCert,
+                key_pem = apiKey,
+                client_ca_pem = clientCaPem,
+                updated_unix = DateTimeOffset.UtcNow.ToUnixTimeSeconds(),
+                updated_by = "it-rig",
+            }), null, ct);
     }
 }

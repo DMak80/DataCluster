@@ -39,10 +39,12 @@ supervisord, роли узла, env-конфигурация, API и адрес�
   и внешних узлов имена томов — поставки) и `/snapshots` (volume
   `etcd-node-<k>-snapshots` — локальный кэш слепков; переживает пересоздание
   контейнера, сносится вместе с узлом).
-- **Все узлы полноценные**: любой агент может стать лидером; каждый контейнер
-  несёт полную конфигурацию агента (docker-транспорт, API-TLS, параметры
-  слепков, пороги/интервалы). Лидер создаёт managed-узлы с той же
-  конфигурацией плюс идентичность узла (имя, номер, `ETCD_ARGS`).
+- **Все узлы полноценные**: любой агент может стать лидером. Источник правды
+  конфигурации агента — ветка `/settings/**` в etcd
+  ([00-etcd-contract.md](00-etcd-contract.md) §5); env контейнера — минимальный
+  старт + фоллбек (§3). Лидер создаёт managed-узлы с минимальным env
+  (`ETCD_ARGS` + роль), идентичность узла (имя, advertise-URL) агент
+  вычисляет из hostname.
 
 ## 2. API, порты, адресация и наблюдаемость
 
@@ -74,74 +76,84 @@ supervisord, роли узла, env-конфигурация, API и адрес�
   `/etcd/snapshots` (лидер), `/healthz` и `/metrics` на `:8080`
   ([08-operability.md](08-operability.md) §4) и логи контейнера.
 
-## 3. Конфигурация (env контейнера)
+## 3. Конфигурация: `/settings/**` + минимальный env
 
-Полная конфигурация агента живёт в env контейнера `etcdNode`; её читают
-секции `EtcdNode:*`. Env иммутабелен в жизни контейнера: смена параметров
-агента применяется пересозданием контейнера узла (существующий механизм
-замены/рестарта); ротация API-серта — через `/workers/api_tls/etcdnode` и
-рестарт контейнера (`POST /api/restart`).
+Источник правды конфигурации агента — ветка `/settings/**` в etcd
+(перечень ключей, форматы и дефолты — [00-etcd-contract.md](00-etcd-contract.md) §5).
+Env контейнера — минимальный старт и фоллбек:
+
+- **managed-узел** — env РОВНО из двух переменных: `ETCD_ARGS` (флаги etcd,
+  [04-placement.md](04-placement.md) §2) и `ETCDNODE_ROLE=managed`. Имя узла —
+  hostname контейнера (`etcd-node-<k>`); `ETCDNODE_API_ADVERTISE_URL`
+  вычисляется агентом как `https://<hostname>:8080`; всё остальное (пороги,
+  циклы/watchdog, параметры слепков, docker-транспорт, S3 CA) читается из
+  `/settings/**`.
+- **seed-контейнер** — исключение: env передаётся полностью (панель старта
+  кладёт все настройки `ETCDNODE_*` + TLS PEM + N узлов; панель старта —
+  отдельный компонент, сводка — [README.md](README.md) §1); seed
+  конфигурируется только
+  по env и на бутстрапе пишет свои настройки в `/settings/**`
+  ([00-etcd-contract.md](00-etcd-contract.md) §5).
+- **external-узлы** (стенд) — полный env поставки; при отсутствии ключей
+  `/settings/**` конфигурация берётся из env-фоллбека (секции `EtcdNode:*`,
+  значения по умолчанию — как в каноне).
+
+Env-фоллбек действует при ОТСУТСТВИИ ключа в etcd: отсутствующий ключ →
+значение из env (`ETCDNODE_*`), у env — дефолт канона. Источник
+эффективного конфигурации различим (`GET /api/config`, `source` =
+`etcd` | `env-fallback` — [07-api.md](07-api.md) §2).
 
 ```
 ETCD_ARGS=<флаги etcd: --name, --data-dir, peer/client URLs, ...>
-ETCDNODE_ROLE=seed|external|managed
+ETCDNODE_ROLE=managed|seed|external
                                     # роль узла; значения — processes/enums.md
-ETCDNODE_NODE_NAME=etcd-node-<k>|etcd-seed|etcd1|etcd2|etcd3
-                                    # имя СВОЕГО узла: id ключей
-                                    # /etcd/instances/<id>, /etcd/api/<id>,
-                                    # instanceId ClaimStore и логи
-ETCDNODE_API_ADVERTISE_URL=https://<имя узла>:8080
-ETCDNODE_API_TLS_CERT=...           # fallback серверного серта API (PEM или *_PATH)
-ETCDNODE_API_TLS_KEY=...
-ETCDNODE_API_TLS_CLIENT_CA=...      # CA клиентских сертов per-install API-CA
-ETCDNODE_DOCKER_TLS_CA=...          # секреты транспорта Shared.Docker
-ETCDNODE_DOCKER_TLS_CERT=...
-ETCDNODE_DOCKER_TLS_KEY=...
-ETCDNODE_DOCKER_SSH_KEY=...
-ETCDNODE_DOCKER_SSH_FINGERPRINT=...
-ETCDNODE_DOCKER__MODE=Plain|Swarm
-ETCDNODE_DOCKER__HOSTS__0__NAME=h1
-ETCDNODE_DOCKER__HOSTS__0__ENDPOINT=tcp://host:2375
-ETCDNODE_DOCKER__SWARM_MANAGER=<endpoint manager-узла swarm>
-ETCDNODE_DOCKER__NETWORK=<имя единой сети контура>
-ETCDNODE_DOCKER__IMAGES__ETCD_NODE=datacluster/etcdnode:dev
-ETCDNODE_THRESHOLDS__NODE_BOOT_SEC=100
-ETCDNODE_THRESHOLDS__NODE_DEAD_SEC=300
-ETCDNODE_THRESHOLDS__HEALTH_INTERVAL_SEC=15
-ETCDNODE_LOOPS__SCAN_INTERVAL_SEC=5
-ETCDNODE_LOOPS__KEEPALIVE_SEC=5
-ETCDNODE_LOOPS__WATCHDOG__ENABLED=true
-ETCDNODE_LOOPS__WATCHDOG__MULTIPLIER=2
-ETCDNODE_LOOPS__WATCHDOG__CHECK_INTERVAL_SEC=15
-ETCDNODE_SNAPSHOTS__INTERVAL_MIN=60
-ETCDNODE_SNAPSHOTS__MIN_INTERVAL_SEC=5
-ETCDNODE_SNAPSHOTS__RETRY_INTERVAL_SEC=300
-ETCDNODE_SNAPSHOTS__TIMEOUT_SEC=30
-ETCDNODE_SNAPSHOTS__RETENTION_FILES=3
-ETCDNODE_SNAPSHOTS__RETENTION_OBJECTS=3
-ETCDNODE_SNAPSHOTS__MAINTENANCE_INTERVAL_MIN=60
-ETCDNODE_S3_CA_PEM=<?>              # содержимое PEM per-install CA https-цели
-                                    # (опц.; S3 CA-бандл)
 ```
 
-- Значения по умолчанию и состав секций зафиксированы здесь; секция
-  `EtcdNode:Etcd` (endpoints etcd) отсутствует. `GET /api/config` отдаёт
-  группы `thresholds`, `loops`, `nodeSnapshot`, `docker` ([07-api.md](07-api.md) §2).
-- **Доставка**: поставка задаёт полный env seed/external-контейнерам;
-  лидер при создании/пересоздании managed-узла доставляет в его env ту же
-  полную конфигурацию плюс идентичность узла (имя `etcd-node-<k>`, номер
-  `<k>`, `ETCD_ARGS` по [04-placement.md](04-placement.md) §2). Креды/
-  endpoints/bucket S3 в env НЕ передаются — цель слепков агент резолвит из
-  `/s3/clusters/` ([02-snapshots.md](02-snapshots.md) §1).
+Полный env seed/external-контейнеров (панель/поставка) — те же секции
+`ETCDNODE_*`, что и раньше: `ETCDNODE_NODE_NAME`,
+`ETCDNODE_API_ADVERTISE_URL`, `ETCDNODE_API_TLS_{CERT,KEY,CLIENT_CA}`,
+`ETCDNODE_DOCKER__*` (TLS/SSH/hosts/network/images),
+`ETCDNODE_THRESHOLDS__*`, `ETCDNODE_LOOPS__*` (вкл. watchdog),
+`ETCDNODE_SNAPSHOTS__*`, `ETCDNODE_S3_CA_PEM`, `ETCDNODE_NODES` (seed —
+декларация N для bootstrap-записи `/etcd/config`).
+
+- **Секции `EtcdNode:Etcd` (endpoints etcd) нет** — свой узел всегда
+  `http://localhost:2379`. `GET /api/config` отдаёт группы `thresholds`,
+  `loops`, `nodeSnapshot`, `docker` ([07-api.md](07-api.md) §2).
+- **Креды/endpoints/bucket S3 в конфигурации НЕТ** — цель слепков агент
+  резолвит из `/s3/clusters/` ([02-snapshots.md](02-snapshots.md) §1).
+- **Live-применение настроек**: механизм наблюдения — периодическое чтение
+  (поллинг) префикса `/settings/**` с интервалом `ScanIntervalSec`
+  (watch-стрима у gateway агента нет; слово «watcher» реализуется поллингом).
+  Обновление принимается атомарно: прочитан весь префикс → провалидирован
+  (fail-fast инварианты [00-etcd-contract.md](00-etcd-contract.md) §5) →
+  применён. Применение:
+  - пороги/циклы/слепки — сразу, со следующего тика соответствующего цикла
+    ([08-operability.md](08-operability.md) §1);
+  - docker-транспорт/образ/сеть — при следующей операции транспортировки
+    ([04-placement.md](04-placement.md) §2);
+  - серверный серт API — по канону рестартом (`POST /api/restart`,
+    [07-api.md](07-api.md) §2);
+  - невалидный набор не применяется, прежние значения сохраняются, факт
+    отказа — в лог агента.
 - **Fail-fast старта** (полный перечень правил — [08-operability.md](08-operability.md) §5):
-  `ETCDNODE_ROLE` — одно из значений таблицы, `ETCDNODE_NODE_NAME` непуст,
-  `ETCDNODE_API_ADVERTISE_URL` непуст и `https` (или `AllowInsecureHttp`
-  для WAF-тестов), docker-топология (Plain — ровно один хост + непустая
-  `Network`; Swarm — `SwarmManager`), пороги и интервалы валидны; `RetentionFiles` ≥ 3 строго и ≤
-  `RetentionObjects` (`RetentionObjects` ≥ 1).
+  `ETCDNODE_ROLE` — одно из значений таблицы, имя узла (hostname /
+  `ETCDNODE_NODE_NAME`) непусто, `ETCDNODE_API_ADVERTISE_URL` непуст и
+  `https` (или `AllowInsecureHttp` для WAF-тестов), docker-топология
+  (Plain — ровно один хост + непустая `Network`; Swarm — `SwarmManager`),
+  пороги и интервалы валидны; полный перечень правил (включая watchdog-гард) —
+  [00-etcd-contract.md](00-etcd-contract.md) §5. Инварианты применяются к
+  эффективному набору (etcd + фоллбек) на старте и при каждом
+  live-обновлении.
 
 ## 4. Жизненный цикл агента
 
+- **Порядок старта**: локальный etcd → процессы агента → (seed) member check →
+  bootstrap-запись `/settings/**` + `/workers/api_tls/etcdnode` + `/etcd/config`
+  ([processes/d-seed-lifecycle.md](processes/d-seed-lifecycle.md) §0) → чтение
+  конфигурации (`/settings/**`, env-фоллбек) → чтение серта API → API → циклы →
+  поллер настроек. Ошибка любого шага — fail-fast (supervisord перезапускает
+  агента, `autorestart=true`).
 - **Старт**: ClaimStore ставит и продлевает lease-ключи `/etcd/instances/<id>`
   и `/etcd/api/<id>` (lease TTL 15 с, keepalive-цикл 5 с), пытается
   захватить единый лидер-клейм `/etcd/leader` (txn `version==0`, lease TTL

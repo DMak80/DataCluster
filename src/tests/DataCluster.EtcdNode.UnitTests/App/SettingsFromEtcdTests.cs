@@ -1,0 +1,244 @@
+using DataCluster.EtcdNode.App;
+using DataCluster.EtcdNode.Core.Etcd;
+using DataCluster.EtcdNode.Core.Membership;
+using DataCluster.EtcdNode.UnitTests.Fakes;
+using DataCluster.Shared.Core.Hosting;
+using DataCluster.Shared.Etcd.Client;
+using Microsoft.Extensions.Logging.Abstractions;
+
+namespace DataCluster.EtcdNode.UnitTests.App;
+
+// Конфигурация из etcd (arch/etcdnode/01-agent.md §3): Load-from-etcd с
+// env-фоллбеком, live-применение поллером, невалидный набор отвергается.
+public class SettingsFromEtcdTests
+{
+    private const string Endpoint = "http://localhost:2379";
+
+    private static Dictionary<string, string?> Env()
+        => new()
+        {
+            ["ETCDNODE_ROLE"] = "external",
+            ["ETCDNODE_NODE_NAME"] = "etcd1",
+            ["ETCDNODE_API_ADVERTISE_URL"] = "https://etcd1:8080",
+            ["ETCDNODE_DOCKER__MODE"] = "Plain",
+            ["ETCDNODE_DOCKER__HOSTS__0__NAME"] = "local",
+            ["ETCDNODE_DOCKER__HOSTS__0__ENDPOINT"] = "unix:///var/run/docker.sock",
+            ["ETCDNODE_DOCKER__NETWORK"] = "env-contour",
+            ["ETCDNODE_THRESHOLDS__NODE_BOOT_SEC"] = "60",
+        };
+
+    private static SettingsDocument Doc(params (string Key, string Value)[] items)
+        => SettingsDocument.From([.. items.Select(p => new DataCluster.Shared.Etcd.Client.Kv(p.Key, p.Value, 1))]);
+
+    [Fact]
+    public void Merge_EtcdValuesOverride_MissingFallBackToEnv()
+    {
+        var envOptions = EtcdNodeEnv.Load(k => Env().TryGetValue(k, out var v) ? v : null);
+        var doc = Doc(
+            (SettingsKeys.ThresholdsNodeBootSec, "40"),      // из etcd
+            (SettingsKeys.DockerNetwork, "etcd-contour"),    // из etcd
+            (SettingsKeys.LoopsScanIntervalSec, "7"));       // из etcd
+
+        var merged = EtcdNodeEnv.Merge(doc, envOptions);
+
+        merged.ConfigSource.Should().Be("etcd");
+        merged.Thresholds.NodeBootSec.Should().Be(40);
+        merged.Docker.Network.Should().Be("etcd-contour");
+        merged.Loops.ScanIntervalSec.Should().Be(7);
+        merged.Thresholds.NodeDeadSec.Should().Be(300, "missing key falls back to env/default");
+        merged.Docker.Hosts.Should().ContainSingle().Which.Name.Should().Be("local", "missing docker keys fall back to env");
+        merged.Api.AdvertiseUrl.Should().Be("https://etcd1:8080");
+    }
+
+    [Fact]
+    public void Merge_EmptySnapshot_EnvFallbackSource()
+    {
+        var envOptions = EtcdNodeEnv.Load(k => Env().TryGetValue(k, out var v) ? v : null);
+        var merged = EtcdNodeEnv.Merge(SettingsDocument.Empty, envOptions);
+        merged.ConfigSource.Should().Be("env-fallback");
+        merged.Thresholds.NodeBootSec.Should().Be(60);
+    }
+
+    [Fact]
+    public void Merge_S3CaPemOnlyWhenKeyPresent()
+    {
+        var envOptions = EtcdNodeEnv.Load(k => Env().TryGetValue(k, out var v) ? v : null);
+        envOptions.S3CaPem.Should().BeNull();
+        var withCa = EtcdNodeEnv.Merge(Doc((SettingsKeys.S3CaPem, "S3-CA")), envOptions);
+        withCa.S3CaPem.Should().Be("S3-CA");
+        var withoutCa = EtcdNodeEnv.Merge(SettingsDocument.Empty, envOptions);
+        withoutCa.S3CaPem.Should().BeNull("absent optional key = CA not set (no default)");
+    }
+
+    [Fact]
+    public async Task LoadAsync_ManagedReadsEtcd_SeedUsesEnvOnly()
+    {
+        var gateway = new FakeEtcdGateway(new Dictionary<string, string>
+        {
+            [SettingsKeys.ThresholdsNodeBootSec] = "33",
+            [SettingsKeys.DockerNetwork] = "etcd-contour",
+            [SettingsKeys.DockerHostName(0)] = "local",
+            [SettingsKeys.DockerHostEndpoint(0)] = "unix:///var/run/docker.sock",
+        });
+
+        var managedEnv = Env();
+        managedEnv["ETCDNODE_ROLE"] = "managed";
+        var managed = await EtcdNodeEnv.LoadAsync(
+            gateway, Endpoint, k => managedEnv.TryGetValue(k, out var v) ? v : null,
+            ct: TestContext.Current.CancellationToken);
+        managed.ConfigSource.Should().Be("etcd");
+        managed.Thresholds.NodeBootSec.Should().Be(33);
+        managed.Docker.Network.Should().Be("etcd-contour");
+
+        var seedEnv = Env();
+        seedEnv["ETCDNODE_ROLE"] = "seed";
+        var seed = await EtcdNodeEnv.LoadAsync(
+            gateway, Endpoint, k => seedEnv.TryGetValue(k, out var v) ? v : null,
+            ct: TestContext.Current.CancellationToken);
+        seed.ConfigSource.Should().Be("env-fallback", "seed is configured from env only");
+        seed.Thresholds.NodeBootSec.Should().Be(60);
+        seed.Docker.Network.Should().Be("env-contour");
+    }
+
+    [Fact]
+    public void Apply_ValidSnapshot_UpdatesProviderAndProvisioning()
+    {
+        var envOptions = EtcdNodeEnv.Load(k => Env().TryGetValue(k, out var v) ? v : null);
+        var provider = new EtcdNodeOptionsProvider(envOptions);
+        var provisioning = new EtcdProvisioningOptions(
+            envOptions.Docker.Mode, envOptions.Docker.Network, envOptions.Docker.Images.EtcdNode,
+            "local", envOptions.Thresholds.NodeBootSec, envOptions.Thresholds.NodeDeadSec,
+            envOptions.Thresholds.HealthIntervalSec, EtcdNodeEnv.RenderAgentEnv(envOptions));
+        var applier = new EtcdNodeSettingsApplier(
+            provider, provisioning, NullLogger<EtcdNodeSettingsApplier>.Instance);
+
+        var applied = applier.Apply(Doc(
+            (SettingsKeys.ThresholdsNodeBootSec, "45"),
+            (SettingsKeys.LoopsScanIntervalSec, "3"),
+            (SettingsKeys.SnapshotsIntervalMin, "120"),
+            (SettingsKeys.LoopsWatchdogMultiplier, "4")));
+
+        applied.Should().BeTrue();
+        provider.Current.Thresholds.NodeBootSec.Should().Be(45, "thresholds apply immediately (next tick)");
+        provider.Current.Loops.ScanIntervalSec.Should().Be(3);
+        provider.Current.Snapshots.IntervalMin.Should().Be(120);
+        provider.Current.Loops.Watchdog.Multiplier.Should().Be(4);
+        provisioning.NodeBootSec.Should().Be(45, "docker transport takes new settings at the next operation");
+    }
+
+    [Fact]
+    public void Apply_InvalidWatchdogSet_Rejected_PreviousSnapshotKept()
+    {
+        var envOptions = EtcdNodeEnv.Load(k => Env().TryGetValue(k, out var v) ? v : null);
+        var provider = new EtcdNodeOptionsProvider(envOptions);
+        var provisioning = new EtcdProvisioningOptions(
+            "Plain", "c", "img", "local", 60, 300, 15, new Dictionary<string, string>());
+        var applier = new EtcdNodeSettingsApplier(
+            provider, provisioning, NullLogger<EtcdNodeSettingsApplier>.Instance);
+
+        // scan(30) >= multiplier(2) × check(15) — watchdog-гард отвергает набор.
+        var applied = applier.Apply(Doc(
+            (SettingsKeys.LoopsScanIntervalSec, "30"),
+            (SettingsKeys.LoopsWatchdogMultiplier, "2"),
+            (SettingsKeys.LoopsWatchdogCheckIntervalSec, "15")));
+
+        applied.Should().BeFalse();
+        provider.Current.Loops.ScanIntervalSec.Should().Be(5, "invalid set is not applied, previous snapshot kept");
+        provider.Current.Loops.Watchdog.Multiplier.Should().Be(2);
+    }
+
+    [Fact]
+    public void Apply_InvalidRetention_Rejected()
+    {
+        var envOptions = EtcdNodeEnv.Load(k => Env().TryGetValue(k, out var v) ? v : null);
+        var provider = new EtcdNodeOptionsProvider(envOptions);
+        var applier = new EtcdNodeSettingsApplier(
+            provider, new EtcdProvisioningOptions("Plain", "c", "img", "local", 60, 300, 15, new Dictionary<string, string>()),
+            NullLogger<EtcdNodeSettingsApplier>.Instance);
+
+        var applied = applier.Apply(Doc(
+            (SettingsKeys.SnapshotsRetentionFiles, "2"))); // RetentionFiles < 3
+
+        applied.Should().BeFalse();
+        provider.Current.Snapshots.RetentionFiles.Should().Be(3);
+    }
+
+    [Fact]
+    public void Apply_S3CaPemLiveUpdate_ReachesExporter_BrokenPemRejected()
+    {
+        var envOptions = EtcdNodeEnv.Load(k => Env().TryGetValue(k, out var v) ? v : null);
+        var provider = new EtcdNodeOptionsProvider(envOptions);
+        var applier = new EtcdNodeSettingsApplier(
+            provider, new EtcdProvisioningOptions("Plain", "c", "img", "local", 60, 300, 15, new Dictionary<string, string>()),
+            NullLogger<EtcdNodeSettingsApplier>.Instance);
+
+        // Валидный PEM: пишется в файл, путь обновляется (экспортёр читает файл).
+        var validPem = SelfSignedCaPem();
+        var applied = applier.Apply(Doc((SettingsKeys.S3CaPem, validPem)));
+        applied.Should().BeTrue();
+        provider.Current.S3CaPemPath.Should().NotBeNullOrEmpty();
+        File.ReadAllText(provider.Current.S3CaPemPath!).Should().Be(validPem);
+
+        // Битый PEM: набор отвергается, прежний путь/файл сохраняются.
+        var previousPath = provider.Current.S3CaPemPath;
+        var rejected = applier.Apply(Doc((SettingsKeys.S3CaPem, "not-a-pem")));
+        rejected.Should().BeFalse("invalid PEM fails fast, the set is rejected");
+        provider.Current.S3CaPemPath.Should().Be(previousPath);
+    }
+
+    // Минимальный self-signed CA PEM (валидный для TlsMaterial.LoadPem).
+    private static string SelfSignedCaPem()
+    {
+        using var rsa = System.Security.Cryptography.RSA.Create(2048);
+        var request = new System.Security.Cryptography.X509Certificates.CertificateRequest(
+            "CN=s3-ca-live", rsa,
+            System.Security.Cryptography.HashAlgorithmName.SHA256,
+            System.Security.Cryptography.RSASignaturePadding.Pkcs1);
+        request.CertificateExtensions.Add(
+            new System.Security.Cryptography.X509Certificates.X509BasicConstraintsExtension(true, false, 0, true));
+        using var ca = request.CreateSelfSigned(
+            DateTimeOffset.UtcNow.AddDays(-1), DateTimeOffset.UtcNow.AddYears(5));
+        return ca.ExportCertificatePem();
+    }
+
+    [Fact]
+    public void BuildSeedSettings_CaPemOnlyWithEnv()
+    {
+        var env = Env();
+        var withoutCa = EtcdNodeEnv.Load(k => env.TryGetValue(k, out var v) ? v : null);
+        var settings = EtcdNodeEnv.BuildSeedSettings(withoutCa);
+        settings.Should().ContainKey(SettingsKeys.DockerNetwork);
+        settings.Should().ContainKey(SettingsKeys.Mode).WhoseValue.Should().Be("docker");
+        settings.Should().NotContainKey(SettingsKeys.S3CaPem, "env ETCDNODE_S3_CA_PEM not set — key not created");
+
+        env["ETCDNODE_S3_CA_PEM"] = "S3-CA";
+        var withCa = EtcdNodeEnv.Load(k => env.TryGetValue(k, out var v) ? v : null);
+        EtcdNodeEnv.BuildSeedSettings(withCa)[SettingsKeys.S3CaPem].Should().Be("S3-CA");
+    }
+
+    [Fact]
+    public void BuildApiCertJson_OptionalClientCa()
+    {
+        var env = Env();
+        env["ETCDNODE_API_TLS_CERT"] = "CERT";
+        env["ETCDNODE_API_TLS_KEY"] = "KEY";
+        var options = EtcdNodeEnv.Load(k => env.TryGetValue(k, out var v) ? v : null);
+
+        var json = EtcdNodeEnv.BuildApiCertJson(options, 1756500000);
+        json.Should().Contain("\"cert_pem\":\"CERT\"");
+        json.Should().NotContain("client_ca_pem", "client CA not set in env — field omitted");
+
+        env["ETCDNODE_API_TLS_CLIENT_CA"] = "CA";
+        var withCa = EtcdNodeEnv.Load(k => env.TryGetValue(k, out var v) ? v : null);
+        EtcdNodeEnv.BuildApiCertJson(withCa, 1756500000).Should().Contain("\"client_ca_pem\":\"CA\"");
+    }
+
+    [Fact]
+    public void ParseSeedNodes_Validates()
+    {
+        EtcdNodeEnv.ParseSeedNodes(k => k == "ETCDNODE_NODES" ? "3" : null).Should().Be(3);
+        EtcdNodeEnv.ParseSeedNodes(k => null).Should().BeNull("declaration not written without ETCDNODE_NODES");
+        var act = () => EtcdNodeEnv.ParseSeedNodes(k => k == "ETCDNODE_NODES" ? "9" : null);
+        act.Should().Throw<InvalidOperationException>();
+    }
+}

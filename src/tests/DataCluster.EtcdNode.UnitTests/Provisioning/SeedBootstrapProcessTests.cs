@@ -1,0 +1,125 @@
+using DataCluster.EtcdNode.Core.Etcd;
+using DataCluster.EtcdNode.Core.Provisioning.Processes;
+using DataCluster.EtcdNode.UnitTests.Fakes;
+using DataCluster.Shared.Etcd.Client;
+
+namespace DataCluster.EtcdNode.UnitTests.Provisioning;
+
+// Bootstrap seed'а (arch/etcdnode/processes/d-seed-lifecycle.md §0):
+// member check ДО записей; запись ТОЛЬКО отсутствующих ключей /settings/**,
+// /workers/api_tls/etcdnode и /etcd/config (гард version==0).
+public class SeedBootstrapProcessTests
+{
+    private const string Endpoint = "http://localhost:2379";
+
+    private static IReadOnlyDictionary<string, string> Settings() => new Dictionary<string, string>
+    {
+        [SettingsKeys.ThresholdsNodeBootSec] = "100",
+        [SettingsKeys.DockerNetwork] = "contour",
+        [SettingsKeys.S3CaPem] = "S3-CA", // вызывающий включает только при заданном env
+    };
+
+    private static SeedBootstrapProcess NewProcess(
+        IEtcdGateway gateway, IReadOnlyDictionary<string, string>? settings = null,
+        string? certJson = null, int? nodes = 3)
+        => new(gateway, Endpoint, settings ?? Settings(), certJson, nodes, 1756500000);
+
+    [Fact]
+    public async Task SingleMember_WritesSettingsAndCertAndConfig()
+    {
+        var gateway = new FakeSeedGateway
+        {
+            Members = [Seed()],
+        };
+
+        var result = await NewProcess(
+            gateway,
+            certJson: """{"cert_pem":"C","key_pem":"K","client_ca_pem":"CA","updated_unix":1,"updated_by":"etcdnode-seed"}""")
+            .ExecuteAsync(TestContext.Current.CancellationToken);
+
+        result.IsSuccess.Should().BeTrue(result.Error?.Message);
+        result.Value!.Outcome.Should().Be(SeedBootstrapOutcome.Written);
+        result.Value.WrittenKeys.Should().Be(3, "all absent /settings/** keys are written");
+        gateway.Store[SettingsKeys.ThresholdsNodeBootSec].Should().Be("100");
+        gateway.Store[SettingsKeys.DockerNetwork].Should().Be("contour");
+        gateway.Store[SettingsKeys.S3CaPem].Should().Be("S3-CA");
+        var cert = gateway.Store[EtcdDomainKeys.CertKey];
+        cert.Should().Contain("client_ca_pem");
+        gateway.Store[EtcdDomainKeys.ConfigKey].Should().Be("""{"nodes":3,"created_unix":1756500000}""");
+    }
+
+    [Fact]
+    public async Task ExistingKeys_NeverOverwritten()
+    {
+        var gateway = new FakeSeedGateway
+        {
+            Members = [Seed()],
+        };
+        gateway.Store[SettingsKeys.ThresholdsNodeBootSec] = "manual";
+        gateway.Store[EtcdDomainKeys.CertKey] = "panel-cert";
+        gateway.Store[EtcdDomainKeys.ConfigKey] = """{"nodes":5,"created_unix":100}""";
+
+        var result = await NewProcess(
+            gateway, certJson: """{"cert_pem":"C","key_pem":"K"}""", nodes: 3)
+            .ExecuteAsync(TestContext.Current.CancellationToken);
+
+        result.IsSuccess.Should().BeTrue();
+        gateway.Store[SettingsKeys.ThresholdsNodeBootSec].Should().Be("manual");
+        gateway.Store[EtcdDomainKeys.CertKey].Should().Be("panel-cert");
+        gateway.Store[EtcdDomainKeys.ConfigKey].Should().Be("""{"nodes":5,"created_unix":100}""");
+        gateway.Store[SettingsKeys.S3CaPem].Should().Be("S3-CA", "absent keys are still written");
+    }
+
+    [Fact]
+    public async Task OtherMembersPresent_NothingWritten_GracefulStopRequested()
+    {
+        var gateway = new FakeSeedGateway
+        {
+            Members = [Seed(), Managed(1)],
+        };
+
+        var result = await NewProcess(gateway).ExecuteAsync(TestContext.Current.CancellationToken);
+
+        result.IsSuccess.Should().BeTrue();
+        result.Value!.Outcome.Should().Be(SeedBootstrapOutcome.OtherMembersPresent);
+        gateway.Store.Should().BeEmpty("member check strictly precedes any write (d-seed-lifecycle §0)");
+    }
+
+    [Fact]
+    public async Task EtcdUnreachable_Failed()
+    {
+        var gateway = new FailingMemberListGateway();
+
+        var result = await NewProcess(gateway).ExecuteAsync(TestContext.Current.CancellationToken);
+
+        result.IsSuccess.Should().BeFalse("member check precedes any write; unreachable etcd fails the bootstrap");
+    }
+
+    private static EtcdMember Seed() => new(1, "etcd-seed", ["http://etcd-seed:2380"], [], false);
+    private static EtcdMember Managed(int k) => new((ulong)(k + 1), $"etcd-node-{k}", [$"http://etcd-node-{k}:2380"], [], false);
+
+    // Обёртка интерфейса: member list недоступен, остальные методы не нужны.
+    private sealed class FailingMemberListGateway : IEtcdGateway
+    {
+        public Task<Result<IReadOnlyList<EtcdMember>>> MemberListAsync(string endpoint, CancellationToken ct)
+            => Task.FromResult(Result<IReadOnlyList<EtcdMember>>.Failed(new ApplicationException("etcd unavailable")));
+
+        private static NotSupportedException Ns() => new("not used by this test");
+        public Task<Result<IReadOnlyList<Kv>>> RangeAsync(string endpoint, string prefix, CancellationToken ct) => throw Ns();
+        public Task<Result<Kv?>> GetAsync(string endpoint, string key, CancellationToken ct) => throw Ns();
+        public Task<Result> PutAsync(string endpoint, string key, string value, long? lease, CancellationToken ct) => throw Ns();
+        public Task<Result> DeleteAsync(string endpoint, string keyOrPrefix, bool prefix, CancellationToken ct) => throw Ns();
+        public Task<Result<TxnResult>> TxnAsync(string endpoint, TxnRequest req, CancellationToken ct) => throw Ns();
+        public Task<Result<long>> LeaseGrantAsync(string endpoint, int ttlSec, CancellationToken ct) => throw Ns();
+        public Task<Result> LeaseRevokeAsync(string endpoint, long lease, CancellationToken ct) => throw Ns();
+        public Task<Result> LeaseKeepaliveAsync(string endpoint, long lease, CancellationToken ct) => throw Ns();
+        public Task<Result<byte[]>> SnapshotSaveAsync(string endpoint, CancellationToken ct) => throw Ns();
+        public Task<Result<EtcdStatusPayload>> StatusAsync(string endpoint, CancellationToken ct) => throw Ns();
+        public Task<Result<EtcdMember>> MemberAddAsync(string endpoint, IReadOnlyList<string> peerUrls, bool isLearner, CancellationToken ct) => throw Ns();
+        public Task<Result> MemberRemoveAsync(string endpoint, ulong memberId, CancellationToken ct) => throw Ns();
+        public Task<Result> MemberPromoteAsync(string endpoint, ulong memberId, CancellationToken ct) => throw Ns();
+        public Task<Result<IReadOnlyList<EtcdAlarm>>> AlarmAsync(string endpoint, CancellationToken ct) => throw Ns();
+        public Task<Result> CompactAsync(string endpoint, long revision, CancellationToken ct) => throw Ns();
+        public Task<Result> DefragmentAsync(string endpoint, CancellationToken ct) => throw Ns();
+    }
+}

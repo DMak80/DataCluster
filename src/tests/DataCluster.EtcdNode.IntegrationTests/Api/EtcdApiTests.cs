@@ -137,7 +137,7 @@ public sealed class EtcdApiTests(EtcdApiFixture fx)
     }
 
     // AAA: GET /api/config — 200 в mTLS-зоне /api (arch/etcdnode/07-api.md §1): JSON
-    // эффективного конфига с source:"env"; секретных секций в теле нет.
+    // эффективного конфига с source:"env-fallback"; секретных секций в теле нет.
     [Fact]
     public async Task GetConfig_200_WithSourceAndNoSecrets()
     {
@@ -149,7 +149,7 @@ public sealed class EtcdApiTests(EtcdApiFixture fx)
 
         // Assert — маршрутизация/mTLS-группа залочены; тело read-only без секретов
         response.StatusCode.Should().Be(HttpStatusCode.OK);
-        text.Should().Contain("\"source\":\"env\"");
+        text.Should().Contain("\"source\":\"env-fallback\"");
         text.Should().NotContain("endpoints");
         text.Should().NotContain("tls");
     }

@@ -1,3 +1,5 @@
+using S = DataCluster.EtcdNode.Core.Etcd.SettingsKeys;
+
 namespace DataCluster.EtcdNode.App;
 
 // Конфигурация объединённого агента EtcdNode (arch/etcdnode/01-agent.md §3):
@@ -10,6 +12,10 @@ public sealed class EtcdNodeOptions
 {
     public EtcdNodeRole Role { get; set; }
     public string NodeName { get; set; } = "";
+
+    /// <summary>Источник эффективного конфигурации (arch/etcdnode/07-api.md §2):
+    /// etcd — значения из /settings/**; env-fallback — ключей нет, env/дефолты.</summary>
+    public string ConfigSource { get; set; } = "env-fallback";
     public string? S3CaPemPath { get; set; }
     public string? S3CaPem { get; set; }
     public ThresholdsOptions Thresholds { get; set; } = new();
@@ -86,10 +92,13 @@ public static class EtcdNodeEnv
             _ => throw new InvalidOperationException(
                 $"ETCDNODE_ROLE: invalid or missing value '{rawRole}' (expected managed|seed|external)"),
         };
+        // Имя узла: env фоллбек-контейнеров; managed-узел вычисляет его из
+        // hostname контейнера (arch/etcdnode/01-agent.md §3).
+        var nodeName = NonEmpty(getenv("ETCDNODE_NODE_NAME")) ?? System.Net.Dns.GetHostName();
         var o = new EtcdNodeOptions
         {
             Role = role,
-            NodeName = getenv("ETCDNODE_NODE_NAME") ?? "",
+            NodeName = nodeName,
             S3CaPemPath = s3CaPemPath,
             S3CaPem = getenv("ETCDNODE_S3_CA_PEM"),
             Thresholds = new ThresholdsOptions
@@ -134,7 +143,9 @@ public static class EtcdNodeEnv
             },
             Api = new ApiOptions
             {
-                AdvertiseUrl = getenv("ETCDNODE_API_ADVERTISE_URL") ?? "",
+                // Advertise-URL: env-фоллбек; managed-узел вычисляет
+                // https://<hostname>:8080 (arch/etcdnode/01-agent.md §3).
+                AdvertiseUrl = NonEmpty(getenv("ETCDNODE_API_ADVERTISE_URL")) ?? $"https://{nodeName}:8080",
                 Tls = new TlsOptions
                 {
                     ServerCertPem = NonEmpty(getenv("ETCDNODE_API_TLS_CERT")),
@@ -151,9 +162,19 @@ public static class EtcdNodeEnv
         return o;
     }
 
-    // Полный шаблон env контейнера-лидера: все секции + секреты; без ETCD_ARGS,
-    // идентичность (ROLE/NODE_NAME/ADVERTISE_URL) перезаписывает EtcdNodeSpecBuilder.
+    // Шаблон env managed-узла (arch/etcdnode/01-agent.md §3): РОВНО две
+    // переменные — ETCDNODE_ROLE (добавляет EtcdNodeSpecBuilder вместе с
+    // ETCD_ARGS); имя узла/advertise-URL агент вычисляет из hostname,
+    // остальная конфигурация — /settings/** в etcd.
+    public static IReadOnlyDictionary<string, string> RenderManagedEnv()
+        => new Dictionary<string, string> { ["ETCDNODE_ROLE"] = "managed" };
+
+    // Шаблон env контейнера-лидера/seed (панель/поставка): все секции +
+    // секреты; без ETCD_ARGS. Для managed-узла — минимальный шаблон (§3).
     public static IReadOnlyDictionary<string, string> RenderAgentEnv(EtcdNodeOptions o)
+        => o.Role == EtcdNodeRole.Managed ? RenderManagedEnv() : RenderFullEnv(o);
+
+    private static IReadOnlyDictionary<string, string> RenderFullEnv(EtcdNodeOptions o)
     {
         var env = new Dictionary<string, string>
         {
@@ -242,6 +263,258 @@ public static class EtcdNodeEnv
         return keyPem is null && keyPath is null && fp is null
             ? null
             : new DataCluster.Shared.Docker.SshTunnelOptions { KeyPem = keyPem, KeyPath = keyPath, FingerprintSha256 = fp };
+    }
+
+    // ---------- Конфигурация из etcd (arch/etcdnode/01-agent.md §3) ----------
+
+    /// <summary>Загрузка конфигурации: seed — только env (канон);
+    /// managed/external — /settings/** из etcd (env-фоллбек при отсутствии
+    /// ключей). Вызывается ПОСЛЕ старта/доступности локального etcd; отказ
+    /// чтения etcd — fail-fast (supervisord перезапустит агента).
+    /// WAF-контур (AllowInsecureHttp) конфигурацию etcd не читает.</summary>
+    public static async Task<EtcdNodeOptions> LoadAsync(
+        DataCluster.Shared.Etcd.Client.IEtcdGateway gateway,
+        string endpoint,
+        Func<string, string?>? getenv = null,
+        string? s3CaPemPath = null,
+        CancellationToken ct = default)
+    {
+        getenv ??= Environment.GetEnvironmentVariable;
+        var insecure = Bool(getenv, "ETCDNODE_API_TLS_ALLOW_INSECURE_HTTP", false);
+        var options = Load(getenv, s3CaPemPath); // env-фоллбек + fail-fast env-инвариантов
+        if (options.Role == EtcdNodeRole.Seed || insecure)
+            return options;
+
+        var range = await gateway.RangeAsync(endpoint, DataCluster.EtcdNode.Core.Etcd.SettingsKeys.Prefix, ct);
+        if (!range.IsSuccess)
+            throw new InvalidOperationException(
+                $"etcd settings range failed: {range.Error?.Message} — local etcd must be up before the agent reads /settings/**");
+        var doc = DataCluster.EtcdNode.Core.Etcd.SettingsDocument.From(range.Value);
+        var merged = Merge(doc, options);
+        DataCluster.EtcdNode.Core.Etcd.SettingsValidation.WatchdogGuard(
+            merged.Loops.ScanIntervalSec, merged.Loops.KeepaliveSec,
+            merged.Loops.Watchdog.Multiplier, merged.Loops.Watchdog.CheckIntervalSec);
+        EtcdNodeStartupChecks.EnsureValid(merged); // fail-fast инвариантов эффективного набора
+        return merged;
+    }
+
+    /// <summary>Наложение снапшота /settings/** на env-базу (env-фоллбек:
+    /// отсутствующий ключ — значение базы). Неизвестные ключи префикса
+    /// игнорируются (толерантный парс); битое число — как отсутствующий ключ.
+    /// Конфигурация принимается целиком (валидация — вызывающий).</summary>
+    public static EtcdNodeOptions Merge(DataCluster.EtcdNode.Core.Etcd.SettingsDocument doc, EtcdNodeOptions baseOptions)
+    {
+        var o = Clone(baseOptions);
+        o.ConfigSource = doc.Values.Count > 0 ? "etcd" : "env-fallback";
+
+        var d = doc;
+        var t = o.Thresholds;
+        t.NodeBootSec = d.GetInt(DataCluster.EtcdNode.Core.Etcd.SettingsKeys.ThresholdsNodeBootSec) ?? t.NodeBootSec;
+        t.NodeDeadSec = d.GetInt(DataCluster.EtcdNode.Core.Etcd.SettingsKeys.ThresholdsNodeDeadSec) ?? t.NodeDeadSec;
+        t.HealthIntervalSec = d.GetInt(DataCluster.EtcdNode.Core.Etcd.SettingsKeys.ThresholdsHealthIntervalSec) ?? t.HealthIntervalSec;
+
+        var l = o.Loops;
+        l.ScanIntervalSec = d.GetInt(DataCluster.EtcdNode.Core.Etcd.SettingsKeys.LoopsScanIntervalSec) ?? l.ScanIntervalSec;
+        l.KeepaliveSec = d.GetInt(DataCluster.EtcdNode.Core.Etcd.SettingsKeys.LoopsKeepaliveSec) ?? l.KeepaliveSec;
+        l.Watchdog.Enabled = d.GetBool(DataCluster.EtcdNode.Core.Etcd.SettingsKeys.LoopsWatchdogEnabled) ?? l.Watchdog.Enabled;
+        l.Watchdog.Multiplier = d.GetInt(DataCluster.EtcdNode.Core.Etcd.SettingsKeys.LoopsWatchdogMultiplier) ?? l.Watchdog.Multiplier;
+        l.Watchdog.CheckIntervalSec = d.GetInt(DataCluster.EtcdNode.Core.Etcd.SettingsKeys.LoopsWatchdogCheckIntervalSec) ?? l.Watchdog.CheckIntervalSec;
+
+        var sn = o.Snapshots;
+        sn.IntervalMin = d.GetInt(DataCluster.EtcdNode.Core.Etcd.SettingsKeys.SnapshotsIntervalMin) ?? sn.IntervalMin;
+        sn.MinIntervalSec = d.GetInt(DataCluster.EtcdNode.Core.Etcd.SettingsKeys.SnapshotsMinIntervalSec) ?? sn.MinIntervalSec;
+        sn.RetryIntervalSec = d.GetInt(DataCluster.EtcdNode.Core.Etcd.SettingsKeys.SnapshotsRetryIntervalSec) ?? sn.RetryIntervalSec;
+        sn.TimeoutSec = d.GetInt(DataCluster.EtcdNode.Core.Etcd.SettingsKeys.SnapshotsTimeoutSec) ?? sn.TimeoutSec;
+        sn.RetentionFiles = d.GetInt(DataCluster.EtcdNode.Core.Etcd.SettingsKeys.SnapshotsRetentionFiles) ?? sn.RetentionFiles;
+        sn.RetentionObjects = d.GetInt(DataCluster.EtcdNode.Core.Etcd.SettingsKeys.SnapshotsRetentionObjects) ?? sn.RetentionObjects;
+        sn.MaintenanceIntervalMin = d.GetInt(DataCluster.EtcdNode.Core.Etcd.SettingsKeys.SnapshotsMaintenanceIntervalMin) ?? sn.MaintenanceIntervalMin;
+
+        if (d.GetString(S.DockerNetwork) is { Length: > 0 } network) o.Docker.Network = network;
+        if (d.GetString(S.DockerImage) is { Length: > 0 } image) o.Docker.Images.EtcdNode = image;
+        // /settings/mode читается, но не применяется: топология Plain/Swarm —
+        // из env-фоллбека до появления второй топологии (задел).
+
+        var hosts = ReadSettingsHosts(d);
+        if (hosts.Length > 0) o.Docker.Hosts = hosts;
+
+        var tlsCa = d.GetString(S.DockerTlsCa);
+        var tlsCert = d.GetString(S.DockerTlsCert);
+        var tlsKey = d.GetString(S.DockerTlsKey);
+        if (tlsCa is not null || tlsCert is not null || tlsKey is not null)
+        {
+            o.Docker.Tls ??= new DataCluster.Shared.Docker.DockerTlsOptions();
+            if (tlsCa is not null) o.Docker.Tls.CaPem = tlsCa;
+            if (tlsCert is not null) o.Docker.Tls.ClientCertPem = tlsCert;
+            if (tlsKey is not null) o.Docker.Tls.ClientKeyPem = tlsKey;
+        }
+
+        var sshKey = d.GetString(S.DockerSshKey);
+        var sshFp = d.GetString(S.DockerSshFingerprint);
+        if (sshKey is not null || sshFp is not null)
+        {
+            o.Docker.Ssh ??= new DataCluster.Shared.Docker.SshTunnelOptions();
+            if (sshKey is not null) o.Docker.Ssh.KeyPem = sshKey;
+            if (sshFp is not null) o.Docker.Ssh.FingerprintSha256 = sshFp;
+        }
+
+        // Опциональный ключ: отсутствует = «CA не задан» (дефолта нет).
+        if (d.HasKey(S.S3CaPem))
+            o.S3CaPem = d.GetString(S.S3CaPem);
+
+        return o;
+    }
+
+    private static DockerHostOptions[] ReadSettingsHosts(DataCluster.EtcdNode.Core.Etcd.SettingsDocument d)
+    {
+        var hosts = new List<DockerHostOptions>();
+        for (var i = 0; i < 16; i++)
+        {
+            var name = d.GetString(DataCluster.EtcdNode.Core.Etcd.SettingsKeys.DockerHostName(i));
+            var endpoint = d.GetString(DataCluster.EtcdNode.Core.Etcd.SettingsKeys.DockerHostEndpoint(i));
+            if (string.IsNullOrWhiteSpace(name) && string.IsNullOrWhiteSpace(endpoint)) continue;
+            hosts.Add(new DockerHostOptions { Name = name ?? "", Endpoint = endpoint ?? "" });
+        }
+
+        return [.. hosts];
+    }
+
+    private static EtcdNodeOptions Clone(EtcdNodeOptions o) => new()
+    {
+        Role = o.Role,
+        NodeName = o.NodeName,
+        ConfigSource = o.ConfigSource,
+        S3CaPemPath = o.S3CaPemPath,
+        S3CaPem = o.S3CaPem,
+        Thresholds = new ThresholdsOptions
+        {
+            NodeBootSec = o.Thresholds.NodeBootSec,
+            NodeDeadSec = o.Thresholds.NodeDeadSec,
+            HealthIntervalSec = o.Thresholds.HealthIntervalSec,
+        },
+        Loops = new LoopsOptions
+        {
+            ScanIntervalSec = o.Loops.ScanIntervalSec,
+            KeepaliveSec = o.Loops.KeepaliveSec,
+            Watchdog = new DataCluster.Shared.Core.Hosting.WatchdogOptions
+            {
+                Enabled = o.Loops.Watchdog.Enabled,
+                Multiplier = o.Loops.Watchdog.Multiplier,
+                CheckIntervalSec = o.Loops.Watchdog.CheckIntervalSec,
+            },
+        },
+        Snapshots = new SnapshotOptions
+        {
+            IntervalMin = o.Snapshots.IntervalMin,
+            MinIntervalSec = o.Snapshots.MinIntervalSec,
+            RetryIntervalSec = o.Snapshots.RetryIntervalSec,
+            TimeoutSec = o.Snapshots.TimeoutSec,
+            RetentionFiles = o.Snapshots.RetentionFiles,
+            RetentionObjects = o.Snapshots.RetentionObjects,
+            MaintenanceIntervalMin = o.Snapshots.MaintenanceIntervalMin,
+        },
+        Docker = new DockerOptions
+        {
+            Mode = o.Docker.Mode,
+            Hosts = [.. o.Docker.Hosts],
+            SwarmManager = o.Docker.SwarmManager,
+            Network = o.Docker.Network,
+            Images = new DockerImagesOptions { EtcdNode = o.Docker.Images.EtcdNode },
+            Tls = o.Docker.Tls is { } t ? new DataCluster.Shared.Docker.DockerTlsOptions
+            {
+                CaPem = t.CaPem, CaPath = t.CaPath,
+                ClientCertPem = t.ClientCertPem, ClientCertPath = t.ClientCertPath,
+                ClientKeyPem = t.ClientKeyPem, ClientKeyPath = t.ClientKeyPath,
+            } : null,
+            Ssh = o.Docker.Ssh is { } s ? new DataCluster.Shared.Docker.SshTunnelOptions
+            {
+                KeyPem = s.KeyPem, KeyPath = s.KeyPath, FingerprintSha256 = s.FingerprintSha256,
+            } : null,
+        },
+        Api = new ApiOptions
+        {
+            AdvertiseUrl = o.Api.AdvertiseUrl,
+            Tls = new TlsOptions
+            {
+                ServerCertPem = o.Api.Tls.ServerCertPem,
+                ServerCertPath = o.Api.Tls.ServerCertPath,
+                ServerKeyPem = o.Api.Tls.ServerKeyPem,
+                ServerKeyPath = o.Api.Tls.ServerKeyPath,
+                ClientCaPem = o.Api.Tls.ClientCaPem,
+                ClientCaPath = o.Api.Tls.ClientCaPath,
+                AllowInsecureHttp = o.Api.Tls.AllowInsecureHttp,
+            },
+        },
+    };
+
+    // ---------- Bootstrap seed'а (arch/etcdnode/processes/d-seed-lifecycle.md §0) ----------
+
+    /// <summary>Ветка /settings/** из env seed'а (конфигурация seed'а — только
+    /// env): значения env → ключи 00-etcd-contract §5. Опциональный ключ
+    /// s3/caPem пишется ТОЛЬКО при заданном env ETCDNODE_S3_CA_PEM; ключа нет
+    /// = «CA не задан».</summary>
+    public static IReadOnlyDictionary<string, string> BuildSeedSettings(EtcdNodeOptions o)
+    {
+        var dict = new Dictionary<string, string>
+        {
+            [S.Mode] = "docker",
+            [S.DockerNetwork] = o.Docker.Network,
+            [S.DockerImage] = o.Docker.Images.EtcdNode,
+            [S.ThresholdsNodeBootSec] = o.Thresholds.NodeBootSec.ToString(),
+            [S.ThresholdsNodeDeadSec] = o.Thresholds.NodeDeadSec.ToString(),
+            [S.ThresholdsHealthIntervalSec] = o.Thresholds.HealthIntervalSec.ToString(),
+            [S.LoopsScanIntervalSec] = o.Loops.ScanIntervalSec.ToString(),
+            [S.LoopsKeepaliveSec] = o.Loops.KeepaliveSec.ToString(),
+            [S.LoopsWatchdogEnabled] = o.Loops.Watchdog.Enabled ? "true" : "false",
+            [S.LoopsWatchdogMultiplier] = o.Loops.Watchdog.Multiplier.ToString(),
+            [S.LoopsWatchdogCheckIntervalSec] = o.Loops.Watchdog.CheckIntervalSec.ToString(),
+            [S.SnapshotsIntervalMin] = o.Snapshots.IntervalMin.ToString(),
+            [S.SnapshotsMinIntervalSec] = o.Snapshots.MinIntervalSec.ToString(),
+            [S.SnapshotsRetryIntervalSec] = o.Snapshots.RetryIntervalSec.ToString(),
+            [S.SnapshotsTimeoutSec] = o.Snapshots.TimeoutSec.ToString(),
+            [S.SnapshotsRetentionFiles] = o.Snapshots.RetentionFiles.ToString(),
+            [S.SnapshotsRetentionObjects] = o.Snapshots.RetentionObjects.ToString(),
+            [S.SnapshotsMaintenanceIntervalMin] = o.Snapshots.MaintenanceIntervalMin.ToString(),
+        };
+        for (var i = 0; i < o.Docker.Hosts.Length; i++)
+        {
+            dict[S.DockerHostName(i)] = o.Docker.Hosts[i].Name;
+            dict[S.DockerHostEndpoint(i)] = o.Docker.Hosts[i].Endpoint;
+        }
+        if (o.Docker.Tls?.CaPem is { Length: > 0 } ca) dict[S.DockerTlsCa] = ca;
+        if (o.Docker.Tls?.ClientCertPem is { Length: > 0 } cert) dict[S.DockerTlsCert] = cert;
+        if (o.Docker.Tls?.ClientKeyPem is { Length: > 0 } key) dict[S.DockerTlsKey] = key;
+        if (o.Docker.Ssh?.KeyPem is { Length: > 0 } sshKey) dict[S.DockerSshKey] = sshKey;
+        if (o.Docker.Ssh?.FingerprintSha256 is { Length: > 0 } fp) dict[S.DockerSshFingerprint] = fp;
+        if (!string.IsNullOrWhiteSpace(o.S3CaPem)) dict[S.S3CaPem] = o.S3CaPem;
+        return dict;
+    }
+
+    /// <summary>JSON ключа /workers/api_tls/etcdnode из env seed'а:
+    /// {cert_pem,key_pem,client_ca_pem?,updated_unix,updated_by} — поле
+    /// client_ca_pem опционально (arch/etcdnode/00-etcd-contract.md §1).</summary>
+    public static string? BuildApiCertJson(EtcdNodeOptions o, long updatedUnix)
+    {
+        var cert = o.Api.Tls.ServerCertPem;
+        var key = o.Api.Tls.ServerKeyPem;
+        if (string.IsNullOrWhiteSpace(cert) || string.IsNullOrWhiteSpace(key)) return null;
+        var ca = o.Api.Tls.ClientCaPem;
+        var caField = string.IsNullOrWhiteSpace(ca) ? "" : $",\"client_ca_pem\":{JsonString(ca)}";
+        return $"{{\"cert_pem\":{JsonString(cert!)},\"key_pem\":{JsonString(key!)}{caField},\"updated_unix\":{updatedUnix},\"updated_by\":\"etcdnode-seed\"}}";
+    }
+
+    private static string JsonString(string value)
+        => System.Text.Json.JsonSerializer.Serialize(value);
+
+    /// <summary>Декларация N для bootstrap-записи /etcd/config: env
+    /// ETCDNODE_NODES (0..7); переменная не задана — декларация не пишется
+    /// (external/стендовые контуры), битое/вне диапазона — fail-fast.</summary>
+    public static int? ParseSeedNodes(Func<string, string?> getenv)
+    {
+        var raw = getenv("ETCDNODE_NODES");
+        if (string.IsNullOrWhiteSpace(raw)) return null;
+        if (!int.TryParse(raw, out var n) || n is < 0 or > 7)
+            throw new InvalidOperationException($"ETCDNODE_NODES: invalid value '{raw}' (expected 0..7)");
+        return n;
     }
 }
 

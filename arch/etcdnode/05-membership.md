@@ -15,6 +15,12 @@
 - `/etcd/config` нет или битый — N=0: только наблюдение (external-контур, стенд; managed-узлы не создаются; функции API и слепков на агентах доступны).
 - За тик — одна структурная операция (add, remove или replace); следующая —
   следующим тиком.
+- Пороги и циклы membership-процесса (`NodeBootSec`, `NodeDeadSec`,
+  `HealthIntervalSec`, `ScanIntervalSec`) — из `/settings/etcdnode/thresholds`
+  и `/settings/etcdnode/loops` (env-фоллбек; контракт —
+  [00-etcd-contract.md](00-etcd-contract.md) §5); live-применение —
+  [01-agent.md](01-agent.md) §3; новые значения валидируются теми же
+  fail-fast проверками.
 
 ## 2. Недобор (managed-членов < N)
 
@@ -45,7 +51,7 @@ Rolling-вывод — ОДИН узел за тик: кандидат — **н�
 
 Member unstarted или недоступен И надзор не восстанавливает окружение
 (контейнер отсутствует/не работает, хост недоступен, volume потерян) дольше
-`NodeDeadSec=300` (дольше ребута хоста) → `member remove` (гвард «не лидер»;
+`NodeDeadSec` (дефолт 300 — дольше ребута хоста) → `member remove` (гвард «не лидер»;
 гейт здорового кворума цикла — лидер жив) → недобор → путь добавления
 (learner + promote) на живом хосте.
 

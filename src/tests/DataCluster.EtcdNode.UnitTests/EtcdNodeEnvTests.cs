@@ -116,7 +116,6 @@ public class EtcdNodeEnvTests
     [Theory]
     [InlineData("ETCDNODE_ROLE", null)]
     [InlineData("ETCDNODE_ROLE", "worker")]
-    [InlineData("ETCDNODE_NODE_NAME", "")]
     [InlineData("ETCDNODE_API_ADVERTISE_URL", "http://etcd1:8080")]
     [InlineData("ETCDNODE_LOOPS__SCAN_INTERVAL_SEC", "0")]
     [InlineData("ETCDNODE_SNAPSHOTS__INTERVAL_MIN", "0")]

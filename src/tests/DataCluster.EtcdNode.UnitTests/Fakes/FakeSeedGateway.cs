@@ -60,11 +60,38 @@ internal sealed class FakeSeedGateway : IEtcdGateway
     }
 
     public Task<Result> PutAsync(string endpoint, string key, string value, long? lease, CancellationToken ct)
-        => throw new NotSupportedException("seed lifecycle does not write etcd keys");
+    {
+        Store[key] = value;
+        return Task.FromResult(Result.Success());
+    }
+
     public Task<Result> DeleteAsync(string endpoint, string keyOrPrefix, bool prefix, CancellationToken ct)
-        => throw new NotSupportedException();
+    {
+        var keys = Store.Keys
+            .Where(k => prefix ? k.StartsWith(keyOrPrefix, StringComparison.Ordinal) : k == keyOrPrefix)
+            .ToArray();
+        foreach (var key in keys) Store.Remove(key);
+        return Task.FromResult(Result.Success());
+    }
+
+    // Txn — как FakeEtcdGateway: NotExists/Exists по словарю, put в success-ветке.
     public Task<Result<TxnResult>> TxnAsync(string endpoint, TxnRequest req, CancellationToken ct)
-        => throw new NotSupportedException();
+    {
+        var succeeded = req.Compare.All(c => c.Target switch
+        {
+            TxnTarget.Version => c.Pred == TxnPredicate.Equal
+                ? !Store.ContainsKey(c.Key) && c.Num == 0
+                : Store.ContainsKey(c.Key),
+            TxnTarget.Value => Store.TryGetValue(c.Key, out var v) && v == c.Arg,
+            TxnTarget.ModRevision => true,
+            _ => false,
+        });
+        if (succeeded)
+            foreach (var op in req.Success)
+                if (op is TxnOp.Put put)
+                    Store[put.Key] = put.Value;
+        return Task.FromResult(Result<TxnResult>.Success(new TxnResult(succeeded)));
+    }
     public Task<Result<long>> LeaseGrantAsync(string endpoint, int ttlSec, CancellationToken ct)
         => throw new NotSupportedException();
     public Task<Result> LeaseRevokeAsync(string endpoint, long lease, CancellationToken ct)

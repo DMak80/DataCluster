@@ -1,8 +1,9 @@
 namespace DataCluster.EtcdNode.App;
 
 /// <summary>
-///     Fail-fast валидации старта (arch/etcdnode/08-operability.md §5) — чистые предикаты EtcdNodeOptions → bool
-///     (юнит-тестируемы): EtcdNodeEnv.Load проверяет их на старте.
+///     Тонкая обёртка над Core-предикатами (DataCluster.EtcdNode.Core.Etcd.SettingsValidation)
+///     над EtcdNodeOptions: fail-fast валидации старта и live-обновлений
+///     (arch/etcdnode/08-operability.md §5, 00-etcd-contract.md §5).
 /// </summary>
 internal static class EtcdNodeStartupChecks
 {
@@ -24,25 +25,31 @@ internal static class EtcdNodeStartupChecks
               && !string.IsNullOrWhiteSpace(o.Docker.Hosts[0].Endpoint)
               && !string.IsNullOrWhiteSpace(o.Docker.Network);
 
-    // Пороги: положительные; NodeBootSec ≤ 100.
+    // Пороги: положительные; NodeBootSec ≤ 100 (Core-предикат).
     public static bool Thresholds(EtcdNodeOptions o)
-        => o.Thresholds.NodeBootSec > 0 && o.Thresholds.NodeBootSec <= 100
-           && o.Thresholds.NodeDeadSec > 0 && o.Thresholds.HealthIntervalSec > 0;
+        => DataCluster.EtcdNode.Core.Etcd.SettingsValidation.Thresholds(
+            o.Thresholds.NodeBootSec, o.Thresholds.NodeDeadSec, o.Thresholds.HealthIntervalSec);
 
     // Параметры DR-слепков (arch/etcdnode/01-agent.md §3): положительные;
     // RetentionFiles ≥ 3 строго и ≤ RetentionObjects (RetentionObjects ≥ 1).
     public static bool NodeSnapshot(EtcdNodeOptions o)
-        => o.Snapshots.IntervalMin > 0 && o.Snapshots.MinIntervalSec > 0
-           && o.Snapshots.RetentionFiles >= 3
-           && o.Snapshots.RetentionFiles <= o.Snapshots.RetentionObjects
-           && o.Snapshots.RetentionObjects >= 1
-           && o.Snapshots.RetryIntervalSec > 0 && o.Snapshots.TimeoutSec > 0
-           && o.Snapshots.MaintenanceIntervalMin > 0;
+        => DataCluster.EtcdNode.Core.Etcd.SettingsValidation.Snapshots(
+            o.Snapshots.IntervalMin, o.Snapshots.MinIntervalSec,
+            o.Snapshots.RetryIntervalSec, o.Snapshots.TimeoutSec,
+            o.Snapshots.RetentionFiles, o.Snapshots.RetentionObjects,
+            o.Snapshots.MaintenanceIntervalMin);
 
-    // Интервалы циклов и watchdog: положительные.
+    // Интервалы циклов и watchdog: положительные (Core-предикат).
     public static bool Loops(EtcdNodeOptions o)
-        => o.Loops.ScanIntervalSec > 0 && o.Loops.KeepaliveSec > 0
-           && o.Loops.Watchdog.Multiplier > 0 && o.Loops.Watchdog.CheckIntervalSec > 0;
+        => DataCluster.EtcdNode.Core.Etcd.SettingsValidation.Loops(
+            o.Loops.ScanIntervalSec, o.Loops.KeepaliveSec,
+            o.Loops.Watchdog.Multiplier, o.Loops.Watchdog.CheckIntervalSec);
+
+    // Watchdog-гард: тики быстрых циклов чаще порога сноса (Core-предикат).
+    public static bool WatchdogGuard(EtcdNodeOptions o)
+        => DataCluster.EtcdNode.Core.Etcd.SettingsValidation.WatchdogGuard(
+            o.Loops.ScanIntervalSec, o.Loops.KeepaliveSec,
+            o.Loops.Watchdog.Multiplier, o.Loops.Watchdog.CheckIntervalSec);
 
     public static void EnsureValid(EtcdNodeOptions o)
     {

@@ -67,3 +67,55 @@ public class EtcdNodeEnvRenderTests
         env.Keys.Should().NotContain(k => k.StartsWith("ETCDNODE_ETCD", StringComparison.Ordinal));
     }
 }
+
+public class EtcdNodeManagedEnvRenderTests
+{
+    [Fact]
+    public void RenderManagedEnv_ExactlyRoleVariable()
+    {
+        var env = EtcdNodeEnv.RenderManagedEnv();
+
+        // Минимальный шаблон managed-узла (arch/etcdnode/01-agent.md §3):
+        // идентичность (имя/advertise) агент вычисляет из hostname, остальная
+        // конфигурация — /settings/** в etcd.
+        env.Keys.Should().BeEquivalentTo(["ETCDNODE_ROLE"]);
+        env["ETCDNODE_ROLE"].Should().Be("managed");
+    }
+
+    [Fact]
+    public void RenderAgentEnv_ManagedOptions_MinimalTemplate()
+    {
+        var options = new EtcdNodeOptions
+        {
+            Role = EtcdNodeRole.Managed,
+            NodeName = "etcd-node-2",
+            Docker = new DockerOptions
+            {
+                Mode = "Plain",
+                Hosts = [new DockerHostOptions { Name = "local", Endpoint = "unix:///var/run/docker.sock" }],
+                Network = "contour",
+            },
+            Api = new ApiOptions { AdvertiseUrl = "https://etcd-node-2:8080" },
+        };
+
+        var env = EtcdNodeEnv.RenderAgentEnv(options);
+        env.Keys.Should().BeEquivalentTo(["ETCDNODE_ROLE"], "managed template carries no full configuration");
+    }
+
+    [Fact]
+    public void Load_ManagedWithoutNodeName_UsesHostname()
+    {
+        var env = new Dictionary<string, string?>
+        {
+            ["ETCDNODE_ROLE"] = "managed",
+            ["ETCDNODE_DOCKER__MODE"] = "Plain",
+            ["ETCDNODE_DOCKER__HOSTS__0__NAME"] = "local",
+            ["ETCDNODE_DOCKER__HOSTS__0__ENDPOINT"] = "unix:///var/run/docker.sock",
+            ["ETCDNODE_DOCKER__NETWORK"] = "contour",
+        };
+
+        var options = EtcdNodeEnv.Load(k => env.TryGetValue(k, out var v) ? v : null);
+        options.NodeName.Should().Be(System.Net.Dns.GetHostName(), "node name = container hostname");
+        options.Api.AdvertiseUrl.Should().Be($"https://{options.NodeName}:8080");
+    }
+}

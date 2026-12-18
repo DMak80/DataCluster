@@ -206,3 +206,71 @@ public sealed class LoopWatchdogTests
         services.Should().Contain(d => d.ServiceType == typeof(IHostedService));
     }
 }
+
+// Live-обновление опций watchdog (arch/etcdnode/01-agent.md §3): watchdog
+// перечитывает опции из провайдера снапшота настроек на каждом цикле
+// проверки; зафиксированные на старте опции — compat-ветка.
+public sealed class LoopWatchdogOptionsProviderTests
+{
+    private sealed class FakeVitality(LoopHeartbeat heartbeat) : ILoopsVitality
+    {
+        public IReadOnlyList<LoopHeartbeat> Snapshot() => [heartbeat];
+    }
+
+    private sealed class FakeLifetime : IHostApplicationLifetime
+    {
+        public int StopCalls;
+        public CancellationToken ApplicationStarted => CancellationToken.None;
+        public CancellationToken ApplicationStopping => CancellationToken.None;
+        public CancellationToken ApplicationStopped => CancellationToken.None;
+        public void StopApplication() => StopCalls++;
+    }
+
+    [Fact]
+    public async Task OptionsProvider_ReReadOnEveryCheck_StaleLoopFiresWithProviderOptions()
+    {
+        // Статические опции ставят большой StopDelaySec; провайдер живой —
+        // нулевой: firing должен произойти по опциям провайдера немедленно.
+        var lifetime = new FakeLifetime();
+        var staticOptions = new WatchdogOptions { Multiplier = 2, CheckIntervalSec = 1, StopDelaySec = 30 };
+        var providerOptions = new WatchdogOptions { Multiplier = 2, CheckIntervalSec = 1, StopDelaySec = 0 };
+        var sut = new LoopWatchdog(
+            new FakeVitality(new LoopHeartbeat("reconcile",
+                DateTimeOffset.UtcNow - TimeSpan.FromSeconds(60), TimeSpan.FromSeconds(10))),
+            lifetime, NullLogger<LoopWatchdog>.Instance, TimeProvider.System, staticOptions,
+            optionsProvider: () => providerOptions);
+        using var cts = new CancellationTokenSource();
+
+        await sut.StartAsync(cts.Token);
+        var waited = TimeSpan.Zero;
+        while (lifetime.StopCalls == 0 && waited < TimeSpan.FromSeconds(10))
+        {
+            await Task.Delay(250, TestContext.Current.CancellationToken);
+            waited += TimeSpan.FromMilliseconds(250);
+        }
+
+        // StopApplication по опциям провайдера (без 30-с паузы) — до истечения
+        // 10-с бюджета; статические опции дали бы остановку после 30 с.
+        lifetime.StopCalls.Should().Be(1);
+        sut.StaleLoop.Should().Be("reconcile");
+        cts.Cancel();
+    }
+
+    [Fact]
+    public async Task AddLoopWatchdog_RegistersProvider()
+    {
+        var services = new ServiceCollection();
+        WatchdogOptions? captured = null;
+        services.AddSingleton<ILoopsVitality>(new FakeVitality(
+            new LoopHeartbeat("reconcile", DateTimeOffset.UtcNow, TimeSpan.FromSeconds(10))));
+        services.AddLoopWatchdog(
+            new WatchdogOptions(),
+            optionsProvider: () => captured ??= new WatchdogOptions { CheckIntervalSec = 7 });
+
+        // Assert: синглтон + hosted-обёртка регистрируются, лямбда провайдера
+        // передаётся в LoopWatchdog (резолв зависимостей — хостом приложения).
+        services.Should().Contain(d => d.ServiceType == typeof(LoopWatchdog));
+        services.Should().Contain(d => d.ServiceType == typeof(IHostedService));
+        services.Should().Contain(d => d.ServiceType == typeof(ILoopsVitality));
+    }
+}

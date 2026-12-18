@@ -12,9 +12,13 @@ namespace DataCluster.EtcdNode.Core.Provisioning;
 public sealed class EtcdNodeProvisioner(
     IEtcdNodeDriver driver,
     DataCluster.Shared.Etcd.Client.IEtcdGateway etcd,
-    int nodeBootSec,
+    Membership.EtcdProvisioningOptions provisioning,
     DataCluster.Shared.Core.Hosting.ILoopProgress? progress = null)
 {
+    // Бюджет готовности читается на каждой попытке: live-обновление
+    // NodeBootSec (/settings/**) применяется к следующей операции.
+    private int NodeBootSec => Math.Max(1, provisioning.NodeBootSec);
+
     public async Task<Result> EnsureNodeAsync(EtcdNodeSpec spec, CancellationToken ct)
     {
         var node = await driver.EnsureNodeAsync(spec, ct);
@@ -25,7 +29,7 @@ public sealed class EtcdNodeProvisioner(
         // (arch/etcdnode/04-placement.md): доступ только внутри сети контура,
         // host-публикаций нет.
         var probeEndpoint = $"http://{PlainEtcdNodeDriver.NodeName(spec.K)}:{PlainEtcdNodeDriver.ClientPortConst}";
-        var deadline = DateTimeOffset.UtcNow.AddSeconds(Math.Max(1, nodeBootSec));
+        var deadline = DateTimeOffset.UtcNow.AddSeconds(NodeBootSec);
         Result last = Result.Success();
         while (DateTimeOffset.UtcNow < deadline)
         {
@@ -38,6 +42,6 @@ public sealed class EtcdNodeProvisioner(
         }
 
         return Result.Failed(new ApplicationException(
-            $"etcd-node-{spec.K}: client endpoint {probeEndpoint} did not come up within {nodeBootSec} s: {last.Error?.Message}"));
+            $"etcd-node-{spec.K}: client endpoint {probeEndpoint} did not come up within {NodeBootSec} s: {last.Error?.Message}"));
     }
 }

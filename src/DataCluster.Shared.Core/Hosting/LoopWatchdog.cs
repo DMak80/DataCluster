@@ -46,8 +46,14 @@ public sealed class LoopWatchdog(
     ILogger<LoopWatchdog> logger,
     TimeProvider clock,
     WatchdogOptions options,
-    Action<string>? restartMark = null) : BackgroundService
+    Action<string>? restartMark = null,
+    Func<WatchdogOptions>? optionsProvider = null) : BackgroundService
 {
+    // Актуальные опции: провайдер (live-обновление из снапшота настроек,
+    // невалидный набор до watchdog не доходит — отвергается снапшотом) либо
+    // зафиксированные на старте (compat).
+    private WatchdogOptions CurrentOptions => optionsProvider?.Invoke() ?? options;
+
     /// <summary>Запущен и следит (секция healthz watchdog).</summary>
     public bool Armed { get; private set; }
 
@@ -85,7 +91,7 @@ public sealed class LoopWatchdog(
                     }
                 }
 
-                await Task.Delay(TimeSpan.FromSeconds(Math.Max(1, options.CheckIntervalSec)), stoppingToken);
+                await Task.Delay(TimeSpan.FromSeconds(Math.Max(1, CurrentOptions.CheckIntervalSec)), stoppingToken);
             }
         }
         catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
@@ -112,11 +118,11 @@ public sealed class LoopWatchdog(
             // ошибка инструментария не отменяет остановку
         }
 
-        if (options.StopDelaySec > 0)
+        if (CurrentOptions.StopDelaySec > 0)
         {
             try
             {
-                await Task.Delay(TimeSpan.FromSeconds(options.StopDelaySec), CancellationToken.None);
+                await Task.Delay(TimeSpan.FromSeconds(CurrentOptions.StopDelaySec), CancellationToken.None);
             }
             catch (OperationCanceledException)
             {

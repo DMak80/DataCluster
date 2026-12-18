@@ -84,23 +84,42 @@ DR-выгрузки слепков — ключ `/etcd/snapshots` (панель�
 этого агент не вводит — панельный канал статуса достаточен. Диагностика:
 `/etcd/work`, `/etcd/nodes/<k>/state`, `/etcd/snapshots`.
 
-## 5. Конфигурация и fail-fast
+## 5. Конфигурация из etcd и fail-fast
 
-Полная конфигурация агента — env контейнера `etcdNode`; состав переменных и
-значения по умолчанию — [01-agent.md](01-agent.md) §3. Секции
+Источник правды конфигурации агента — ветка `/settings/**` в etcd
+(ключи/форматы/дефолты — [00-etcd-contract.md](00-etcd-contract.md) §5);
+env контейнера — минимальный старт и фоллбек
+([01-agent.md](01-agent.md) §3). Секции
 `EtcdNode:*`: `Docker`, `Api`, `Thresholds`, `Loops`, `Snapshots`; секции
 `EtcdNode:Etcd` (список endpoints etcd) нет — свой узел всегда
 `http://localhost:2379`, остальные члены — из member list.
 
+- **Чтение**: managed/external агенты читают `/settings/**` на старте и
+  поллингом (интервал `ScanIntervalSec`) далее; отсутствующий ключ —
+  env-фоллбек. Наблюдение текущих значений — ключи `/settings/**` в etcd и
+  `GET /api/config` живого агента (`source` различает `etcd` /
+  `env-fallback` — [07-api.md](07-api.md) §2).
+- **Live-применение** — атомарно, после полной валидации набора:
+  пороги/циклы/слепки — со следующего тика цикла; docker-транспорт/образ/
+  сеть — при следующей операции транспортировки; серверный серт API —
+  рестартом (`POST /api/restart`, [07-api.md](07-api.md) §2). Невалидный
+  набор не применяется, прежние значения сохраняются, факт отказа — в лог.
+- **Bootstrap**: seed пишет отсутствующие ключи `/settings/**`,
+  `/workers/api_tls/etcdnode` и `/etcd/config` после member check
+  ([00-etcd-contract.md](00-etcd-contract.md) §5,
+  [processes/d-seed-lifecycle.md](processes/d-seed-lifecycle.md) §0).
+
 Fail-fast старта: `ETCDNODE_ROLE` — одно из значений `processes/enums.md` §5;
-`ETCDNODE_NODE_NAME` непуст; `ETCDNODE_API_ADVERTISE_URL` непуст и `https`
-(или `AllowInsecureHttp` для WAF-тестов); docker-топология (Plain — ровно
-один `Hosts` + непустая `Network`; Swarm — `SwarmManager`); пороги
+имя узла (hostname / `ETCDNODE_NODE_NAME`) непусто; `ETCDNODE_API_ADVERTISE_URL`
+непуст и `https` (или `AllowInsecureHttp` для WAF-тестов); docker-топология
+(Plain — ровно один `Hosts` + непустая `Network`; Swarm — `SwarmManager`); пороги
 (`NodeBootSec` ≤ 100, `NodeDeadSec` > 0,
 `HealthIntervalSec` > 0); параметры слепков (`IntervalMin` > 0,
 `MinIntervalSec` > 0, `RetentionFiles` ≥ 3 строго и ≤ `RetentionObjects`
 (`RetentionObjects` ≥ 1),
-`RetryIntervalSec` > 0, `TimeoutSec` > 0, `MaintenanceIntervalMin` > 0).
+`RetryIntervalSec` > 0, `TimeoutSec` > 0, `MaintenanceIntervalMin` > 0);
+полный перечень правил (включая watchdog-гард) —
+[00-etcd-contract.md](00-etcd-contract.md) §5.
 Per-install S3-пар НЕТ (цель резолвится из `/s3/`).
 
 ## 6. Риски
@@ -110,7 +129,7 @@ Per-install S3-пар НЕТ (цель резолвится из `/s3/`).
 | R1 | Ложная авто-замена при ребуте хоста дольше `NodeDeadSec` (member удалён, данные узла устарели) | принятый риск (решение авто-замены): порог настраиваем; кворум не проседает (learner + promote); осиротевший data-dir сносится при возврате хоста ([06-node-supervision.md](06-node-supervision.md) §3); данные контура — на кворуме + слепках |
 | R2 | Операции состава разрушают кворум | гварды: операции только при здоровом кворуме; вывод перебора — не лидера и с остатком ≥ 3 членов; авто-замена — не лидера (≥3-гвард не применяется: замена сохраняет итоговый состав, мёртвый член не голосует — [05-membership.md](05-membership.md) §4); add — learner (безголосый) до catch-up |
 | R3 | Клиенты (env endpoints) не знают адреса нового узла | клиенты работают по списку с failover — замена одного узла их не роняет; полный список обновляется env поставки (runbook-шаг после замены); панель показывает member list с DNS-именами сети |
-| R4 | Обновление агента EtcdNode требует пересоздания узла | env контейнера иммутабелен: repair/замена члена строит spec из ТЕКУЩЕГО конфига агента-лидера — значения подхватываются по мере пересозданий; смена образа `Images{EtcdNode}` — штатная замена члена |
+| R4 | Обновление агента EtcdNode требует пересоздания узла | managed-env минимален и стабилен; настройки агента живут в `/settings/**` и применяются на лету (пороги/циклы/слепки — со следующего тика, docker-транспорт — при следующей операции транспортировки, [01-agent.md](01-agent.md) §3); смена образа — штатная замена члена |
 | R5 | Plain-контур живёт на ОДНОМ docker-хосте: потеря хоста = потеря всего контура (кворум не переживается) | осознанное следствие адресации по именам сети: переживание — DR-слепки в S3 (восстановление — [03-restore.md](03-restore.md)); отказоустойчивый контур = Swarm с разносом узлов по swarm-нодам ([04-placement.md](04-placement.md) §4) |
 | R6 | Seed остаётся в контуре после достижения состава (деградация кворума при его незапланированной смерти) | автоматический вывод seed-агентом при выполнении условия: move-leader etcd (если seed — лидер), `member remove`, self-stop контейнера; повторы на следующем тике; условие и состояния — [processes/d-seed-lifecycle.md](processes/d-seed-lifecycle.md); панель показывает состав (managed/external) — висящий seed виден |
 | R7 | На external-контуре (стенд без etcd-backup S3-кластера) DR-выгрузка даёт `FAILED` с маркером `etcd-backup-missing` | принято: агент есть на каждом узле, слепки снимаются локально, выгрузка ждёт появления etcd-backup кластера; панель показывает `FAILED` с маркером «не настроено» по [02-snapshots.md](02-snapshots.md) §1; в режиме `N=0` managed-узлы не создаются |
@@ -128,11 +147,16 @@ Per-install S3-пар НЕТ (цель резолвится из `/s3/`).
   транспорт, API advertise/TLS, пороги/интервалы, параметры слепков, S3 CA).
   Seed — external-член контура (`http://etcd-seed:2380`), API — `:8080`
   внутри сети контура (`https://etcd-seed:8080`), доступен панели по имени
-  `etcd-seed`; хост-публикация API не вводится. Агент при старте поднимает
+  `etcd-seed`; хост-публикация API не вводится. Seed — bootstrap-писатель
+  конфигурации: member check → запись ОТСУТСТВУЮЩИХ ключей `/settings/**`,
+  `/workers/api_tls/etcdnode` и `/etcd/config`
+  ([00-etcd-contract.md](00-etcd-contract.md) §5,
+  [processes/d-seed-lifecycle.md](processes/d-seed-lifecycle.md) §0);
+  существующие ключи не перезаписываются. Агент при старте поднимает
   mTLS API, пишет свои `/etcd/instances/etcd-seed` и `/etcd/api/etcd-seed`,
   берёт лидер-клейм `/etcd/leader`, читает `/etcd/config`; при отсутствии
-  декларации или `N=0` — только наблюдение; дополнительных ключей
-  (декларацию, реестр хостов) не пишет.
+  декларации или `N=0` — только наблюдение; иных ключей
+  (реестр хостов) не пишет.
 - **Декларация и доводка**: оператор/панель ставит декларацию
   `PUT /api/etcd/config {"nodes":N}` (N 0..7, гвард кворума external + N ≥ 3,
   [07-api.md](07-api.md) §2) любому живому агенту; агент-лидер под единым

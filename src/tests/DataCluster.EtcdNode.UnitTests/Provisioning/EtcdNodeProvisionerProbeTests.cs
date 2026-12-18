@@ -113,7 +113,8 @@ public class EtcdNodeProvisionerProbeTests
         var (cmd, env) = EtcdNodeSpecBuilder.Build(3, options);
         var spec = new EtcdNodeSpec(3, "local", options.Image, cmd, env, options.Network);
 
-        var provisioner = new EtcdNodeProvisioner(driver, gateway, nodeBootSec: 5);
+        options.NodeBootSec = 5; // бюджет готовности живёт в мутабельных опциях
+        var provisioner = new EtcdNodeProvisioner(driver, gateway, options);
         var result = await provisioner.EnsureNodeAsync(spec, TestContext.Current.CancellationToken);
 
         result.IsSuccess.Should().BeTrue(result.Error?.Message);

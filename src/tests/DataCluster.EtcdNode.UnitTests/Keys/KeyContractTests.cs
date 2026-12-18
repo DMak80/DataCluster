@@ -27,6 +27,20 @@ public class KeyContractTests
     }
 
     [Fact]
+    public void SettingsKeys_MatchCanonicalBranch()
+    {
+        DataCluster.EtcdNode.Core.Etcd.SettingsKeys.Prefix.Should().Be("/settings/");
+        DataCluster.EtcdNode.Core.Etcd.SettingsKeys.Mode.Should().Be("/settings/mode");
+        DataCluster.EtcdNode.Core.Etcd.SettingsKeys.DockerHostName(2).Should().Be("/settings/docker/hosts/2/name");
+        DataCluster.EtcdNode.Core.Etcd.SettingsKeys.DockerHostEndpoint(2).Should().Be("/settings/docker/hosts/2/endpoint");
+        DataCluster.EtcdNode.Core.Etcd.SettingsKeys.DockerNetwork.Should().Be("/settings/docker/network");
+        DataCluster.EtcdNode.Core.Etcd.SettingsKeys.ThresholdsNodeBootSec.Should().Be("/settings/etcdnode/thresholds/nodeBootSec");
+        DataCluster.EtcdNode.Core.Etcd.SettingsKeys.LoopsWatchdogCheckIntervalSec.Should().Be("/settings/etcdnode/loops/watchdog/checkIntervalSec");
+        DataCluster.EtcdNode.Core.Etcd.SettingsKeys.SnapshotsRetentionFiles.Should().Be("/settings/etcdnode/snapshots/retentionFiles");
+        DataCluster.EtcdNode.Core.Etcd.SettingsKeys.S3CaPem.Should().Be("/settings/etcdnode/s3/caPem");
+    }
+
+    [Fact]
     public void ManagedPeerUrl_IsEtcdNodeK_NotLegacy()
     {
         var member = new DataCluster.Shared.Etcd.Client.EtcdMember(1, null, ["http://etcd-node-4:2380"], [], false);

@@ -18,7 +18,7 @@ namespace DataCluster.EtcdNode.App.Loops;
 // релизится (ветка F) — lease гаснет по TTL ≤ 15 с, работу пишет новый лидер.
 // Старт/диспоуз ClaimStore — у KeepaliveLoop (единственный владелец в процессе).
 internal sealed class SnapshotLoop(
-    EtcdNodeOptions options,
+    EtcdNodeOptionsProvider options,
     ClaimStore claims,
     IEtcdGateway etcd,
     TimeProvider clock,
@@ -69,9 +69,10 @@ internal sealed class SnapshotLoop(
                         // C5-сон: отставание/FAILED — RetryIntervalSec (RPO-окно
                         // транзиента закрывается минутами), здоровый контур —
                         // короткий скан.
+                        var snapshot = options.Current;
                         var sleep = behind
-                            ? TimeSpan.FromSeconds(options.Snapshots.RetryIntervalSec)
-                            : TimeSpan.FromSeconds(options.Loops.ScanIntervalSec);
+                            ? TimeSpan.FromSeconds(snapshot.Snapshots.RetryIntervalSec)
+                            : TimeSpan.FromSeconds(snapshot.Loops.ScanIntervalSec);
                         await Task.Delay(sleep, leaderLease.Token);
                     }
                     catch (OperationCanceledException) when (!stoppingToken.IsCancellationRequested)
@@ -93,7 +94,7 @@ internal sealed class SnapshotLoop(
                         try
                         {
                             await Task.Delay(
-                                TimeSpan.FromSeconds(options.Snapshots.RetryIntervalSec), retrySleep.Token);
+                                TimeSpan.FromSeconds(options.Current.Snapshots.RetryIntervalSec), retrySleep.Token);
                         }
                         catch (OperationCanceledException)
                         {
@@ -103,8 +104,10 @@ internal sealed class SnapshotLoop(
                 }
                 else
                 {
-                    // Не лидер: сон скана до следующей попытки захвата.
-                    await Task.Delay(TimeSpan.FromSeconds(options.Loops.ScanIntervalSec), stoppingToken);
+                    // Не лидер: сон скана до следующей попытки захвата
+                    // (актуальный интервал — из снапшота настроек).
+                    await Task.Delay(
+                        TimeSpan.FromSeconds(options.Current.Loops.ScanIntervalSec), stoppingToken);
                 }
             }
         }
@@ -121,7 +124,7 @@ internal sealed class SnapshotLoop(
         // member list): статус/экспорт — failover по нему; перечитывается
         // каждый тик — актуален без отдельной конфигурации.
         var endpoints = await TickEndpointsAsync(ct);
-        var snapshotOpts = options.Snapshots;
+        var snapshotOpts = options.Current.Snapshots;
 
         // Экспортёр per-тик: список endpoints обновляется каждый тик; выгрузка
         // идёт через пул ВСЕХ машин цели (перебор, окно 45 с, бюджеты) —
@@ -131,7 +134,7 @@ internal sealed class SnapshotLoop(
             new EtcdBackupTargetResolver(etcd, endpoints),
             t => new EtcdSnapshotS3Pool(
                 t.Endpoints, t.Bucket, t.AccessKey, t.SecretKey, breaker,
-                options.S3CaPemPath, attemptBudget: TimeSpan.FromSeconds(snapshotOpts.TimeoutSec)),
+                options.Current.S3CaPemPath, attemptBudget: TimeSpan.FromSeconds(snapshotOpts.TimeoutSec)),
             snapshotOpts.RetentionObjects, snapshotOpts.TimeoutSec,
             snapshotOpts.IntervalMin);
 

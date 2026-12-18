@@ -39,8 +39,16 @@ public static class TlsEndpoints
         if (serverCert is null)
             throw new ApplicationException(
                 "EtcdNode:Api:Tls: server certificate/key not set (ETCDNODE_API_TLS_CERT/KEY or *_PATH; etcd key /workers/api_tls/etcdnode)");
-        var clientCa = LoadClientCa(tls) ?? throw new ApplicationException(
-            "EtcdNode:Api:Tls: ClientCA not set (ETCDNODE_API_TLS_CLIENT_CA[_PATH])");
+        // Клиентский CA mTLS: client_ca_pem ключа /workers/api_tls/etcdnode
+        // (arch/etcdnode/07-api.md §3); поля нет (старый ключ) — env-фоллбек.
+        var clientCaPem = managedCert?.Status == ManagedCertStatus.Found
+                          && !string.IsNullOrWhiteSpace(managedCert.ClientCaPem)
+            ? managedCert.ClientCaPem
+            : tls.ClientCaPem ?? TlsMaterial.ReadPemFile(tls.ClientCaPath);
+        var clientCa = clientCaPem is { } ca ? TlsMaterial.LoadPem(ca) : null;
+        if (clientCa is null)
+            throw new ApplicationException(
+                "EtcdNode:Api:Tls: ClientCA not set (client_ca_pem of /workers/api_tls/etcdnode or ETCDNODE_API_TLS_CLIENT_CA[_PATH])");
         builder.Services.AddSingleton(new ClientCertAuthOptions(Enabled: true, ClientCa: clientCa));
         var httpsOptions = new HttpsConnectionAdapterOptions
         {
@@ -60,9 +68,4 @@ public static class TlsEndpoints
         return TlsMaterial.LoadPemPair(certPem, keyPem);
     }
 
-    private static X509Certificate2? LoadClientCa(TlsOptions tls)
-    {
-        var caPem = tls.ClientCaPem ?? TlsMaterial.ReadPemFile(tls.ClientCaPath);
-        return caPem is null ? null : TlsMaterial.LoadPem(caPem);
-    }
 }

@@ -248,7 +248,7 @@ public class SeedLifecycleProcessTests
         var now = new DateTimeOffset(2026, 12, 16, 12, 0, 0, TimeSpan.Zero);
         var time = new FakeTimeProvider(now);
         var health = new HealthState(time);
-        var vitality = new EtcdNodeLoopsVitality(new EtcdNodeOptions(), health);
+        var vitality = new EtcdNodeLoopsVitality(new DataCluster.EtcdNode.App.EtcdNodeOptionsProvider(new EtcdNodeOptions()), health);
         health.MarkReconcileTick(ok: true, claimsHeld: 1);
 
         var gateway = new FakeSeedGateway

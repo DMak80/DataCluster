@@ -80,41 +80,32 @@ public class EtcdNodeSpecBuilderTests
     }
 
     [Fact]
-    public void AgentEnvPresent()
+    public void ManagedEnv_IsMinimal_RoleAndEtcdArgsOnly()
     {
-        // Arrange/Act — сборка спеки без CA-бандла
-        var (_, env) = Build(1);
-
-        // Assert — полная конфигурация агента EtcdNode в env контейнера
-        env["ETCDNODE_NODE_NAME"].Should().Be("etcd-node-1");
-        env["ETCDNODE_SNAPSHOTS__INTERVAL_MIN"].Should().Be("360");
-        env["ETCDNODE_SNAPSHOTS__RETENTION_OBJECTS"].Should().Be("3");
-        env.Should().NotContainKey("ETCDNODE_S3_CA_PEM");
-    }
-
-    [Fact]
-    public void ManagedEnv_CopiesFullTemplate_AndOverridesIdentity()
-    {
+        // Минимальный шаблон managed-узла (arch/etcdnode/01-agent.md §3):
+        // env = РОВНО ETCD_ARGS + ETCDNODE_ROLE=managed; конфигурация агента —
+        // /settings/** в etcd, идентичность — из hostname контейнера.
         var (_, env) = Build(2);
 
         env["ETCDNODE_ROLE"].Should().Be("managed");
-        env["ETCDNODE_NODE_NAME"].Should().Be("etcd-node-2");
-        env["ETCDNODE_API_ADVERTISE_URL"].Should().Be("https://etcd-node-2:8080");
-        env["ETCDNODE_API_TLS_CERT"].Should().Be("CERT");
-        env["ETCDNODE_DOCKER__HOSTS__0__ENDPOINT"].Should().Be("unix:///var/run/docker.sock");
-        env["ETCDNODE_SNAPSHOTS__INTERVAL_MIN"].Should().Be("360");
-        env.Should().NotContainKey("ETCDNODE_S3_CA_PEM");
+        env["ETCD_ARGS"].Should().Contain("--name=etcd-node-2");
+        env.Keys.Should().BeEquivalentTo(["ETCD_ARGS", "ETCDNODE_ROLE"]);
+        env.Should().NotContainKey("ETCDNODE_NODE_NAME");
+        env.Should().NotContainKey("ETCDNODE_API_ADVERTISE_URL");
     }
 
     [Fact]
-    public void ManagedEnv_CopiesS3CaPemFromTemplate()
+    public void ManagedEnv_IgnoresTemplateConfiguration()
     {
+        // Шаблон лидера (полный env) в managed-спеку НЕ копируется.
         var template = new Dictionary<string, string>(Template()) { ["ETCDNODE_S3_CA_PEM"] = "PEM" };
         var opts = new EtcdProvisioningOptions(
             "Plain", "pgw-contour-test", "img", "local", 100, 300, 15, template);
 
         var (_, env) = EtcdNodeSpecBuilder.Build(1, opts);
 
-        env["ETCDNODE_S3_CA_PEM"].Should().Be("PEM");
+        env.Should().NotContainKey("ETCDNODE_S3_CA_PEM");
+        env.Should().NotContainKey("ETCDNODE_SNAPSHOTS__INTERVAL_MIN");
+        env.Should().NotContainKey("ETCDNODE_API_TLS_CERT");
     }
 }

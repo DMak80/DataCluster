@@ -22,7 +22,7 @@ public sealed class ApiMtlsEveryNodeTests(EtcdNodeEnvironment env)
         using var cfg = await panel.GetAsync("/api/config", ct);
         cfg.StatusCode.Should().Be(HttpStatusCode.OK);
         var cfgText = await cfg.Content.ReadAsStringAsync(ct);
-        cfgText.Should().Contain("\"source\":\"env\"");
+        cfgText.Should().Contain("\"source\":\"env-fallback\"", "contour has no /settings/** keys — env fallback");
         cfgText.Should().Contain("\"thresholds\"");
         cfgText.Should().Contain("\"loops\"");
         cfgText.Should().Contain("\"nodeSnapshot\"");

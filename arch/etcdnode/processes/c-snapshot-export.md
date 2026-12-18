@@ -11,7 +11,11 @@ etcd-backup кластер, доводка отставания и обслуж�
 
 Journal `/etcd/work` ведёт процесс состава/надзора, не эта функция.
 Носитель состояния цикла — статус-ключ `/etcd/snapshots` и локальный том
-своего узла.
+своего узла. Параметры слепков (`IntervalMin`, `MinIntervalSec`,
+`RetryIntervalSec`, `TimeoutSec`, retention, `MaintenanceIntervalMin`) — из
+`/settings/etcdnode/snapshots` ([00-etcd-contract.md](../00-etcd-contract.md) §5)
+с env-фоллбеком; live-применение обновлённых значений —
+[01-agent.md](../01-agent.md) §3.
 
 ```
 C0 лидерство: лидер (клэйм /etcd/leader, тот же что у состава/надзора) — тик; не лидер — попытка

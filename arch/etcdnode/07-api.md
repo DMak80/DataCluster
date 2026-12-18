@@ -25,7 +25,7 @@ seed, external) на `:8080`; URL — `https://<имя узла>:8080`
 |---|---|---|
 | `PUT /api/etcd/config` | декларация состава: тело `{"nodes":N}` → put `/etcd/config` (замещение целиком; 0 — managed-узлов нет, только наблюдение). Валидация `N` — целое 0..7; гвард кворума — итоговое число членов (external + N) ≥ 3; понижение N запускает rolling-вывод managed-узлов (по одному за тик, [05-membership.md](05-membership.md) §3) | 200 / 400 / 409 / 503 |
 | `POST /api/restart` | штатный graceful-stop контейнера `etcdNode` (агент и etcd): 202, затем остановка контейнера; docker-политика `unless-stopped` поднимает контейнер заново; серт и конфиг применяются при следующем старте; lease гаснут ≤ 15 с, если узел был лидером — лидерство уходит другому агенту | 202 |
-| `GET /api/config` | эффективный конфиг агента (read-only, mTLS-зона `/api`): тело-объект `source:"env"` + группы camelCase — `thresholds{nodeBootSec,nodeDeadSec,healthIntervalSec}`, `loops{scanIntervalSec,keepaliveSec,watchdog{...}}`, `nodeSnapshot{intervalMin,minIntervalSec,maintenanceIntervalMin,retentionFiles,retentionObjects,retryIntervalSec,timeoutSec}` (параметры агента EtcdNode из env контейнера — [01-agent.md](01-agent.md) §3), `docker{mode,network,images{etcdNode}}`. Наружу НЕ выходят: `Api`/TLS, `Docker.Tls`/`Ssh`, S3 CA-бандл. Применяется рестартом контейнера; etcd не читается | 200 |
+| `GET /api/config` | эффективный конфиг агента (read-only, mTLS-зона `/api`): тело-объект с полем `source` — `etcd` (значения из `/settings/**`) либо `env-fallback` (ключей нет — env контейнера; контракт — [00-etcd-contract.md](00-etcd-contract.md) §5) + группы camelCase — `thresholds{nodeBootSec,nodeDeadSec,healthIntervalSec}`, `loops{scanIntervalSec,keepaliveSec,watchdog{...}}`, `nodeSnapshot{intervalMin,minIntervalSec,maintenanceIntervalMin,retentionFiles,retentionObjects,retryIntervalSec,timeoutSec}` (параметры агента EtcdNode из `/settings/**` — [01-agent.md](01-agent.md) §3), `docker{mode,network,images{etcdNode}}`. Наружу НЕ выходят: `Api`/TLS, `Docker.Tls`/`Ssh`, S3 CA-бандл. Пороги/циклы/слепки применяются на лету (поллинг `/settings/**`, [01-agent.md](01-agent.md) §3); рестарт — только для серта API | 200 |
 
 Протокол записи декларации: RMW по `mod_revision` (ключа нет — txn
 `version==0`), `created_unix` исходной декларации сохраняется; проигранная
@@ -35,10 +35,13 @@ seed, external) на `:8080`; URL — `https://<имя узла>:8080`
 ## 3. Серверный серт и дискавери
 
 **Серверный серт API** — ключ `/workers/api_tls/etcdnode` (канон ключа —
-[00-etcd-contract.md](00-etcd-contract.md) §1; пишет только панель): каждый агент читает ключ при старте и поднимает
-грань на этом серте; env-секреты `ETCDNODE_API_TLS_{CERT,KEY,CLIENT_CA}` —
-бутстрап-фолбэк при отсутствии ключа. Серт — материал входящей грани:
+[00-etcd-contract.md](00-etcd-contract.md) §1; пишет панель, на бутстрапе — seed): каждый агент читает ключ при старте и поднимает
+грань на этом серте; клиентский CA для mTLS берётся из поля `client_ca_pem`
+того же ключа (поле опционально: ключ без него валиден — обратная
+совместимость); env-секреты `ETCDNODE_API_TLS_{CERT,KEY,CLIENT_CA}` —
+бутстрап-фолбэк при отсутствии ключа/поля. Серт — материал входящей грани:
 исходящие коммуникации агента (etcd, docker, S3) его не используют.
+Обновление серта — по канону рестартом (`POST /api/restart`).
 
 **Дискавери API** — lease-ключ `/etcd/api/<id>` (TTL 15 с;
 [00-etcd-contract.md](00-etcd-contract.md) §1): каждый агент ставит его сам

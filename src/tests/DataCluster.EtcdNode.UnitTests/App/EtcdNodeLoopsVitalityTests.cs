@@ -16,7 +16,7 @@ public class EtcdNodeLoopsVitalityTests
         var time = new FakeTimeProvider(now);
         var health = new HealthState(time);
         DataCluster.Shared.Core.Hosting.ILoopProgress progress = health;
-        var vitality = new EtcdNodeLoopsVitality(new EtcdNodeOptions(), health);
+        var vitality = new EtcdNodeLoopsVitality(new DataCluster.EtcdNode.App.EtcdNodeOptionsProvider(new EtcdNodeOptions()), health);
         health.MarkReconcileTick(ok: true, claimsHeld: 1);
         var tickMark = health.Snapshot().LastReconcileTick!.Value;
         time.Advance(TimeSpan.FromSeconds(5)); // долгий провижининг: время ушло вперёд тика
@@ -33,7 +33,7 @@ public class EtcdNodeLoopsVitalityTests
     public void Snapshot_ContainsKeepaliveAndReconcile_WithOwnWatchdogThreshold()
     {
         var health = new HealthState(TimeProvider.System);
-        var vitality = new EtcdNodeLoopsVitality(new EtcdNodeOptions(), health);
+        var vitality = new EtcdNodeLoopsVitality(new DataCluster.EtcdNode.App.EtcdNodeOptionsProvider(new EtcdNodeOptions()), health);
         var names = vitality.Snapshot().Select(h => h.Name).ToArray();
         names.Should().Equal("keepalive", "reconcile");
     }

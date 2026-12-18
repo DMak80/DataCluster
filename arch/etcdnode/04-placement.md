@@ -23,6 +23,13 @@ host-публикаций, размещение в Plain/Swarm. Модель а�
 
 ## 2. Узел = контейнер/сервис `etcd-node-<k>`
 
+Docker-настройки (hosts/endpoint, сеть контура, образ, TLS и SSH
+транспортировки) берутся из `/settings/docker` (env-фоллбек; контракт —
+[00-etcd-contract.md](00-etcd-contract.md) §5). Live-изменение применяется
+при СЛЕДУЮЩЕЙ операции транспортировки (создание/пересоздание
+managed-узла); текущая операция завершается на прежних настройках
+([01-agent.md](01-agent.md) §3).
+
 - **Образ** — локально собираемый `Images{EtcdNode}` (дефолт
   `datacluster/etcdnode:dev`; сборка на хосте — [01-agent.md](01-agent.md) §1, в
   registry НЕ кладётся): внутри etcd + supervisord + агент EtcdNode. CMD

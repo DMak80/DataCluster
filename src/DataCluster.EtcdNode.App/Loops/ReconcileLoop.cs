@@ -14,7 +14,7 @@ namespace DataCluster.EtcdNode.App.Loops;
 // → repair → orphan-cleanup; короткий сон ScanIntervalSec (пульсирующий).
 // Не лидер — только попытка захвата и сон.
 internal sealed class ReconcileLoop(
-    EtcdNodeOptions options,
+    EtcdNodeOptionsProvider options,
     ClaimStore claims,
     IEtcdGateway etcd,
     MembershipProcess membership,
@@ -41,7 +41,7 @@ internal sealed class ReconcileLoop(
             {
                 // Автомат вывода seed-узла (arch/etcdnode/processes/d-seed-lifecycle.md §3):
                 // независим от лидер-клейма агента, тикает на каждом ScanInterval.
-                if (options.Role == EtcdNodeRole.Seed)
+                if (options.Current.Role == EtcdNodeRole.Seed)
                 {
                     health.MarkReconcileActivity();
                     try
@@ -99,9 +99,10 @@ internal sealed class ReconcileLoop(
                 health.MarkReconcileTick(ok: tickResult.IsSuccess, claimsHeld: 1);
                 metrics.LoopTick("reconcile", ok: tickResult.IsSuccess);
                 metrics.LoopDuration("reconcile", Stopwatch.GetElapsedTime(started).TotalSeconds);
+                var snapshot = options.Current;
                 await DataCluster.Shared.Core.Hosting.PulsingDelay.SleepAsync(
-                    TimeSpan.FromSeconds(options.Loops.ScanIntervalSec),
-                    TimeSpan.FromSeconds(options.Loops.Watchdog.CheckIntervalSec),
+                    TimeSpan.FromSeconds(snapshot.Loops.ScanIntervalSec),
+                    TimeSpan.FromSeconds(snapshot.Loops.Watchdog.CheckIntervalSec),
                     health.MarkReconcileActivity, stoppingToken);
             }
         }

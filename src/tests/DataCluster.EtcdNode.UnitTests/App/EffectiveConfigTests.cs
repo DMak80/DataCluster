@@ -58,7 +58,7 @@ public class EtcdNodeEffectiveConfigTests
 
         // Assert — каждое поле равно значению Options (не-дефолты ловят путаницу полей)
         var root = doc.RootElement;
-        root.GetProperty("source").GetString().Should().Be("env");
+        root.GetProperty("source").GetString().Should().Be("env-fallback", "no /settings/** keys — env fallback (arch/etcdnode/07-api.md §2)");
 
         var thresholds = root.GetProperty("thresholds");
         thresholds.GetProperty("nodeBootSec").GetInt32().Should().Be(55);
@@ -87,6 +87,21 @@ public class EtcdNodeEffectiveConfigTests
         docker.GetProperty("network").GetString().Should().Be("pgw-contour-test");
         docker.GetProperty("images").GetProperty("etcdNode").GetString().Should().Be("etcd-img");
         docker.EnumerateObject().Select(p => p.Name).Should().Equal("mode", "network", "images");
+    }
+
+    [Fact]
+    public void From_EtcdSourcedOptions_ReportsEtcdSource()
+    {
+        // Arrange
+        var o = Sample();
+        o.ConfigSource = "etcd";
+
+        // Act
+        using var doc = JsonDocument.Parse(
+            JsonSerializer.Serialize(EtcdNodeEffectiveConfig.From(o), Json));
+
+        // Assert
+        doc.RootElement.GetProperty("source").GetString().Should().Be("etcd");
     }
 
     [Fact]

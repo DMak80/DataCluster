@@ -1,0 +1,46 @@
+namespace DataCluster.EtcdNode.Core.Etcd;
+
+/// <summary>Ключи ветки /settings/** — конфигурация контура
+/// (arch/etcdnode/00-etcd-contract.md §5). Значения — строки, один параметр —
+/// один ключ; состав дефолтов значений — канон 01-agent.md §3 (source of
+/// truth значений — 00, не этот класс: тут только имена ключей).</summary>
+public static class SettingsKeys
+{
+    public const string Prefix = "/settings/";
+
+    public const string Mode = Prefix + "mode";
+    public const string SwarmPrefix = Prefix + "swarm/"; // задел на будущее (не реализуется)
+
+    public const string DockerNetwork = Prefix + "docker/network";
+    public const string DockerImage = Prefix + "docker/image";
+    public const string DockerTlsCa = Prefix + "docker/tls/ca";
+    public const string DockerTlsCert = Prefix + "docker/tls/cert";
+    public const string DockerTlsKey = Prefix + "docker/tls/key";
+    public const string DockerSshKey = Prefix + "docker/ssh/key";
+    public const string DockerSshFingerprint = Prefix + "docker/ssh/fingerprint";
+    public static string DockerHostName(int i) => $"{Prefix}docker/hosts/{i}/name";
+    public static string DockerHostEndpoint(int i) => $"{Prefix}docker/hosts/{i}/endpoint";
+
+    public const string ThresholdsNodeBootSec = Prefix + "etcdnode/thresholds/nodeBootSec";
+    public const string ThresholdsNodeDeadSec = Prefix + "etcdnode/thresholds/nodeDeadSec";
+    public const string ThresholdsHealthIntervalSec = Prefix + "etcdnode/thresholds/healthIntervalSec";
+
+    public const string LoopsScanIntervalSec = Prefix + "etcdnode/loops/scanIntervalSec";
+    public const string LoopsKeepaliveSec = Prefix + "etcdnode/loops/keepaliveSec";
+    public const string LoopsWatchdogEnabled = Prefix + "etcdnode/loops/watchdog/enabled";
+    public const string LoopsWatchdogMultiplier = Prefix + "etcdnode/loops/watchdog/multiplier";
+    public const string LoopsWatchdogCheckIntervalSec = Prefix + "etcdnode/loops/watchdog/checkIntervalSec";
+
+    public const string SnapshotsIntervalMin = Prefix + "etcdnode/snapshots/intervalMin";
+    public const string SnapshotsMinIntervalSec = Prefix + "etcdnode/snapshots/minIntervalSec";
+    public const string SnapshotsRetryIntervalSec = Prefix + "etcdnode/snapshots/retryIntervalSec";
+    public const string SnapshotsTimeoutSec = Prefix + "etcdnode/snapshots/timeoutSec";
+    public const string SnapshotsRetentionFiles = Prefix + "etcdnode/snapshots/retentionFiles";
+    public const string SnapshotsRetentionObjects = Prefix + "etcdnode/snapshots/retentionObjects";
+    public const string SnapshotsMaintenanceIntervalMin = Prefix + "etcdnode/snapshots/maintenanceIntervalMin";
+
+    /// <summary>Опциональный ключ: доверие CA https-цели S3-слепков; ключа нет
+    /// = «CA не задан» (дефолта нет). Seed пишет только при заданном env
+    /// ETCDNODE_S3_CA_PEM (arch/etcdnode/00-etcd-contract.md §5).</summary>
+    public const string S3CaPem = Prefix + "etcdnode/s3/caPem";
+}

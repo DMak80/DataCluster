@@ -2,14 +2,15 @@ namespace DataCluster.EtcdNode.App.Api.Operations;
 
 // Эффективный конфиг установки (arch/etcdnode/07-api.md §1 GET /api/config): read-only,
 // БЕЗ секретов/TLS/endpoints (секция Api/TLS, Docker Tls/Ssh,
-// S3 CA-бандл наружу не выходит); поле source=env — значения
-// применяются рестартом воркера. Панель отдаёт это как есть через on-demand
+// S3 CA-бандл наружу не выходит); source различает etcd (значения из
+// /settings/**) и env-fallback (arch/etcdnode/07-api.md §2,
+// 00-etcd-contract.md §5). Панель отдаёт это как есть через on-demand
 // прокси GET /api/workers/{worker}/effective-config.
 public static class EtcdNodeEffectiveConfig
 {
     public static object From(EtcdNodeOptions o) => new
     {
-        source = "env",
+        source = o.ConfigSource,
         thresholds = new
         {
             nodeBootSec = o.Thresholds.NodeBootSec,

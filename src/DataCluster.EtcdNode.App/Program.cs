@@ -21,20 +21,83 @@ using DataCluster.Shared.Metrics.Worker;
 // контейнере etcdNode (managed/seed/external): mTLS API :8080, ClaimStore /etcd
 // на localhost:2379, KeepaliveLoop + ReconcileLoop + SnapshotLoop под одним
 // лидер-клеймом /etcd/leader.
-var s3CaPem = Environment.GetEnvironmentVariable("ETCDNODE_S3_CA_PEM");
-string? s3CaPemPath = null;
-if (!string.IsNullOrWhiteSpace(s3CaPem))
-{
-    s3CaPemPath = Path.Combine(Path.GetTempPath(), "etcdnode-s3-ca.pem");
-    File.WriteAllText(s3CaPemPath, s3CaPem);
-    DataCluster.Shared.Tls.TlsMaterial.LoadPem(s3CaPem); // fail-fast битого PEM до старта
-}
-
-var options = EtcdNodeEnv.Load(s3CaPemPath: s3CaPemPath); // fail-fast env ETCDNODE_*
+// Порядок старта (arch/etcdnode/01-agent.md §4): локальный etcd → (seed)
+// member check + bootstrap-запись → чтение конфигурации /settings/** (env-
+// фоллбек) → валидация → серт API → API → циклы → поллер настроек. Ошибка
+// любого шага — fail-fast (supervisord перезапускает агента).
 string[] localEndpoints = [EtcdDomainKeys.LocalEndpoint];
 
+// Шлюз к своему etcd — до конфигурации: managed/external читают /settings/**,
+// seed делает member check/bootstrap.
+var settingsHttp = new HttpClient(EtcdConnectCallback.CreateHandler())
+    { Timeout = TimeSpan.FromSeconds(7.5) };
+IEtcdGateway bootstrapGateway = new EtcdGateway(settingsHttp);
+
+var options = await EtcdNodeEnv.LoadAsync(
+    bootstrapGateway, EtcdDomainKeys.LocalEndpoint,
+    s3CaPemPath: null, ct: CancellationToken.None);
+
+// S3 CA: env или ключ /settings/etcdnode/s3/caPem — файл для TlsMaterial
+// (fail-fast битого PEM до старта).
+string? s3CaPemPath = null;
+if (!string.IsNullOrWhiteSpace(options.S3CaPem))
+{
+    s3CaPemPath = Path.Combine(Path.GetTempPath(), "etcdnode-s3-ca.pem");
+    File.WriteAllText(s3CaPemPath, options.S3CaPem);
+    DataCluster.Shared.Tls.TlsMaterial.LoadPem(options.S3CaPem);
+    options.S3CaPemPath = s3CaPemPath;
+}
+
+// Seed: bootstrap-запись ОТСУТСТВУЮЩИХ ключей конфигурации до всего
+// остального (arch/etcdnode/processes/d-seed-lifecycle.md §0). Конфигурация
+// seed'а — только env; гонка двух seed'ов закрыта member check + txn-гардами.
+if (options.Role == EtcdNodeRole.Seed)
+{
+    var seedNodes = EtcdNodeEnv.ParseSeedNodes(Environment.GetEnvironmentVariable);
+    var seedSettings = EtcdNodeEnv.BuildSeedSettings(options);
+    var seedCertJson = EtcdNodeEnv.BuildApiCertJson(
+        options, DateTimeOffset.UtcNow.ToUnixTimeSeconds());
+    var bootstrap = new SeedBootstrapProcess(
+        bootstrapGateway, EtcdDomainKeys.LocalEndpoint,
+        seedSettings, seedCertJson, seedNodes,
+        DateTimeOffset.UtcNow.ToUnixTimeSeconds(),
+        selfStop: SeedSelfStop(options),
+        nodeName: options.NodeName);
+    var bootResult = await bootstrap.ExecuteAsync(CancellationToken.None);
+    if (!bootResult.IsSuccess)
+        throw new ApplicationException($"seed bootstrap failed: {bootResult.Error?.Message}");
+    Console.WriteLine(
+        bootResult.Value.Outcome == SeedBootstrapOutcome.Written
+            ? $"seed bootstrap: wrote {bootResult.Value.WrittenKeys} settings keys"
+            : "seed bootstrap: other members present — nothing written (graceful stop requested)");
+}
+
+// Self-stop для GRACEFUL_STOP bootstrap'а (docker-транспорт из env seed'а).
+static IContainerSelfStop? SeedSelfStop(EtcdNodeOptions seedOptions)
+{
+    try
+    {
+        var loggerFactory = Microsoft.Extensions.Logging.LoggerFactory.Create(b => b.AddConsole());
+        var factory = new DockerEngineFactory(
+            seedOptions.Docker.Tls, seedOptions.Docker.Ssh,
+            loggerFactory.CreateLogger<DockerEngineFactory>(), loggerFactory);
+        return string.Equals(seedOptions.Docker.Mode, "Swarm", StringComparison.OrdinalIgnoreCase)
+            ? new SwarmEtcdNodeDriver(seedOptions.Docker.SwarmManager!, factory, null)
+            : new PlainEtcdNodeDriver(
+                seedOptions.Docker.Hosts.Select(h => new HostEndpoint(h.Name, h.Endpoint)).ToList(), factory);
+    }
+    catch
+    {
+        // Драйвер self-stop недоступен (нет docker-доступа) — bootstrap
+        // продолжает без останова: решение о выводе остаётся за SeedLifecycle.
+        return null;
+    }
+}
+
 var builder = WebApplication.CreateBuilder(args);
-builder.Services.AddSingleton(options);
+var optionsProvider = new EtcdNodeOptionsProvider(options);
+builder.Services.AddSingleton(optionsProvider);
+builder.Services.AddSingleton(options); // идентичность/advertise (статичны) + DI-совместимость
 builder.Services.AddSingleton(TimeProvider.System);
 builder.Services.AddSingleton<HealthState>();
 builder.Services.AddSingleton<ILoopProgress>(sp => sp.GetRequiredService<HealthState>());
@@ -81,18 +144,26 @@ builder.Services.AddSingleton(sp => new EtcdApiMetrics(sp.GetRequiredService<Sys
 builder.Services.AddSingleton(sp => new PutEtcdConfigHandler(
     sp.GetRequiredService<IEtcdGateway>(), localEndpoints, sp.GetRequiredService<TimeProvider>()));
 
-// Docker-транспорт полной конфигурации (Plain/Swarm) — у каждого агента.
-builder.Services.AddSingleton(sp => new DockerEngineFactory(
-    options.Docker.Tls, options.Docker.Ssh,
-    sp.GetRequiredService<ILoggerFactory>().CreateLogger<DockerEngineFactory>(),
-    sp.GetRequiredService<ILoggerFactory>()));
+// Docker-транспорт из снапшота настроек (arch/etcdnode/01-agent.md §3):
+// live-изменение /settings/docker применяется при следующей операции
+// транспортировки (пересборка драйвера), текущая — на прежних настройках.
 builder.Services.AddSingleton<IEtcdNodeDriver>(sp =>
 {
-    var factory = sp.GetRequiredService<DockerEngineFactory>();
-    return string.Equals(options.Docker.Mode, "Swarm", StringComparison.OrdinalIgnoreCase)
-        ? new SwarmEtcdNodeDriver(options.Docker.SwarmManager!, factory, null)
-        : new PlainEtcdNodeDriver(
-            options.Docker.Hosts.Select(h => new HostEndpoint(h.Name, h.Endpoint)).ToList(), factory);
+    var provider = sp.GetRequiredService<EtcdNodeOptionsProvider>();
+    var loggerFactory = sp.GetRequiredService<ILoggerFactory>();
+    return new SettingsAwareEtcdNodeDriver(
+        provider,
+        docker =>
+        {
+            var factory = new DockerEngineFactory(
+                docker.Tls, docker.Ssh,
+                loggerFactory.CreateLogger<DockerEngineFactory>(), loggerFactory);
+            return string.Equals(docker.Mode, "Swarm", StringComparison.OrdinalIgnoreCase)
+                ? new SwarmEtcdNodeDriver(docker.SwarmManager!, factory, null)
+                : new PlainEtcdNodeDriver(
+                    docker.Hosts.Select(h => new HostEndpoint(h.Name, h.Endpoint)).ToList(), factory);
+        },
+        loggerFactory.CreateLogger<SettingsAwareEtcdNodeDriver>());
 });
 builder.Services.AddSingleton<IContainerSelfStop>(sp => sp.GetRequiredService<IEtcdNodeDriver>());
 builder.Services.AddSingleton<IContainerShutdown, SupervisordShutdown>();
@@ -107,7 +178,7 @@ builder.Services.AddSingleton(new EtcdProvisioningOptions(
     EtcdNodeEnv.RenderAgentEnv(options)));
 builder.Services.AddSingleton(sp => new EtcdNodeProvisioner(
     sp.GetRequiredService<IEtcdNodeDriver>(), sp.GetRequiredService<IEtcdGateway>(),
-    options.Thresholds.NodeBootSec, sp.GetRequiredService<ILoopProgress>()));
+    sp.GetRequiredService<EtcdProvisioningOptions>(), sp.GetRequiredService<ILoopProgress>()));
 builder.Services.AddSingleton(sp => new MembershipProcess(
     sp.GetRequiredService<IEtcdGateway>(), localEndpoints,
     sp.GetRequiredService<EtcdWorkJournal>(), sp.GetRequiredService<IEtcdNodeDriver>(),
@@ -138,10 +209,27 @@ builder.Services.AddHostedService(sp => sp.GetRequiredService<ReconcileLoop>());
 builder.Services.AddHostedService<SnapshotLoop>();
 builder.Services.AddSingleton<EtcdNodeLoopsVitality>();
 builder.Services.AddSingleton<ILoopsVitality>(sp => sp.GetRequiredService<EtcdNodeLoopsVitality>());
-var loopsWatchdog = options.Loops.Watchdog; // WatchdogOptions уже собран из env
+// Поллер /settings/** (arch/etcdnode/01-agent.md §3): live-применение
+// порогов/циклов/слепков — со следующего тика циклов.
+builder.Services.AddSingleton(sp => new EtcdNodeSettingsApplier(
+    sp.GetRequiredService<EtcdNodeOptionsProvider>(),
+    sp.GetRequiredService<EtcdProvisioningOptions>(),
+    sp.GetRequiredService<ILoggerFactory>().CreateLogger<EtcdNodeSettingsApplier>()));
+builder.Services.AddHostedService<SettingsPollerHost>();
+var loopsWatchdog = options.Loops.Watchdog; // WatchdogOptions уже собран (env/etcd)
 builder.Services.AddLoopWatchdog(
     loopsWatchdog,
-    (sp, loop) => sp.GetRequiredService<WorkerMetricsInstrumentation>().WatchdogRestart(loop));
+    (sp, loop) => sp.GetRequiredService<WorkerMetricsInstrumentation>().WatchdogRestart(loop),
+    optionsProvider: () =>
+    {
+        // Live-обновление: watchdog перечитывает опции из снапшота настроек
+        // на каждом цикле проверки; невалидный набор до watchdog не доходит
+        // (отвергается снапшотом), гард — защита в глубину.
+        var current = optionsProvider.Current;
+        if (current.Loops.Watchdog.Enabled && !EtcdNodeStartupChecks.WatchdogGuard(current))
+            return loopsWatchdog; // прежний набор жив (канон live-применения)
+        return current.Loops.Watchdog;
+    });
 if (loopsWatchdog.Enabled)
     WatchdogConfigGuard.EnsureFastLoopsBelowStaleThreshold(
         options.Loops.ScanIntervalSec, options.Loops.KeepaliveSec, loopsWatchdog);
