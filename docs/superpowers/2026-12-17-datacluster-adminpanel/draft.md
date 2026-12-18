@@ -1,0 +1,24 @@
+# Черновик: перенос AdminPanel из pg (только etcd/etcdNode)
+
+Дата: 2026-12-17. Ветка: `feat-datacluster-adminpanel`.
+Статус: наброски в ходе обсуждения; разделы спеки не согласованы.
+
+## 0. Что есть в pg (факты)
+
+- Проекты: `AdminPanel.Api` (53 .cs), `AdminPanel.Core` (91), `AdminPanel.Etcd` (50), `AdminPanel.Probes` (21), SPA `frontend/` (React/Mantine/Vite), тесты `AdminPanel.UnitTests`/`IntegrationTests`.
+- etcd/etcdNode-связанное:
+  - Api: `Inspection/EtcdDomainQuery`, `EtcdStatusQuery`, `WorkersCommands`/`WorkersModule` (restart, api-cert generate/upload/delete, effective-config), `Operations/Etcd/EtcdConfigCommands` (PUT /api/etcd/config), auth/healthz.
+  - Etcd: `EtcdOptions`, `EtcdHealthCheck`, `Parsing/EtcdDomainParser`, `EtcdSnapshotsParser`, `WorkJournalParser`, `WorkerCertParser`, `WorkerEndpointsParser`, `ServiceParser`, `Workers/*` (WorkerApiGateway, WorkerCertService, WorkerHealthPoller, EtcdNodeHealthStore, WorkerNames), snapshot refresher/store (домен из etcd).
+  - Core: `EtcdDomainInfo`, `EtcdStatus`, `EtcdSnapshot(Key)`, `EtcdBackupTargetInfo`, `WorkJournalInfo`, `WorkerApiCert/Endpoint/Health`, `Alert`/`AlertEngine` + etcd-rules.
+  - SPA: `EtcdPage` (endpoints, состав, members/leader, DR-слепки, alarms, форма «Поддерживать N узлов»), `WorkersPage` (5 воркеров → нам нужен только etcdnode), `OverviewPage` (etcd+кластеры), `AlertsPage`.
+- Данные панели берёт из etcd (снапшоты домена) и API агентов (mTLS).
+- Стенд: панель в docker, порт 5050, cookie-логин admin/admin.
+
+## 1. Открытые вопросы
+
+1. Набор страниц/панелей: минимальный {etcd-контур, Воркеры (только etcdnode), Алерты} или ещё дашборд Overview?
+2. `/settings/**` (наша новая ветка конфигурации) — показывать/редактировать в панели или вне скоупа?
+3. Развёртывание панели: docker-only, в сети ДЦ, внешний порт (5050? 127.0.0.1?) — наша модель без host-портов у контура, но панели нужен доступ из браузера.
+4. Клиентский серт для mTLS: из ZIP стартовой панели (env/volume) или иное?
+5. Авторизация: cookie-логин admin/admin (как в pg) или иное?
+6. Переименование: `DataCluster.AdminPanel.*`, образ `datacluster/adminpanel:dev`; SPA — trim меню/страниц.
