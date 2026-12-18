@@ -7,7 +7,7 @@ supervisord, роли узла, env-конфигурация, API и адрес�
 [07-api.md](07-api.md); процессы — [processes/a-membership.md](processes/a-membership.md),
 [processes/b-node-supervisor.md](processes/b-node-supervisor.md),
 [processes/c-snapshot-export.md](processes/c-snapshot-export.md),
-[processes/d-seed-lifecycle.md](processes/d-seed-lifecycle.md).
+[processes/d-seed-lifecycle.md](processes/d-seed-lifecycle.md), [processes/e-services.md](processes/e-services.md), [processes/f-api-tls.md](processes/f-api-tls.md).
 
 ## 1. Единый контейнер и образ
 
@@ -52,7 +52,9 @@ supervisord, роли узла, env-конфигурация, API и адрес�
   `/api/*`, `/healthz`, `/metrics` (контракт — [07-api.md](07-api.md) §1–§2).
   Серверный серт — ключ `/workers/api_tls/etcdnode` (читается при старте;
   env-фоллбек — `ETCDNODE_API_TLS_{CERT,KEY,CLIENT_CA}`,
-  [07-api.md](07-api.md) §3); клиентский серт обязателен для `/api`.
+  [07-api.md](07-api.md) §3); агент доверяет `client_ca_pem` этого ключа, а
+  клиентские серты сервисов не читает: свой клиентский серт получает сам
+  сервис из etcd. Клиентский серт обязателен для `/api`.
 - **Дискавери API**: каждый агент пишет свой lease-ключ `/etcd/api/<id>`
   (`<id>` — имя узла: `etcd-node-<k>`, `etcd-seed`, `etcd1/2/3`) и свой ключ
   живости `/etcd/instances/<id>` со значением — именем узла
@@ -117,6 +119,10 @@ ETCDNODE_ROLE=managed|seed|external
 `ETCDNODE_SNAPSHOTS__*`, `ETCDNODE_S3_CA_PEM`, `ETCDNODE_NODES` (seed —
 декларация N для bootstrap-записи `/etcd/config`).
 
+- **`/settings/services/**` и `/settings/adminpanel/**` — не конфигурация
+  агента** и в `GET /api/config` не входят: декларации сервисов читает лидер
+  ([00-etcd-contract.md](00-etcd-contract.md) §6), настройки панели — панель
+  ([00-etcd-contract.md](00-etcd-contract.md) §7).
 - **Секции `EtcdNode:Etcd` (endpoints etcd) нет** — свой узел всегда
   `http://localhost:2379`. `GET /api/config` отдаёт группы `thresholds`,
   `loops`, `nodeSnapshot`, `docker` ([07-api.md](07-api.md) §2).
@@ -159,10 +165,13 @@ ETCDNODE_ROLE=managed|seed|external
   захватить единый лидер-клейм `/etcd/leader` (txn `version==0`, lease TTL
   15 с); API `:8080` поднимается на каждом агенте; агент читает
   `/etcd/config` с localhost.
-- **Лидер** исполняет обе функции: состав/надзор (`ReconcileLoop`) и
-  DR-слепки/обслуживание (`SnapshotLoop`) — [08-operability.md](08-operability.md) §1.
+- **Лидер** исполняет состав/надзор, сопровождение сервисов
+  ([processes/e-services.md](processes/e-services.md)), сверку/выпуск сертов
+  API ([processes/f-api-tls.md](processes/f-api-tls.md)) и DR-слепки/
+  обслуживание — под единым клейм-ключом `/etcd/leader`
+  ([08-operability.md](08-operability.md) §1). Отдельных клеймов нет.
   **Не-лидер** только продлевает lease, держит API и пытается перехватить
-  лидерство ≤ TTL + тик. Потеря лидерства прерывает обе лидерские функции
+  лидерство ≤ TTL + тик. Потеря лидерства прерывает все лидерские функции
   cancellation-гвардом.
 - **Свой etcd недоступен**: тик работы не исполняет (warning); lease не
   продлевается и гаснет ≤ 15 с; статус `FAILED` умерший лидер не пишет —

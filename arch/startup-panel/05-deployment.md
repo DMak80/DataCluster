@@ -34,7 +34,8 @@
 
 ## 3. Сборка образов — `DataCluster.E2ePrepare`
 
-Один прогон prepare собирает ОБА образа, порядок: etcdnode → panel:
+Один прогон prepare собирает ТРИ образа, порядок: etcdnode → panel →
+adminpanel:
 
 1. self-contained publish `DataCluster.StartupPanel.Api`
    (`-c Release -r linux-arm64|linux-x64` — RID по архитектуре хоста, как у
@@ -42,13 +43,18 @@
 2. `docker build -f docker/startup-panel/Dockerfile
    --build-arg STARTUP_PANEL_PUBLISH_DIR=…` →
    `datacluster/startup-panel:dev`;
-3. `[PHASE]`-логи и per-process журналы — общий механизм `RunAsync`
+3. SPA и publish админ-панели — НА ХОСТЕ; затем
+   `docker build -f docker/adminpanel/Dockerfile --build-arg …` →
+   `datacluster/adminpanel:dev`; sdk-стадий и `COPY src/` нет, в образ —
+   ТОЛЬКО артефакты;
+4. `[PHASE]`-логи и per-process журналы — общий механизм `RunAsync`
    prepare; лок подготовки общий.
 
 prepare только собирает образы и ничего не запускает: после прогона в
 docker не остаётся контейнеров/сетей/томов панели или контура.
 
-Наличие собранного образа узла (`datacluster/etcdnode:dev`) оператор видит
-в секции «Образы» панели: `POST /api/check` проверяет docker-соединение
-и наличие образа по параметрам подключения ([02-api.md](02-api.md) §2.1–2.2;
-дефолт — bind `docker.sock`).
+Наличие обоих образов контура (`datacluster/etcdnode:dev` и
+`datacluster/adminpanel:dev`) оператор видит в секции «Образы» панели:
+`POST /api/check` проверяет docker-соединение и оба образа по параметрам
+подключения ([02-api.md](02-api.md) §2.1–2.2; дефолт — bind `docker.sock`).
+Оба образа локальные (`:dev`) — в registry НЕ класть.

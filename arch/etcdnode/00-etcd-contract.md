@@ -6,7 +6,7 @@
 [processes/a-membership.md](processes/a-membership.md),
 [processes/b-node-supervisor.md](processes/b-node-supervisor.md),
 [processes/c-snapshot-export.md](processes/c-snapshot-export.md),
-[processes/d-seed-lifecycle.md](processes/d-seed-lifecycle.md).
+[processes/d-seed-lifecycle.md](processes/d-seed-lifecycle.md), [processes/e-services.md](processes/e-services.md), [processes/f-api-tls.md](processes/f-api-tls.md).
 
 Ключи прежних доменов и серт API прежнего воркера не читаются и не
 пишутся; миграция не выполняется.
@@ -18,22 +18,38 @@
 | `/etcd/config` | JSON `{"nodes":N,"created_unix":T}` | API-обработчик любого агента (`PUT /api/etcd/config`) | каждый агент (в т.ч. seed вне зависимости от лидер-клейма); панель | декларация числа managed-узлов; 0/отсутствие — только наблюдение (external-контур, стенд) |
 | `/etcd/nodes/<k>/state` | строка `NOT_INITIALIZED\|PROVISIONING\|RUNNING\|UNREACHABLE\|REMOVING` | агент-лидер | панель | жизненный цикл managed-узла |
 | `/etcd/nodes/<k>/placed_on` | строка — имя docker-хоста (Plain — единственный; Swarm — swarm-нода) | агент-лидер | панель | фактическое размещение (после резолва размещения, [04-placement.md](04-placement.md) §4) |
-| `/etcd/leader` | lease TTL 15 с | агент-лидер | агент | единый лидер-клейм на кластер: состав/надзор и DR-слепки/обслуживание |
+| `/etcd/leader` | lease TTL 15 с | агент-лидер | агент | единый лидер-клейм на кластер: состав/надзор, сопровождение сервисов, сверка/выпуск сертов API и DR-слепки/обслуживание |
 | `/etcd/instances/<id>` | lease TTL 15 с; значение — имя узла (`etcd-node-<k>`, `etcd-seed`, внешние `etcdN`) | каждый агент — свой `<id>` | диагностика | живость агента; `<id>` — имя узла |
 | `/etcd/api/<id>` | lease TTL 15 с, JSON `{"url","instance","since_unix","cert_thumbprint"?}` | каждый агент — свой `<id>` | панель | дискавери API; URL — `https://<имя узла>:8080` (`https://etcd-node-<k>:8080`, `https://etcd-seed:8080`) |
 | `/etcd/work` | JSON `{"op","phase","updated_unix","instance","last_error"?}` | агент-лидер | диагностика | журнал фаз состава и надзора (journal-before-manipulations) |
 | `/etcd/snapshots` | JSON `{"state":"OK"\|"FAILED","last_uploaded_unix"?,"last_object"?,"last_sha256"?,"size_bytes"?,"interval_min"?,"error"?}` | агент-лидер | панель | статус DR-выгрузки (семантика покрытия — §3) |
-| `/workers/api_tls/etcdnode` | JSON `{"cert_pem":"<PEM>","key_pem":"<PEM>","client_ca_pem"?:"<PEM>","updated_unix":<unix>,"updated_by":"<username>"}` | панель; seed (bootstrap — §5) | каждый агент | серверный серт mTLS API; `client_ca_pem` — CA клиентских сертов для mTLS (опционально: ключ без поля валиден, CA тогда берётся из env-фоллбека — [01-agent.md](01-agent.md) §3) |
+| `/workers/api_tls/etcdnode` | JSON `{"cert_pem":"<PEM>","key_pem":"<PEM>","client_ca_pem"?:"<PEM>","client_ca_key_pem"?:"<PEM>","updated_unix":<unix>,"updated_by":"<username|etcdnode>"}` | seed (bootstrap — §5) и лидер EtcdNode (перевыпуск серверного серта) | каждый агент; панель — только метаданные серта и `client_ca_pem` | серверный серт mTLS API; `client_ca_pem` — CA клиентских сертов для mTLS; `client_ca_key_pem` — ключ выпуска этих сертов. Закрытые ключи серверного серта (`key_pem`, `client_ca_key_pem`) панель не читает и не отдаёт; свой клиентский серт и его `key_pem` панель читает из `/workers/api_tls/clients/adminpanel`. Отсутствующее `client_ca_pem` — env-фоллбек ([01-agent.md](01-agent.md) §3) |
+| `/workers/api_tls/clients/<name>` | JSON `{"cert_pem":"<PEM>","key_pem":"<PEM>","updated_unix":<unix>,"updated_by":"etcdnode"}` | лидер EtcdNode | сам сервис (`<name>`) — `cert_pem`+`key_pem`; панель — свой `/workers/api_tls/clients/adminpanel` (`cert_pem`+`key_pem`), чужие клиенты — только `cert_pem` | клиентский серт mTLS API для сервиса с `api-client=true` (§6); удаление сервиса из декларации ключ не удаляет |
 
 `/etcd/*` пишет только агент EtcdNode: каждый узел — свои
 `/etcd/instances/<id>` и `/etcd/api/<id>`, лидер — общие ключи
 (`/etcd/nodes/*`, `/etcd/work`, `/etcd/snapshots`), API-обработчик любого
 агента — `/etcd/config`.
 Панель читает `/etcd/config`, `/etcd/nodes/*`, `/etcd/snapshots`,
-`/etcd/api/*`; `/workers/api_tls/etcdnode` пишет панель, а на бутстрапе — seed ([§5](#5-ветка-settings--конфигурация-контура)). Координационные
+`/etcd/api/*`; `/workers/api_tls/**` панель НЕ пишет: серверный ключ
+`/workers/api_tls/etcdnode` пишут seed (bootstrap) и лидер EtcdNode,
+клиентские `/workers/api_tls/clients/<name>` — только лидер. Координационные
 ключи `/etcd/{leader,instances,work}` вне
 панельного контракта. Unknown-ключи — не ошибка (толерантные парсеры, как
 pg/kafka/valkey/s3).
+
+### Параметры выпуска сертов API
+
+Серверный серт ключа `/workers/api_tls/etcdnode`: CN `etcdnode`, EKU
+`serverAuth`, срок 3650 дней, SAN — канонический набор `etcdnode`,
+`etcd-seed`, `etcd-node-1..7`, `localhost`, `host.docker.internal`,
+`127.0.0.1` плюс фактические DNS-имена членов из member list (дубликаты
+убираются). Клиентский серт ключа `/workers/api_tls/clients/<name>`: CN
+`<name>`, EKU `clientAuth`, срок 3650 дней. Значение `updated_by`: seed на
+bootstrap — `username`; лидер при перевыпуске серверного и при выпуске
+клиентских сертов — `etcdnode`. Состояния и переходы —
+[processes/f-api-tls.md](processes/f-api-tls.md); потребность сервиса —
+[processes/e-services.md](processes/e-services.md).
 
 ## 2. Инварианты записи
 
@@ -49,9 +65,21 @@ pg/kafka/valkey/s3).
 - **Состояния узла** — пишет только агент-лидер; переходы описаны в
   [processes/enums.md](processes/enums.md).
 - **Единый лидер** — txn-захват `/etcd/leader` `version==0` под lease TTL
-  15 с; потеря lease прерывает обе лидерские функции (состав/надзор и
-  слепки/обслуживание; cancellation-гвард), клэйм переходит ≤ TTL + тик
+  15 с; под ним исполняются состав/надзор, сопровождение сервисов,
+  сверка/выпуск сертов API и DR-слепки/обслуживание. Потеря lease прерывает
+  все эти функции (cancellation-гвард), клэйм переходит ≤ TTL + тик
   скана. Второго лидер-клейма для бэкапов нет.
+- **Серверный серт API** — писатель, заменяющий `cert_pem`/`key_pem` ключа
+  `/workers/api_tls/etcdnode`, СОХРАНЯЕТ `client_ca_pem` и
+  `client_ca_key_pem`. Поле `client_ca_key_pem` опционально: ключ без поля
+  валиден, но выпуск клиентских и серверного сертов без него невозможен
+  (лог, повтор).
+- **Клиентские серты API** — пишет только лидер, идемпотентно и без внешней
+  инициации; потребность задаёт декларация сервиса (`api-client=true`, §6).
+- **Удаление декларации сервиса** — не удаляет ключ клиентского серта
+  `/workers/api_tls/clients/<name>`.
+- **Декларации сервисов** — пишет только seed на bootstrap; лидер их только
+  читает; правка деклараций из UI в этот контракт не входит.
 
 ## 3. Статус DR-выгрузки
 
@@ -99,6 +127,9 @@ etcd-backup кластера: признак `etcd_backup=true`, адреса и
 конфигурация из etcd, env-фоллбек при отсутствии ключей —
 [01-agent.md](01-agent.md) §3); писатель — seed как bootstrap-писатель
 (см. ниже). `/settings/swarm/**` — задел на будущее (не реализуется).
+Таблица этого раздела — конфигурация агента; отдельные ветки
+`/settings/services/**` (§6) и `/settings/adminpanel/**` (§7) к env-фоллбеку
+агента не относятся.
 
 | Ключ | Формат | Значение по умолчанию | Читает |
 |---|---|---|---|
@@ -154,3 +185,60 @@ etcd-backup кластера: признак `etcd_backup=true`, адреса и
 - **Live-обновление принимается атомарно**: агент читает весь префикс
   `/settings/`, валидирует набор (инварианты выше) и только затем
   применяет ([01-agent.md](01-agent.md) §3).
+
+## 6. Ветка `/settings/services/**` — декларация управляемых сервисов
+
+Декларации описывают контейнеры-сервисы, которые лидер EtcdNode обеспечивает
+наряду с managed-узлами. Значения — строки, один параметр — один ключ.
+
+| Ключ | Формат / дефолт | Назначение |
+|---|---|---|
+| `/settings/services/<name>/image` | строка, обязателен | образ контейнера |
+| `/settings/services/<name>/count` | целое, дефолт 1; сейчас допустимо только 1 | число контейнеров; при 1 имя контейнера = `<name>` |
+| `/settings/services/<name>/ports/<i>/container` | целое 1..65535 | порт в контейнере |
+| `/settings/services/<name>/ports/<i>/host` | целое 1..65535 | host-порт публикации; bind `0.0.0.0` |
+| `/settings/services/<name>/env/<KEY>` | строка; массивы — `KEY__0`, `KEY__1`, … | env контейнера |
+| `/settings/services/<name>/api-client` | `true`\|`false`, дефолт `false` | сервису нужен клиентский серт API агентов |
+
+Имя `<name>` — `^[a-z0-9][a-z0-9-]{0,62}$`. Зарезервированы `etcd-seed`,
+`etcd-node-*`, `startup-panel`, `datacluster-startup-panel`: декларация с
+таким именем не применяется (лог), остальные сервисы обрабатываются.
+Невалидный параметр делает невалидной только свою декларацию (лог); прочие
+сервисы обрабатываются. Удаление декларации не удаляет контейнер.
+Сеть — общая `/settings/docker/network`; тома не поддерживаются.
+
+Писатель — seed на bootstrap (txn «ключа нет», как весь `/settings/**` §5);
+существующие ключи не перезаписываются. Читатель — лидер EtcdNode; панель
+читает только `api-client` и имена для проверки сертов (read-only).
+Состояния и переходы — [processes/e-services.md](processes/e-services.md).
+
+### 6.1. Декларация `adminpanel` (seed)
+
+Seed пишет ровно эти ключи:
+
+| Ключ | Значение |
+|---|---|
+| `/settings/services/adminpanel/image` | `datacluster/adminpanel:dev` |
+| `/settings/services/adminpanel/count` | `1` |
+| `/settings/services/adminpanel/ports/0/container` | `8080` |
+| `/settings/services/adminpanel/ports/0/host` | `7080` |
+| `/settings/services/adminpanel/api-client` | `true` |
+| `/settings/services/adminpanel/env/ADMINPANEL_ETCD__ENDPOINTS__0..N-1` | `http://etcd-node-<k>:2379`, где `k=1..N` |
+
+При N=0 декларация не пишется: панель некуда подключиться; причина — в лог
+seed.
+
+## 7. Ветка `/settings/adminpanel/**` — настройки админ-панели
+
+| Ключ | Формат | Пишет | Читает |
+|---|---|---|---|
+| `/settings/adminpanel/auth/passwordHash` | `$sha256$<hex>`, где `hex = SHA-256(UTF8(пароль + имя сети из /settings/docker/network))` | seed (bootstrap) | панель |
+| `/settings/adminpanel/tls/cert` | PEM самоподписанного серта панели | seed (bootstrap) | панель |
+| `/settings/adminpanel/tls/key` | PEM ключа (PKCS#8) | seed (bootstrap) | панель |
+
+Инварианты: seed пишет только отсутствующие ключи; открытый пароль в etcd
+не хранится; битый/отсутствующий хэш или отсутствие имени сети — вход панели
+fail-closed; панель эти ключи не пишет. Генерация серта панели и формат ZIP —
+[../startup-panel/04-tls-zip.md](../startup-panel/04-tls-zip.md); имя сети —
+§5 этого документа. Остальные документы ссылаются на §7 и не повторяют
+формулу хэша.

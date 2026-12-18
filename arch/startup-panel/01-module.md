@@ -10,8 +10,8 @@
 | Часть | Назначение |
 |---|---|
 | `DataCluster.StartupPanel.Api` (Web) | Kestrel-хост, HTTP endpoints ([02-api.md](02-api.md)), static `wwwroot` |
-| `DataCluster.StartupPanel.Core` | параметры/дефолты (включая docker-подключение — [02-api.md](02-api.md) §2.1), TLS-генератор, ZIP-кодек, docker-оркестрация, состояние прогона, self-stop |
-| `wwwroot/index.html` | страница оператора: форма, кнопки «Старт»/«Стоп», Export/Import, таблица 11 шагов с online-статусами |
+| `DataCluster.StartupPanel.Core` | параметры/дефолты (включая `password` и docker-подключение — [02-api.md](02-api.md) §2.1), расчёт хэша пароля, TLS-генератор (включая закрытый ключ CA и самоподписанный серт панели), ZIP-кодек, docker-оркестрация, состояние прогона, self-stop |
+| `wwwroot/index.html` | страница оператора: форма с полем пароля, кнопки «Старт»/«Стоп», Export/Import, таблица 12 шагов с online-статусами |
 
 Зависимости Core: `DataCluster.Shared.Docker` (типы `ContainerSpec`/
 `DockerContainer`, движок docker API — фасад/адаптер, §3) и
@@ -36,7 +36,8 @@
 ## 3. Доступ к docker — фасад над Shared.Docker
 
 Core держит узкий фасад `IStartupDocker` (ping, наличие образа, сеть,
-контейнеры по префиксу, инспект, create/start/stop/remove, тома) и адаптер
+контейнеры по префиксу, инспект, create/start/stop/remove, тома, операции
+с контейнером `adminpanel`: inspect/start/create/docker-health) и адаптер
 `ContourDocker` над `IDockerEngine`: движок создаётся через
 `DockerEngineFactory` из параметров docker-подключения (`DockerSettings`:
 endpoint, TLS, SSH; дефолт — локальный сокет). Оркестратор
@@ -54,9 +55,13 @@ API v1.44) остаётся в `Shared.Docker`.
   пути к контуру у панели нет.
 - **Own-only зачистка.** Панель трогает только объекты своих точных
   префиксов (`etcd-seed`, `etcd-node-*`, `etcd-node-<k>-data`,
-  `etcd-node-<k>-snapshots`, тома seed'а, сеть из формы) — чужое не трогается.
-- **Ключи в логи не пишутся.** TLS PEM (в т.ч. env seed'а) в журналы панели
-  не попадают ([04-tls-zip.md](04-tls-zip.md)).
+  `etcd-node-<k>-snapshots`, тома seed'а, `adminpanel`, сеть из формы) —
+  чужое не трогается.
+- **Секреты в логи не пишутся.** Пароль, TLS PEM (в т.ч. env seed'а),
+  закрытый ключ CA и ключ панели не попадают в `detail` шагов и журналы
+  ([04-tls-zip.md](04-tls-zip.md)).
+- **Здоровье панели — docker-факт.** Старт-панель проверяет состояние
+  контейнера `adminpanel` и его docker-health; в сеть ДЦ она не ходит.
 - **Одновременно один прогон старта** ([03-startup-process.md](03-startup-process.md)):
   повторный `POST /api/start` при идущем старте — конфликт.
 - **Self-stop** ([03-startup-process.md](03-startup-process.md) §3): «Стоп»

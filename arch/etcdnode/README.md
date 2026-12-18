@@ -44,8 +44,8 @@ managed-узлы не создаются; внешние узлы автомат
 
 - **Единственный писатель** домена `/etcd/*` (контракт —
   [00-etcd-contract.md](00-etcd-contract.md)); панель ходит только через
-  HTTP API агента ([07-api.md](07-api.md)). Исключение — серверный серт API
-  `/workers/api_tls/etcdnode` пишет панель.
+  HTTP API агента ([07-api.md](07-api.md)). Ветку `/workers/api_tls/**` пишут
+  seed (bootstrap) и лидер EtcdNode; панель её не пишет.
 - **Единственный**, кто меняет состав кластера etcd (member add/remove/
   promote), создаёт/удаляет managed-контейнеры и их volume: образ узла —
   `datacluster/etcdnode:dev`, конфигурация доставляется env
@@ -70,7 +70,9 @@ managed-узлы не создаются; внешние узлы автомат
 
 | Функция | Содержание | Документ |
 |---|---|---|
-| Контракт домена | ключи `/etcd/*`, их форматы, писатели, читатели и инварианты записи | [00-etcd-contract.md](00-etcd-contract.md) |
+| Контракт домена | ключи `/etcd/*`, `/settings/**`, `/workers/api_tls/**`, их форматы, писатели, читатели и инварианты записи | [00-etcd-contract.md](00-etcd-contract.md) |
+| Сопровождение управляемых сервисов | ensure контейнеров по декларации `/settings/services/**` | [00-etcd-contract.md](00-etcd-contract.md) §6, [01-agent.md](01-agent.md) |
+| Серты API: сверка и выпуск | серверный серт и клиентские серты сервисов пишет лидер; внешней инициации нет | [00-etcd-contract.md](00-etcd-contract.md) §1, [01-agent.md](01-agent.md) |
 | Модель агента и контейнера | образ, supervisord, роли seed/external/managed, env-конфигурация, API и внутренние порты, тома, адресация | [01-agent.md](01-agent.md) |
 | DR-слепки и выгрузка | расписание с фильтром важности изменений, снятие с localhost, экспорт, доводка, обслуживание контура | [02-snapshots.md](02-snapshots.md) |
 | Восстановление из S3 | операторский runbook: диагностика, целостность, restore, контроль | [03-restore.md](03-restore.md) |
@@ -91,8 +93,12 @@ managed-узлы не создаются; внешние узлы автомат
   member-API `/v3/cluster/*`, слепок `/v3/snapshot/save`); статус/экспорт/
   обслуживание слепков — localhost + client-грани членов из member list
   ([01-agent.md](01-agent.md) §2, [00-etcd-contract.md](00-etcd-contract.md)).
-- **EtcdNode → docker**: managed-контейнеры, self-stop seed и единая сеть
-  контура установки — [04-placement.md](04-placement.md).
+- **EtcdNode → docker**: managed-контейнеры, self-stop seed, единая сеть
+  контура установки и контейнеры объявленных сервисов —
+  [04-placement.md](04-placement.md), [00-etcd-contract.md](00-etcd-contract.md) §6.
+- **Панель → EtcdNode**: читает `/workers/api_tls/**` только для проверки
+  и своего mTLS; мутации — только через HTTP API
+  ([07-api.md](07-api.md), [00-etcd-contract.md](00-etcd-contract.md) §1).
 - **EtcdNode → S3**: DR-слепки в etcd-backup кластер — [02-snapshots.md](02-snapshots.md) §1.
 - **Prometheus → EtcdNode**: `/metrics` на порту `:8080` каждого агента —
   открытая грань без клиентского серта ([07-api.md](07-api.md)).
@@ -106,8 +112,9 @@ managed-узлы не создаются; внешние узлы автомат
 - Операции состава — только при здоровом кворуме контура; недобор и замена
   идут через learner (кворум не проседает ни на одном шаге) —
   [05-membership.md](05-membership.md).
-- Состав/надзор и DR-слепки/обслуживание — под одним общим лидер-клеймом
-  `/etcd/leader` ([08-operability.md](08-operability.md) §1).
+- Все лидерские функции — под одним общим лидер-клеймом `/etcd/leader`;
+  операции сервисов идемпотентны по факту контейнера и ключей
+  ([08-operability.md](08-operability.md) §1, [00-etcd-contract.md](00-etcd-contract.md) §2).
 - Локальный data-dir узла и том слепков — кэш доводки без гарантий
   durability; гарантии строятся от кворума и от выгруженных в S3 слепков
   ([02-snapshots.md](02-snapshots.md) §2; [08-operability.md](08-operability.md) §3).
