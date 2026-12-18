@@ -23,7 +23,7 @@
 | `/etcd/api/<id>` | lease TTL 15 с, JSON `{"url","instance","since_unix","cert_thumbprint"?}` | каждый агент — свой `<id>` | панель | дискавери API; URL — `https://<имя узла>:8080` (`https://etcd-node-<k>:8080`, `https://etcd-seed:8080`) |
 | `/etcd/work` | JSON `{"op","phase","updated_unix","instance","last_error"?}` | агент-лидер | диагностика | журнал фаз состава и надзора (journal-before-manipulations) |
 | `/etcd/snapshots` | JSON `{"state":"OK"\|"FAILED","last_uploaded_unix"?,"last_object"?,"last_sha256"?,"size_bytes"?,"interval_min"?,"error"?}` | агент-лидер | панель | статус DR-выгрузки (семантика покрытия — §3) |
-| `/workers/api_tls/etcdnode` | JSON `{"cert_pem":"<PEM>","key_pem":"<PEM>","client_ca_pem"?:"<PEM>","client_ca_key_pem"?:"<PEM>","updated_unix":<unix>,"updated_by":"<username|etcdnode>"}` | seed (bootstrap — §5) и лидер EtcdNode (перевыпуск серверного серта) | каждый агент; панель — только метаданные серта и `client_ca_pem` | серверный серт mTLS API; `client_ca_pem` — CA клиентских сертов для mTLS; `client_ca_key_pem` — ключ выпуска этих сертов. Закрытые ключи серверного серта (`key_pem`, `client_ca_key_pem`) панель не читает и не отдаёт; свой клиентский серт и его `key_pem` панель читает из `/workers/api_tls/clients/adminpanel`. Отсутствующее `client_ca_pem` — env-фоллбек ([01-agent.md](01-agent.md) §3) |
+| `/workers/api_tls/etcdnode` | JSON `{"cert_pem":"<PEM>","key_pem":"<PEM>","client_ca_pem"?:"<PEM>","client_ca_key_pem"?:"<PEM>","updated_unix":<unix>,"updated_by":"<etcdnode-seed|etcdnode>"}` | seed (bootstrap — §5) и лидер EtcdNode (перевыпуск серверного серта) | каждый агент; панель — только метаданные серта и `client_ca_pem` | серверный серт mTLS API; `client_ca_pem` — CA клиентских сертов для mTLS; `client_ca_key_pem` — ключ выпуска этих сертов. Закрытые ключи серверного серта (`key_pem`, `client_ca_key_pem`) панель не читает и не отдаёт; свой клиентский серт и его `key_pem` панель читает из `/workers/api_tls/clients/adminpanel`. Отсутствующее `client_ca_pem` — env-фоллбек ([01-agent.md](01-agent.md) §3) |
 | `/workers/api_tls/clients/<name>` | JSON `{"cert_pem":"<PEM>","key_pem":"<PEM>","updated_unix":<unix>,"updated_by":"etcdnode"}` | лидер EtcdNode | сам сервис (`<name>`) — `cert_pem`+`key_pem`; панель — свой `/workers/api_tls/clients/adminpanel` (`cert_pem`+`key_pem`), чужие клиенты — только `cert_pem` | клиентский серт mTLS API для сервиса с `api-client=true` (§6); удаление сервиса из декларации ключ не удаляет |
 
 `/etcd/*` пишет только агент EtcdNode: каждый узел — свои
@@ -46,7 +46,7 @@ pg/kafka/valkey/s3).
 `127.0.0.1` плюс фактические DNS-имена членов из member list (дубликаты
 убираются). Клиентский серт ключа `/workers/api_tls/clients/<name>`: CN
 `<name>`, EKU `clientAuth`, срок 3650 дней. Значение `updated_by`: seed на
-bootstrap — `username`; лидер при перевыпуске серверного и при выпуске
+bootstrap — `etcdnode-seed`; лидер при перевыпуске серверного и при выпуске
 клиентских сертов — `etcdnode`. Состояния и переходы —
 [processes/f-api-tls.md](processes/f-api-tls.md); потребность сервиса —
 [processes/e-services.md](processes/e-services.md).

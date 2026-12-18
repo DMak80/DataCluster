@@ -10,15 +10,13 @@
 Openssl/CLI и P/Invoke не используются. Конвенции `deploy/tls/gen.sh`
 переносятся 1:1:
 
-| Серт | Параметры |
-|---|---|
 | Серт/материал | Параметры |
 |---|---|
 | CA | CN `datacluster-install-ca`, RSA 4096, самоподписанный, 3650 дней |
 | закрытый ключ CA | пара к CA `datacluster-install-ca` |
 | серверный API-серт | CN `etcdnode`, RSA 2048, 3650 дней, EKU `serverAuth`, keyUsage `digitalSignature,keyEncipherment`; SAN — по [../etcdnode/00-etcd-contract.md](../etcdnode/00-etcd-contract.md) §1 |
 | клиентский API-серт | CN `seed`, RSA 2048, 3650 дней, EKU `clientAuth` (для mTLS `/api`; SAN нет) |
-| серт панели | CN = хост docker-подключения, SAN = DNS-имя или IP хоста, Organization = имя docker-сети, EKU `serverAuth`, RSA 2048, 3650 дней |
+| серт панели | самоподписанный, CN = хост docker-подключения, SAN = DNS-имя или IP хоста, Organization = имя docker-сети, EKU `serverAuth`, RSA 2048, 3650 дней |
 
 Хост для серта панели:
 

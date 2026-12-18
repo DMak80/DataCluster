@@ -841,9 +841,9 @@ ZIP.
 **Проверка.**
 
 - В §4 ровно 9 `kind`; лишних pg-правил нет.
-- `grep -ni 'Сгенерировать\|Загрузить\|Убрать сертификат' 
+- `grep -ni 'Сгенерировать\|Загрузить\|Убрать сертификат'
   arch/adminpanel/03-panels.md` — только явные «кнопок нет».
-- `grep -ni 'clusters\|shard\|Patroni\|SQL\|Kafka\|Valkey\|S3' 
+- `grep -ni 'clusters\|shard\|Patroni\|SQL\|Kafka\|Valkey\|S3'
   arch/adminpanel/03-panels.md` — пусто.
 
 ### T15. `arch/README.md` — состав компонентов
