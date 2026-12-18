@@ -3,6 +3,7 @@ using DataCluster.EtcdNode.Core.Membership;
 using DataCluster.EtcdNode.Core.Etcd;
 using DataCluster.EtcdNode.Core.Provisioning;
 using DataCluster.EtcdNode.Core.Provisioning.Processes;
+using DataCluster.EtcdNode.Core.Services;
 using DataCluster.Shared.Core.HealthChecks;
 using DataCluster.Shared.Etcd.Client;
 
@@ -20,7 +21,10 @@ internal sealed class ReconcileLoop(
     MembershipProcess membership,
     NodeSupervisor supervisor,
     SeedLifecycleProcess seed,
+    ApiTlsProcess apiTls,
+    ManagedServiceProcess services,
     DataCluster.Shared.Core.Hosting.ILoopProgress progress,
+    ILoggerFactory loggerFactory,
     ILogger<ReconcileLoop> logger,
     HealthState health,
     DataCluster.Shared.Metrics.Worker.WorkerMetricsInstrumentation metrics) : BackgroundService, IHealthCheckService
@@ -120,7 +124,7 @@ internal sealed class ReconcileLoop(
     {
         string[] endpoints = [EtcdDomainKeys.LocalEndpoint];
 
-        // Кворум-гейт: без лидера состав не трогаем.
+        // Кворум-гейт: без лидера etcd ничего не трогаем (наблюдательный сон).
         EtcdStatusPayload? status = null;
         foreach (var endpoint in endpoints)
         {
@@ -133,31 +137,43 @@ internal sealed class ReconcileLoop(
         }
 
         if (status?.LeaderMemberId is null)
-            return Result.Success(); // наблюдение: кластер без лидера — следующий тик
+            return Result.Success(); // кластер без лидера — следующий тик
 
-        var members = await MemberListFailoverAsync(endpoints, ct);
-        if (!members.IsSuccess)
-            return Result.Failed(members.Error!);
-        var (managed, _) = EtcdContourMembers.Build(members.Value);
+        var tick = new LeaderTick(
+            new LeaderTickPhases(
+                FactsPhase,
+                (facts, token) => membership.TickAsync(facts.Dead, token),
+                SupervisorPhase,
+                async token =>
+                {
+                    var tls = await apiTls.TickAsync(token);
+                    return tls.IsSuccess ? Result.Success() : Result.Failed(tls.Error!);
+                },
+                services.TickAsync),
+            loggerFactory.CreateLogger<LeaderTick>());
 
-        var nodes = await ReadNodesAsync(endpoints, ct);
+        return await tick.RunAsync(ct);
 
-        // Надзор: факты проблем (метки ProblemSinceUnix) + state-актуализация.
-        var facts = await supervisor.ObserveAsync(managed, nodes, ct, progress);
-        if (!facts.IsSuccess)
-            return Result.Failed(facts.Error!);
+        async Task<Result<LeaderFacts>> FactsPhase(CancellationToken token)
+        {
+            var members = await MemberListFailoverAsync(endpoints, token);
+            if (!members.IsSuccess)
+                return Result<LeaderFacts>.Failed(members.Error!);
+            var (managed, _) = EtcdContourMembers.Build(members.Value);
+            var nodes = await ReadNodesAsync(endpoints, token);
+            var facts = await supervisor.ObserveAsync(managed, nodes, token, progress);
+            return facts.IsSuccess
+                ? Result<LeaderFacts>.Success(new LeaderFacts(nodes, facts.Value))
+                : Result<LeaderFacts>.Failed(facts.Error!);
+        }
 
-        // Доводка состава (недобор/перебор/авто-замена).
-        var converged = await membership.TickAsync(facts.Value, ct);
-        if (!converged.IsSuccess)
-            return converged;
-
-        // Repair (один шаг) + orphan-cleanup (каждый своряет состав/объекты
-        // сам — снимок начала тика не отражает изменений этого же тика).
-        var repaired = await supervisor.RepairAsync(nodes, ct);
-        if (!repaired.IsSuccess)
-            return Result.Failed(repaired.Error!);
-        return await supervisor.OrphanCleanupAsync(ct);
+        async Task<Result> SupervisorPhase(LeaderFacts facts, CancellationToken token)
+        {
+            var repaired = await supervisor.RepairAsync(facts.Nodes, token);
+            if (!repaired.IsSuccess)
+                return Result.Failed(repaired.Error!);
+            return await supervisor.OrphanCleanupAsync(token);
+        }
     }
 
     private async Task<Result<IReadOnlyList<EtcdMember>>> MemberListFailoverAsync(

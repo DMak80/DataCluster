@@ -71,6 +71,55 @@ public class SeedBootstrapProcessTests
     }
 
     [Fact]
+    public async Task ExistingAdminPanelServiceAndApiCertKeys_NeverOverwritten()
+    {
+        var gateway = new FakeSeedGateway
+        {
+            Members = [Seed()],
+        };
+
+        const string PanelPasswordHash = "panel-password-hash";
+        const string PanelTlsCert = "panel-tls-cert";
+        const string PanelTlsKey = "panel-tls-key";
+        const string PanelImage = "manual/adminpanel:prod";
+        const string PanelServerJson =
+            """{"cert_pem":"PANEL-CERT","key_pem":"PANEL-KEY","client_ca_key_pem":"PANEL-CA-KEY","updated_unix":10,"updated_by":"operator"}""";
+        gateway.Store[SettingsKeys.AdminPanelPasswordHash] = PanelPasswordHash;
+        gateway.Store[SettingsKeys.AdminPanelTlsCert] = PanelTlsCert;
+        gateway.Store[SettingsKeys.AdminPanelTlsKey] = PanelTlsKey;
+        gateway.Store[SettingsKeys.ServiceImage("adminpanel")] = PanelImage;
+        gateway.Store[EtcdDomainKeys.CertKey] = PanelServerJson;
+
+        var seedSettings = new Dictionary<string, string>
+        {
+            [SettingsKeys.AdminPanelPasswordHash] = "seed-password-hash",
+            [SettingsKeys.AdminPanelTlsCert] = "seed-panel-tls-cert",
+            [SettingsKeys.AdminPanelTlsKey] = "seed-panel-tls-key",
+            [SettingsKeys.ServiceImage("adminpanel")] = "datacluster/adminpanel:dev",
+            [SettingsKeys.DockerNetwork] = "seed-network",
+        };
+
+        var result = await NewProcess(
+            gateway,
+            settings: seedSettings,
+            certJson:
+            """{"cert_pem":"SEED-CERT","key_pem":"SEED-KEY","client_ca_pem":"SEED-CA","client_ca_key_pem":"SEED-CA-KEY","updated_unix":20,"updated_by":"etcdnode-seed"}""",
+            nodes: 3)
+            .ExecuteAsync(TestContext.Current.CancellationToken);
+
+        result.IsSuccess.Should().BeTrue(result.Error?.Message);
+        result.Value!.WrittenKeys.Should().Be(1, "only the absent /settings key is written");
+        gateway.Store[SettingsKeys.AdminPanelPasswordHash].Should().Be(PanelPasswordHash);
+        gateway.Store[SettingsKeys.AdminPanelTlsCert].Should().Be(PanelTlsCert);
+        gateway.Store[SettingsKeys.AdminPanelTlsKey].Should().Be(PanelTlsKey);
+        gateway.Store[SettingsKeys.ServiceImage("adminpanel")].Should().Be(PanelImage);
+        gateway.Store[EtcdDomainKeys.CertKey].Should().Be(PanelServerJson,
+            "the existing server key with client_ca_key_pem is never overwritten");
+        gateway.Store[SettingsKeys.DockerNetwork].Should().Be("seed-network",
+            "absent keys are still written");
+    }
+
+    [Fact]
     public async Task OtherMembersPresent_NothingWritten_GracefulStopRequested()
     {
         var gateway = new FakeSeedGateway

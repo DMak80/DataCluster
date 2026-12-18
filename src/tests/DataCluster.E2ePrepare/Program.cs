@@ -48,6 +48,7 @@ static async Task PrepareAsync(CancellationToken ct)
 
         await Prepare.EnsureEtcdNodeImageAsync(root, ct);
         await Prepare.EnsureStartupPanelImageAsync(root, ct);
+        await Prepare.EnsureServiceProbeImageAsync(ct);
     }
     finally
     {
@@ -121,7 +122,46 @@ internal static class Prepare
         StaticPhase($"panel-image datacluster/startup-panel:dev: ready in {sw.Elapsed.TotalSeconds:F0} s");
     }
 
-    // Корень репозитория: первый каталог вверх с docker/etcdnode/Dockerfile.
+    // Long-running probe-образ сервисных интеграций: локальный registry,
+    // N2. Образ не пушится; отсутствие — pull. Команда в декларацию сервиса
+    // не добавляется (план этапа 2).
+    public static async Task EnsureServiceProbeImageAsync(CancellationToken ct)
+    {
+        const string image = "192.168.0.1:5000/quay.io/coreos/etcd:v3.5.21";
+        var sw = Stopwatch.StartNew();
+        StaticPhase($"service probe image {image}: docker image inspect…");
+        var present = await TryRunAsync("docker", ["image", "inspect", image], ct,
+            timeout: TimeSpan.FromSeconds(30),
+            logFile: StaticProcessLogPath("service-probe-inspect"));
+        if (present)
+        {
+            StaticPhase($"service probe image {image}: already present in {sw.Elapsed.TotalSeconds:F0} s");
+            return;
+        }
+
+        StaticPhase($"service probe image {image}: docker pull…");
+        sw.Restart();
+        await RunAsync("docker", ["pull", image], ct,
+            timeout: TimeSpan.FromMinutes(10),
+            logFile: StaticProcessLogPath("service-probe-pull"));
+        StaticPhase($"service probe image {image}: ready in {sw.Elapsed.TotalSeconds:F0} s");
+    }
+
+    private static async Task<bool> TryRunAsync(
+        string file, string[] args, CancellationToken ct, TimeSpan timeout,
+        string? logFile = null)
+    {
+        try
+        {
+            await RunAsync(file, args, ct, timeout, logFile: logFile);
+            return true;
+        }
+        catch (ApplicationException)
+        {
+            return false;
+        }
+    }
+
     public static string FindRoot(string start)
     {
         var dir = new DirectoryInfo(start);

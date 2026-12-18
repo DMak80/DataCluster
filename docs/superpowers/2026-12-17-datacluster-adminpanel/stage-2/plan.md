@@ -176,6 +176,18 @@
   `CancellationAfterApiTls_DoesNotCallServices`; фильтр `LeaderTickTests`
   ожидает 3 passed.
 
+## 0.6. Правка по точечному код-ревью N1
+
+Счётчики: 1 средний пункт; новых файлов нет, изменяется существующий тест.
+
+- **N1 (средняя).** Заявленный в T9 юнит неперезаписи панельных ключей
+  получает явное место: `SeedBootstrapProcessTests.cs` добавлен в файлы T9,
+  тест `ExistingAdminPanelServiceAndApiCertKeys_NeverOverwritten`
+  ассертит сохранение трёх ключей `/settings/adminpanel/**`, декларации
+  `/settings/services/adminpanel/**` и серверного ключа с
+  `client_ca_key_pem`. Файл добавлен в §6; счётчик новых тестов T9 — 9
+  (5 + 2 + 1 + 1).
+
 ## 1. Таблица «пункт спеки/канона → задача»
 
 | Пункт спеки/канона | Что именно покрывается | Задача |
@@ -939,7 +951,9 @@ DOTNET_CLI_UI_LANGUAGE=en dotnet test src/tests/DataCluster.EtcdNode.UnitTests -
 - изменить `src/tests/DataCluster.EtcdNode.UnitTests/App/SettingsFromEtcdTests.cs`;
 - изменить `src/tests/DataCluster.EtcdNode.UnitTests/EtcdNodeEnvTests.cs`;
 - изменить
-  `src/tests/DataCluster.EtcdNode.UnitTests/App/EtcdNodeEnvRenderTests.cs`.
+  `src/tests/DataCluster.EtcdNode.UnitTests/App/EtcdNodeEnvRenderTests.cs`;
+- изменить
+  `src/tests/DataCluster.EtcdNode.UnitTests/Provisioning/SeedBootstrapProcessTests.cs`.
 
 **Точные шаги.**
 
@@ -954,8 +968,11 @@ DOTNET_CLI_UI_LANGUAGE=en dotnet test src/tests/DataCluster.EtcdNode.UnitTests -
    `SettingsFromEtcdTests.BuildApiCertJson_ContainsClientCaKeyOnlyWhenConfigured`
    (`client_ca_key_pem` отсутствует) и
    `EtcdNodeEnvTests.SeedSettings_N0_DoesNotWriteServiceDeclaration_LogsReason`
-   (`CapturingLogger` не видит skip-warning). Только после этого делать
-   зелёную фазу шагами 2–6.
+   (`CapturingLogger` не видит skip-warning). Тест-хранитель
+   `SeedBootstrapProcessTests.ExistingAdminPanelServiceAndApiCertKeys_NeverOverwritten`
+   добавляется в этой же фазе и на текущем механизме `NotExists` остаётся
+   зелёным; его покраснение означает, что seed начал перезаписывать
+   существующие ключи. Только после этого делать зелёную фазу шагами 2–6.
 2. Добавить в `TlsOptions` поле `ClientCaKeyPem` и чтение env
    `ETCDNODE_API_TLS_CLIENT_CA_KEY`; в `RenderFullEnv` — `PutIf`.
 3. Добавить `AdminPanelOptions(AuthPasswordHash, TlsCertPem, TlsKeyPem)` в
@@ -995,8 +1012,15 @@ DOTNET_CLI_UI_LANGUAGE=en dotnet test src/tests/DataCluster.EtcdNode.UnitTests -
    - `RenderFullEnv` содержит все четыре новых env, `RenderManagedEnv` — только
      `ETCDNODE_ROLE`;
    - `BuildApiCertJson` содержит `client_ca_key_pem` только при заданном env;
-   - `SeedBootstrapProcess` не перезаписывает существующие три ключа панели,
-     декларацию и серверный ключ.
+   - в `SeedBootstrapProcessTests` добавить
+     `ExistingAdminPanelServiceAndApiCertKeys_NeverOverwritten`: до seed
+     записать в `gateway.Store` три ключа
+     `/settings/adminpanel/auth/passwordHash`,
+     `/settings/adminpanel/tls/cert`, `/settings/adminpanel/tls/key`,
+     декларацию `/settings/services/adminpanel/image` и серверный ключ
+     `/workers/api_tls/etcdnode` с `client_ca_key_pem`; после
+     `ExecuteAsync` ассертить неизменность всех пяти значений, успешный
+     исход и запись отсутствующих seed-ключей через txn `NotExists`.
 
 **Проверка.**
 
@@ -1004,7 +1028,9 @@ DOTNET_CLI_UI_LANGUAGE=en dotnet test src/tests/DataCluster.EtcdNode.UnitTests -
 DOTNET_CLI_UI_LANGUAGE=en dotnet test src/tests/DataCluster.EtcdNode.UnitTests -c Release --nologo --filter "FullyQualifiedName~SettingsFromEtcdTests|FullyQualifiedName~EtcdNodeEnvTests|FullyQualifiedName~SeedBootstrapProcessTests"
 ```
 
-Ожидается все тесты трёх классов passed; новых — 9; 0 skipped.
+Ожидается все тесты трёх классов passed; новых — 9
+(5 `EtcdNodeEnvTests` + 2 `EtcdNodeEnvRenderTests` +
+1 `SettingsFromEtcdTests` + 1 `SeedBootstrapProcessTests`); 0 skipped.
 
 ---
 
@@ -1354,6 +1380,7 @@ etcd прод-контура этап не меняет: seed пишет тол�
 - `src/tests/DataCluster.EtcdNode.UnitTests/App/WorkerApiCertReaderTests.cs`;
 - `src/tests/DataCluster.EtcdNode.UnitTests/App/EtcdNodeEnvRenderTests.cs`;
 - `src/tests/DataCluster.EtcdNode.UnitTests/EtcdNodeEnvTests.cs`;
+- `src/tests/DataCluster.EtcdNode.UnitTests/Provisioning/SeedBootstrapProcessTests.cs`;
 - `src/tests/DataCluster.EtcdNode.UnitTests/Fakes/FakeEtcdGateway.cs`;
 - `src/tests/DataCluster.E2ePrepare/Program.cs`.
 

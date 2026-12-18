@@ -1,3 +1,4 @@
+using DataCluster.EtcdNode.Core.Etcd;
 using S = DataCluster.EtcdNode.Core.Etcd.SettingsKeys;
 
 namespace DataCluster.EtcdNode.App;
@@ -22,7 +23,16 @@ public sealed class EtcdNodeOptions
     public LoopsOptions Loops { get; set; } = new();
     public SnapshotOptions Snapshots { get; set; } = new();
     public DockerOptions Docker { get; set; } = new();
+    public ServiceCatalog Services { get; set; } = ServiceCatalogParser.Parse(SettingsDocument.Empty);
     public ApiOptions Api { get; set; } = new();
+    public AdminPanelOptions AdminPanel { get; set; } = new();
+}
+
+public sealed class AdminPanelOptions
+{
+    public string? AuthPasswordHash { get; set; }
+    public string? TlsCertPem { get; set; }
+    public string? TlsKeyPem { get; set; }
 }
 
 public sealed class ApiOptions
@@ -38,6 +48,7 @@ public sealed class TlsOptions
     public string? ServerKeyPem { get; set; }
     public string? ServerKeyPath { get; set; }
     public string? ClientCaPem { get; set; }
+    public string? ClientCaKeyPem { get; set; }
     public string? ClientCaPath { get; set; }
     public bool AllowInsecureHttp { get; set; }
 }
@@ -151,11 +162,18 @@ public static class EtcdNodeEnv
                     ServerCertPem = NonEmpty(getenv("ETCDNODE_API_TLS_CERT")),
                     ServerKeyPem = NonEmpty(getenv("ETCDNODE_API_TLS_KEY")),
                     ClientCaPem = NonEmpty(getenv("ETCDNODE_API_TLS_CLIENT_CA")),
+                    ClientCaKeyPem = NonEmpty(getenv("ETCDNODE_API_TLS_CLIENT_CA_KEY")),
                     ServerCertPath = NonEmpty(getenv("ETCDNODE_API_TLS_CERT_PATH")),
                     ServerKeyPath = NonEmpty(getenv("ETCDNODE_API_TLS_KEY_PATH")),
                     ClientCaPath = NonEmpty(getenv("ETCDNODE_API_TLS_CLIENT_CA_PATH")),
                     AllowInsecureHttp = Bool(getenv, "ETCDNODE_API_TLS_ALLOW_INSECURE_HTTP", false),
                 },
+            },
+            AdminPanel = new AdminPanelOptions
+            {
+                AuthPasswordHash = NonEmpty(getenv("ETCDNODE_ADMINPANEL__AUTH__PASSWORD_HASH")),
+                TlsCertPem = NonEmpty(getenv("ETCDNODE_ADMINPANEL__TLS__CERT")),
+                TlsKeyPem = NonEmpty(getenv("ETCDNODE_ADMINPANEL__TLS__KEY")),
             },
         };
         EtcdNodeStartupChecks.EnsureValid(o); // fail-fast: сообщение перечисляет нарушенное правило и ключ ETCDNODE_*
@@ -174,7 +192,7 @@ public static class EtcdNodeEnv
     public static IReadOnlyDictionary<string, string> RenderAgentEnv(EtcdNodeOptions o)
         => o.Role == EtcdNodeRole.Managed ? RenderManagedEnv() : RenderFullEnv(o);
 
-    private static IReadOnlyDictionary<string, string> RenderFullEnv(EtcdNodeOptions o)
+    internal static IReadOnlyDictionary<string, string> RenderFullEnv(EtcdNodeOptions o)
     {
         var env = new Dictionary<string, string>
         {
@@ -209,6 +227,7 @@ public static class EtcdNodeEnv
         PutIf(env, "ETCDNODE_API_TLS_CERT", o.Api.Tls.ServerCertPem);
         PutIf(env, "ETCDNODE_API_TLS_KEY", o.Api.Tls.ServerKeyPem);
         PutIf(env, "ETCDNODE_API_TLS_CLIENT_CA", o.Api.Tls.ClientCaPem);
+        PutIf(env, "ETCDNODE_API_TLS_CLIENT_CA_KEY", o.Api.Tls.ClientCaKeyPem);
         PutIf(env, "ETCDNODE_API_TLS_CERT_PATH", o.Api.Tls.ServerCertPath);
         PutIf(env, "ETCDNODE_API_TLS_KEY_PATH", o.Api.Tls.ServerKeyPath);
         PutIf(env, "ETCDNODE_API_TLS_CLIENT_CA_PATH", o.Api.Tls.ClientCaPath);
@@ -221,6 +240,9 @@ public static class EtcdNodeEnv
         PutIf(env, "ETCDNODE_DOCKER_SSH_KEY", o.Docker.Ssh?.KeyPem);
         PutIf(env, "ETCDNODE_DOCKER_SSH_KEY_PATH", o.Docker.Ssh?.KeyPath);
         PutIf(env, "ETCDNODE_DOCKER_SSH_FINGERPRINT", o.Docker.Ssh?.FingerprintSha256);
+        PutIf(env, "ETCDNODE_ADMINPANEL__AUTH__PASSWORD_HASH", o.AdminPanel.AuthPasswordHash);
+        PutIf(env, "ETCDNODE_ADMINPANEL__TLS__CERT", o.AdminPanel.TlsCertPem);
+        PutIf(env, "ETCDNODE_ADMINPANEL__TLS__KEY", o.AdminPanel.TlsKeyPem);
         PutIf(env, "ETCDNODE_S3_CA_PEM", o.S3CaPem);
         return env;
     }
@@ -412,6 +434,7 @@ public static class EtcdNodeEnv
             RetentionObjects = o.Snapshots.RetentionObjects,
             MaintenanceIntervalMin = o.Snapshots.MaintenanceIntervalMin,
         },
+        Services = o.Services,
         Docker = new DockerOptions
         {
             Mode = o.Docker.Mode,
@@ -430,6 +453,12 @@ public static class EtcdNodeEnv
                 KeyPem = s.KeyPem, KeyPath = s.KeyPath, FingerprintSha256 = s.FingerprintSha256,
             } : null,
         },
+        AdminPanel = new AdminPanelOptions
+        {
+            AuthPasswordHash = o.AdminPanel.AuthPasswordHash,
+            TlsCertPem = o.AdminPanel.TlsCertPem,
+            TlsKeyPem = o.AdminPanel.TlsKeyPem,
+        },
         Api = new ApiOptions
         {
             AdvertiseUrl = o.Api.AdvertiseUrl,
@@ -440,6 +469,7 @@ public static class EtcdNodeEnv
                 ServerKeyPem = o.Api.Tls.ServerKeyPem,
                 ServerKeyPath = o.Api.Tls.ServerKeyPath,
                 ClientCaPem = o.Api.Tls.ClientCaPem,
+                ClientCaKeyPem = o.Api.Tls.ClientCaKeyPem,
                 ClientCaPath = o.Api.Tls.ClientCaPath,
                 AllowInsecureHttp = o.Api.Tls.AllowInsecureHttp,
             },
@@ -452,7 +482,10 @@ public static class EtcdNodeEnv
     /// env): значения env → ключи 00-etcd-contract §5. Опциональный ключ
     /// s3/caPem пишется ТОЛЬКО при заданном env ETCDNODE_S3_CA_PEM; ключа нет
     /// = «CA не задан».</summary>
-    public static IReadOnlyDictionary<string, string> BuildSeedSettings(EtcdNodeOptions o)
+    public static IReadOnlyDictionary<string, string> BuildSeedSettings(
+        EtcdNodeOptions o,
+        int? declaredNodes = null,
+        Microsoft.Extensions.Logging.ILogger? logger = null)
     {
         var dict = new Dictionary<string, string>
         {
@@ -486,12 +519,36 @@ public static class EtcdNodeEnv
         if (o.Docker.Ssh?.KeyPem is { Length: > 0 } sshKey) dict[S.DockerSshKey] = sshKey;
         if (o.Docker.Ssh?.FingerprintSha256 is { Length: > 0 } fp) dict[S.DockerSshFingerprint] = fp;
         if (!string.IsNullOrWhiteSpace(o.S3CaPem)) dict[S.S3CaPem] = o.S3CaPem;
+
+        if (o.AdminPanel.AuthPasswordHash is { Length: > 0 } passwordHash)
+            dict[S.AdminPanelPasswordHash] = passwordHash;
+        if (o.AdminPanel.TlsCertPem is { Length: > 0 } panelCert)
+            dict[S.AdminPanelTlsCert] = panelCert;
+        if (o.AdminPanel.TlsKeyPem is { Length: > 0 } panelKey)
+            dict[S.AdminPanelTlsKey] = panelKey;
+
+        if (declaredNodes > 0)
+        {
+            var name = "adminpanel";
+            dict[S.ServiceImage(name)] = "datacluster/adminpanel:dev";
+            dict[S.ServiceCount(name)] = "1";
+            dict[S.ServicePortContainer(name, 0)] = "8080";
+            dict[S.ServicePortHost(name, 0)] = "7080";
+            dict[S.ServiceApiClient(name)] = "true";
+            for (var k = 1; k <= declaredNodes.Value; k++)
+                dict[S.ServiceEnv(name, $"ADMINPANEL_ETCD__ENDPOINTS__{k - 1}")] = $"http://etcd-node-{k}:2379";
+        }
+        else if (declaredNodes == 0)
+        {
+            logger?.LogWarning("панель не объявляется: нет managed endpoints");
+        }
+
         return dict;
     }
 
     /// <summary>JSON ключа /workers/api_tls/etcdnode из env seed'а:
-    /// {cert_pem,key_pem,client_ca_pem?,updated_unix,updated_by} — поле
-    /// client_ca_pem опционально (arch/etcdnode/00-etcd-contract.md §1).</summary>
+    /// {cert_pem,key_pem,client_ca_pem?,client_ca_key_pem?,updated_unix,
+    /// updated_by} — CA-поля опциональны (arch/etcdnode/00-etcd-contract.md §1).</summary>
     public static string? BuildApiCertJson(EtcdNodeOptions o, long updatedUnix)
     {
         var cert = o.Api.Tls.ServerCertPem;
@@ -499,7 +556,9 @@ public static class EtcdNodeEnv
         if (string.IsNullOrWhiteSpace(cert) || string.IsNullOrWhiteSpace(key)) return null;
         var ca = o.Api.Tls.ClientCaPem;
         var caField = string.IsNullOrWhiteSpace(ca) ? "" : $",\"client_ca_pem\":{JsonString(ca)}";
-        return $"{{\"cert_pem\":{JsonString(cert!)},\"key_pem\":{JsonString(key!)}{caField},\"updated_unix\":{updatedUnix},\"updated_by\":\"etcdnode-seed\"}}";
+        var caKey = o.Api.Tls.ClientCaKeyPem;
+        var caKeyField = string.IsNullOrWhiteSpace(caKey) ? "" : $",\"client_ca_key_pem\":{JsonString(caKey)}";
+        return $"{{\"cert_pem\":{JsonString(cert!)},\"key_pem\":{JsonString(key!)}{caField}{caKeyField},\"updated_unix\":{updatedUnix},\"updated_by\":\"etcdnode-seed\"}}";
     }
 
     private static string JsonString(string value)

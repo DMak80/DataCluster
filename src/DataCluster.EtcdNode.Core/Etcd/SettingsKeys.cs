@@ -11,6 +11,12 @@ public static class SettingsKeys
     public const string Mode = Prefix + "mode";
     public const string SwarmPrefix = Prefix + "swarm/"; // задел на будущее (не реализуется)
 
+    public const string ServicesPrefix = Prefix + "services/";
+    public const string AdminPanelPrefix = Prefix + "adminpanel/";
+    public const string AdminPanelPasswordHash = AdminPanelPrefix + "auth/passwordHash";
+    public const string AdminPanelTlsCert = AdminPanelPrefix + "tls/cert";
+    public const string AdminPanelTlsKey = AdminPanelPrefix + "tls/key";
+
     public const string DockerNetwork = Prefix + "docker/network";
     public const string DockerImage = Prefix + "docker/image";
     public const string DockerTlsCa = Prefix + "docker/tls/ca";
@@ -43,4 +49,16 @@ public static class SettingsKeys
     /// = «CA не задан» (дефолта нет). Seed пишет только при заданном env
     /// ETCDNODE_S3_CA_PEM (arch/etcdnode/00-etcd-contract.md §5).</summary>
     public const string S3CaPem = Prefix + "etcdnode/s3/caPem";
+
+    // Декларации управляемых сервисов (arch/etcdnode/00-etcd-contract.md §6):
+    // только имена ключей; правила парсинга — ServiceCatalogParser.
+    public static string ServiceImage(string name) => $"{ServicesPrefix}{name}/image";
+    public static string ServiceCount(string name) => $"{ServicesPrefix}{name}/count";
+    public static string ServicePortContainer(string name, int i)
+        => $"{ServicesPrefix}{name}/ports/{i}/container";
+    public static string ServicePortHost(string name, int i)
+        => $"{ServicesPrefix}{name}/ports/{i}/host";
+    public static string ServiceEnv(string name, string key)
+        => $"{ServicesPrefix}{name}/env/{key}";
+    public static string ServiceApiClient(string name) => $"{ServicesPrefix}{name}/api-client";
 }

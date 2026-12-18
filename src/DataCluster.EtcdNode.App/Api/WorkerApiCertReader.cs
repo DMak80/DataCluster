@@ -14,11 +14,11 @@ namespace DataCluster.EtcdNode.App.Api;
 public enum ManagedCertStatus { Found, Missing, Unreachable, Broken }
 
 // Результат чтения managed-серверного серта: PEM-пара при Found, Error — при Broken/Unreachable.
-public sealed record ManagedCertRead(ManagedCertStatus Status, string? CertPem, string? KeyPem, string? Error, string? ClientCaPem = null);
+public sealed record ManagedCertRead(ManagedCertStatus Status, string? CertPem, string? KeyPem, string? Error, string? ClientCaPem = null, string? ClientCaKeyPem = null);
 
-// Ридер ключа /workers/api_tls/<worker> ДО поднятия Kestrel (arch/etcdnode/07-api.md §1):
+// Ридер ключа /workers/api_tls/etcdnode ДО поднятия Kestrel (arch/etcdnode/07-api.md §1):
 // одиночный /v3/kv/range к первому живому endpoint (формат gateway — EtcdGateway).
-// Панель — единственный писатель ключа; агент его только читает.
+// Ключ пишут seed на bootstrap и лидер EtcdNode при перевыпуске; агент только читает.
 public static class WorkerApiCertReader
 {
     public const string KeyPrefix = "/workers/api_tls/";
@@ -61,10 +61,10 @@ public static class WorkerApiCertReader
                 return new(ManagedCertStatus.Missing, null, null, null);
             try
             {
-                var (certPem, keyPem, clientCaPem) = ParsePayload(result.Value.Value);
+                var (certPem, keyPem, clientCaPem, clientCaKeyPem) = ParsePayload(result.Value.Value);
                 // PEM обязан быть валидной парой — проверяем сразу (fail-fast старта).
                 using var _ = CreateCertPair(certPem, keyPem);
-                return new(ManagedCertStatus.Found, certPem, keyPem, null, clientCaPem);
+                return new(ManagedCertStatus.Found, certPem, keyPem, null, clientCaPem, clientCaKeyPem);
             }
             catch (Exception e)
             {
@@ -76,10 +76,12 @@ public static class WorkerApiCertReader
             lastError ?? "endpoints are not configured");
     }
 
-    // JSON {cert_pem, key_pem, client_ca_pem?} → пара + опциональный CA
-    // клиентских сертов (поле опционально — ключ без него валиден,
-    // arch/etcdnode/00-etcd-contract.md §1); битый JSON/отсутствие полей — исключение.
-    public static (string CertPem, string KeyPem, string? ClientCaPem) ParsePayload(string json)
+    // JSON {cert_pem, key_pem, client_ca_pem?, client_ca_key_pem?} → пара +
+    // опциональные CA-поля клиентских сертов (поля опциональны — ключ без них
+    // валиден, arch/etcdnode/00-etcd-contract.md §1); битый JSON/отсутствие
+    // обязательных полей — исключение.
+    public static (string CertPem, string KeyPem, string? ClientCaPem, string? ClientCaKeyPem)
+        ParsePayload(string json)
     {
         using var doc = JsonDocument.Parse(json);
         var root = doc.RootElement;
@@ -89,14 +91,22 @@ public static class WorkerApiCertReader
             || !root.TryGetProperty("key_pem", out var key)
             || key.ValueKind != JsonValueKind.String)
             throw new ApplicationException("key value must be JSON {cert_pem, key_pem}");
-        string? clientCa = root.TryGetProperty("client_ca_pem", out var ca)
-                           && ca.ValueKind == JsonValueKind.String
-            ? ca.GetString()
-            : null;
-        return (cert.GetString()!, key.GetString()!, clientCa);
+        string? clientCa = ReadOptionalPem(root, "client_ca_pem");
+        string? clientCaKey = ReadOptionalPem(root, "client_ca_key_pem");
+        return (cert.GetString()!, key.GetString()!, clientCa, clientCaKey);
     }
 
-    // Проверка пары PEM: серт + ключ обязаны синтаксически собираться вместе.
+    // Опциональное поле: отсутствует — null; есть, но не строка — битый ключ
+    // (fail-fast старта, arch/etcdnode/07-api.md §3).
+    private static string? ReadOptionalPem(JsonElement root, string name)
+    {
+        if (!root.TryGetProperty(name, out var value))
+            return null;
+        return value.ValueKind == JsonValueKind.String
+            ? value.GetString()
+            : throw new ApplicationException($"optional field {name} must be a string");
+    }
+
     private static X509Certificate2 CreateCertPair(string certPem, string keyPem)
         => X509Certificate2.CreateFromPem(certPem, keyPem);
 }

@@ -4,6 +4,7 @@ using DataCluster.EtcdNode.Core.Membership;
 using DataCluster.EtcdNode.UnitTests.Fakes;
 using DataCluster.Shared.Core.Hosting;
 using DataCluster.Shared.Etcd.Client;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 
 namespace DataCluster.EtcdNode.UnitTests.App;
@@ -123,7 +124,66 @@ public class SettingsFromEtcdTests
         provider.Current.Loops.ScanIntervalSec.Should().Be(3);
         provider.Current.Snapshots.IntervalMin.Should().Be(120);
         provider.Current.Loops.Watchdog.Multiplier.Should().Be(4);
+        provider.Current.Services.Services.Should().BeEmpty("the snapshot has no /settings/services keys");
         provisioning.NodeBootSec.Should().Be(45, "docker transport takes new settings at the next operation");
+    }
+
+    [Fact]
+    public void Apply_ServiceCatalogLiveUpdate_SnapshotContainsDockerAndServices()
+    {
+        var envOptions = EtcdNodeEnv.Load(k => Env().TryGetValue(k, out var v) ? v : null);
+        var provider = new EtcdNodeOptionsProvider(envOptions);
+        provider.Current.Docker.Network.Should().Be("env-contour");
+        provider.Current.Services.Services.Should().BeEmpty();
+        var applier = new EtcdNodeSettingsApplier(
+            provider, new EtcdProvisioningOptions("Plain", "c", "img", "local", 60, 300, 15, new Dictionary<string, string>()),
+            NullLogger<EtcdNodeSettingsApplier>.Instance);
+
+        var applied = applier.Apply(Doc(
+            (SettingsKeys.DockerNetwork, "etcd-contour"),
+            (SettingsKeys.ServiceImage("app"), "probe:dev")));
+
+        applied.Should().BeTrue();
+        var snapshot = provider.Current;
+        snapshot.Docker.Network.Should().Be("etcd-contour");
+        snapshot.Services.Services.Should().ContainSingle().Which.Name.Should().Be("app");
+    }
+
+    [Fact]
+    public void Apply_InvalidServiceDeclaration_IsLogged_OtherServicesStored()
+    {
+        var envOptions = EtcdNodeEnv.Load(k => Env().TryGetValue(k, out var v) ? v : null);
+        var provider = new EtcdNodeOptionsProvider(envOptions);
+        var logger = new CapturingLogger<EtcdNodeSettingsApplier>();
+        var applier = new EtcdNodeSettingsApplier(
+            provider, new EtcdProvisioningOptions("Plain", "c", "img", "local", 60, 300, 15, new Dictionary<string, string>()),
+            logger);
+
+        var applied = applier.Apply(Doc(
+            (SettingsKeys.ServiceImage("broken"), ""),
+            (SettingsKeys.ServiceImage("valid"), "probe:dev")));
+
+        applied.Should().BeTrue("invalid service declaration does not reject the settings set");
+        provider.Current.Services.Services.Should().ContainSingle().Which.Name.Should().Be("valid");
+        logger.Entries.Should().Contain(e => e.Level == LogLevel.Warning
+            && e.Message.Contains("service=broken")
+            && e.Message.Contains("image"));
+    }
+
+    [Fact]
+    public void Apply_NoServiceKeys_CatalogEmpty()
+    {
+        var envOptions = EtcdNodeEnv.Load(k => Env().TryGetValue(k, out var v) ? v : null);
+        var provider = new EtcdNodeOptionsProvider(envOptions);
+        var applier = new EtcdNodeSettingsApplier(
+            provider, new EtcdProvisioningOptions("Plain", "c", "img", "local", 60, 300, 15, new Dictionary<string, string>()),
+            NullLogger<EtcdNodeSettingsApplier>.Instance);
+
+        var applied = applier.Apply(Doc((SettingsKeys.ThresholdsNodeBootSec, "55")));
+
+        applied.Should().BeTrue();
+        provider.Current.Services.Services.Should().BeEmpty();
+        provider.Current.Services.Invalid.Should().BeEmpty();
     }
 
     [Fact]
@@ -230,7 +290,34 @@ public class SettingsFromEtcdTests
 
         env["ETCDNODE_API_TLS_CLIENT_CA"] = "CA";
         var withCa = EtcdNodeEnv.Load(k => env.TryGetValue(k, out var v) ? v : null);
-        EtcdNodeEnv.BuildApiCertJson(withCa, 1756500000).Should().Contain("\"client_ca_pem\":\"CA\"");
+        var withCaJson = EtcdNodeEnv.BuildApiCertJson(withCa, 1756500000)!;
+        withCaJson.Should().Contain("\"client_ca_pem\":\"CA\"");
+        withCaJson.Should().NotContain("client_ca_key_pem", "CA key is optional and omitted without env");
+
+        env["ETCDNODE_API_TLS_CLIENT_CA_KEY"] = "CAKEY";
+        var withCaKey = EtcdNodeEnv.Load(k => env.TryGetValue(k, out var v) ? v : null);
+        EtcdNodeEnv.BuildApiCertJson(withCaKey, 1756500000)
+            .Should().Contain("\"client_ca_key_pem\":\"CAKEY\"");
+    }
+
+    [Fact]
+    public void BuildApiCertJson_ContainsClientCaKeyOnlyWhenConfigured()
+    {
+        var env = Env();
+        env["ETCDNODE_API_TLS_CERT"] = "CERT";
+        env["ETCDNODE_API_TLS_KEY"] = "KEY";
+        env["ETCDNODE_API_TLS_CLIENT_CA"] = "CA";
+        var withoutKey = EtcdNodeEnv.Load(k => env.TryGetValue(k, out var v) ? v : null);
+        var withoutKeyJson = EtcdNodeEnv.BuildApiCertJson(withoutKey, 1756500000)!;
+
+        withoutKeyJson.Should().Contain("client_ca_pem");
+        withoutKeyJson.Should().NotContain("client_ca_key_pem");
+
+        env["ETCDNODE_API_TLS_CLIENT_CA_KEY"] = "CAKEY";
+        var withKey = EtcdNodeEnv.Load(k => env.TryGetValue(k, out var v) ? v : null);
+        var withKeyJson = EtcdNodeEnv.BuildApiCertJson(withKey, 1756500000)!;
+        withKeyJson.Should().Contain("\"client_ca_key_pem\":\"CAKEY\"");
+        withKeyJson.Should().Contain("\"updated_by\":\"etcdnode-seed\"");
     }
 
     [Fact]

@@ -6,20 +6,23 @@ namespace DataCluster.EtcdNode.UnitTests.Fakes;
 // RangeAsync — префиксный фильтр, GetAsync — точечное чтение; Put/Delete/txn
 // МУТАЦИОННЫЕ (меняют Store, как FakeCoordinationGateway), txn-compare сверяется
 // со словарём (Version — наличие ключа, Value — равенство, ModRevision — всегда
-// совпадает: ревизии фейк не моделирует); member-API — NotSupportedException.
+// совпадает: ревизии фейк не моделирует); member list возвращает список Members.
 internal sealed class FakeEtcdGateway(IReadOnlyDictionary<string, string> kv) : IEtcdGateway
 {
     // Константная ревизия засеянных ключей: юнитам история изменений не нужна.
     private const ulong Revision = 1;
 
     // Мутируемое хранилище (засеивается из словаря конструктора): тесты проверяют
-    // формат записи чтением значений отсюда (fake.Store[key]).
+    // формат записи чтением значений отсюда (fake.Store[key]). Member list —
+    // управляемый список для юнитов лидерских процессов.
     public readonly Dictionary<string, string> Store = new(kv);
 
     // Ключи с управляемым отказом записи: PutAsync по такому ключу возвращает
     // Failed, не меняя Store (юниты сбоя записи статус-ключа после
     // подтверждённого put — arch/etcdnode/02-snapshots.md §4).
     public HashSet<string> FailPutKeys { get; } = [];
+
+    public List<DataCluster.Shared.Etcd.Client.EtcdMember> Members { get; } = [];
 
     public Task<Result<IReadOnlyList<Kv>>> RangeAsync(string endpoint, string prefix, CancellationToken ct)
     {
@@ -117,7 +120,7 @@ internal sealed class FakeEtcdGateway(IReadOnlyDictionary<string, string> kv) : 
             new EtcdStatusPayload(null, null, null, null, null, null)));
 
     public Task<Result<IReadOnlyList<EtcdMember>>> MemberListAsync(string endpoint, CancellationToken ct)
-        => throw new NotSupportedException("member-API фейком не поддерживается");
+        => Task.FromResult(Result<IReadOnlyList<EtcdMember>>.Success(Members.ToList()));
 
     public Task<Result<EtcdMember>> MemberAddAsync(
         string endpoint, IReadOnlyList<string> peerUrls, bool isLearner, CancellationToken ct)

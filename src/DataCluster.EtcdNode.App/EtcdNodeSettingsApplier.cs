@@ -39,6 +39,14 @@ public sealed class EtcdNodeSettingsApplier(
             return false;
         }
 
+        // Каталог сервисов входит в атомарно публикуемый снапшот
+        // (arch/etcdnode/processes/e-services.md §1): невалидная декларация
+        // логируется и пропускается, но не отвергает базовые настройки.
+        var services = ServiceCatalogParser.Parse(doc);
+        foreach (var broken in services.Invalid)
+            logger.LogWarning(
+                "service declaration skipped: service={Name} reason={Reason}", broken.Name, broken.Reason);
+        candidate.Services = services;
         provider.Set(candidate);
 
         // Docker-транспорт/провижининг — при следующей операции: параметры

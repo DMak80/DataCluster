@@ -28,7 +28,7 @@ public static class TlsEndpoints
             case ManagedCertStatus.Broken:
                 throw new ApplicationException(
                     $"EtcdNode:Api:Tls: key /workers/api_tls/etcdnode is broken ({managedCert.Error}) — "
-                    + "fix it from the panel (PUT api-cert) or delete it (DELETE api-cert)");
+                    + "the leader EtcdNode reissues it on the next tick");
             default:
                 serverCert = LoadServerCertificate(tls);
                 source = "env";
@@ -39,6 +39,8 @@ public static class TlsEndpoints
         if (serverCert is null)
             throw new ApplicationException(
                 "EtcdNode:Api:Tls: server certificate/key not set (ETCDNODE_API_TLS_CERT/KEY or *_PATH; etcd key /workers/api_tls/etcdnode)");
+        // Отсутствующий managed-ключ — штатный env-фоллбек; битый ключ —
+        // fail-fast: лидер перевыпустит его на следующем тике.
         // Клиентский CA mTLS: client_ca_pem ключа /workers/api_tls/etcdnode
         // (arch/etcdnode/07-api.md §3); поля нет (старый ключ) — env-фоллбек.
         var clientCaPem = managedCert?.Status == ManagedCertStatus.Found

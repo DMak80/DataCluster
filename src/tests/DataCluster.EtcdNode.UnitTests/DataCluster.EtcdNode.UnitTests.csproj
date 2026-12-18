@@ -6,6 +6,7 @@
     </ItemGroup>
 
     <ItemGroup>
+        <Compile Include="..\DataCluster.EtcdNode.IntegrationTests\Api\TestPki.cs" Link="Api\TestPki.cs" />
         <PackageReference Include="coverlet.collector">
             <PrivateAssets>all</PrivateAssets>
             <IncludeAssets>runtime; build; native; contentfiles; analyzers; buildtransitive</IncludeAssets>

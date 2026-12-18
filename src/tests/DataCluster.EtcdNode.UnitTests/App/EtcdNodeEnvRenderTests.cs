@@ -17,6 +17,10 @@ public class EtcdNodeEnvRenderTests
             ["ETCDNODE_API_TLS_CERT"] = "CERT",
             ["ETCDNODE_API_TLS_KEY"] = "KEY",
             ["ETCDNODE_API_TLS_CLIENT_CA"] = "CA",
+            ["ETCDNODE_API_TLS_CLIENT_CA_KEY"] = "CAKEY",
+            ["ETCDNODE_ADMINPANEL__AUTH__PASSWORD_HASH"] = "$sha256$hash",
+            ["ETCDNODE_ADMINPANEL__TLS__CERT"] = "PANEL-CERT",
+            ["ETCDNODE_ADMINPANEL__TLS__KEY"] = "PANEL-KEY",
             ["ETCDNODE_DOCKER__MODE"] = "Plain",
             ["ETCDNODE_DOCKER__HOSTS__0__NAME"] = "local",
             ["ETCDNODE_DOCKER__HOSTS__0__ENDPOINT"] = "unix:///var/run/docker.sock",
@@ -38,6 +42,17 @@ public class EtcdNodeEnvRenderTests
     }
 
     [Fact]
+    public void RenderFullEnv_ContainsAdminPanelAndClientCaKey()
+    {
+        var env = EtcdNodeEnv.RenderFullEnv(Options());
+
+        env["ETCDNODE_API_TLS_CLIENT_CA_KEY"].Should().Be("CAKEY");
+        env["ETCDNODE_ADMINPANEL__AUTH__PASSWORD_HASH"].Should().Be("$sha256$hash");
+        env["ETCDNODE_ADMINPANEL__TLS__CERT"].Should().Be("PANEL-CERT");
+        env["ETCDNODE_ADMINPANEL__TLS__KEY"].Should().Be("PANEL-KEY");
+    }
+
+    [Fact]
     public void RenderAgentEnv_ContainsFullConfiguration_NoEtcdEndpoints()
     {
         var env = EtcdNodeEnv.RenderAgentEnv(Options());
@@ -48,6 +63,10 @@ public class EtcdNodeEnvRenderTests
         env["ETCDNODE_API_TLS_CERT"].Should().Be("CERT");
         env["ETCDNODE_API_TLS_KEY"].Should().Be("KEY");
         env["ETCDNODE_API_TLS_CLIENT_CA"].Should().Be("CA");
+        env["ETCDNODE_API_TLS_CLIENT_CA_KEY"].Should().Be("CAKEY");
+        env["ETCDNODE_ADMINPANEL__AUTH__PASSWORD_HASH"].Should().Be("$sha256$hash");
+        env["ETCDNODE_ADMINPANEL__TLS__CERT"].Should().Be("PANEL-CERT");
+        env["ETCDNODE_ADMINPANEL__TLS__KEY"].Should().Be("PANEL-KEY");
         env["ETCDNODE_DOCKER__MODE"].Should().Be("Plain");
         env["ETCDNODE_DOCKER__HOSTS__0__NAME"].Should().Be("local");
         env["ETCDNODE_DOCKER__HOSTS__0__ENDPOINT"].Should().Be("unix:///var/run/docker.sock");
@@ -66,10 +85,7 @@ public class EtcdNodeEnvRenderTests
         env["ETCDNODE_S3_CA_PEM"].Should().Be("PEM");
         env.Keys.Should().NotContain(k => k.StartsWith("ETCDNODE_ETCD", StringComparison.Ordinal));
     }
-}
 
-public class EtcdNodeManagedEnvRenderTests
-{
     [Fact]
     public void RenderManagedEnv_ExactlyRoleVariable()
     {
@@ -100,6 +116,24 @@ public class EtcdNodeManagedEnvRenderTests
 
         var env = EtcdNodeEnv.RenderAgentEnv(options);
         env.Keys.Should().BeEquivalentTo(["ETCDNODE_ROLE"], "managed template carries no full configuration");
+    }
+
+    [Fact]
+    public void RenderAgentEnv_ManagedOptions_DoesNotCarryAdminPanelOrClientCaKey()
+    {
+        var full = Options();
+        full.Role = EtcdNodeRole.Managed;
+        full.AdminPanel = new AdminPanelOptions
+        {
+            AuthPasswordHash = "$sha256$hash",
+            TlsCertPem = "PANEL-CERT",
+            TlsKeyPem = "PANEL-KEY",
+        };
+
+        var env = EtcdNodeEnv.RenderAgentEnv(full);
+
+        env.Keys.Should().BeEquivalentTo(["ETCDNODE_ROLE"],
+            "managed template carries only the role variable");
     }
 
     [Fact]

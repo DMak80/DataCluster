@@ -10,6 +10,7 @@ using DataCluster.EtcdNode.Core.Etcd;
 using DataCluster.EtcdNode.Core.Membership;
 using DataCluster.EtcdNode.Core.Provisioning;
 using DataCluster.EtcdNode.Core.Provisioning.Processes;
+using DataCluster.EtcdNode.Core.Services;
 using DataCluster.Shared.Core.Hosting;
 using DataCluster.Shared.Core.HealthChecks;
 using DataCluster.Shared.Etcd.Client;
@@ -53,8 +54,10 @@ if (!string.IsNullOrWhiteSpace(options.S3CaPem))
 // seed'а — только env; гонка двух seed'ов закрыта member check + txn-гардами.
 if (options.Role == EtcdNodeRole.Seed)
 {
+    using var bootstrapLoggerFactory = Microsoft.Extensions.Logging.LoggerFactory.Create(b => b.AddConsole());
+    var bootstrapLogger = bootstrapLoggerFactory.CreateLogger("EtcdNode.Seed");
     var seedNodes = EtcdNodeEnv.ParseSeedNodes(Environment.GetEnvironmentVariable);
-    var seedSettings = EtcdNodeEnv.BuildSeedSettings(options);
+    var seedSettings = EtcdNodeEnv.BuildSeedSettings(options, seedNodes, bootstrapLogger);
     var seedCertJson = EtcdNodeEnv.BuildApiCertJson(
         options, DateTimeOffset.UtcNow.ToUnixTimeSeconds());
     var bootstrap = new SeedBootstrapProcess(
@@ -165,7 +168,40 @@ builder.Services.AddSingleton<IEtcdNodeDriver>(sp =>
         },
         loggerFactory.CreateLogger<SettingsAwareEtcdNodeDriver>());
 });
+// Docker-транспорт e-services: читает снапшот на КАЖДУЮ операцию; движок
+// пересобирается при изменении DockerOptions (arch/etcdnode/processes/e-services.md §1).
+builder.Services.AddSingleton<IManagedServiceDocker>(sp =>
+{
+    var provider = sp.GetRequiredService<EtcdNodeOptionsProvider>();
+    var loggerFactory = sp.GetRequiredService<ILoggerFactory>();
+    return new SettingsAwareServiceDocker(
+        provider,
+        docker =>
+        {
+            var factory = new DockerEngineFactory(
+                docker.Tls, docker.Ssh,
+                loggerFactory.CreateLogger<DockerEngineFactory>(), loggerFactory);
+            var host = docker.Hosts.First();
+            return new ManagedServiceDockerAdapter((DockerEngine)factory.Create(host.Endpoint, host.Name));
+        },
+        loggerFactory.CreateLogger<SettingsAwareServiceDocker>());
+});
+
+// f-api-tls и e-services — фазы того же лидерского тика (arch/etcdnode/08-operability.md §1).
+builder.Services.AddSingleton(sp => new ApiTlsProcess(
+    sp.GetRequiredService<IEtcdGateway>(),
+    localEndpoints,
+    () => sp.GetRequiredService<EtcdNodeOptionsProvider>().Current.Services,
+    sp.GetRequiredService<TimeProvider>(),
+    sp.GetRequiredService<ILoggerFactory>().CreateLogger<ApiTlsProcess>()));
+builder.Services.AddSingleton(sp => new ManagedServiceProcess(
+    sp.GetRequiredService<IManagedServiceDocker>(),
+    () => sp.GetRequiredService<EtcdNodeOptionsProvider>().Current.Services,
+    () => sp.GetRequiredService<EtcdProvisioningOptions>().Network,
+    () => sp.GetRequiredService<EtcdProvisioningOptions>().Mode,
+    sp.GetRequiredService<ILoggerFactory>().CreateLogger<ManagedServiceProcess>()));
 builder.Services.AddSingleton<IContainerSelfStop>(sp => sp.GetRequiredService<IEtcdNodeDriver>());
+
 builder.Services.AddSingleton<IContainerShutdown, SupervisordShutdown>();
 builder.Services.AddSingleton(sp => new RestartHandler(
     sp.GetRequiredService<IContainerShutdown>(), options.NodeName,

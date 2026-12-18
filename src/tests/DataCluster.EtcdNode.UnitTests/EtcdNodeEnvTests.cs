@@ -1,4 +1,6 @@
 using DataCluster.EtcdNode.App;
+using DataCluster.EtcdNode.Core.Etcd;
+using DataCluster.EtcdNode.UnitTests.Fakes;
 
 namespace DataCluster.EtcdNode.UnitTests;
 
@@ -184,6 +186,86 @@ public class EtcdNodeEnvTests
     // Host-публикаций нет (arch/etcdnode/04-placement.md): шаблон env
     // managed-узла не несёт диапазона портов и host-advertise — ни один
     // ключ возвращён быть не должен (негативный ассерт против возврата).
+    [Fact]
+    public void SeedSettings_AdminPanel_N3_WritesDeclarationAndEndpoints()
+    {
+        var env = Base();
+        env["ETCDNODE_ADMINPANEL__AUTH__PASSWORD_HASH"] = "$sha256$hash";
+        env["ETCDNODE_ADMINPANEL__TLS__CERT"] = "PANEL-CERT";
+        env["ETCDNODE_ADMINPANEL__TLS__KEY"] = "PANEL-KEY";
+        var options = EtcdNodeEnv.Load(Reader(env));
+
+        var settings = EtcdNodeEnv.BuildSeedSettings(options, declaredNodes: 3);
+        var servicePrefix = $"{SettingsKeys.ServicesPrefix}adminpanel/";
+
+        settings.Keys.Count(k => k.StartsWith(servicePrefix, StringComparison.Ordinal)).Should().Be(8,
+            "five declaration keys + three endpoint keys");
+        settings[SettingsKeys.ServiceImage("adminpanel")].Should().Be("datacluster/adminpanel:dev");
+        settings[SettingsKeys.ServiceCount("adminpanel")].Should().Be("1");
+        settings[SettingsKeys.ServicePortContainer("adminpanel", 0)].Should().Be("8080");
+        settings[SettingsKeys.ServicePortHost("adminpanel", 0)].Should().Be("7080");
+        settings[SettingsKeys.ServiceApiClient("adminpanel")].Should().Be("true");
+        settings[SettingsKeys.ServiceEnv("adminpanel", "ADMINPANEL_ETCD__ENDPOINTS__0")]
+            .Should().Be("http://etcd-node-1:2379");
+        settings[SettingsKeys.ServiceEnv("adminpanel", "ADMINPANEL_ETCD__ENDPOINTS__2")]
+            .Should().Be("http://etcd-node-3:2379");
+    }
+
+    [Fact]
+    public void SeedSettings_N0_DoesNotWriteServiceDeclaration_LogsReason()
+    {
+        var logger = new CapturingLogger<EtcdNodeEnvTests>();
+        var settings = EtcdNodeEnv.BuildSeedSettings(
+            EtcdNodeEnv.Load(Reader(Base())), declaredNodes: 0, logger);
+
+        settings.Keys.Should().NotContain(k =>
+            k.StartsWith($"{SettingsKeys.ServicesPrefix}adminpanel/", StringComparison.Ordinal));
+        logger.Entries.Should().Contain(e => e.Level == Microsoft.Extensions.Logging.LogLevel.Warning
+            && e.Message.Contains("панель не объявляется: нет managed endpoints"));
+    }
+
+    [Fact]
+    public void SeedSettings_NoDeclaredNodes_DoesNotWriteDeclaration()
+    {
+        var settings = EtcdNodeEnv.BuildSeedSettings(EtcdNodeEnv.Load(Reader(Base())), declaredNodes: null);
+
+        settings.Keys.Should().NotContain(k =>
+            k.StartsWith(SettingsKeys.ServicesPrefix, StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void SeedSettings_AdminPanelAuthAndTls_OnlyWhenEnvSet()
+    {
+        var withoutSecrets = EtcdNodeEnv.Load(Reader(Base()));
+        EtcdNodeEnv.BuildSeedSettings(withoutSecrets, declaredNodes: 3).Should().NotContainKeys(
+            SettingsKeys.AdminPanelPasswordHash,
+            SettingsKeys.AdminPanelTlsCert,
+            SettingsKeys.AdminPanelTlsKey);
+
+        var env = Base();
+        env["ETCDNODE_ADMINPANEL__AUTH__PASSWORD_HASH"] = "$sha256$hash";
+        env["ETCDNODE_ADMINPANEL__TLS__CERT"] = "PANEL-CERT";
+        env["ETCDNODE_ADMINPANEL__TLS__KEY"] = "PANEL-KEY";
+        var withSecrets = EtcdNodeEnv.Load(Reader(env));
+        var settings = EtcdNodeEnv.BuildSeedSettings(withSecrets, declaredNodes: 3);
+        settings[SettingsKeys.AdminPanelPasswordHash].Should().Be("$sha256$hash");
+        settings[SettingsKeys.AdminPanelTlsCert].Should().Be("PANEL-CERT");
+        settings[SettingsKeys.AdminPanelTlsKey].Should().Be("PANEL-KEY");
+    }
+
+    [Fact]
+    public void SeedSettings_EmptyAdminPanelSecrets_AreNotWritten()
+    {
+        var env = Base();
+        env["ETCDNODE_ADMINPANEL__AUTH__PASSWORD_HASH"] = "";
+        env["ETCDNODE_ADMINPANEL__TLS__CERT"] = " ";
+        var options = EtcdNodeEnv.Load(Reader(env));
+
+        var settings = EtcdNodeEnv.BuildSeedSettings(options, declaredNodes: 3);
+        settings.Should().NotContainKey(SettingsKeys.AdminPanelPasswordHash);
+        settings.Should().NotContainKey(SettingsKeys.AdminPanelTlsCert);
+    }
+
     [Fact]
     public void RenderAgentEnv_NoPortRangeAndAdvertisedHostKeys()
     {

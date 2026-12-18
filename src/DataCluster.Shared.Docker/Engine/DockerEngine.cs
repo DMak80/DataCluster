@@ -12,7 +12,7 @@ namespace DataCluster.Shared.Docker;
 // Общий движок трёх воркеров : pg-канон + влитые методы kfw/vwk,
 // канон-суперсет семантики: start 304-идемпотентен, create при
 // отсутствии образа — pull+retry, exec-ошибка включает stderr И stdout.
-public sealed class DockerEngine(HttpClient httpClient, string? hostAlias) : IDockerEngine
+public sealed class DockerEngine(HttpClient httpClient, string? hostAlias) : IDockerEngine, IDockerImageInspector
 {
     private const string Api = "/v1.44";
 
@@ -95,7 +95,8 @@ public sealed class DockerEngine(HttpClient httpClient, string? hostAlias) : IDo
                 : null;
             return new DockerContainerInspect(dto.Id, dto.Config?.Hostname ?? "", aliases, dto.Config?.Env ?? [],
                 ports.Distinct().ToArray(),
-                dto.State?.Running, dto.State?.ExitCode, StartedAtUnix: startedAtUnix, Networks: networks);
+                dto.State?.Running, dto.State?.ExitCode, StartedAtUnix: startedAtUnix,
+                Networks: networks, ImageId: dto.Image);
         });
 
     // GET /containers/<id>/logs — тело raw-stream (мультиплексировано), demux
@@ -299,6 +300,24 @@ public sealed class DockerEngine(HttpClient httpClient, string? hostAlias) : IDo
             catch (DockerHttpException e) when (e.StatusCode == 404)
             {
                 return false; // volume не существует — физически утрачен
+            }
+        });
+
+    // GET /images/<image>/json: ID образа на демоне; 404 = образа нет
+    // (Success(null), решение дрифта не выполняется — arch/etcdnode/processes/
+    // e-services.md §5). Другой отказ — Result.Failed.
+    public async Task<Result<string?>> GetImageIdAsync(string image, CancellationToken ct)
+        => await Result<string?>.FromAsync(async () =>
+        {
+            try
+            {
+                var dto = await GetAsync<ImageInspectDto>($"/images/{Uri.EscapeDataString(image)}/json", ct)
+                          ?? throw new ApplicationException($"image inspect of {image} is empty");
+                return dto.Id;
+            }
+            catch (DockerHttpException e) when (e.StatusCode == 404)
+            {
+                return null; // образа нет — факт для решения дрифта, не отказ
             }
         });
 
@@ -1318,9 +1337,16 @@ public sealed class DockerEngine(HttpClient httpClient, string? hostAlias) : IDo
 
     // GET /containers/<id>/json — только поля матчинга усыновления
     // + State (runtime-факт джоба бэкапа).
+    private sealed class ImageInspectDto
+    {
+        [JsonPropertyName("Id")] public string? Id { get; set; }
+    }
+
     private sealed class ContainerInspectDto
     {
         [JsonPropertyName("Id")] public string Id { get; set; } = "";
+
+        [JsonPropertyName("Image")] public string? Image { get; set; }
 
         [JsonPropertyName("Config")] public ContainerConfigDto? Config { get; set; }
 

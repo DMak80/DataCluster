@@ -65,6 +65,14 @@ public interface IDockerEngine : IAsyncDisposable
     Task<Result<DockerNodeEndpoint?>> InspectNodeEndpointAsync(string name, int containerPort, CancellationToken ct);
 }
 
+/// <summary>ID декларированного образа из GET /images/&lt;image&gt;/json.
+/// Дрифт сервисов сравнивает его с inspect.Image (arch/etcdnode/processes/e-services.md §5).
+/// HTTP 404 — образа нет: Success(null), не отказ.</summary>
+public interface IDockerImageInspector
+{
+    Task<Result<string?>> GetImageIdAsync(string image, CancellationToken ct);
+}
+
 // Контейнер из /containers/json (Names — с ведущим "/"; Labels — label'ы
 // контейнера, напр. s3worker=<C> — точность перечисления объектов кластера,
 // null — ответ без labels, фейк-движки).
@@ -92,7 +100,8 @@ public sealed record DockerContainerInspect(
     //  (arch/etcdnode/04-placement.md §1): имена сетей контейнера (ключи NetworkSettings.Networks)
     // — сверка ensure-инварианта «нода и её wal-агенты в одной сети кластера»;
     // null = инспект без сетей (фейки/урезанный ответ).
-    string[]? Networks = null);
+    string[]? Networks = null,
+    string? ImageId = null);
 
 // Swarm-нода из /nodes + число работающих тасков. Labels — node.Spec.Labels
 // (placement-селекторы swarm_labels); у ноды без labels — пустой

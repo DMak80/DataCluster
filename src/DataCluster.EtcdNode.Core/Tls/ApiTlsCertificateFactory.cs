@@ -1,0 +1,76 @@
+using System.Security.Cryptography;
+using System.Security.Cryptography.X509Certificates;
+
+namespace DataCluster.EtcdNode.Core.Tls;
+
+/// <summary>CA-материал выпуска клиентских и серверного сертов API
+/// (arch/etcdnode/processes/f-api-tls.md §2/§4): client_ca_pem + client_ca_key_pem.</summary>
+public sealed record ApiTlsCaMaterial(string CaPem, string CaKeyPem);
+
+/// <summary>Управляемый выпуск сертов API (.NET RSA/CertificateRequest, без
+/// P/Invoke): CN, EKU, срок 3650 дней и подпись материалом CA.</summary>
+public static class ApiTlsCertificateFactory
+{
+    public static (string CertPem, string KeyPem) IssueServer(
+        ApiTlsCaMaterial ca,
+        IReadOnlyCollection<string> dnsNames,
+        IReadOnlyCollection<System.Net.IPAddress> ipAddresses,
+        DateTimeOffset now)
+    {
+        var (request, rsa) = CreateRequest("etcdnode", "1.3.6.1.5.5.7.3.1", dnsNames, ipAddresses);
+        using (rsa)
+            return Issue(ca, request, rsa, now);
+    }
+
+    public static (string CertPem, string KeyPem) IssueClient(
+        ApiTlsCaMaterial ca, string name, DateTimeOffset now)
+    {
+        var (request, rsa) = CreateRequest(name, "1.3.6.1.5.5.7.3.2", [], []);
+        using (rsa)
+            return Issue(ca, request, rsa, now);
+    }
+
+    private static (CertificateRequest Request, RSA Rsa) CreateRequest(
+        string commonName,
+        string ekuOid,
+        IReadOnlyCollection<string> dnsNames,
+        IReadOnlyCollection<System.Net.IPAddress> ipAddresses)
+    {
+        var rsa = RSA.Create(2048);
+        var request = new CertificateRequest(
+            $"CN={commonName}", rsa, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
+        request.CertificateExtensions.Add(
+            new X509BasicConstraintsExtension(false, false, 0, true));
+        request.CertificateExtensions.Add(
+            new X509KeyUsageExtension(
+                X509KeyUsageFlags.DigitalSignature | X509KeyUsageFlags.KeyEncipherment, true));
+        request.CertificateExtensions.Add(
+            new X509EnhancedKeyUsageExtension([new System.Security.Cryptography.Oid(ekuOid)], true));
+        var san = new SubjectAlternativeNameBuilder();
+        foreach (var dns in dnsNames.Distinct(StringComparer.Ordinal))
+            san.AddDnsName(dns);
+        foreach (var ip in ipAddresses.Distinct())
+            san.AddIpAddress(ip);
+        if (dnsNames.Count > 0 || ipAddresses.Count > 0)
+            request.CertificateExtensions.Add(san.Build());
+        return (request, rsa);
+    }
+
+    private static (string CertPem, string KeyPem) Issue(
+        ApiTlsCaMaterial ca, CertificateRequest request, RSA rsa, DateTimeOffset now)
+    {
+        using var issuerRsa = RSA.Create();
+        issuerRsa.ImportFromPem(ca.CaKeyPem);
+        using var issuer = X509Certificate2.CreateFromPem(ca.CaPem, ca.CaKeyPem);
+        // Серт не может пережить issuer; тестовый CA живёт меньше 3650 дней.
+        var notAfter = now.AddDays(3650);
+        if (issuer.NotAfter < notAfter)
+            notAfter = issuer.NotAfter;
+        using var cert = request.Create(
+            issuer, now.AddMinutes(-5), notAfter, Guid.NewGuid().ToByteArray());
+        return (NormalizePem(cert.ExportCertificatePem()), NormalizePem(rsa.ExportPkcs8PrivateKeyPem()));
+    }
+
+    private static string NormalizePem(string pem)
+        => pem.ReplaceLineEndings("\n").TrimEnd() + "\n";
+}
