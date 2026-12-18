@@ -40,17 +40,19 @@ EtcdNode сопровождает управляемые сервисы (`/setti
 канон не противоречит `arch/etcdnode/00-etcd-contract.md` и
 `arch/startup-panel/*`; все ссылки ведут на существующие документы и
 иерархичны; в `arch/` нет дублей форматов ключей и исторических пассажей; в
-диффе нет файлов вне `arch/**` и этого плана; `git diff --check` чистый.
+диффе нет файлов вне `arch/**`, этого плана и `stage-1/review.md`;
+`git diff --check` чистый.
 
 ## 1. Таблица «пункт спеки → задача плана»
 
 | Пункт спеки | Что именно покрывается | Задача |
 |---|---|---|
 | §3.1 | ветка `/settings/services/**`: ключи, `count=1`, regex имени, резерв имён, изоляция невалидной декларации, писатель seed, читатель лидер | T1 |
-| §3.1 | декларация `adminpanel` (N, порты 8080/7080, env endpoints, `api-client=true`), N=0 — не пишется | T1 |
 | §3.2 | ветка `/settings/adminpanel/**`: `passwordHash`, `tls/cert`, `tls/key`, писатель seed, читатель панель | T2 |
+| §3.3 | декларация `adminpanel` (N, порты 8080/7080, env endpoints, `api-client=true`), N=0 — не пишется | T1 |
 | §3.4 | `client_ca_key_pem` в `/workers/api_tls/etcdnode`, инвариант сохранения CA-полей, ограничения чтения панелью | T3 |
 | §3.5 | `/workers/api_tls/clients/<name>`: JSON, писатель-лидер, читатели, удаление сервиса не удаляет ключ | T3 |
+| §3.6 | существующие ключи: сеть в хэше и сеть сервисов; `/etcd/*` панель только читает, мутация состава — через API агента | T1, T2, T13 |
 | §4.1–§4.3 | исполнитель (лидер), вход, состояния `ABSENT/STOPPED/DRIFTED/RUNNING/FAILED`, идемпотентность, ошибки | T4 |
 | §4.4 | клиентские серты: состояния ключа и действия, выпуск лидером, нет внешней инициации | T5 |
 | §4.5 | серверный серт: сверка и перевыпуск, SAN, сохранение CA-полей, рестарт узлов | T5 |
@@ -226,9 +228,9 @@ EtcdNode сопровождает управляемые сервисы (`/setti
 
 **Что сделать.**
 
-- Заголовок и шапка уровня 4: родитель — `../README.md`, контракт —
-  `../00-etcd-contract.md` §6, модель агента — `../01-agent.md`, docker-
-  транспорт — `../04-placement.md` §1, серты — `f-api-tls.md`.
+- Заголовок и шапка уровня 4: родитель — `../00-etcd-contract.md`
+  (контракт), модель агента — `../01-agent.md`, docker-транспорт —
+  `../04-placement.md` §1, серты — `f-api-tls.md`.
 - Разделы:
   1. Исполнитель и вход: только лидер (`/etcd/leader`) на каждом тике
      `scanIntervalSec`; читает `/settings/services/**` и `/settings/docker/**`;
@@ -277,9 +279,9 @@ EtcdNode сопровождает управляемые сервисы (`/setti
 
 **Что сделать.**
 
-- Заголовок и шапка уровня 4: родитель — `../README.md`, контракт —
-  `../00-etcd-contract.md` §1, §2, §6, модель агента — `../01-agent.md`,
-  API — `../07-api.md`.
+- Заголовок и шапка уровня 4: родитель — `../01-agent.md` (модель
+  агента); контракт — `../00-etcd-contract.md` §1, §2, §6, §7; API —
+  `../07-api.md`.
 - Разделы:
   1. Исполнитель: только лидер на каждом тике `scanIntervalSec`; читает
      `/workers/api_tls/etcdnode`, `/settings/services/**` и
@@ -287,19 +289,19 @@ EtcdNode сопровождает управляемые сервисы (`/setti
      внешней инициации (API, кнопок, оператора) нет.
   2. Серверный серт: таблица состояний «ключа нет / не парсится / истёк /
      неверный EKU или подпись / SAN не покрывает канонический набор /
-     валиден» → действие → переход. Перевыпуск: параметры серверного серта
-     пакета — по `../../startup-panel/04-tls-zip.md` §1 (CN `etcdnode`, EKU
-     `serverAuth`, 3650 дней), подпись `client_ca_key_pem`, запись JSON с
-     сохранением `client_ca_pem` и `client_ca_key_pem`,
-     `updated_by:"etcdnode"`.
-  3. SAN: канонический набор — по `../../startup-panel/04-tls-zip.md` §1
-     (серверный серт), в процессе не переписывать; здесь — только проверка
+     валиден» → действие → переход. Перевыпуск: параметры и формат —
+     по `../00-etcd-contract.md` §7; серверная грань — `../07-api.md` §3;
+     подпись `client_ca_key_pem`, запись JSON с сохранением
+     `client_ca_pem` и `client_ca_key_pem`, `updated_by:"etcdnode"`.
+  3. SAN: канонический набор — по `../00-etcd-contract.md` §7 и
+     `../07-api.md` §3, в процессе не переписывать; здесь — только проверка
      покрытия и добавление фактических DNS-имён членов из member list;
      дубликаты убираются.
   4. Клиентские серты: таблица состояний «отсутствует / не парсится /
      истёк / EKU не `clientAuth` / не сходится с `client_ca_pem` /
-     валиден» → действие → переход; выпуск CN `<name>`, EKU `clientAuth`,
-     3650 дней, подпись `client_ca_key_pem`, JSON `updated_by:"etcdnode"`.
+     валиден» → действие → переход; формат — по
+     `../00-etcd-contract.md` §7; выпуск CN `<name>`, подпись
+     `client_ca_key_pem`, JSON `updated_by:"etcdnode"`.
   5. Нет `client_ca_key_pem`: лог «выпуск невозможен», запись не
      выполняется, повтор на следующем тике; контейнер сервиса при этом
      создаётся (ссылка на `e-services.md`).
@@ -308,9 +310,8 @@ EtcdNode сопровождает управляемые сервисы (`/setti
      панели.
   7. Идемпотентность и takeover: решения по факту ключа, повтор тика;
      потеря лидерства прерывает процесс.
-- Параметры ключа — как у сертов пакета установки (RSA 2048, ссылка на
-  `../../startup-panel/04-tls-zip.md`); не выдумывать новых численных
-  бюджетов.
+- Параметры ключа — по `../00-etcd-contract.md` §7, при необходимости —
+  `../07-api.md`; не выдумывать новых численных бюджетов.
 
 **Проверка.**
 
@@ -446,6 +447,9 @@ EtcdNode сопровождает управляемые сервисы (`/setti
 - В §1 «Состояния прогона» обновить `Completed`: предикат включает
   `adminpanel` Running + docker-health `healthy`; `Failed` — обычная
   штатная зачистка, кроме неудачи ремонта панели (контур не уничтожается).
+- В вводной части документа заменить «фиксированный перечень 11 шагов» на
+  «12 шагов»; в таблице §1 в строке `Running` заменить «все 11 шагов `Ok`»
+  на «все 12 шагов `Ok`».
 - В §3 «Фиксированные шаги» сделать ровно 12 шагов в порядке:
   1 `docker-check` (оба образа), 2 `already-running` (три ветви),
   3 `cleanup-repeat`, 4 `network`, 5 `tls-settings`, 6 `seed-create`,
@@ -623,7 +627,11 @@ ZIP.
      `/settings/adminpanel/auth/passwordHash` (формат — ссылка на
      `../etcdnode/00-etcd-contract.md` §7); constant-time; отсутствие/
      битый хэш или имя сети — fail-closed; cookie 8 ч, `Secure`,
-     HttpOnly, SameSite=Lax; default-deny; rate-limit как в pg.
+     HttpOnly, SameSite=Lax; default-deny; fixed-window rate-limit логина:
+     5 попыток за 60 c на IP клиента, при превышении — HTTP 429 с
+     `Retry-After` = остаток окна (1..60 c), лимит проверяется ДО проверки
+     пароля. В тексте канона pg не упоминать; источник значений в плане —
+     pg `LoginRateLimiter` (`MaxAttempts=5`, `Window=60 c`).
   5. HTTPS: серт/ключ из `/settings/adminpanel/tls/{cert,key}` при старте
      и по тику; слушает 8080; публикация `0.0.0.0:7080` — EtcdNode по
      декларации; HTTP-режима нет; docker HEALTHCHECK
@@ -779,8 +787,8 @@ ZIP.
 - В описании **StartupPanel** добавить, что панель также проверяет и
   поднимает управляемую админ-панель (в здоровье контура); детали — по
   ссылке `startup-panel/README.md`, не пересказывать.
-- Убрать фразу «панель администрирования — планируемая» (если есть):
-  компонент теперь описан.
+- Удалить из `arch/README.md`:22–23 фразу «панель администрирования —
+  планируемая» (безусловно; фраза есть в перечне планируемых модулей).
 - Ссылки — только на дочерние README уровня 2.
 
 **Проверка.**
@@ -794,8 +802,8 @@ ZIP.
 **Цель.** Проверить, что канон внутренне непротиворечив, ссылки иерархичны,
 дублей и исторических пассажей нет, код не тронут.
 
-**Файлы.** Все файлы T1–T15; сам `stage-1/plan.md` — вне проверяемого
-объёма (служебный).
+**Файлы.** Все файлы T1–T15; `stage-1/plan.md` и `stage-1/review.md` —
+служебные, вне проверяемого объёма.
 
 **Что сделать.**
 
@@ -810,7 +818,8 @@ ZIP.
    `arch/startup-panel/05-deployment.md`, `arch/adminpanel/README.md`,
    `arch/adminpanel/01-architecture.md`,
    `arch/adminpanel/02-etcd-contract.md`,
-   `arch/adminpanel/03-panels.md` и `stage-1/plan.md`.
+   `arch/adminpanel/03-panels.md`, `stage-1/plan.md` и
+   `stage-1/review.md`.
 2. **Существование ссылок.** Для каждого `arch/**/*.md` проверить, что
    каждая относительная ссылка `](...)` разрешается в существующий файл:
 
@@ -824,20 +833,24 @@ ZIP.
    ```
 
    Ожидание: пусто. Ссылки на `04-local-stand.md` нет.
-3. **Иерархия ссылок.** Проверить вручную матрицу §4: уровень 1 → 2;
-   уровень 2 → 1/2/3; уровень 3 → 2/3/4; уровень 4 → 3/4. Из
-   `arch/etcdnode/README.md` нет прямых ссылок на `processes/*`; из
-   `arch/adminpanel/README.md` — только на 01–03; cross-branch ссылки —
-   только на документы того же уровня (`../etcdnode/00-etcd-contract.md`,
-   `../startup-panel/04-tls-zip.md`).
+3. **Иерархия ссылок.** Проверять только ссылки, добавленные/изменённые
+   этим этапом. Разрешено: 1 → 2; 2 → 1/2/3, включая существующий образец
+   `startup-panel/README.md` → `../etcdnode/00-etcd-contract.md` (2 → 3
+   соседнего компонента); 3 → 2/3/4, включая cross-branch 3 → 3
+   (`00-etcd-contract.md` → `../startup-panel/04-tls-zip.md`); 4 → 3/4
+   (родительский уровень 3 и соседний 4). Запрещены перешагивания 4 → 2 и
+   2 → 4. Из `arch/etcdnode/README.md` нет прямых ссылок на `processes/*`;
+   из `arch/adminpanel/README.md` — только на 01–03.
 4. **Якоря/разделы.** `grep -RnoE '§[0-9]+(\.[0-9]+)?' arch` — для каждой
    ссылки `§N` в целевом документе есть заголовок `## N.` или `### N.M.`;
    новые разделы 00 — §6 и §7, §5 не перенумерован.
 5. **Дубли фактов.** Форматы ключей `/settings/services/**`,
    `/settings/adminpanel/**`, `/workers/api_tls/**` описаны только в
    `arch/etcdnode/00-etcd-contract.md`; в `startup-panel/*` и
-   `adminpanel/*` — только назначение и ссылка. Формула
-   `$sha256$`/SHA-256 — только в 00 §7.
+   `adminpanel/*` — только назначение и ссылка. Определение/формула хэша
+   (SHA-256 от конкатенации и формат `$sha256$<hex>`) — только в 00 §7;
+   в других документах допустимо упоминание префикса `$sha256$` со ссылкой
+   на §7.
 6. **Исторические пассажи.** `grep -RniE
    'перенес|из pg|в pg|ранее|раньше|прежде|истори|было 11|стало 12|новое'
    arch/adminpanel arch/startup-panel` — пусто (кроме допустимого
@@ -875,12 +888,12 @@ ZIP.
 |---|---|---|
 | `arch/README.md` | 1 | `etcdnode/README.md`, `startup-panel/README.md`, `adminpanel/README.md` |
 | `arch/etcdnode/README.md` | 2 | `00`–`08` (3), без прямых ссылок на `processes/*` (4) |
-| `arch/etcdnode/00-etcd-contract.md` | 3 | `README.md` (2), `01`–`08` (3), `processes/e-services.md`, `processes/f-api-tls.md` (4) |
+| `arch/etcdnode/00-etcd-contract.md` | 3 | `README.md` (2), `01`–`08` (3), `../startup-panel/04-tls-zip.md` (3), `processes/e-services.md`, `processes/f-api-tls.md` (4) |
 | `arch/etcdnode/01-agent.md` | 3 | `README.md` (2), `00`–`08` (3), `processes/e-services.md`, `processes/f-api-tls.md`, остальные процессы (4) |
 | `arch/etcdnode/07-api.md` | 3 | `README.md` (2), `00`, `01` (3), `processes/f-api-tls.md` (4) |
-| `arch/etcdnode/processes/e-services.md` | 4 | `../README.md` (2), `../00-etcd-contract.md`, `../01-agent.md`, `../04-placement.md` (3), `f-api-tls.md` (4) |
-| `arch/etcdnode/processes/f-api-tls.md` | 4 | `../README.md` (2), `../00-etcd-contract.md`, `../01-agent.md`, `../07-api.md` (3), `e-services.md` (4) |
-| `arch/startup-panel/README.md` | 2 | `../README.md` (1), `../etcdnode/README.md`, `../adminpanel/README.md` (2), `01`–`05` (3) |
+| `arch/etcdnode/processes/e-services.md` | 4 | `../00-etcd-contract.md`, `../01-agent.md`, `../04-placement.md` (3), `f-api-tls.md` (4) |
+| `arch/etcdnode/processes/f-api-tls.md` | 4 | `../00-etcd-contract.md`, `../01-agent.md`, `../07-api.md` (3), `e-services.md` (4) |
+| `arch/startup-panel/README.md` | 2 | `../README.md` (1), `../etcdnode/README.md`, `../adminpanel/README.md` (2), `../etcdnode/00-etcd-contract.md`, `../etcdnode/01-agent.md` (3, существующий образец), `01`–`05` (3) |
 | `arch/startup-panel/01-module.md` | 3 | `README.md` (2), `02`–`05` (3), `../etcdnode/00-etcd-contract.md` (3) |
 | `arch/startup-panel/02-api.md` | 3 | `README.md` (2), `01`, `03`–`05` (3), `../etcdnode/00-etcd-contract.md` (3) |
 | `arch/startup-panel/03-startup-process.md` | 3 | `README.md` (2), `01`, `02`, `04`, `05` (3), `../etcdnode/00-etcd-contract.md` (3) |
@@ -1040,3 +1053,18 @@ C1 создаёт контракт и процессы; C2 ссылается н
 Открытых вопросов, блокирующих план, нет. Спорное место решается по
 спеке; если спека не отвечает — вопрос лиду, а не самовольная правка
 канона.
+
+## Правки по ревью
+
+| Пункт | Что изменено |
+|---|---|
+| N1 | строка декларации `adminpanel` переведена на §3.3; добавлена строка §3.6 (сеть в хэше/сети сервисов, `/etcd/*` только чтение, мутация состава — через API агента) |
+| N2 | матрица §4: 00 → `../startup-panel/04-tls-zip.md` разрешена; f-api-tls переведён на `../00-etcd-contract.md` §7 и `../07-api.md`, ссылка на `../../startup-panel/04-tls-zip.md` убрана; T16 §3 проверяет только добавленные/изменённые ссылки и явно допускает образец `startup-panel/README.md` → `../etcdnode/00-etcd-contract.md` |
+| N3 | родители e-services/f-api-tls — документы уровня 3 (`../00-etcd-contract.md` / `../01-agent.md`); ссылки на `../README.md` из процессов убраны |
+| N4 | `stage-1/review.md` добавлен в допустимые файлы T16 §1; критерий §0 расширен до `arch/**` + `plan.md` + `review.md` |
+| N5 | rate-limit конкретизирован: 5 попыток за 60 c на IP клиента, HTTP 429 + `Retry-After` 1..60 c, до проверки пароля; pg упомянут только как источник значений в плане |
+| N6 | T8 дополнен: вводная `03-startup-process.md` и строка `Running` таблицы §1 переводятся с 11 на 12 шагов |
+| N7 | T16 §5 уточняет: формула/определение хэша — только в 00 §7; упоминание префикса `$sha256$` со ссылкой на §7 в других документах допустимо |
+| N8 | T15 содержит безусловное удаление «панель администрирования — планируемая» из `arch/README.md`:22–23 |
+
+N1–N8 закрыты; новых требований вне спеки не добавлено.
