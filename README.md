@@ -12,9 +12,12 @@
 - `src/Shared.*` — общие библиотеки (Core, Docker, Etcd, Metrics, Tls);
 - `src/tests/*` — юнит- и интеграционные тесты, `DataCluster.E2ePrepare`;
 - `docker/etcdnode/` — Dockerfile образа узла;
+- `docker/startup-panel/` — Dockerfile образа панели старта;
+- `src/DataCluster.StartupPanel.Api`, `src/DataCluster.StartupPanel.Core` — панель старта;
 - `deploy/etcd/` — развёртывание seed-узла (docker-compose + env-пример);
+- `deploy/startup-panel/` — развёртывание панели старта (docker-compose);
 - `deploy/tls/` — per-install TLS-пакет (`gen.sh`);
-- `arch/` — канон (источник истины).
+- `arch/` — канон (источник истины): панель — [arch/startup-panel/README.md](arch/startup-panel/README.md).
 
 ## Сборка и тесты
 
@@ -67,3 +70,41 @@ cd deploy/etcd && docker compose -p datacluster-<guid> --env-file etcd.env up -d
 
 Гашение: удалить managed-контейнеры `etcd-node-<k>` и их тома,
 `docker compose down`, сеть контура, каталог `DATA_DIR`, `etcd.env`.
+
+## Панель старта
+
+Веб-панель стартует контур установки целиком (сеть, TLS, seed, managed-узлы,
+вывод/удаление seed) и проверяет результат; механика старта —
+[arch/startup-panel/03-startup-process.md](arch/startup-panel/03-startup-process.md),
+эндпоинты — [arch/startup-panel/02-api.md](arch/startup-panel/02-api.md).
+
+```bash
+# 1. Образы (publish на хосте, артефакты в образ; оба образа: etcdnode и panel)
+DOTNET_CLI_UI_LANGUAGE=en dotnet run --project src/tests/DataCluster.E2ePrepare -c Release
+
+# 2. Подъём панели (только http://127.0.0.1:5080, без логина; сеть контура
+#    панель создаёт сама — в compose её нет)
+docker compose -f deploy/startup-panel/docker-compose.yml up -d
+
+# 3. Параметры и старт
+curl -X PUT -H 'Content-Type: application/json' \
+  -d '{"network":"datacluster-contour","nodeCount":3,"tlsMode":"Generate"}' \
+  http://127.0.0.1:5080/api/startup
+curl -X POST http://127.0.0.1:5080/api/start
+# поллинг состояния прогона и статусов 11 шагов
+curl http://127.0.0.1:5080/api/state
+```
+
+- Повторный старт при живом контуре отвечает «уже запущено».
+- `GET /api/export` — ZIP настроек (`settings.json`) и сертификатов
+  (`tls/ca.pem`, `tls/server.*`, `tls/client.*`); настройки панель держит
+  только в памяти (без volume), перенос — export/import.
+- `POST /api/stop` — панель завершает сама себя (self-stop), контур не
+  трогает; после стопа контур останавливается/удаляется руками: контейнеры
+  `etcd-node-<k>` и их тома, сеть контура.
+
+**Etcd — источник конфигурации.** Seed записывает конфигурацию контура в
+`/settings/**`, managed-узлы читают её из etcd и применяют изменения на лету;
+панель и env-фоллбек — не источники конфигурации. Ключи и правила —
+[arch/etcdnode/00-etcd-contract.md](arch/etcdnode/00-etcd-contract.md) §5 и
+[arch/etcdnode/01-agent.md](arch/etcdnode/01-agent.md).
