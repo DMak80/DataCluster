@@ -114,6 +114,21 @@
   Testcontainers-узлов; host-порт сервиса — зонд, факт — inspect.
 - **N20 (низкая).** Дублирующийся заголовок «Точные шаги» в T10 удалён.
 
+## 0.3. Правки по третьему ревью
+
+Счётчики третьего ревью: N21–N22; новые пункты — 0 критичных, 2 высоких,
+0 средних, 0 низких.
+
+- **N21 (высокая).** `ApiTlsProcess.TickAsync` возвращает
+  `Task<Result<ApiTlsTickResult>>`; record остаётся полезной нагрузкой успеха.
+  Отказ выражается `Result<ApiTlsTickResult>.Failed(...)`, а не исключением;
+  шаги/юниты/вызов в тике синхронизированы.
+- **N22 (высокая).** Оркестрация лидерского тика вынесена в тестируемый
+  internal `LeaderTick` с фазовыми делегатами; `ReconcileLoop` вызывает
+  `LeaderTick.RunAsync`. Юнит не подменяет sealed `MembershipProcess` и не
+  вызывает приватный метод: он подставляет lambda-фазу membership, бросающую
+  исключение, и проверяет вызов сервисной фазы и ошибку membership.
+
 ## 1. Таблица «пункт спеки/канона → задача»
 
 | Пункт спеки/канона | Что именно покрывается | Задача |
@@ -408,8 +423,6 @@ DOTNET_CLI_UI_LANGUAGE=en dotnet test src/tests/DataCluster.EtcdNode.UnitTests -
   `src/tests/DataCluster.EtcdNode.UnitTests/App/SettingsAwareServiceDockerTests.cs`;
 - создать
   `src/tests/DataCluster.EtcdNode.UnitTests/Services/ManagedServiceProcessTests.cs`;
-- создать
-  `src/tests/DataCluster.EtcdNode.UnitTests/App/ReconcileLoopTickTests.cs`;
 - изменить `src/DataCluster.EtcdNode.App/Program.cs`;
 - изменить `src/DataCluster.EtcdNode.App/Loops/ReconcileLoop.cs`.
 
@@ -475,17 +488,15 @@ DOTNET_CLI_UI_LANGUAGE=en dotnet test src/tests/DataCluster.EtcdNode.UnitTests -
    `ManagedServiceProcess`. Добавить юнит-тест
    `SettingsAwareServiceDockerTests`: изменение host/network/TLS/SSH в
    `EtcdNodeOptionsProvider` приводит к пересборке внутреннего движка.
-7. Перестроить `ReconcileLoop.TickLeaderAsync` с накоплением результата фаз.
+7. В `ReconcileLoop.TickLeaderAsync` добавить накопление результата фаз.
    Кворум-гейт остаётся первым. Отказ members/facts/membership/repair
    логируется и не завершает тик раньше финального блока: зависимые фазы
    пропускаются, repair/orphan-cleanup выполняются, когда их вход доступен,
    затем в конце тика вызывается сервисный процесс. Потеря отмены
    обрабатывается существующим `leaderLease`; отказ сервисов не делает
-   итог `Success`. Добавить юнит
-   `MembershipFailure_StillCallsServiceTick` в
-   `src/tests/DataCluster.EtcdNode.UnitTests/App/ReconcileLoopTickTests.cs`:
-   фейковый `MembershipProcess.TickAsync` возвращает `Failed`, фейковый
-   `ManagedServiceProcess.TickAsync` обязан быть вызван, итог тика failed.
+   итог `Success`. Исполнимый юнит частичного отказа тика переносится в T7:
+   там оркестрация будет вынесена в `LeaderTick` и тест перестанет зависеть
+   от приватного `TickLeaderAsync` и sealed `MembershipProcess`.
 8. Юниты:
 
    - `AbsentService_CreatesAndStarts_CanonicalSpec` — проверяются image,
@@ -511,14 +522,7 @@ DOTNET_CLI_UI_LANGUAGE=en dotnet test src/tests/DataCluster.EtcdNode.UnitTests -
 ```
 
 Ожидается 21 passed (11 сервисных + 10 решающих), 0 failed, 0 skipped.
-Затем отдельный фильтр нового гейта ReconcileLoop:
-
-```
-DOTNET_CLI_UI_LANGUAGE=en dotnet test src/tests/DataCluster.EtcdNode.UnitTests -c Release --nologo --filter "FullyQualifiedName~ReconcileLoopTickTests"
-```
-
-Ожидается 1 passed, 0 failed, 0 skipped. Затем точечная Release-сборка
-приложения:
+Затем точечная Release-сборка приложения:
 
 ```
 DOTNET_CLI_UI_LANGUAGE=en dotnet build src/DataCluster.EtcdNode.App/DataCluster.EtcdNode.App.csproj -c Release --nologo
@@ -603,20 +607,22 @@ DOTNET_CLI_UI_LANGUAGE=en dotnet test src/tests/DataCluster.EtcdNode.UnitTests -
 
 ---
 
-### T7. Лидерский процесс `f-api-tls`
+### T7. Лидерский процесс `f-api-tls` и тестируемый `LeaderTick`
 
 **Цель.** На каждом тике лидера сверить серверный серт и все клиентские серты
-`api-client=true`; валидные не переписывать, битые/неполные — заменить.
+`api-client=true`; валидные не переписывать, битые/неполные — заменить. Отказ
+TLS-процесса выражается результатом и не прерывает сервисный тик.
 
 **Файлы:**
 
 - создать `src/DataCluster.EtcdNode.Core/Services/ApiTlsProcess.cs`;
 - создать
   `src/tests/DataCluster.EtcdNode.UnitTests/Services/ApiTlsProcessTests.cs`;
+- создать `src/DataCluster.EtcdNode.App/Loops/LeaderTick.cs`;
+- создать
+  `src/tests/DataCluster.EtcdNode.UnitTests/App/LeaderTickTests.cs`;
 - изменить `src/DataCluster.EtcdNode.App/Program.cs`;
 - изменить `src/DataCluster.EtcdNode.App/Loops/ReconcileLoop.cs`;
-- дополнить
-  `src/tests/DataCluster.EtcdNode.UnitTests/App/ReconcileLoopTickTests.cs`;
 - расширить тестовый фейк
   `src/tests/DataCluster.EtcdNode.UnitTests/Fakes/FakeEtcdGateway.cs`.
 
@@ -624,22 +630,33 @@ DOTNET_CLI_UI_LANGUAGE=en dotnet test src/tests/DataCluster.EtcdNode.UnitTests -
 
 1. В `FakeEtcdGateway` добавить `List<EtcdMember> Members` и реализацию
    `MemberListAsync`, возвращающую `Members`; существующие тесты не меняются.
-2. Написать юниты. Красная фаза — компиляция падает на отсутствии
+2. Написать юниты. Красная фаза для TLS — компиляция падает на отсутствии
    `ApiTlsProcess`; после пустого класса тесты падают, потому что ключи не
-   записаны.
+   записаны. Красная фаза для тика — после минимального
+   `LeaderTick.RunAsync` без catch/continue тест
+   `MembershipFailure_StillCallsServiceTick` падает: исключение membership
+   выходит наружу, `serviceCalled`
+   остаётся `false`, а ожидаемые `result.IsSuccess == false` и
+   `result.Error` с этой ошибкой не получены.
 3. Реализовать `ApiTlsProcess(IEtcdGateway etcd, string[] endpoints,
    Func<ServiceCatalog> services, TimeProvider time,
-   ILogger<ApiTlsProcess> logger)` и record
-   `ApiTlsTickResult(bool ServerCertReissued, int ClientCertsWritten)`.
+   ILogger<ApiTlsProcess> logger)`, record
+   `ApiTlsTickResult(bool ServerCertReissued, int ClientCertsWritten)` и
+   сигнатуру
+   `public async Task<Result<ApiTlsTickResult>> TickAsync(CancellationToken ct)`.
+   Все отказные ветки возвращают
+   `Result<ApiTlsTickResult>.Failed(...)`, а не бросают исключение;
+   `OperationCanceledException` остаётся сигналом отмены.
 4. CA-материал и серверный серт:
 
    - прочитать ключ `EtcdDomainKeys.CertKey`; ключ отсутствует или ошибка
      чтения — лог `API TLS issue impossible: <reason>`, запись не меняется,
-     клиенты не выпускаются, тик failed;
+     клиенты не выпускаются, вернуть failed;
    - распарсить JSON и прочитать `client_ca_pem` + `client_ca_key_pem`;
-     обе строки непустые и оба PEM-значения валидны — иначе тот же отказ;
+     обе строки непустые и оба PEM-значения валидны — иначе тот же failed;
      при успехе собрать `ApiTlsCaMaterial(CaPem, CaKeyPem)`;
-   - member list — источник фактических DNS-имён; при недоступности failed;
+   - member list — источник фактических DNS-имён; при недоступности вернуть
+     failed;
    - PEM-материал серверного ключа непарсируем, истёк, EKU неверен, цепочка
      не сходится или SAN неполон — выпуск;
    - SAN = канонический `etcdnode`, `etcd-seed`, `etcd-node-1..7`,
@@ -656,12 +673,54 @@ DOTNET_CLI_UI_LANGUAGE=en dotnet test src/tests/DataCluster.EtcdNode.UnitTests -
    - ключ `/workers/api_tls/clients/<name>`;
    - отсутствует/не парсится/истёк/EKU неверен/не подписан CA → выпуск;
    - валидный — ничего; удалённая декларация не удаляет ключ;
-   - если на шаге 4 CA-материал не собран — все клиентские ключи
-     пропускаются, тик failed; при собранном материале отказ одного клиента
+   - если CA-материал не собран — все клиентские ключи пропускаются,
+     вернуть failed; при собранном материале отказ одного клиента
      не блокирует следующий;
    - JSON `updated_by=etcdnode`, `updated_unix` из `TimeProvider`.
 
-6. В `Program.cs` зарегистрировать singleton `ApiTlsProcess`:
+6. Создать `src/DataCluster.EtcdNode.App/Loops/LeaderTick.cs`:
+
+   ```
+   internal sealed record LeaderFacts(
+       IReadOnlyList<EtcdNodesParser.ManagedNodeState> Nodes,
+       IReadOnlyList<ManagedDeadFact> Dead);
+
+   internal sealed record LeaderTickPhases(
+       Func<CancellationToken, Task<Result<LeaderFacts>>> Facts,
+       Func<LeaderFacts, CancellationToken, Task<Result>> Membership,
+       Func<LeaderFacts, CancellationToken, Task<Result>> Supervisor,
+       Func<CancellationToken, Task<Result>> ApiTls,
+       Func<CancellationToken, Task<Result>> Services);
+
+   internal sealed class LeaderTick(
+       LeaderTickPhases phases,
+       ILogger<LeaderTick> logger)
+   {
+       public async Task<Result> RunAsync(CancellationToken ct);
+   }
+   ```
+
+   `RunAsync` исполняет фазы в порядке `Facts` → `Membership` →
+   `Supervisor` → `ApiTls` → `Services`. Ошибки фаз не бросаются наружу:
+   каждая `Failed` и каждое исключение, кроме `OperationCanceledException`,
+   логируются и добавляются к списку ошибок. Если facts недоступны,
+   membership/supervisor пропускаются, но api-tls и services вызываются.
+   Итог при ошибке — `Result.Failed(new AggregateException(errors))`;
+   при успехе — `Result.Success()`. Snapshot-фазу не переносить.
+
+7. В `ReconcileLoop` заменить приватный `TickLeaderAsync` вызовом
+   `LeaderTick.RunAsync` внутри существующего `leaderLease`; кворум-гейт
+   остаётся в `ReconcileLoop` до вызова `LeaderTick`. Фазы собираются
+   из существующих `MemberListFailoverAsync`/`ReadNodesAsync`,
+   `supervisor.ObserveAsync`, `membership.TickAsync`,
+   `supervisor.RepairAsync` + `OrphanCleanupAsync`, api-tls и
+   `services.TickAsync`. `ManagedServiceProcess` и `ApiTlsProcess`
+   добавляются в зависимости `ReconcileLoop`; их singleton-регистрации в
+   `Program.cs` разрешают конструктор. Отдельная DI-регистрация `LeaderTick`
+   не нужна: объект с фазовыми делегатами создаётся в `ReconcileLoop`.
+   `ReconcileLoop` получает агрегированный `Result` и логирует warning
+   существующим кодом тика; исключение фазы наружу не выходит.
+8. В `Program.cs` зарегистрировать singleton `ApiTlsProcess`:
 
    ```
    builder.Services.AddSingleton(sp => new ApiTlsProcess(
@@ -673,22 +732,21 @@ DOTNET_CLI_UI_LANGUAGE=en dotnet test src/tests/DataCluster.EtcdNode.UnitTests -
            .CreateLogger<ApiTlsProcess>()));
    ```
 
-   В перестроенном
-   `ReconcileLoop.TickLeaderAsync` добавить вызов API-TLS в финальный блок
-   перед сервисным процессом: отказ TLS логируется как warning, сервисный
-   тик всё равно выполняется; потеря лидерства прерывает оба вызова через
-   существующий linked token. Дополнить
-   `MembershipFailure_StillCallsServiceTick`: при отказе membership тест
-   проверяет вызов и `ApiTlsProcess.TickAsync`, и `ManagedServiceProcess.TickAsync`.
-7. Юниты используют `Api.TestPki.GenerateCa` и `Api.TestPki.IssueCertificate`
+   Фаза `ApiTls` в `LeaderTick` адаптирует результат:
+   `IsSuccess` → `Result.Success()`, иначе `Result.Failed(error)`.
+   Отказ TLS логируется в `LeaderTick`, сервисный тик всё равно
+   выполняется; потеря лидерства прерывает оба вызова через
+   существующий linked token.
+9. Юниты используют `Api.TestPki.GenerateCa` и `Api.TestPki.IssueCertificate`
    для CA, серверного и клиентского материала; fixture пишет оба CA-поля в
-   серверный ключ:
+   серверный ключ. Отказные ассерты проверяют
+   `Result<ApiTlsTickResult>.IsSuccess == false` и `Error` с причиной:
 
    - отсутствующий серверный ключ без CA-материала не выпускается и даёт
      failed; неполный серверный ключ с обоими CA-полями переписывается с
      полным SAN и обоими CA-полями;
    - серверный ключ с неполным SAN переписывается, валидный не переписывается;
-   - серверный ключ не парсится → запись не меняется и тик failed
+   - серверный ключ не парсится → запись не меняется и результат failed
      (CA-материал из той же записи недоступен);
    - нет `client_ca_key_pem` — запись не меняется и результат failed;
    - битый `client_ca_pem` — выпуск невозможен;
@@ -699,16 +757,25 @@ DOTNET_CLI_UI_LANGUAGE=en dotnet test src/tests/DataCluster.EtcdNode.UnitTests -
    - отказ первого клиента не блокирует второй;
    - `updated_by` клиента и сервера равен `etcdnode`.
 
+10. Юнит `LeaderTickTests.MembershipFailure_StillCallsServiceTick`
+    создаёт `LeaderTickPhases` напрямую: `Facts` возвращает пустой
+    `LeaderFacts`, `Membership` бросает
+    `InvalidOperationException("membership failed")`, `Supervisor` и
+    `ApiTls` успешны, `Services` выставляет `serviceCalled = true`.
+    После `RunAsync` тест проверяет: исключение не вышло наружу,
+    `serviceCalled == true`, `result.IsSuccess == false`, а `result.Error`
+    содержит исходную ошибку membership (`AggregateException.InnerExceptions`).
+
 **Проверка.**
 
 ```
 DOTNET_CLI_UI_LANGUAGE=en dotnet test src/tests/DataCluster.EtcdNode.UnitTests -c Release --nologo --filter "FullyQualifiedName~ApiTlsProcessTests"
 ```
 
-Ожидается 11 passed, 0 failed, 0 skipped. Затем обновлённый гейт ReconcileLoop:
+Ожидается 11 passed, 0 failed, 0 skipped. Затем гейт тестируемого тика:
 
 ```
-DOTNET_CLI_UI_LANGUAGE=en dotnet test src/tests/DataCluster.EtcdNode.UnitTests -c Release --nologo --filter "FullyQualifiedName~ReconcileLoopTickTests"
+DOTNET_CLI_UI_LANGUAGE=en dotnet test src/tests/DataCluster.EtcdNode.UnitTests -c Release --nologo --filter "FullyQualifiedName~LeaderTickTests"
 ```
 
 Ожидается 1 passed, 0 failed, 0 skipped.
@@ -1111,6 +1178,7 @@ Release-сборка `DataCluster.EtcdNode.IntegrationTests`, затем `dotnet
 | Проблема сети/портов в интеграциях даёт ложный фейл этапа | потеря времени | динамические порты, `[PHASE]` и docker-логи до удаления; повтор после разбора запрещён без ведущего |
 | CA-ключ попадает в ответ/API панели | утечка | этап не добавляет API чтения; `AdminPanel`/StartupPanel вне этапа; серверный ключ по-прежнему только записывается |
 | Изменение лидера посреди docker-операции | полусозданный контейнер | решения по факту inspect; create 409/start 304/remove 404 идемпотентны; takeover повторяет тик |
+| Отказ фазы лидерского тика прервёт следующие процессы | e-services не выполнится после ошибки membership/supervisor | `LeaderTick` ловит не-cancellation исключения, логирует и агрегирует; OperationCanceledException проходит; unit `MembershipFailure_StillCallsServiceTick` |
 | Нет CA-материала в старом контуре | сервис есть, мутации нет | T7 пишет лог и повторяет; контейнер создаётся независимо; интеграционный юнит покрывает отказ |
 | `192.168.0.1:5000/quay.io/coreos/etcd:v3.5.21` недоступен в registry | подготовка падает | E2ePrepare проверяет/тянет только этот long-running образ с `[PHASE]`; замена без согласования запрещена; T10 не добавляет команду в декларацию |
 | Двойной запуск интеграций поверх незачищенной серии | коллизии/фантомные объекты | teardown-ассерты и T12 §6; перед серией остатки `etcdn-svc-` отсутствуют |
@@ -1126,6 +1194,7 @@ etcd прод-контура этап не меняет: seed пишет тол�
 - `src/DataCluster.EtcdNode.Core/Etcd/ServiceCatalog.cs`;
 - `src/DataCluster.EtcdNode.Core/Services/ServiceDecision.cs`;
 - `src/DataCluster.EtcdNode.Core/Services/ManagedServiceProcess.cs`;
+- `src/DataCluster.EtcdNode.App/Loops/LeaderTick.cs`;
 - `src/DataCluster.EtcdNode.App/SettingsAwareServiceDocker.cs`;
 - `src/DataCluster.EtcdNode.Core/Services/ApiTlsProcess.cs`;
 - `src/DataCluster.EtcdNode.Core/Tls/ApiTlsJson.cs`;
@@ -1135,7 +1204,7 @@ etcd прод-контура этап не меняет: seed пишет тол�
 - `src/tests/DataCluster.EtcdNode.UnitTests/Services/ServiceDecisionTests.cs`;
 - `src/tests/DataCluster.EtcdNode.UnitTests/App/SettingsAwareServiceDockerTests.cs`;
 - `src/tests/DataCluster.EtcdNode.UnitTests/Services/ManagedServiceProcessTests.cs`;
-- `src/tests/DataCluster.EtcdNode.UnitTests/App/ReconcileLoopTickTests.cs`;
+- `src/tests/DataCluster.EtcdNode.UnitTests/App/LeaderTickTests.cs`;
 - `src/tests/DataCluster.EtcdNode.UnitTests/Services/ApiTlsProcessTests.cs`;
 - `src/tests/DataCluster.EtcdNode.UnitTests/Tls/ApiTlsMaterialTests.cs`;
 - `src/tests/DataCluster.Shared.Docker.UnitTests/Engine/DockerEngineImageIdTests.cs`;
@@ -1164,9 +1233,10 @@ etcd прод-контура этап не меняет: seed пишет тол�
 - `src/tests/DataCluster.EtcdNode.UnitTests/Fakes/FakeEtcdGateway.cs`;
 - `src/tests/DataCluster.E2ePrepare/Program.cs`.
 
-Ожидаемый объём: 2.6–3.2 тыс. добавленных строк и 150–250
+Ожидаемый объём: 2.7–3.3 тыс. добавленных строк и 170–270
 изменённых/удалённых строк, не считая пустых строк; это код и тесты, без
-документов. Превышение — сигнал лишнего скоупа, а не «просто объём».
+документов. `LeaderTick` добавляет оркестрацию и её юнит, но не переносит
+snapshot-фазу. Превышение — сигнал лишнего скоупа, а не «просто объём».
 
 **Коммиты этапа:**
 
