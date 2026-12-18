@@ -129,6 +129,36 @@
   вызывает приватный метод: он подставляет lambda-фазу membership, бросающую
   исключение, и проверяет вызов сервисной фазы и ошибку membership.
 
+## 0.4. Правки по четвёртому ревью
+
+Счётчики четвёртого ревью: N23–N29; новые пункты — 0 критичных, 5 высоких,
+2 средних, 0 низких. Новые тесты от этих правок — 3:
+`CancellationInResult_StopsBeforeFollowingPhases`, `InspectUnreachable...`,
+`Apply_ServiceCatalogLiveUpdate...`; CapturingLogger — тестовый helper.
+Ассерты N24, N27, N28, N29 усиливают существующие тесты.
+
+- **N23 (высокая).** `LeaderTick` после каждой фазы проверяет
+  `ct.IsCancellationRequested` и `Result.Failed(OperationCanceledException)`;
+  в этих случаях — немедленный выход через `OperationCanceledException`, без
+  ApiTls/Services. Добавлен юнит `CancellationInResult_StopsBeforeFollowingPhases`.
+- **N24 (высокая).** Юнит частичного отказа фиксирует и ассертит
+  `apiTlsCalled == true` после отказа membership.
+- **N25 (высокая).** Inspect сервиса разделён: `DockerHttpException` 404 —
+  `ABSENT` (create/start); другой отказ — `FAILED` без create/start/remove.
+  `AbsentService...` переименован в `Inspect404...`, добавлен
+  `InspectUnreachable...`; сервисных юнитов 12, фильтр T5 — 22 passed.
+- **N26 (высокая).** Каталог сервисов входит в атомарно публикуемый снапшот
+  `EtcdNodeOptions`; отдельный `SetServices` удалён. Добавлен unit
+  `Apply_ServiceCatalogLiveUpdate_SnapshotContainsDockerAndServices`; новых
+  тестов T2 — 3.
+- **N27 (высокая).** `BrokenClientCert_IsReissued` ассертит замену PEM/
+  thumbprint и `updated_by=etcdnode`, а не строгое возрастание секундного
+  `updated_unix`.
+- **N28 (средняя).** Teardown T10/T11 после удаления делает range-проверку
+  пустости каждого своего etcd-префикса.
+- **N29 (средняя).** Логи проверяются capturing-логгером: invalid service в
+  T2 и skip-причина N=0 в T9. Добавлен тестовый `CapturingLogger`.
+
 ## 1. Таблица «пункт спеки/канона → задача»
 
 | Пункт спеки/канона | Что именно покрывается | Задача |
@@ -255,40 +285,57 @@ DOTNET_CLI_UI_LANGUAGE=en dotnet test src/tests/DataCluster.EtcdNode.UnitTests -
 
 ---
 
-### T2. Хранение снапшота сервисов в Applier
+### T2. Снапшот сервисов в `EtcdNodeOptions`
 
 **Цель.** Поллер по-прежнему принимает или отвергает весь `/settings/**`, но
-после валидации базовой конфигурации лидер получает актуальный каталог
-сервисов.
+после валидации базовой конфигурации лидер получает атомарный снапшот, в
+котором актуальны и docker-настройки, и каталог сервисов.
 
 **Файлы:**
 
-- изменить `src/DataCluster.EtcdNode.App/EtcdNodeOptionsProvider.cs`;
+- изменить `src/DataCluster.EtcdNode.App/Options.cs`;
 - изменить `src/DataCluster.EtcdNode.App/EtcdNodeSettingsApplier.cs`;
+- создать
+  `src/tests/DataCluster.EtcdNode.UnitTests/Fakes/CapturingLogger.cs`;
 - изменить
   `src/tests/DataCluster.EtcdNode.UnitTests/App/SettingsFromEtcdTests.cs`.
 
 **Точные шаги.**
 
 1. Добавить юниты. Красная фаза — компиляция падает: у
-   `EtcdNodeOptionsProvider` нет `Services`, у `Apply` нет признака сохранения
-   каталога; после пустых свойств ассерты падают, потому что каталог пуст.
-2. В `EtcdNodeOptionsProvider` добавить неизменяемое состояние
-   `ServiceCatalog Services { get; private set; } =
-   ServiceCatalogParser.Parse(SettingsDocument.Empty);` и метод
-   `SetServices(ServiceCatalog services)`.
-3. В `EtcdNodeSettingsApplier.Apply` после успешной валидации базового набора
-   вызвать `ServiceCatalogParser.Parse(doc)`, залогировать каждую
-   `InvalidServiceDeclaration` на `LogWarning` с именем и причиной, затем
-   `provider.SetServices(parsed.Services)`. Невалидная сервисная декларация не
-   возвращает `false` и не отвергает пороги/циклы/слепки.
-4. Обновить существующий ассерт `Apply_ValidSnapshot`: дополнительно проверить,
-   что каталог записан. Добавить тест
-   `Apply_InvalidServiceDeclaration_IsLogged_OtherServicesStored`: при двух
-   сервисах — один без image, второй валидный — метод возвращает `true`, каталог
-   содержит второй сервис.
-5. Добавить тест `Apply_NoServiceKeys_CatalogEmpty`: пустой префикс даёт пустой
-   каталог и не считается отказом настроек.
+   `EtcdNodeOptions` нет `Services`, а applier не заполняет каталог; после
+   пустой заглушки ассерты падают, потому что `provider.Current.Services`
+   пуст. `CapturingLogger` нужен уже в красной фазе ассерта лога.
+2. В `EtcdNodeOptions` добавить свойство
+   `ServiceCatalog Services { get; set; } =
+   ServiceCatalogParser.Parse(SettingsDocument.Empty);`. `ServiceCatalog`
+   остаётся immutable-моделью; каталог включается в клон `Merge/Clone`.
+   После `provider.Set(candidate)` candidate не мутируется: следующее
+   обновление строит новый candidate. Отдельный `EtcdNodeOptionsProvider.SetServices` и отдельное свойство
+   провайдера не добавлять — каталог публикуется только в составе
+   `provider.Set(candidate)`.
+3. Создать `CapturingLogger<T> : ILogger<T>` и provider/collector в тестовом
+   проекте: они сохраняют level и rendered message и предоставляют
+   `IReadOnlyList<string> Messages`; новых пакетов не добавлять.
+4. В `EtcdNodeSettingsApplier.Apply` после `Merge` и успешной базовой
+   валидации вызвать `ServiceCatalogParser.Parse(doc)`, залогировать каждую
+   `InvalidServiceDeclaration` на `LogWarning` с именем и причиной, присвоить
+   `candidate.Services = parsed.Services`, затем один раз вызвать
+   `provider.Set(candidate)`. Невалидная сервисная декларация не возвращает
+   `false` и не отвергает пороги/циклы/слепки.
+5. Обновить существующий ассерт `Apply_ValidSnapshot`: дополнительно проверить,
+   что каталог записан. Добавить новые тесты (ровно 3):
+   - `Apply_ServiceCatalogLiveUpdate_SnapshotContainsDockerAndServices`:
+     текущий снапшот имеет старый каталог и docker-network `env-contour`;
+     apply содержит новый docker-network и валидный сервис; тест сохраняет
+     один `var snapshot = provider.Current` и проверяет, что в нём
+     одновременно новый network и новый каталог;
+   - `Apply_InvalidServiceDeclaration_IsLogged_OtherServicesStored`:
+     `CapturingLogger` проверяет warning с именем и причиной; при двух
+     сервисах — один без image, второй валидный — метод возвращает `true`,
+     каталог содержит второй сервис;
+   - `Apply_NoServiceKeys_CatalogEmpty`: пустой префикс даёт пустой каталог
+     и не считается отказом настроек.
 
 **Проверка.**
 
@@ -296,7 +343,7 @@ DOTNET_CLI_UI_LANGUAGE=en dotnet test src/tests/DataCluster.EtcdNode.UnitTests -
 DOTNET_CLI_UI_LANGUAGE=en dotnet test src/tests/DataCluster.EtcdNode.UnitTests -c Release --nologo --filter "FullyQualifiedName~SettingsFromEtcdTests"
 ```
 
-Ожидается все тесты класса passed, включая новые 2; 0 skipped.
+Ожидается все тесты класса passed, включая новые 3; 0 skipped.
 
 ---
 
@@ -457,10 +504,16 @@ DOTNET_CLI_UI_LANGUAGE=en dotnet test src/tests/DataCluster.EtcdNode.UnitTests -
    - если `dockerMode != "Plain"` — лог «e-services requires Plain docker»,
      `Result.Success()`; новых операций нет;
    - если сеть пустая — `Result.Failed` с причиной;
-   - по каждому валидному сервису ordinal-цикл: inspect по имени; затем
-     `GetImageIdAsync`. `Failed` или `Success(null)` — лог
+   - по каждому валидному сервису ordinal-цикл: inspect по имени. HTTP 404
+     inspect (`Result.Error` — `DockerHttpException` со `StatusCode == 404`)
+     нормализуется в `actual = null`, лог absent, затем `GetImageIdAsync` и
+     `ServiceDecision.Decide` → `ABSENT` (create/start). Любой другой отказ
+     inspect — лог
+     `service=<name> operation=container-inspect reason=<...>`, сервис
+     `FAILED`, create/start/remove не вызываются, тик failed. Отказ
+     `GetImageIdAsync` (`Failed` или `Success(null)`) — лог
      `service=<name> operation=image-inspect reason=<...>`, сервис `FAILED`,
-     create/pull не выполняется, тик failed; только при `Success(id)` —
+     create/pull не выполняются, тик failed; только при `Success(id)` —
      `ServiceDecision.Decide`;
    - `CreateStart`: `CreateContainerAsync` → `StartContainerAsync`;
    - `Start`: `StartContainerAsync`;
@@ -499,14 +552,18 @@ DOTNET_CLI_UI_LANGUAGE=en dotnet test src/tests/DataCluster.EtcdNode.UnitTests -
    от приватного `TickLeaderAsync` и sealed `MembershipProcess`.
 8. Юниты:
 
-   - `AbsentService_CreatesAndStarts_CanonicalSpec` — проверяются image,
-     ports, hostname, alias, network, env, policy, отсутствие томов;
+   - `Inspect404_IsAbsent_CreatesAndStarts_CanonicalSpec`: inspect возвращает
+     failed `DockerHttpException` 404; процесс трактует это как `actual=null`,
+     create/start выполняются, спека содержит image, ports, hostname, alias,
+     network, env, policy и не содержит томов;
    - `StoppedService_StartsOnly`;
    - `RunningService_DoesNothing`;
    - `RunningServiceWithDifferentImageId_ReplacesForce`;
    - `RunningServiceWithDifferentEnv_Replaces`;
    - `RunningServiceWithDifferentPorts_Replaces`;
    - `FirstServiceFailure_DoesNotBlockSecondService`;
+   - `InspectUnreachable_FailsServiceAndTick`: inspect возвращает failed
+     `DockerHttpException` 503; create/start/remove не вызываются;
    - `SwarmMode_DoesNothing`;
    - `EmptyNetwork_FailsWithoutOperations`;
    - `ImageInspectFailed_FailsServiceAndTick`: `GetImageIdAsync` возвращает
@@ -521,7 +578,7 @@ DOTNET_CLI_UI_LANGUAGE=en dotnet test src/tests/DataCluster.EtcdNode.UnitTests -
 DOTNET_CLI_UI_LANGUAGE=en dotnet test src/tests/DataCluster.EtcdNode.UnitTests -c Release --nologo --filter "FullyQualifiedName~ManagedServiceProcessTests|FullyQualifiedName~ServiceDecisionTests"
 ```
 
-Ожидается 21 passed (11 сервисных + 10 решающих), 0 failed, 0 skipped.
+Ожидается 22 passed (12 сервисных + 10 решающих), 0 failed, 0 skipped.
 Затем точечная Release-сборка приложения:
 
 ```
@@ -632,12 +689,15 @@ TLS-процесса выражается результатом и не пре�
    `MemberListAsync`, возвращающую `Members`; существующие тесты не меняются.
 2. Написать юниты. Красная фаза для TLS — компиляция падает на отсутствии
    `ApiTlsProcess`; после пустого класса тесты падают, потому что ключи не
-   записаны. Красная фаза для тика — после минимального
+   записаны. Красная фаза для частичного отказа — после минимального
    `LeaderTick.RunAsync` без catch/continue тест
    `MembershipFailure_StillCallsServiceTick` падает: исключение membership
-   выходит наружу, `serviceCalled`
-   остаётся `false`, а ожидаемые `result.IsSuccess == false` и
-   `result.Error` с этой ошибкой не получены.
+   выходит наружу, `apiTlsCalled` и `serviceCalled` остаются `false`,
+   а ожидаемые `result.IsSuccess == false` и `result.Error` с этой ошибкой
+   не получены. Красная фаза для отмены —
+   `CancellationInResult_StopsBeforeFollowingPhases` падает на минимальной
+   реализации, продолжающей фазы: `OperationCanceledException`, упакованный
+   в `Result`, не пробрасывается, а `apiTlsCalled` становится `true`.
 3. Реализовать `ApiTlsProcess(IEtcdGateway etcd, string[] endpoints,
    Func<ServiceCatalog> services, TimeProvider time,
    ILogger<ApiTlsProcess> logger)`, record
@@ -701,12 +761,18 @@ TLS-процесса выражается результатом и не пре�
    ```
 
    `RunAsync` исполняет фазы в порядке `Facts` → `Membership` →
-   `Supervisor` → `ApiTls` → `Services`. Ошибки фаз не бросаются наружу:
-   каждая `Failed` и каждое исключение, кроме `OperationCanceledException`,
-   логируются и добавляются к списку ошибок. Если facts недоступны,
-   membership/supervisor пропускаются, но api-tls и services вызываются.
-   Итог при ошибке — `Result.Failed(new AggregateException(errors))`;
-   при успехе — `Result.Success()`. Snapshot-фазу не переносить.
+   `Supervisor` → `ApiTls` → `Services`. После каждой фазы вызвать общий
+   cancellation-гейт: если `ct.IsCancellationRequested` или фазовый
+   `Result.Error is OperationCanceledException` (в том числе исключение,
+   упакованное `Result.FromAsync`), немедленно пробросить
+   `OperationCanceledException` (при фазовой ошибке — исходное исключение,
+   иначе новое с текущим token). До следующей фазы не доходить; ApiTls и
+   Services отмене не подлежат. Для не-cancellation отказа каждая `Failed`
+   и каждое исключение логируются и добавляются к списку ошибок. Если
+   facts недоступны, membership/supervisor пропускаются, но api-tls и
+   services вызываются. Итог при ошибке —
+   `Result.Failed(new AggregateException(errors))`; при успехе —
+   `Result.Success()`. Snapshot-фазу не переносить.
 
 7. В `ReconcileLoop` заменить приватный `TickLeaderAsync` вызовом
    `LeaderTick.RunAsync` внутри существующего `leaderLease`; кворум-гейт
@@ -735,7 +801,9 @@ TLS-процесса выражается результатом и не пре�
    Фаза `ApiTls` в `LeaderTick` адаптирует результат:
    `IsSuccess` → `Result.Success()`, иначе `Result.Failed(error)`.
    Отказ TLS логируется в `LeaderTick`, сервисный тик всё равно
-   выполняется; потеря лидерства прерывает оба вызова через
+   выполняется. Если TLS-фаза вернула failed `OperationCanceledException`
+   или token отменён, cancellation-гейт `LeaderTick` пробрасывает отмену до
+   сервисного тика; потеря лидерства прерывает оба вызова через
    существующий linked token.
 9. Юниты используют `Api.TestPki.GenerateCa` и `Api.TestPki.IssueCertificate`
    для CA, серверного и клиентского материала; fixture пишет оба CA-поля в
@@ -760,11 +828,18 @@ TLS-процесса выражается результатом и не пре�
 10. Юнит `LeaderTickTests.MembershipFailure_StillCallsServiceTick`
     создаёт `LeaderTickPhases` напрямую: `Facts` возвращает пустой
     `LeaderFacts`, `Membership` бросает
-    `InvalidOperationException("membership failed")`, `Supervisor` и
-    `ApiTls` успешны, `Services` выставляет `serviceCalled = true`.
-    После `RunAsync` тест проверяет: исключение не вышло наружу,
-    `serviceCalled == true`, `result.IsSuccess == false`, а `result.Error`
-    содержит исходную ошибку membership (`AggregateException.InnerExceptions`).
+    `InvalidOperationException("membership failed")`, `Supervisor` успешен,
+    `ApiTls` выставляет `apiTlsCalled = true`, `Services` выставляет
+    `serviceCalled = true`. После `RunAsync` тест проверяет: исключение
+    не вышло наружу, `apiTlsCalled == true`, `serviceCalled == true`,
+    `result.IsSuccess == false`, а `result.Error` содержит исходную ошибку
+    membership (`AggregateException.InnerExceptions`).
+11. Юнит `LeaderTickTests.CancellationInResult_StopsBeforeFollowingPhases`
+    подставляет фазу `Facts`, возвращающую
+    `Result<LeaderFacts>.Failed(new OperationCanceledException("tick
+    canceled"))`, и отмечает `apiTlsCalled`/`serviceCalled`. После
+    `RunAsync` тест ожидает `OperationCanceledException`; оба флага
+    остаются `false`.
 
 **Проверка.**
 
@@ -778,7 +853,7 @@ DOTNET_CLI_UI_LANGUAGE=en dotnet test src/tests/DataCluster.EtcdNode.UnitTests -
 DOTNET_CLI_UI_LANGUAGE=en dotnet test src/tests/DataCluster.EtcdNode.UnitTests -c Release --nologo --filter "FullyQualifiedName~LeaderTickTests"
 ```
 
-Ожидается 1 passed, 0 failed, 0 skipped.
+Ожидается 2 passed, 0 failed, 0 skipped.
 
 ---
 
@@ -845,10 +920,12 @@ DOTNET_CLI_UI_LANGUAGE=en dotnet test src/tests/DataCluster.EtcdNode.UnitTests -
    `EtcdNodeEnvTests.SeedSettings_AdminPanelAuthAndTls_OnlyWhenEnvSet`
    (нет ключей auth/TLS),
    `EtcdNodeEnvRenderTests.RenderFullEnv_ContainsAdminPanelAndClientCaKey`
-   (нет новых env-переменных) и
+   (нет новых env-переменных),
    `SettingsFromEtcdTests.BuildApiCertJson_ContainsClientCaKeyOnlyWhenConfigured`
-   (`client_ca_key_pem` отсутствует). Только после этого делать зелёную
-   фазу шагами 2–6.
+   (`client_ca_key_pem` отсутствует) и
+   `EtcdNodeEnvTests.SeedSettings_N0_DoesNotWriteServiceDeclaration_LogsReason`
+   (`CapturingLogger` не видит skip-warning). Только после этого делать
+   зелёную фазу шагами 2–6.
 2. Добавить в `TlsOptions` поле `ClientCaKeyPem` и чтение env
    `ETCDNODE_API_TLS_CLIENT_CA_KEY`; в `RenderFullEnv` — `PutIf`.
 3. Добавить `AdminPanelOptions(AuthPasswordHash, TlsCertPem, TlsKeyPem)` в
@@ -868,16 +945,21 @@ DOTNET_CLI_UI_LANGUAGE=en dotnet test src/tests/DataCluster.EtcdNode.UnitTests -
    - при `declaredNodes == 0` или `null`: ни одного ключа
      `/settings/services/adminpanel/**`.
 
-5. В `Program.cs` вызвать `EtcdNodeEnv.ParseSeedNodes` до `BuildSeedSettings`
-   и передать результат; при `N == 0` вывести лог с причиной «панель не
-   объявляется: нет managed endpoints».
+5. Изменить сигнатуру
+   `BuildSeedSettings(EtcdNodeOptions o, int? declaredNodes = null,
+   ILogger? logger = null)`. При `declaredNodes == 0` логировать warning
+   «панель не объявляется: нет managed endpoints» через переданный logger.
+   В `Program.cs` создать bootstrap-логгер до seed-бутстрапа, вызвать
+   `EtcdNodeEnv.ParseSeedNodes`, передать результат и логгер в
+   `BuildSeedSettings`; отдельная ветка лога в `Program.cs` не нужна.
 6. В `BuildApiCertJson` добавить сериализацию `client_ca_key_pem`, когда env
    задан; `client_ca_pem` сохраняет прежнюю опциональность; `updated_by`
    остаётся `etcdnode-seed`.
 7. Юниты:
 
    - N=3 — ровно пять базовых ключей + три endpoint-ключа;
-   - N=0 — нет `/settings/services/adminpanel/**`;
+   - N=0 — нет `/settings/services/adminpanel/**`; `CapturingLogger`
+     содержит warning «панель не объявляется: нет managed endpoints»;
    - `ParseSeedNodes` отсутствует — декларации нет;
    - auth/TLS панели пишутся, если env заданы, и не пишутся при null/пустом env;
    - `RenderFullEnv` содержит все четыре новых env, `RenderManagedEnv` — только
@@ -951,6 +1033,10 @@ DOTNET_CLI_UI_LANGUAGE=en dotnet test src/tests/DataCluster.EtcdNode.UnitTests -
      `etcdn-svc-<RunTag>` в `/tmp/datacluster-etcdn-services-<RunTag>/`;
    - удалить префиксы `/settings/`, `/etcd/`, `/workers/api_tls/` своего
      endpoint;
+   - до dispose Testcontainers вызвать helper
+     `AssertEtcdPrefixesEmptyAsync(endpoint)` для каждого удалённого
+     префикса: `RangeAsync(prefix, ...)` обязан вернуть пустой список; при
+     остатке — fail с перечислением ключей;
    - dispose трёх Testcontainers и foreign-контейнера;
    - `docker rm -f` только контейнеров `etcdn-svc-<RunTag>-svc*` и
      `etcdn-svc-<RunTag>-foreign` (второй также через dispose);
@@ -1030,9 +1116,12 @@ DOTNET_CLI_UI_LANGUAGE=en dotnet test src/tests/DataCluster.EtcdNode.Integration
    сохранность обоих CA-полей серверного ключа.
 3. Тест `ValidClientCert_IsNotRewritten`: сценарий `valid`; после выпуска
    снимает `updated_unix` и PEM; ждёт два тика; значение осталось прежним.
-4. Тест `BrokenClientCert_IsReissued`: сценарий `broken`; заменяет свой
-   клиентский ключ битым JSON; ждёт валидный ключ ≤ 30 с; `updated_unix`
-   больше исходного.
+4. Тест `BrokenClientCert_IsReissued`: сценарий `broken`; до замены снимает
+   `cert_pem` и thumbprint исходного сертификата; заменяет свой клиентский
+   ключ битым JSON; ждёт валидный ключ ≤ 30 с. Ассертит, что `cert_pem`
+   изменился и thumbprint нового сертификата не равен исходному, а
+   `updated_by=etcdnode`; `updated_unix` не ассертится как строго
+   возрастающий (секунды могут совпасть).
 5. Тест `IncompleteServerSan_IsReissued`: сценарий `server-san`; заменяет
    серверный ключ сертом, выпущенным тем же CA, но только с SAN текущих
    узлов, сохраняя в JSON оба CA-поля; ждёт, что серверный ключ снова
@@ -1047,8 +1136,10 @@ DOTNET_CLI_UI_LANGUAGE=en dotnet test src/tests/DataCluster.EtcdNode.Integration
    ожидает HTTP 200.
 7. Тест `ForeignClientCert_Api_401`: сценарий `foreign-api`; использует
    второй CA и его клиентский серт; тот же API endpoint отвечает 401.
-8. Teardown фикстуры T10 удаляет добавленные ключи префиксом
-   `/workers/api_tls/`; no skips, no fixed sleeps. `GetMappedPublicPort`
+8. Teardown фикстуры T10 удаляет ключи и вызывает
+   `AssertEtcdPrefixesEmptyAsync`: range `/settings/`, `/etcd/` и
+   `/workers/api_tls/` на своём endpoint обязан быть пуст; no skips, no fixed
+   sleeps. `GetMappedPublicPort`
    используется только для портов Testcontainers-узлов; host-порт сервиса —
    из зонда `ProbeFreeTcpPort()`, фактический маппинг — из inspect.
 
@@ -1178,7 +1269,10 @@ Release-сборка `DataCluster.EtcdNode.IntegrationTests`, затем `dotnet
 | Проблема сети/портов в интеграциях даёт ложный фейл этапа | потеря времени | динамические порты, `[PHASE]` и docker-логи до удаления; повтор после разбора запрещён без ведущего |
 | CA-ключ попадает в ответ/API панели | утечка | этап не добавляет API чтения; `AdminPanel`/StartupPanel вне этапа; серверный ключ по-прежнему только записывается |
 | Изменение лидера посреди docker-операции | полусозданный контейнер | решения по факту inspect; create 409/start 304/remove 404 идемпотентны; takeover повторяет тик |
-| Отказ фазы лидерского тика прервёт следующие процессы | e-services не выполнится после ошибки membership/supervisor | `LeaderTick` ловит не-cancellation исключения, логирует и агрегирует; OperationCanceledException проходит; unit `MembershipFailure_StillCallsServiceTick` |
+| Отказ фазы лидерского тика прервёт следующие процессы | e-services не выполнится после ошибки membership/supervisor | `LeaderTick` ловит не-cancellation исключения, логирует и агрегирует; обычный `OperationCanceledException` и упакованный в `Result` проходят гейт; units `MembershipFailure...` и `CancellationInResult...` |
+| Отмена упакована gateway в `Result.Failed` | тик продолжит ApiTls/Services после потери lease | после каждой фазы проверяются `ct.IsCancellationRequested` и `Error is OperationCanceledException`; unit покрывает путь |
+| Inspect-ошибка трактуется как отсутствие контейнера | чужой/временный отказ вызывает create | только HTTP 404 нормализуется в `actual=null`; другой inspect-отказ — `FAILED`; units 404 и unreachable |
+| Каталог сервисов и docker-снапшот обновляются раздельно | лидер видит новую сеть со старым каталогом | каталог в одном снапшоте `EtcdNodeOptions`, одна публикация `Set`; unit live-обновления |
 | Нет CA-материала в старом контуре | сервис есть, мутации нет | T7 пишет лог и повторяет; контейнер создаётся независимо; интеграционный юнит покрывает отказ |
 | `192.168.0.1:5000/quay.io/coreos/etcd:v3.5.21` недоступен в registry | подготовка падает | E2ePrepare проверяет/тянет только этот long-running образ с `[PHASE]`; замена без согласования запрещена; T10 не добавляет команду в декларацию |
 | Двойной запуск интеграций поверх незачищенной серии | коллизии/фантомные объекты | teardown-ассерты и T12 §6; перед серией остатки `etcdn-svc-` отсутствуют |
@@ -1200,6 +1294,7 @@ etcd прод-контура этап не меняет: seed пишет тол�
 - `src/DataCluster.EtcdNode.Core/Tls/ApiTlsJson.cs`;
 - `src/DataCluster.EtcdNode.Core/Tls/ApiTlsCertificateFactory.cs`;
 - `src/DataCluster.EtcdNode.Core/Tls/ApiTlsValidator.cs`;
+- `src/tests/DataCluster.EtcdNode.UnitTests/Fakes/CapturingLogger.cs`;
 - `src/tests/DataCluster.EtcdNode.UnitTests/Etcd/ServiceCatalogTests.cs`;
 - `src/tests/DataCluster.EtcdNode.UnitTests/Services/ServiceDecisionTests.cs`;
 - `src/tests/DataCluster.EtcdNode.UnitTests/App/SettingsAwareServiceDockerTests.cs`;
@@ -1219,7 +1314,6 @@ etcd прод-контура этап не меняет: seed пишет тол�
 - `src/DataCluster.EtcdNode.Core/Etcd/SettingsKeys.cs`;
 - `src/DataCluster.Shared.Docker/Engine/IDockerEngine.cs`;
 - `src/DataCluster.Shared.Docker/Engine/DockerEngine.cs`;
-- `src/DataCluster.EtcdNode.App/EtcdNodeOptionsProvider.cs`;
 - `src/DataCluster.EtcdNode.App/EtcdNodeSettingsApplier.cs`;
 - `src/DataCluster.EtcdNode.App/Options.cs`;
 - `src/DataCluster.EtcdNode.App/Program.cs`;
@@ -1233,10 +1327,12 @@ etcd прод-контура этап не меняет: seed пишет тол�
 - `src/tests/DataCluster.EtcdNode.UnitTests/Fakes/FakeEtcdGateway.cs`;
 - `src/tests/DataCluster.E2ePrepare/Program.cs`.
 
-Ожидаемый объём: 2.7–3.3 тыс. добавленных строк и 170–270
+Ожидаемый объём: 2.8–3.4 тыс. добавленных строк и 180–280
 изменённых/удалённых строк, не считая пустых строк; это код и тесты, без
-документов. `LeaderTick` добавляет оркестрацию и её юнит, но не переносит
-snapshot-фазу. Превышение — сигнал лишнего скоупа, а не «просто объём».
+документов. `LeaderTick` добавляет оркестрацию, гейт отмены и два юнита, но
+не переносит snapshot-фазу; каталог сервисов входит в снапшот; capturing-
+логгер только тестовый. Превышение — сигнал лишнего скоупа, а не «просто
+объём».
 
 **Коммиты этапа:**
 
