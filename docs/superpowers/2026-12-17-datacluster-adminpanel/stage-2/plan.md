@@ -63,7 +63,8 @@
   команда в декларацию не добавляется.
 - **N3 (критично).** Добавлен takeover-тест T10: останов текущего лидера,
   ожидание нового клейма и доводка сервиса новым лидером.
-- **N4 (высокая).** Счётчики согласованы: 10 решающих + 10 сервисных = 20.
+- **N4 (высокая).** Счётчики согласованы: 10 решающих + 11 сервисных = 21
+  (Theory разделён по N13).
 - **N5 (средняя).** Оставлен только regex
   `^[a-z0-9][a-z0-9-]{0,62}$`; имя длиной 64 — invalid.
 - **N6 (критично).** Сервисный docker-транспорт — settings-aware
@@ -81,6 +82,37 @@
   исключены из кодового объёма.
 - **N11 (низкая).** `src/tests/DataCluster.EtcdNode.IntegrationTests/Api/TestPki.cs`
   не изменяется; юнит-проект подключает этот исходник компиляцией.
+
+## 0.2. Правки по повторному ревью
+
+Счётчики повторного ревью: N4 — частично (закрывается N13), N12–N20; новые
+пункты — 0 критичных, 5 высоких, 1 средняя, 2 низких.
+
+- **N12 (средняя).** В T2 заявлены ровно два новых теста; обновление
+  существующего `Apply_ValidSnapshot` не считается новым тестом.
+- **N13 (высокая, закрывает N4).** Theory
+  `ImageInspectUnavailable_FailsServiceAndTick` разделён на
+  `ImageInspectFailed_FailsServiceAndTick` и
+  `ImageIdMissing_FailsServiceAndTick`; сервисных юнитов — 11, решающих — 10,
+  общий фильтр T5 — 21 passed.
+- **N14 (высокая).** T7 явно регистрирует singleton `ApiTlsProcess` в DI:
+  `IEtcdGateway`, локальный endpoint, делегат каталога сервисов,
+  `TimeProvider`, логгер.
+- **N15 (высокая).** `TickLeaderAsync` перестраивается с накоплением фазовых
+  ошибок; `f-api-tls` и `e-services` вызываются в конце тика даже после
+  отказа members/facts/membership/repair; cancellation-гвард сохраняется.
+  Добавлен unit вызова новых процессов при отказе membership.
+- **N16 (высокая).** В T10/T11 имя сервиса уникально для сценария:
+  `etcdn-svc-<RunTag>-svc-<scenario>`; каждый сценарий делает setup/reset
+  только своих деклараций, контейнеров и ключей.
+- **N17 (высокая).** Перед каждой фильтрованной интеграционной серией T10/T11
+  выполняется отдельная Release-сборка тестового проекта; тест — только с
+  `--no-build`.
+- **N18 (высокая).** T9 получил красную фазу с именами первых падающих
+  seed/env-тестов и ожидаемыми причинами/ассертами.
+- **N19 (низкая).** Уточнено: `GetMappedPublicPort` — только для
+  Testcontainers-узлов; host-порт сервиса — зонд, факт — inspect.
+- **N20 (низкая).** Дублирующийся заголовок «Точные шаги» в T10 удалён.
 
 ## 1. Таблица «пункт спеки/канона → задача»
 
@@ -249,7 +281,7 @@ DOTNET_CLI_UI_LANGUAGE=en dotnet test src/tests/DataCluster.EtcdNode.UnitTests -
 DOTNET_CLI_UI_LANGUAGE=en dotnet test src/tests/DataCluster.EtcdNode.UnitTests -c Release --nologo --filter "FullyQualifiedName~SettingsFromEtcdTests"
 ```
 
-Ожидается все тесты класса passed, включая новые 3; 0 skipped.
+Ожидается все тесты класса passed, включая новые 2; 0 skipped.
 
 ---
 
@@ -376,6 +408,8 @@ DOTNET_CLI_UI_LANGUAGE=en dotnet test src/tests/DataCluster.EtcdNode.UnitTests -
   `src/tests/DataCluster.EtcdNode.UnitTests/App/SettingsAwareServiceDockerTests.cs`;
 - создать
   `src/tests/DataCluster.EtcdNode.UnitTests/Services/ManagedServiceProcessTests.cs`;
+- создать
+  `src/tests/DataCluster.EtcdNode.UnitTests/App/ReconcileLoopTickTests.cs`;
 - изменить `src/DataCluster.EtcdNode.App/Program.cs`;
 - изменить `src/DataCluster.EtcdNode.App/Loops/ReconcileLoop.cs`.
 
@@ -441,10 +475,17 @@ DOTNET_CLI_UI_LANGUAGE=en dotnet test src/tests/DataCluster.EtcdNode.UnitTests -
    `ManagedServiceProcess`. Добавить юнит-тест
    `SettingsAwareServiceDockerTests`: изменение host/network/TLS/SSH в
    `EtcdNodeOptionsProvider` приводит к пересборке внутреннего движка.
-7. В `ReconcileLoop.TickLeaderAsync` после `OrphanCleanupAsync` вызвать сервисный
-   тик. Его результат объединяется с результатом состава: потеря отмены
+7. Перестроить `ReconcileLoop.TickLeaderAsync` с накоплением результата фаз.
+   Кворум-гейт остаётся первым. Отказ members/facts/membership/repair
+   логируется и не завершает тик раньше финального блока: зависимые фазы
+   пропускаются, repair/orphan-cleanup выполняются, когда их вход доступен,
+   затем в конце тика вызывается сервисный процесс. Потеря отмены
    обрабатывается существующим `leaderLease`; отказ сервисов не делает
-   `Result.Success`, но не предотвращает уже выполненный вызов.
+   итог `Success`. Добавить юнит
+   `MembershipFailure_StillCallsServiceTick` в
+   `src/tests/DataCluster.EtcdNode.UnitTests/App/ReconcileLoopTickTests.cs`:
+   фейковый `MembershipProcess.TickAsync` возвращает `Failed`, фейковый
+   `ManagedServiceProcess.TickAsync` обязан быть вызван, итог тика failed.
 8. Юниты:
 
    - `AbsentService_CreatesAndStarts_CanonicalSpec` — проверяются image,
@@ -457,8 +498,11 @@ DOTNET_CLI_UI_LANGUAGE=en dotnet test src/tests/DataCluster.EtcdNode.UnitTests -
    - `FirstServiceFailure_DoesNotBlockSecondService`;
    - `SwarmMode_DoesNothing`;
    - `EmptyNetwork_FailsWithoutOperations`;
-   - `ImageInspectUnavailable_FailsServiceAndTick` (Theory:
-     `GetImageIdAsync` failed или `Success(null)`; create/pull не вызывается).
+   - `ImageInspectFailed_FailsServiceAndTick`: `GetImageIdAsync` возвращает
+     `Failed`; лог `operation=image-inspect`; create/start/remove не вызываются;
+   - `ImageIdMissing_FailsServiceAndTick`: `GetImageIdAsync` возвращает
+     `Success(null)`; лог `operation=image-inspect`; create/start/remove
+     не вызываются.
 
 **Проверка.**
 
@@ -466,8 +510,15 @@ DOTNET_CLI_UI_LANGUAGE=en dotnet test src/tests/DataCluster.EtcdNode.UnitTests -
 DOTNET_CLI_UI_LANGUAGE=en dotnet test src/tests/DataCluster.EtcdNode.UnitTests -c Release --nologo --filter "FullyQualifiedName~ManagedServiceProcessTests|FullyQualifiedName~ServiceDecisionTests"
 ```
 
-Ожидается 20 passed (10 сервисных + 10 решающих), 0 failed, 0 skipped. Затем
-точечная Release-сборка приложения:
+Ожидается 21 passed (11 сервисных + 10 решающих), 0 failed, 0 skipped.
+Затем отдельный фильтр нового гейта ReconcileLoop:
+
+```
+DOTNET_CLI_UI_LANGUAGE=en dotnet test src/tests/DataCluster.EtcdNode.UnitTests -c Release --nologo --filter "FullyQualifiedName~ReconcileLoopTickTests"
+```
+
+Ожидается 1 passed, 0 failed, 0 skipped. Затем точечная Release-сборка
+приложения:
 
 ```
 DOTNET_CLI_UI_LANGUAGE=en dotnet build src/DataCluster.EtcdNode.App/DataCluster.EtcdNode.App.csproj -c Release --nologo
@@ -564,6 +615,8 @@ DOTNET_CLI_UI_LANGUAGE=en dotnet test src/tests/DataCluster.EtcdNode.UnitTests -
   `src/tests/DataCluster.EtcdNode.UnitTests/Services/ApiTlsProcessTests.cs`;
 - изменить `src/DataCluster.EtcdNode.App/Program.cs`;
 - изменить `src/DataCluster.EtcdNode.App/Loops/ReconcileLoop.cs`;
+- дополнить
+  `src/tests/DataCluster.EtcdNode.UnitTests/App/ReconcileLoopTickTests.cs`;
 - расширить тестовый фейк
   `src/tests/DataCluster.EtcdNode.UnitTests/Fakes/FakeEtcdGateway.cs`.
 
@@ -608,9 +661,25 @@ DOTNET_CLI_UI_LANGUAGE=en dotnet test src/tests/DataCluster.EtcdNode.UnitTests -
      не блокирует следующий;
    - JSON `updated_by=etcdnode`, `updated_unix` из `TimeProvider`.
 
-6. В `ReconcileLoop.TickLeaderAsync` вызвать API-TLS до сервисного процесса:
-   отказ TLS логируется как warning, но сервисный тик всё равно выполняется;
-   потеря лидерства прерывает через существующий linked token.
+6. В `Program.cs` зарегистрировать singleton `ApiTlsProcess`:
+
+   ```
+   builder.Services.AddSingleton(sp => new ApiTlsProcess(
+       sp.GetRequiredService<IEtcdGateway>(),
+       [EtcdDomainKeys.LocalEndpoint],
+       () => sp.GetRequiredService<EtcdNodeOptionsProvider>().Services,
+       sp.GetRequiredService<TimeProvider>(),
+       sp.GetRequiredService<ILoggerFactory>()
+           .CreateLogger<ApiTlsProcess>()));
+   ```
+
+   В перестроенном
+   `ReconcileLoop.TickLeaderAsync` добавить вызов API-TLS в финальный блок
+   перед сервисным процессом: отказ TLS логируется как warning, сервисный
+   тик всё равно выполняется; потеря лидерства прерывает оба вызова через
+   существующий linked token. Дополнить
+   `MembershipFailure_StillCallsServiceTick`: при отказе membership тест
+   проверяет вызов и `ApiTlsProcess.TickAsync`, и `ManagedServiceProcess.TickAsync`.
 7. Юниты используют `Api.TestPki.GenerateCa` и `Api.TestPki.IssueCertificate`
    для CA, серверного и клиентского материала; fixture пишет оба CA-поля в
    серверный ключ:
@@ -636,7 +705,13 @@ DOTNET_CLI_UI_LANGUAGE=en dotnet test src/tests/DataCluster.EtcdNode.UnitTests -
 DOTNET_CLI_UI_LANGUAGE=en dotnet test src/tests/DataCluster.EtcdNode.UnitTests -c Release --nologo --filter "FullyQualifiedName~ApiTlsProcessTests"
 ```
 
-Ожидается 11 passed, 0 failed, 0 skipped.
+Ожидается 11 passed, 0 failed, 0 skipped. Затем обновлённый гейт ReconcileLoop:
+
+```
+DOTNET_CLI_UI_LANGUAGE=en dotnet test src/tests/DataCluster.EtcdNode.UnitTests -c Release --nologo --filter "FullyQualifiedName~ReconcileLoopTickTests"
+```
+
+Ожидается 1 passed, 0 failed, 0 skipped.
 
 ---
 
@@ -696,14 +771,25 @@ DOTNET_CLI_UI_LANGUAGE=en dotnet test src/tests/DataCluster.EtcdNode.UnitTests -
 
 **Точные шаги.**
 
-1. Добавить в `TlsOptions` поле `ClientCaKeyPem` и чтение env
+1. Сначала написать юниты. Красная фаза: после компиляционных заглушек
+   новых опционных типов первыми падают
+   `EtcdNodeEnvTests.SeedSettings_AdminPanel_N3_WritesDeclarationAndEndpoints`
+   (в ожидаемом словаре нет пяти ключей декларации и endpoint-ключей),
+   `EtcdNodeEnvTests.SeedSettings_AdminPanelAuthAndTls_OnlyWhenEnvSet`
+   (нет ключей auth/TLS),
+   `EtcdNodeEnvRenderTests.RenderFullEnv_ContainsAdminPanelAndClientCaKey`
+   (нет новых env-переменных) и
+   `SettingsFromEtcdTests.BuildApiCertJson_ContainsClientCaKeyOnlyWhenConfigured`
+   (`client_ca_key_pem` отсутствует). Только после этого делать зелёную
+   фазу шагами 2–6.
+2. Добавить в `TlsOptions` поле `ClientCaKeyPem` и чтение env
    `ETCDNODE_API_TLS_CLIENT_CA_KEY`; в `RenderFullEnv` — `PutIf`.
-2. Добавить `AdminPanelOptions(AuthPasswordHash, TlsCertPem, TlsKeyPem)` в
+3. Добавить `AdminPanelOptions(AuthPasswordHash, TlsCertPem, TlsKeyPem)` в
    `EtcdNodeOptions`, чтение env
    `ETCDNODE_ADMINPANEL__AUTH__PASSWORD_HASH`,
    `ETCDNODE_ADMINPANEL__TLS__CERT`, `ETCDNODE_ADMINPANEL__TLS__KEY`,
    клонирование в `Merge/Clone`, `PutIf` в `RenderFullEnv`.
-3. Изменить сигнатуру `BuildSeedSettings(EtcdNodeOptions o, int?
+4. Изменить сигнатуру `BuildSeedSettings(EtcdNodeOptions o, int?
    declaredNodes = null)`. Записи панели:
 
    - всегда при заданных env: `/settings/adminpanel/auth/passwordHash`,
@@ -715,13 +801,13 @@ DOTNET_CLI_UI_LANGUAGE=en dotnet test src/tests/DataCluster.EtcdNode.UnitTests -
    - при `declaredNodes == 0` или `null`: ни одного ключа
      `/settings/services/adminpanel/**`.
 
-4. В `Program.cs` вызвать `EtcdNodeEnv.ParseSeedNodes` до `BuildSeedSettings`
+5. В `Program.cs` вызвать `EtcdNodeEnv.ParseSeedNodes` до `BuildSeedSettings`
    и передать результат; при `N == 0` вывести лог с причиной «панель не
    объявляется: нет managed endpoints».
-5. В `BuildApiCertJson` добавить сериализацию `client_ca_key_pem`, когда env
+6. В `BuildApiCertJson` добавить сериализацию `client_ca_key_pem`, когда env
    задан; `client_ca_pem` сохраняет прежнюю опциональность; `updated_by`
    остаётся `etcdnode-seed`.
-6. Юниты:
+7. Юниты:
 
    - N=3 — ровно пять базовых ключей + три endpoint-ключа;
    - N=0 — нет `/settings/services/adminpanel/**`;
@@ -767,24 +853,32 @@ DOTNET_CLI_UI_LANGUAGE=en dotnet test src/tests/DataCluster.EtcdNode.UnitTests -
 2. Создать отдельную фикстуру с тегом `RunTag = Guid...8`. Все имена объектов
    прогона начинаются с общего префикса `etcdn-svc-<RunTag>`:
    сеть `etcdn-svc-<RunTag>-net`, узлы
-   `etcdn-svc-<RunTag>-node1..3`, сервис `etcdn-svc-<RunTag>-svc`,
-   foreign-контейнер `etcdn-svc-<RunTag>-foreign` из того же probe-образа.
-   Три контейнера `datacluster/etcdnode:dev`, единая тестовая сеть,
-   динамические host-порты для контейнерных 2379 и 8080, bind
-   `/var/run/docker.sock`, внешний режим и серверный/CA env из
-   `Api.TestPki`.
+   `etcdn-svc-<RunTag>-node1..3`, foreign-контейнер
+   `etcdn-svc-<RunTag>-foreign` из того же probe-образа. Имя сервиса
+   генерирует `ServiceName(scenario)` =
+   `etcdn-svc-<RunTag>-svc-<scenario>`; сценарии используют `create`,
+   `stopped`, `drift`, `foreign`, `takeover` и `removal`. Три контейнера
+   `datacluster/etcdnode:dev`, единая тестовая сеть, динамические host-порты
+   для контейнерных 2379 и 8080, bind `/var/run/docker.sock`, внешний режим и
+   серверный/CA env из `Api.TestPki`.
 3. В `InitializeAsync` поднять три узла, дождаться etcd и API; поставить
    `/settings/docker/**`, `/settings/etcdnode/**`,
    `/workers/api_tls/etcdnode` с `client_ca_pem` и `client_ca_key_pem`.
    Ничего из `/settings/services/**` не ставить до конкретного теста.
-4. Host-порт сервиса выделяется перед декларацией: helper
+4. Per-scenario setup/reset делает helper
+   `ResetScenarioAsync(scenario)`: удаляет/перезаписывает только декларацию
+   `ServiceName(scenario)`, точный контейнер этого имени и точный ключ
+   `/workers/api_tls/clients/<ServiceName(scenario)>`, затем ассерт-гейт, что
+   этих объектов нет. Сценарий не читает и не сбрасывает объекты другого
+   сценария; takeover стартует без готового контейнера чужого сценария.
+5. Host-порт сервиса выделяется перед декларацией: helper
    `ProbeFreeTcpPort()` открывает `TcpListener(IPAddress.Loopback, 0)`,
    читает порт, закрывает listener. Полученное число подставляется в
    `ports/0/host`; `HostPort=0` не используется. После Running фактический
    маппинг проверяется по inspect. Если create/Running не получены — тест
    падает с диагностикой «port collision / probe port»; повторный зонд не
    вводится.
-5. Teardown при любом исходе:
+6. Teardown при любом исходе:
 
    - снять docker-логи и inspect всех контейнеров с префиксом
      `etcdn-svc-<RunTag>` в `/tmp/datacluster-etcdn-services-<RunTag>/`;
@@ -797,30 +891,39 @@ DOTNET_CLI_UI_LANGUAGE=en dotnet test src/tests/DataCluster.EtcdNode.UnitTests -
    - удалить сеть; ассерт чистоты: нет контейнеров, томов и сети с префиксом
      `etcdn-svc-<RunTag>`.
 
-6. Тесты (каждый сам ставит и удаляет свои декларации):
+7. Тесты (каждый начинает с `ResetScenarioAsync` и в `finally` удаляет свою
+   декларацию/ключ, затем точный сервисный контейнер этого сценария):
 
    - `Leader_CreatesAndStartsService`: декларация
-     `etcdn-svc-<RunTag>-svc` из probe-образа, env, probed host-порт; ожидание
+     `ServiceName("create")` из probe-образа, env, probed host-порт; ожидание
      Running ≤ 30 с; inspect подтверждает hostname, alias, порт, env и
      restart policy;
-   - `Leader_StartsStoppedService`: после создания тест делает `docker stop`,
-     ожидание возврата Running ≤ 30 с без пересоздания (ID прежний);
-   - `Leader_ReplacesDriftedService`: после создания меняется env декларации;
-     ожидание нового ID ≤ 30 с и нового env;
-   - `Leader_DoesNotTouchForeignContainer`: foreign-контейнер создан тестом;
-     после тиков его ID/StartedAt не меняются;
-   - `LeaderTakenOver_FinishesServiceOperation`: ставится декларация и
-     ожидается начало docker-операции (контейнер создан или запущен); текущий
-     лидер останавливается штатным docker-механизмом окружения; тест ждёт
-     нового `/etcd/leader` ≤ 30 с и затем доводку Running ≤ 30 с; результат
-     — тот же канонический контейнер сервиса;
-   - `RemovingDeclaration_KeepsServiceAndClientCert`: декларация удалена;
-     контейнер и ключ клиента остаются; teardown удаляет их как свои.
+   - `Leader_StartsStoppedService`: сценарий `stopped`; после создания тест
+     делает `docker stop`, ожидание возврата Running ≤ 30 с без пересоздания
+     (ID прежний);
+   - `Leader_ReplacesDriftedService`: сценарий `drift`; после создания
+     меняется env декларации; ожидание нового ID ≤ 30 с и нового env;
+   - `Leader_DoesNotTouchForeignContainer`: сценарий `foreign`;
+     foreign-контейнер создан тестом; после тиков его ID/StartedAt не меняются;
+   - `LeaderTakenOver_FinishesServiceOperation`: сценарий `takeover`;
+     ставится декларация и ожидается начало docker-операции (контейнер создан
+     или запущен); текущий лидер останавливается штатным docker-механизмом
+     окружения; тест ждёт нового `/etcd/leader` ≤ 30 с и затем доводку
+     Running ≤ 30 с; результат — тот же канонический контейнер сервиса;
+   - `RemovingDeclaration_KeepsServiceAndClientCert`: сценарий `removal`;
+     декларация удалена; контейнер и ключ клиента остаются; их удаляет
+     per-scenario cleanup/teardown.
 
-7. Все ожидания — поллинг не чаще 1 с с дедлайном ≤ 30 с; никаких
+8. Все ожидания — поллинг не чаще 1 с с дедлайном ≤ 30 с; никаких
    фиксированных снов и скипов; порты не литеральные.
 
-**Проверка.**
+**Проверка.** Сначала отдельная Release-сборка тестового проекта:
+
+```
+DOTNET_CLI_UI_LANGUAGE=en dotnet build src/tests/DataCluster.EtcdNode.IntegrationTests/DataCluster.EtcdNode.IntegrationTests.csproj -c Release --nologo
+```
+
+Затем фильтрованная серия только с `--no-build`:
 
 ```
 DOTNET_CLI_UI_LANGUAGE=en dotnet test src/tests/DataCluster.EtcdNode.IntegrationTests -c Release --no-build --nologo --filter "FullyQualifiedName~ManagedServicesLiveTests"
@@ -846,32 +949,49 @@ DOTNET_CLI_UI_LANGUAGE=en dotnet test src/tests/DataCluster.EtcdNode.Integration
 
 **Точные шаги.**
 
-1. Тест `Leader_IssuesClientCert_ForApiClientService`: ставит декларацию
-   `etcdn-svc-<RunTag>-svc` с `api-client=true`; ждёт ключ
+1. Каждый сценарий задаёт `scenario` (`issue`, `valid`, `broken`,
+   `server-san`, `mtls`, `foreign-api`), использует
+   `ServiceName(scenario)` из фикстуры T10 и начинает с
+   `ResetScenarioAsync(scenario)`. В `finally` сценарий восстанавливает
+   baseline `/workers/api_tls/etcdnode`, если менял его, удаляет свою
+   декларацию, точный клиентский ключ и точный сервисный контейнер.
+   Сценарии не зависят от клиентского ключа или контейнера другого сценария.
+2. Тест `Leader_IssuesClientCert_ForApiClientService`: ставит декларацию
+   `ServiceName("issue")` с `api-client=true`; ждёт ключ
    `/workers/api_tls/clients/<name>` ≤ 30 с; парсит JSON; проверяет CN,
    EKU clientAuth, цепочку против `client_ca_pem`, `updated_by=etcdnode`,
    сохранность обоих CA-полей серверного ключа.
-2. Тест `ValidClientCert_IsNotRewritten`: снимает `updated_unix` и PEM; ждёт
-   два тика; значение осталось прежним.
-3. Тест `BrokenClientCert_IsReissued`: заменяет ключ битым JSON; ждёт
-   валидный ключ ≤ 30 с; `updated_unix` больше исходного.
-4. Тест `IncompleteServerSan_IsReissued`: заменяет серверный ключ сертом,
-   выпущенным тем же CA, но только с SAN текущих узлов; ждёт, что серверный
-   ключ снова валиден и содержит канонические `etcdnode`, `etcd-seed`,
-   `localhost`, `host.docker.internal`, `127.0.0.1` и `etcd-node-1..7`; лог
-   прогона содержит «node restart required». Автоматического рестарта узлов
-   тест не делает и не требует.
-5. Тест `ClientCertFromEtcd_CallsMtlsApi`: берёт ключ
-   `/workers/api_tls/clients/<name>` из etcd, строит HttpClient с серверной
-   валидацией по `client_ca_pem` и клиентским сертом; вызывает
-   `GET /api/config` на открытый динамический порт агента; ожидает HTTP 200.
-6. Тест `ForeignClientCert_Api_401`: использует второй CA и его клиентский
-   серт; тот же API endpoint отвечает 401.
-7. Teardown фикстуры T10 удаляет добавленные ключи префиксом
-   `/workers/api_tls/`; no skips, no fixed sleeps, host-ports только из
-   `GetMappedPublicPort`.
+3. Тест `ValidClientCert_IsNotRewritten`: сценарий `valid`; после выпуска
+   снимает `updated_unix` и PEM; ждёт два тика; значение осталось прежним.
+4. Тест `BrokenClientCert_IsReissued`: сценарий `broken`; заменяет свой
+   клиентский ключ битым JSON; ждёт валидный ключ ≤ 30 с; `updated_unix`
+   больше исходного.
+5. Тест `IncompleteServerSan_IsReissued`: сценарий `server-san`; заменяет
+   серверный ключ сертом, выпущенным тем же CA, но только с SAN текущих
+   узлов, сохраняя в JSON оба CA-поля; ждёт, что серверный ключ снова
+   валиден и содержит канонические
+   `etcdnode`, `etcd-seed`, `localhost`, `host.docker.internal`,
+   `127.0.0.1` и `etcd-node-1..7`; лог прогона содержит «node restart
+   required». Автоматического рестарта узлов тест не делает и не требует.
+6. Тест `ClientCertFromEtcd_CallsMtlsApi`: сценарий `mtls`; берёт ключ
+   `/workers/api_tls/clients/<ServiceName("mtls")>` из etcd, строит
+   HttpClient с серверной валидацией по `client_ca_pem` и клиентским
+   сертом; вызывает `GET /api/config` на открытый динамический порт агента;
+   ожидает HTTP 200.
+7. Тест `ForeignClientCert_Api_401`: сценарий `foreign-api`; использует
+   второй CA и его клиентский серт; тот же API endpoint отвечает 401.
+8. Teardown фикстуры T10 удаляет добавленные ключи префиксом
+   `/workers/api_tls/`; no skips, no fixed sleeps. `GetMappedPublicPort`
+   используется только для портов Testcontainers-узлов; host-порт сервиса —
+   из зонда `ProbeFreeTcpPort()`, фактический маппинг — из inspect.
 
-**Проверка.**
+**Проверка.** Сначала отдельная Release-сборка тестового проекта:
+
+```
+DOTNET_CLI_UI_LANGUAGE=en dotnet build src/tests/DataCluster.EtcdNode.IntegrationTests/DataCluster.EtcdNode.IntegrationTests.csproj -c Release --nologo
+```
+
+Затем фильтрованная серия только с `--no-build`:
 
 ```
 DOTNET_CLI_UI_LANGUAGE=en dotnet test src/tests/DataCluster.EtcdNode.IntegrationTests -c Release --no-build --nologo --filter "FullyQualifiedName~ApiTlsLiveTests"
@@ -970,12 +1090,16 @@ DOTNET_CLI_UI_LANGUAGE=en dotnet test src/tests/DataCluster.EtcdNode.Integration
 | Юниты Shared.Docker | T12 §3 | Passed!, 0 failed/skipped | остановка; разбор фейка/DTO |
 | Статика docker | T12 §4 | финальный `[PHASE]`, три образа есть | не запускать интеграцию; причина в логах процесса |
 | Интеграции EtcdNode | T12 §5 | Passed!, 0 failed/skipped | телеметрию анализировать без повторного запуска; повтор только после сформулированных причин и с ведущим |
+| Интеграции задач T10/T11 | Release-сборка IntegrationTests, затем фильтр T10/T11 с `--no-build` | Passed!, 0 failed/skipped | не переходить к следующей задаче; телеметрию разбирать без перезапуска |
 | Чистота docker | T12 §6 | пустой вывод по префиксу `etcdn-svc-` | own-only удаление своего RunTag, отчёт о причине |
 | Объём | T12 §7, раздел 2 | только допустимые файлы от `BaseCommit..HEAD`; `diff --check` чист | удалить/откатить лишнее до коммита |
 
-Дополнительный тестовый гейт каждой задачи — её фильтр из раздела 3. Все
-численные бюджеты сохраняются; интеграционные ожидания — поллинги ≤ 30 с,
-`NodeBootSec` не меняется.
+Дополнительный тестовый гейт каждой задачи — её фильтр из раздела 3.
+Для фильтрованных интеграционных задач T10/T11 этот гейт — две команды:
+Release-сборка `DataCluster.EtcdNode.IntegrationTests`, затем `dotnet test
+--no-build`; финальный гейт T12 его не заменяет. Все численные бюджеты
+сохраняются; интеграционные ожидания — поллинги ≤ 30 с, `NodeBootSec`
+не меняется.
 
 ## 5. Риски
 
@@ -983,7 +1107,7 @@ DOTNET_CLI_UI_LANGUAGE=en dotnet test src/tests/DataCluster.EtcdNode.Integration
 |---|---|---|
 | `TreatWarningsAsErrors` и добавление метода/поля Shared ломают другие фейки | сборка/тесты падают | T3 сначала юнит; полная Release-сборка T12; фейках только добавляем optional поле, `IDockerImageInspector` отдельный |
 | Сравнение полного `Config.Env` увидит базовый env образа как дрифт | пересоздание сервиса каждый тик | T4 сравнивает только ключи декларации; тест «image base env не дрифт» |
-| Реальный docker-вызов из агента конфликтует с чужими объектами | снос чужого контейнера | GUID в именах; процесс вызывает только `etcdn-svc-<RunTag>-svc`; интеграционный foreign-тест; teardown own-only |
+| Реальный docker-вызов из агента конфликтует с чужими объектами | снос чужого контейнера | GUID в именах; процесс вызывает только `etcdn-svc-<RunTag>-svc-<scenario>`; интеграционный foreign-тест; teardown own-only |
 | Проблема сети/портов в интеграциях даёт ложный фейл этапа | потеря времени | динамические порты, `[PHASE]` и docker-логи до удаления; повтор после разбора запрещён без ведущего |
 | CA-ключ попадает в ответ/API панели | утечка | этап не добавляет API чтения; `AdminPanel`/StartupPanel вне этапа; серверный ключ по-прежнему только записывается |
 | Изменение лидера посреди docker-операции | полусозданный контейнер | решения по факту inspect; create 409/start 304/remove 404 идемпотентны; takeover повторяет тик |
@@ -1011,6 +1135,7 @@ etcd прод-контура этап не меняет: seed пишет тол�
 - `src/tests/DataCluster.EtcdNode.UnitTests/Services/ServiceDecisionTests.cs`;
 - `src/tests/DataCluster.EtcdNode.UnitTests/App/SettingsAwareServiceDockerTests.cs`;
 - `src/tests/DataCluster.EtcdNode.UnitTests/Services/ManagedServiceProcessTests.cs`;
+- `src/tests/DataCluster.EtcdNode.UnitTests/App/ReconcileLoopTickTests.cs`;
 - `src/tests/DataCluster.EtcdNode.UnitTests/Services/ApiTlsProcessTests.cs`;
 - `src/tests/DataCluster.EtcdNode.UnitTests/Tls/ApiTlsMaterialTests.cs`;
 - `src/tests/DataCluster.Shared.Docker.UnitTests/Engine/DockerEngineImageIdTests.cs`;
