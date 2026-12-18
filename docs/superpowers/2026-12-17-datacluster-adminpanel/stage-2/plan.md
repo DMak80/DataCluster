@@ -159,6 +159,23 @@
 - **N29 (средняя).** Логи проверяются capturing-логгером: invalid service в
   T2 и skip-причина N=0 в T9. Добавлен тестовый `CapturingLogger`.
 
+## 0.5. Правки по пятому ревью
+
+Счётчики пятого ревью: N30–N31; новые пункты — 0 критичных, 2 высоких,
+0 средних, 0 низких. Новых файлов нет; добавляется один юнит отмены в
+`LeaderTickTests`; фильтр `LeaderTickTests` — 3 passed (2 отмены +
+1 частичный отказ).
+
+- **N30 (высокая).** Регистрация `ApiTlsProcess` берёт каталог только из
+  immutable-снапшота: `provider.Current.Services`; обращение к удалённому
+  `EtcdNodeOptionsProvider.Services` исключено во всех местах плана.
+- **N31 (высокая).** Граница отмены уточнена: ApiTls и Services — единая
+  завершающая цепочка одного лидерского тика, но перед каждым её шагом
+  действует cancellation-гейт. После результата ApiTls (или отменённого
+  token) Services не вызываются. Добавлен юнит
+  `CancellationAfterApiTls_DoesNotCallServices`; фильтр `LeaderTickTests`
+  ожидает 3 passed.
+
 ## 1. Таблица «пункт спеки/канона → задача»
 
 | Пункт спеки/канона | Что именно покрывается | Задача |
@@ -694,10 +711,12 @@ TLS-процесса выражается результатом и не пре�
    `MembershipFailure_StillCallsServiceTick` падает: исключение membership
    выходит наружу, `apiTlsCalled` и `serviceCalled` остаются `false`,
    а ожидаемые `result.IsSuccess == false` и `result.Error` с этой ошибкой
-   не получены. Красная фаза для отмены —
-   `CancellationInResult_StopsBeforeFollowingPhases` падает на минимальной
+   не получены. Красная фаза для отмены — юниты
+   `CancellationInResult_StopsBeforeFollowingPhases` и
+   `CancellationAfterApiTls_DoesNotCallServices` падают на минимальной
    реализации, продолжающей фазы: `OperationCanceledException`, упакованный
-   в `Result`, не пробрасывается, а `apiTlsCalled` становится `true`.
+   в `Result`, не пробрасывается, а `apiTlsCalled` (для первого теста) или
+   `serviceCalled` (для второго) становится `true`.
 3. Реализовать `ApiTlsProcess(IEtcdGateway etcd, string[] endpoints,
    Func<ServiceCatalog> services, TimeProvider time,
    ILogger<ApiTlsProcess> logger)`, record
@@ -761,16 +780,19 @@ TLS-процесса выражается результатом и не пре�
    ```
 
    `RunAsync` исполняет фазы в порядке `Facts` → `Membership` →
-   `Supervisor` → `ApiTls` → `Services`. После каждой фазы вызвать общий
-   cancellation-гейт: если `ct.IsCancellationRequested` или фазовый
-   `Result.Error is OperationCanceledException` (в том числе исключение,
-   упакованное `Result.FromAsync`), немедленно пробросить
-   `OperationCanceledException` (при фазовой ошибке — исходное исключение,
-   иначе новое с текущим token). До следующей фазы не доходить; ApiTls и
-   Services отмене не подлежат. Для не-cancellation отказа каждая `Failed`
+   `Supervisor` → `ApiTls` → `Services`. ApiTls и Services — единая
+   завершающая цепочка одного тика, но перед каждым шагом этой цепочки
+   работает один и тот же cancellation-гейт: если `ct.IsCancellationRequested`
+   или результат предыдущей фазы содержит
+   `Error is OperationCanceledException` (в том числе исключение, упакованное
+   `Result.FromAsync`), немедленно пробросить `OperationCanceledException`
+   (при фазовой ошибке — исходное исключение, иначе новое с текущим token)
+   и не вызывать следующую фазу. Гейт выполняется до каждой фазы и после
+   каждого завершившегося вызова; особенно после ApiTls — до Services.
+   Для не-cancellation отказа каждая `Failed`
    и каждое исключение логируются и добавляются к списку ошибок. Если
    facts недоступны, membership/supervisor пропускаются, но api-tls и
-   services вызываются. Итог при ошибке —
+   services вызываются, каждый — только после успешного прохождения гейта. Итог при ошибке —
    `Result.Failed(new AggregateException(errors))`; при успехе —
    `Result.Success()`. Snapshot-фазу не переносить.
 
@@ -792,7 +814,7 @@ TLS-процесса выражается результатом и не пре�
    builder.Services.AddSingleton(sp => new ApiTlsProcess(
        sp.GetRequiredService<IEtcdGateway>(),
        [EtcdDomainKeys.LocalEndpoint],
-       () => sp.GetRequiredService<EtcdNodeOptionsProvider>().Services,
+       () => sp.GetRequiredService<EtcdNodeOptionsProvider>().Current.Services,
        sp.GetRequiredService<TimeProvider>(),
        sp.GetRequiredService<ILoggerFactory>()
            .CreateLogger<ApiTlsProcess>()));
@@ -840,6 +862,14 @@ TLS-процесса выражается результатом и не пре�
     canceled"))`, и отмечает `apiTlsCalled`/`serviceCalled`. После
     `RunAsync` тест ожидает `OperationCanceledException`; оба флага
     остаются `false`.
+12. Юнит `LeaderTickTests.CancellationAfterApiTls_DoesNotCallServices`
+    подставляет успешные `Facts`, `Membership` и `Supervisor`; `ApiTls`
+    выставляет `apiTlsCalled = true` и возвращает
+    `Result.Failed(new OperationCanceledException("api tls canceled"))`;
+    `Services` выставляет `serviceCalled = true`. После `RunAsync` тест
+    ожидает `OperationCanceledException`, проверяет
+    `apiTlsCalled == true`, `serviceCalled == false` и исходный
+    cancellation-error как причину отмены.
 
 **Проверка.**
 
@@ -853,7 +883,7 @@ DOTNET_CLI_UI_LANGUAGE=en dotnet test src/tests/DataCluster.EtcdNode.UnitTests -
 DOTNET_CLI_UI_LANGUAGE=en dotnet test src/tests/DataCluster.EtcdNode.UnitTests -c Release --nologo --filter "FullyQualifiedName~LeaderTickTests"
 ```
 
-Ожидается 2 passed, 0 failed, 0 skipped.
+Ожидается 3 passed, 0 failed, 0 skipped.
 
 ---
 
@@ -1270,7 +1300,7 @@ Release-сборка `DataCluster.EtcdNode.IntegrationTests`, затем `dotnet
 | CA-ключ попадает в ответ/API панели | утечка | этап не добавляет API чтения; `AdminPanel`/StartupPanel вне этапа; серверный ключ по-прежнему только записывается |
 | Изменение лидера посреди docker-операции | полусозданный контейнер | решения по факту inspect; create 409/start 304/remove 404 идемпотентны; takeover повторяет тик |
 | Отказ фазы лидерского тика прервёт следующие процессы | e-services не выполнится после ошибки membership/supervisor | `LeaderTick` ловит не-cancellation исключения, логирует и агрегирует; обычный `OperationCanceledException` и упакованный в `Result` проходят гейт; units `MembershipFailure...` и `CancellationInResult...` |
-| Отмена упакована gateway в `Result.Failed` | тик продолжит ApiTls/Services после потери lease | после каждой фазы проверяются `ct.IsCancellationRequested` и `Error is OperationCanceledException`; unit покрывает путь |
+| Отмена упакована gateway в `Result.Failed` | тик продолжит ApiTls/Services после потери lease | перед каждым шагом завершающей цепочки ApiTls→Services и после каждого результата действует один гейт; units `CancellationInResult...` и `CancellationAfterApiTls...` |
 | Inspect-ошибка трактуется как отсутствие контейнера | чужой/временный отказ вызывает create | только HTTP 404 нормализуется в `actual=null`; другой inspect-отказ — `FAILED`; units 404 и unreachable |
 | Каталог сервисов и docker-снапшот обновляются раздельно | лидер видит новую сеть со старым каталогом | каталог в одном снапшоте `EtcdNodeOptions`, одна публикация `Set`; unit live-обновления |
 | Нет CA-материала в старом контуре | сервис есть, мутации нет | T7 пишет лог и повторяет; контейнер создаётся независимо; интеграционный юнит покрывает отказ |
@@ -1327,11 +1357,12 @@ etcd прод-контура этап не меняет: seed пишет тол�
 - `src/tests/DataCluster.EtcdNode.UnitTests/Fakes/FakeEtcdGateway.cs`;
 - `src/tests/DataCluster.E2ePrepare/Program.cs`.
 
-Ожидаемый объём: 2.8–3.4 тыс. добавленных строк и 180–280
+Ожидаемый объём: 2.85–3.45 тыс. добавленных строк и 180–280
 изменённых/удалённых строк, не считая пустых строк; это код и тесты, без
 документов. `LeaderTick` добавляет оркестрацию, гейт отмены и два юнита, но
 не переносит snapshot-фазу; каталог сервисов входит в снапшот; capturing-
-логгер только тестовый. Превышение — сигнал лишнего скоупа, а не «просто
+логгер только тестовый. Тестируемый тик включает три юнита отмены и
+частичного отказа. Превышение — сигнал лишнего скоупа, а не «просто
 объём».
 
 **Коммиты этапа:**
