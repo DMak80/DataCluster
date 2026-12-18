@@ -1,0 +1,96 @@
+using System.Security.Cryptography;
+using System.Security.Cryptography.X509Certificates;
+
+namespace DataCluster.StartupPanel.Core.Tls;
+
+/// <summary>Генерация per-install TLS-пакета на управляемом .NET
+/// (arch/startup-panel/04-tls-zip.md §1): CA `datacluster-install-ca`
+/// (RSA 4096, 3650 дней), серверный серт CN `etcdnode` (RSA 2048, serverAuth,
+/// SAN как deploy/tls/gen.sh), клиентский серт CN `seed` (clientAuth).
+/// Openssl/CLI и P/Invoke не используются.</summary>
+public static class TlsGenerator
+{
+    public const string CaCn = "datacluster-install-ca";
+    public const string ServerCn = "etcdnode";
+    public const string ClientCn = "seed";
+    public const int CaKeyBits = 4096;
+    public const int LeafKeyBits = 2048;
+    public const int Days = 3650;
+
+    /// <summary>DNS-имена SAN серверного серта (1:1 с deploy/tls/gen.sh).</summary>
+    public static readonly string[] ServerSanDns =
+    [
+        "etcdnode", "etcd-seed",
+        "etcd-node-1", "etcd-node-2", "etcd-node-3",
+        "etcd-node-4", "etcd-node-5", "etcd-node-6", "etcd-node-7",
+        "localhost", "host.docker.internal",
+    ];
+
+    public static TlsPackage Generate()
+    {
+        // CA: RSA 4096, самоподписанный, basicConstraints critical CA=true.
+        using var caRsa = RSA.Create(CaKeyBits);
+        var caRequest = new CertificateRequest(
+            $"CN={CaCn}", caRsa, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
+        caRequest.CertificateExtensions.Add(
+            new X509BasicConstraintsExtension(true, false, 0, true));
+        caRequest.CertificateExtensions.Add(new X509KeyUsageExtension(
+            X509KeyUsageFlags.KeyCertSign | X509KeyUsageFlags.CrlSign, critical: true));
+        using var caCert = caRequest.CreateSelfSigned(
+            DateTimeOffset.UtcNow.AddDays(-1), DateTimeOffset.UtcNow.AddDays(Days));
+
+        var notBefore = DateTimeOffset.UtcNow.AddDays(-1);
+        var notAfter = DateTimeOffset.UtcNow.AddDays(Days);
+
+        // Серверный серт: CN etcdnode, serverAuth, SAN (DNS + 127.0.0.1).
+        using var serverRsa = RSA.Create(LeafKeyBits);
+        var serverRequest = new CertificateRequest(
+            $"CN={ServerCn}", serverRsa, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
+        serverRequest.CertificateExtensions.Add(
+            new X509BasicConstraintsExtension(false, false, 0, true));
+        serverRequest.CertificateExtensions.Add(new X509KeyUsageExtension(
+            X509KeyUsageFlags.DigitalSignature | X509KeyUsageFlags.KeyEncipherment,
+            critical: true));
+        serverRequest.CertificateExtensions.Add(
+            new X509EnhancedKeyUsageExtension([new Oid("1.3.6.1.5.5.7.3.1")], critical: false));
+        var san = new SubjectAlternativeNameBuilder();
+        foreach (var dns in ServerSanDns)
+            san.AddDnsName(dns);
+        san.AddIpAddress(System.Net.IPAddress.Parse("127.0.0.1"));
+        serverRequest.CertificateExtensions.Add(san.Build());
+        using var serverCert = serverRequest.Create(
+            caCert.SubjectName, X509SignatureGenerator.CreateForRSA(caRsa, RSASignaturePadding.Pkcs1),
+            notBefore, notAfter, GenerateSerial());
+
+        // Клиентский серт: CN seed, clientAuth, без SAN (как gen.sh).
+        using var clientRsa = RSA.Create(LeafKeyBits);
+        var clientRequest = new CertificateRequest(
+            $"CN={ClientCn}", clientRsa, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
+        clientRequest.CertificateExtensions.Add(
+            new X509BasicConstraintsExtension(false, false, 0, true));
+        clientRequest.CertificateExtensions.Add(new X509KeyUsageExtension(
+            X509KeyUsageFlags.DigitalSignature | X509KeyUsageFlags.KeyEncipherment,
+            critical: true));
+        clientRequest.CertificateExtensions.Add(
+            new X509EnhancedKeyUsageExtension([new Oid("1.3.6.1.5.5.7.3.2")], critical: false));
+        using var clientCert = clientRequest.Create(
+            caCert.SubjectName, X509SignatureGenerator.CreateForRSA(caRsa, RSASignaturePadding.Pkcs1),
+            notBefore, notAfter, GenerateSerial());
+
+        return new TlsPackage(
+            CaPem: caCert.ExportCertificatePem(),
+            ServerCertPem: serverCert.ExportCertificatePem(),
+            ServerKeyPem: serverRsa.ExportPkcs8PrivateKeyPem(),
+            ClientCertPem: clientCert.ExportCertificatePem(),
+            ClientKeyPem: clientRsa.ExportPkcs8PrivateKeyPem());
+    }
+
+    private static byte[] GenerateSerial()
+    {
+        // 16 байт с положительным старшим битом и непустым.
+        var serial = RandomNumberGenerator.GetBytes(16);
+        serial[15] &= 0x7f;
+        serial[15] |= 0x01;
+        return serial;
+    }
+}

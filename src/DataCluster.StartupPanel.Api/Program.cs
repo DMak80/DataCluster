@@ -1,0 +1,115 @@
+using System.Text.Json.Serialization;
+using DataCluster.StartupPanel.Core;
+using DataCluster.StartupPanel.Core.Docker;
+using DataCluster.StartupPanel.Core.State;
+using DataCluster.StartupPanel.Core.Tls;
+using DataCluster.StartupPanel.Core.Zip;
+
+// Панель старта контура DataCluster (arch/startup-panel/02-api.md): форма
+// параметров, прогон старта с online-статусами 11 шагов, self-stop, ZIP
+// export/import. Настройки — только в памяти; логина нет; публикация —
+// 127.0.0.1:5080 (compose), в контейнере — 0.0.0.0:8080 (ASPNETCORE_URLS).
+
+var builder = WebApplication.CreateBuilder(args);
+
+// Енумы состояния — строками (Idle/Running/…, как в pg-шаблоне).
+builder.Services.ConfigureHttpJsonOptions(options =>
+    options.SerializerOptions.Converters.Add(new JsonStringEnumConverter()));
+
+// docker доступ — через bind docker.sock (endpoint фасада), контур
+// оркестрируется фоновым прогоном; доска состояния — общая.
+builder.Services.AddSingleton<StartupParametersStore>();
+builder.Services.AddSingleton<StartupRunState>();
+builder.Services.AddSingleton<IStartupDocker, ContourDocker>();
+builder.Services.AddSingleton<ContourCleanup>();
+builder.Services.AddSingleton<StartupOrchestrator>();
+builder.Services.AddSingleton<PanelSelfStop>();
+
+var app = builder.Build();
+
+// Локальный запуск — 127.0.0.1:5080; в контейнере порт задаёт ASPNETCORE_URLS образа.
+if (Environment.GetEnvironmentVariable("ASPNETCORE_URLS") is null)
+    app.Urls.Add("http://127.0.0.1:5080");
+
+app.UseDefaultFiles();
+app.UseStaticFiles();
+
+// Текущие параметры формы.
+app.MapGet("/api/startup", (StartupParametersStore store) => store.Current);
+
+// Сохранить параметры: валидация формы (сеть непустая, N 1..7) — 400 при ошибке.
+app.MapPut("/api/startup", (StartupParametersStore store, StartupParameters parameters) =>
+{
+    var error = parameters.Validate();
+    if (error is not null)
+        return Results.ValidationProblem(new Dictionary<string, string[]> { ["parameters"] = [error] });
+    store.Update(parameters);
+    return Results.Ok(store.Current);
+});
+
+// Состояние прогона + доска 11 шагов (поллинг UI); DTO — общий с 202 /api/start.
+static object StateDto(StartupRunState state)
+{
+    var (run, startedAt, finishedAt, lastError, steps) = state.Snapshot();
+    return new { run, startedAt, finishedAt, lastError, steps };
+}
+
+app.MapGet("/api/state", (StartupRunState state) => Results.Ok(StateDto(state)));
+
+// Запустить прогон старта (arch/startup-panel/02-api.md §2): 202 + RunStateDto
+// (прогон Running); конфликт/валидация — ProblemDetails.
+app.MapPost("/api/start", (StartupOrchestrator orchestrator, StartupParametersStore store, StartupRunState state) =>
+{
+    var parameters = store.Current;
+    if (parameters.Validate() is { } validationError)
+        return Results.Problem(statusCode: 400, title: "Параметры старта невалидны", detail: validationError);
+    if (orchestrator.IsRunning || !orchestrator.TryStart(parameters))
+        return Results.Problem(statusCode: 409, title: "Конфликт прогона", detail: "Прогон старта уже выполняется");
+    return Results.Accepted("/api/state", StateDto(state));
+});
+
+// Self-stop панели: ответ уходит ДО останова (OnCompleted); вне контейнера — 409.
+app.MapPost("/api/stop", (HttpContext http, PanelSelfStop selfStop) =>
+{
+    if (!selfStop.IsAvailable)
+        return Results.Problem(
+            statusCode: 409, title: "Self-stop недоступен",
+            detail: "Панель запущена вне docker — self-stop недоступен");
+    http.Response.OnCompleted(() => selfStop.StopAsync(CancellationToken.None));
+    return Results.Ok(new { stopping = true });
+});
+
+// Export: ZIP настроек + сертов текущего пакета (без TLS — только настройки).
+app.MapGet("/api/export", (StartupParametersStore store) =>
+{
+    var payload = StartupZipCodec.Export(store.Current, store.Tls);
+    return Results.File(payload, "application/zip", "datacluster-startup-settings.zip");
+});
+
+// Import: multipart ZIP (settings.json + tls/*); битый архив — 400.
+app.MapPost("/api/import", async (HttpRequest request, StartupParametersStore store) =>
+{
+    if (!request.HasFormContentType || request.Form.Files.Count == 0)
+        return Results.Problem(
+            statusCode: 400, title: "Импорт не выполнен",
+            detail: "Ожидается multipart-форма с файлом ZIP");
+    var file = request.Form.Files[0];
+    await using var stream = file.OpenReadStream();
+    StartupParameters parameters;
+    TlsPackage? tls;
+    try
+    {
+        (parameters, tls) = StartupZipCodec.Import(stream);
+    }
+    catch (ApplicationException e)
+    {
+        return Results.Problem(statusCode: 400, title: "Импорт не выполнен", detail: e.Message);
+    }
+
+    store.Update(parameters);
+    if (tls is not null)
+        store.SetTls(tls);
+    return Results.Ok(store.Current);
+});
+
+app.Run();

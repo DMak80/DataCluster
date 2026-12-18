@@ -47,6 +47,7 @@ static async Task PrepareAsync(CancellationToken ct)
         }
 
         await Prepare.EnsureEtcdNodeImageAsync(root, ct);
+        await Prepare.EnsureStartupPanelImageAsync(root, ct);
     }
     finally
     {
@@ -87,6 +88,37 @@ internal static class Prepare
         ], ct, timeout: TimeSpan.FromMinutes(10),
             logFile: StaticProcessLogPath("etcdnode-image"));
         StaticPhase($"etcdnode-image datacluster/etcdnode:dev: ready in {sw.Elapsed.TotalSeconds:F0} s");
+    }
+
+    // Панель старта (arch/startup-panel/05-deployment.md §3): self-contained
+    // publish Api (RID хоста, как etcdnode) + docker build
+    // datacluster/startup-panel:dev — порядок прогона: etcdnode → panel.
+    public static async Task EnsureStartupPanelImageAsync(string root, CancellationToken ct)
+    {
+        var rid = System.Runtime.InteropServices.RuntimeInformation.ProcessArchitecture
+            == System.Runtime.InteropServices.Architecture.Arm64 ? "linux-arm64" : "linux-x64";
+        var publishDir = Path.Combine(root, "artifacts", "e2e", "startup-panel");
+
+        var sw = Stopwatch.StartNew();
+        StaticPhase($"panel-image datacluster/startup-panel:dev: dotnet publish StartupPanel.Api self-contained {rid} (host)…");
+        await RunAsync("dotnet",
+        [
+            "publish", $"{root}/src/DataCluster.StartupPanel.Api/DataCluster.StartupPanel.Api.csproj",
+            "-c", "Release", "-r", rid, "--self-contained", "-o", publishDir,
+            "--nologo", "/nodeReuse:false",
+        ], ct, timeout: TimeSpan.FromMinutes(10), env: NoMsBuildReuseEnv,
+            logFile: StaticProcessLogPath("startup-panel-publish"));
+        StaticPhase($"panel-image datacluster/startup-panel:dev: publish ready in {sw.Elapsed.TotalSeconds:F0} s — docker build (context root)…");
+
+        sw.Restart();
+        await RunAsync("docker",
+        [
+            "build", "-q", "-f", $"{root}/docker/startup-panel/Dockerfile",
+            "--build-arg", "STARTUP_PANEL_PUBLISH_DIR=artifacts/e2e/startup-panel",
+            "-t", "datacluster/startup-panel:dev", root,
+        ], ct, timeout: TimeSpan.FromMinutes(10),
+            logFile: StaticProcessLogPath("startup-panel-image"));
+        StaticPhase($"panel-image datacluster/startup-panel:dev: ready in {sw.Elapsed.TotalSeconds:F0} s");
     }
 
     // Корень репозитория: первый каталог вверх с docker/etcdnode/Dockerfile.

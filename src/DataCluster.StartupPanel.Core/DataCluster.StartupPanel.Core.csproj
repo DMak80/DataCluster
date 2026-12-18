@@ -1,0 +1,12 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+    <!-- Ядро панели старта: параметры формы и дефолты канона, TLS-генератор,
+         ZIP-кодек, docker-оркестрация старта контура (arch/startup-panel),
+         состояние прогона и self-stop. -->
+
+    <ItemGroup>
+        <ProjectReference Include="..\DataCluster.Shared.Core\DataCluster.Shared.Core.csproj"/>
+        <ProjectReference Include="..\DataCluster.Shared.Docker\DataCluster.Shared.Docker.csproj"/>
+    </ItemGroup>
+
+</Project>

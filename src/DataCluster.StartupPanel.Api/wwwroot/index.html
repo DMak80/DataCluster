@@ -1,0 +1,234 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Панель старта — DataCluster</title>
+    <style>
+        :root {
+            --bg: #eef1f6; --card: #ffffff; --ink: #1f2733; --muted: #67707d;
+            --line: #dfe4ec; --accent: #2f6fed; --accent-dark: #1d4ed8;
+            --ok: #16a34a; --bad: #dc2626; --warn: #d97706;
+        }
+        * { box-sizing: border-box; }
+        body { margin: 0; background: var(--bg); color: var(--ink);
+               font-family: system-ui, -apple-system, "Segoe UI", sans-serif; }
+        .header { background: linear-gradient(120deg, #16233b, #2f6fed);
+                  color: #fff; padding: 22px 28px; }
+        .header h1 { margin: 0; font-size: 22px; }
+        .header p { margin: 6px 0 0; color: #cdd9f2; font-size: 13px; max-width: 760px; }
+        .container { max-width: 860px; margin: 20px auto 40px; padding: 0 16px; }
+        .card { background: var(--card); border: 1px solid var(--line);
+                border-radius: 12px; box-shadow: 0 1px 3px rgba(16,24,40,.06);
+                padding: 18px 20px; margin-bottom: 16px; }
+        .card h2 { display: flex; align-items: center; gap: 10px;
+                   margin: 0 0 14px; font-size: 16px; }
+        .step-no { display: inline-flex; align-items: center; justify-content: center;
+                   width: 26px; height: 26px; border-radius: 50%; background: var(--accent);
+                   color: #fff; font-size: 13px; font-weight: 700; flex: none; }
+        .form-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px 24px; }
+        label { display: block; font-size: 13px; color: var(--muted); margin-bottom: 4px; }
+        input, select { width: 100%; padding: 8px 10px; font-size: 14px;
+                        border: 1px solid var(--line); border-radius: 8px; background: #fbfcfe; }
+        input:focus, select:focus { outline: 2px solid var(--accent); border-color: var(--accent); }
+        .hint { color: var(--muted); font-size: 12px; margin: 10px 0 0; }
+        .btn { display: inline-block; border: 0; border-radius: 8px; cursor: pointer;
+               padding: 9px 18px; font-size: 14px; font-weight: 600;
+               background: var(--accent); color: #fff; }
+        .btn:hover { background: var(--accent-dark); }
+        .btn.danger { background: var(--bad); }
+        .btn.ghost { background: #e8edf7; color: var(--accent); }
+        .toolbar { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+        #startup-message { font-size: 13px; }
+        #startup-message.ok { color: var(--ok); }
+        #startup-message.err { color: var(--bad); }
+        .steps-table { width: 100%; border-collapse: collapse; font-size: 13px; }
+        .steps-table th { text-align: left; color: var(--muted); font-weight: 500;
+                          padding: 6px 8px; border-bottom: 1px solid var(--line); }
+        .steps-table td { padding: 6px 8px; border-bottom: 1px solid #eef1f5; }
+        .badge { display: inline-block; font-size: 11px; padding: 2px 10px;
+                 border-radius: 999px; background: #e8edf7; color: var(--muted); }
+        .badge.Running { background: #dbeafe; color: var(--accent); }
+        .badge.Ok { background: #ecfdf3; color: var(--ok); }
+        .badge.Failed { background: #fee2e2; color: var(--bad); }
+        .detail { color: var(--muted); font-size: 12px; }
+        .footer-note { color: var(--muted); font-size: 12px; text-align: center; margin-top: 8px; }
+    </style>
+</head>
+<body>
+    <div class="header">
+        <h1>Панель старта — DataCluster</h1>
+        <p>Параметры старта контура (сеть, N managed-узлов, TLS), прогон старта
+           с online-статусами шагов, self-stop и перенос настроек ZIP.</p>
+    </div>
+
+    <div class="container">
+        <div class="card">
+            <h2><span class="step-no">1</span> Параметры старта</h2>
+            <div class="form-grid">
+                <div>
+                    <label for="network">Имя сети контура</label>
+                    <input id="network" />
+                </div>
+                <div>
+                    <label for="node-count">N managed-узлов (1–7)</label>
+                    <input id="node-count" type="number" min="1" max="7" />
+                </div>
+                <div>
+                    <label for="tls-mode">TLS</label>
+                    <select id="tls-mode">
+                        <option value="Generate">сгенерировать</option>
+                        <option value="Import">импортированный (ZIP)</option>
+                    </select>
+                </div>
+                <div>
+                    <label for="tls-file">ZIP-архив настроек (для импорта)</label>
+                    <input id="tls-file" type="file" accept=".zip" />
+                </div>
+            </div>
+            <p class="hint">
+                Пороги/циклы/слепки — фиксированные дефолты канона (редактируются
+                только админ-панелью). Настройки хранятся в памяти панели.
+            </p>
+        </div>
+
+        <div class="card">
+            <div class="toolbar">
+                <button class="btn" id="save">Сохранить параметры</button>
+                <button class="btn" id="start">Старт</button>
+                <button class="btn danger" id="stop">Стоп</button>
+                <button class="btn ghost" id="export">Export</button>
+                <button class="btn ghost" id="import">Import ZIP</button>
+                <span id="startup-message"></span>
+            </div>
+            <p class="hint">
+                «Стоп» останавливает только контейнер панели — контур продолжает работать.
+                Повторный «Старт» при живом контуре — сообщение «уже запущено».
+            </p>
+        </div>
+
+        <div class="card">
+            <h2><span class="step-no">2</span> Шаги старта</h2>
+            <table class="steps-table">
+                <thead><tr><th>#</th><th>Шаг</th><th>Состояние</th><th>Детали</th></tr></thead>
+                <tbody id="steps-body"></tbody>
+            </table>
+        </div>
+
+        <p class="footer-note">
+            Настройки хранятся только в памяти (перенос — ZIP); при ошибке шага
+            всё созданное удаляется, повторный «Старт» возможен.
+        </p>
+    </div>
+
+    <script>
+        const $ = (id) => document.getElementById(id);
+        const message = (text, cls) => {
+            const el = $('startup-message');
+            el.textContent = text;
+            el.className = cls || '';
+        };
+
+        const loadParameters = async () => {
+            const p = await (await fetch('/api/startup')).json();
+            $('network').value = p.network ?? '';
+            $('node-count').value = p.nodeCount ?? 3;
+            $('tls-mode').value = p.tlsMode ?? 'Generate';
+        };
+
+        const saveParameters = async () => {
+            const payload = {
+                network: $('network').value.trim(),
+                nodeCount: parseInt($('node-count').value, 10),
+                tlsMode: $('tls-mode').value,
+            };
+            const response = await fetch('/api/startup', {
+                method: 'PUT',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify(payload),
+            });
+            if (response.ok) message('Параметры сохранены', 'ok');
+            else {
+                const body = await response.json();
+                const errs = body.errors ? Object.values(body.errors).flat().join('; ') : 'ошибка валидации';
+                message(errs, 'err');
+            }
+        };
+
+        const start = async () => {
+            const response = await fetch('/api/start', { method: 'POST' });
+            const body = await response.json().catch(() => ({}));
+            if (response.ok) message('Старт запущен', 'ok');
+            else message(body.error || `ошибка ${response.status}`, 'err');
+            pollState();
+        };
+
+        const stop = async () => {
+            const response = await fetch('/api/stop', { method: 'POST' });
+            const body = await response.json().catch(() => ({}));
+            if (response.ok) message('Панель останавливается…', 'ok');
+            else message(body.error || `ошибка ${response.status}`, 'err');
+        };
+
+        const exportZip = () => { window.location.href = '/api/export'; };
+
+        const importZip = async () => {
+            const file = $('tls-file').files[0];
+            if (!file) { message('Выберите ZIP-файл', 'err'); return; }
+            const form = new FormData();
+            form.append('file', file);
+            const response = await fetch('/api/import', { method: 'POST', body: form });
+            if (response.ok) { message('Импорт выполнен', 'ok'); loadParameters(); }
+            else {
+                const body = await response.json().catch(() => ({}));
+                message(body.error || `ошибка ${response.status}`, 'err');
+            }
+        };
+
+        const renderState = (state) => {
+            const tbody = $('steps-body');
+            tbody.innerHTML = '';
+            (state.steps || []).forEach((step, index) => {
+                const row = document.createElement('tr');
+                const detail = document.createElement('span');
+                detail.className = 'detail';
+                detail.textContent = step.detail || '';
+                row.innerHTML =
+                    `<td>${index + 1}</td>` +
+                    `<td>${step.title}</td>` +
+                    `<td><span class="badge ${step.state}">${step.state}</span></td>`;
+                const td = document.createElement('td');
+                td.appendChild(detail);
+                row.appendChild(td);
+                tbody.appendChild(row);
+            });
+            if (state.lastError) message(state.lastError, 'err');
+            else if (state.run === 'Completed') message('Контур запущен', 'ok');
+        };
+
+        let pollTimer = null;
+        const pollState = async () => {
+            try {
+                const state = await (await fetch('/api/state')).json();
+                renderState(state);
+                if (state.run === 'Running' && pollTimer === null) {
+                    pollTimer = setInterval(pollState, 2000);
+                } else if (state.run !== 'Running' && pollTimer !== null) {
+                    clearInterval(pollTimer);
+                    pollTimer = null;
+                }
+            } catch {
+                // панель останавливается — поллинг прекращается сам
+            }
+        };
+
+        $('save').onclick = saveParameters;
+        $('start').onclick = start;
+        $('stop').onclick = stop;
+        $('export').onclick = exportZip;
+        $('import').onclick = importZip;
+        loadParameters();
+        pollState();
+    </script>
+</body>
+</html>

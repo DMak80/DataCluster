@@ -30,6 +30,10 @@ public interface IDockerEngine : IAsyncDisposable
     Task<Result> NetworkConnectAsync(string network, string container, CancellationToken ct);
     Task<Result> RemoveVolumeAsync(string name, CancellationToken ct);
     Task<Result<bool>> VolumeExistsAsync(string name, CancellationToken ct);
+
+    // GET /images/<name>/json: наличие образа на демоне (панель: fail-fast
+    // docker-check ДО создания объектов контура); 404 = false.
+    Task<Result<bool>> ImageExistsAsync(string image, CancellationToken ct);
     Task<Result> EnsureVolumeAsync(string name, CancellationToken ct);
 
     // Листинг имён томов по префиксу (GET /volumes, локальная фильтрация

@@ -1,0 +1,36 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+    <ItemGroup>
+        <Using Include="Xunit"/>
+        <Using Include="FluentAssertions"/>
+    </ItemGroup>
+
+    <ItemGroup>
+        <PackageReference Include="coverlet.collector">
+            <PrivateAssets>all</PrivateAssets>
+            <IncludeAssets>runtime; build; native; contentfiles; analyzers; buildtransitive</IncludeAssets>
+        </PackageReference>
+        <PackageReference Include="FluentAssertions"/>
+        <PackageReference Include="Microsoft.NET.Test.Sdk"/>
+        <PackageReference Include="xunit.runner.visualstudio">
+            <PrivateAssets>all</PrivateAssets>
+            <IncludeAssets>runtime; build; native; contentfiles; analyzers; buildtransitive</IncludeAssets>
+        </PackageReference>
+        <PackageReference Include="xunit.v3"/>
+    </ItemGroup>
+
+    <ItemGroup>
+        <ProjectReference Include="..\..\DataCluster.StartupPanel.Core\DataCluster.StartupPanel.Core.csproj"/>
+    </ItemGroup>
+
+    <ItemGroup>
+        <Using Include="DataCluster.Shared.Core"/>
+        <Using Include="DataCluster.Shared.Docker"/>
+        <Using Include="DataCluster.StartupPanel.Core"/>
+        <Using Include="DataCluster.StartupPanel.Core.Docker"/>
+        <Using Include="DataCluster.StartupPanel.Core.State"/>
+        <Using Include="DataCluster.StartupPanel.Core.Tls"/>
+        <Using Include="DataCluster.StartupPanel.Core.Zip"/>
+    </ItemGroup>
+
+</Project>

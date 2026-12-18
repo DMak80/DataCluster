@@ -1,0 +1,49 @@
+# StartupPanel — развёртывание
+
+Уровень 3. Dockerfile, compose и сборка образа (родитель —
+[README.md](README.md); модуль — [01-module.md](01-module.md)).
+
+## 1. Образ `datacluster/startup-panel:dev`
+
+`docker/startup-panel/Dockerfile`:
+
+- база — внешний образ локального registry
+  `192.168.0.1:5000/mcr.microsoft.com/dotnet/runtime:10.0` (aspnet-образ не
+  нужен: publish панели — self-contained и включает ASP.NET Core runtime);
+- сборка publish — НА ХОСТЕ, в образ — ТОЛЬКО артефакты:
+  `ARG STARTUP_PANEL_PUBLISH_DIR` → `COPY` publish-вывода в
+  `/opt/startup-panel/`; sdk-стадий и копирования исходников НЕТ;
+- `ENV ASPNETCORE_URLS=http://0.0.0.0:8080`, `EXPOSE 8080`;
+- CMD — бинарник publish-вывода;
+- запуск от root (доступ к `docker.sock` — root-группа сокета);
+- образ ЛОКАЛЬНЫЙ (`:dev`) — в registry НЕ класть.
+
+## 2. Compose `deploy/startup-panel/docker-compose.yml`
+
+Сервис `startup-panel`:
+
+| Параметр | Значение |
+|---|---|
+| `container_name` | `startup-panel` (адресат self-stop) |
+| `image` | `datacluster/startup-panel:dev` |
+| `ports` | `127.0.0.1:5080:8080` (единственная публикация) |
+| `volumes` | `/var/run/docker.sock:/var/run/docker.sock` |
+| `restart` | НЕТ (self-stop должен удерживаться) |
+| сети | дефолтная сеть compose-проекта; сети ДЦ в compose НЕТ — панель создаёт её сама ([03-startup-process.md](03-startup-process.md)) |
+| logging | `json-file` с ротацией |
+
+## 3. Сборка образов — `DataCluster.E2ePrepare`
+
+Один прогон prepare собирает ОБА образа, порядок: etcdnode → panel:
+
+1. self-contained publish `DataCluster.StartupPanel.Api`
+   (`-c Release -r linux-arm64|linux-x64` — RID по архитектуре хоста, как у
+   etcdnode) в `artifacts/e2e/startup-panel`;
+2. `docker build -f docker/startup-panel/Dockerfile
+   --build-arg STARTUP_PANEL_PUBLISH_DIR=…` →
+   `datacluster/startup-panel:dev`;
+3. `[PHASE]`-логи и per-process журналы — общий механизм `RunAsync`
+   prepare; лок подготовки общий.
+
+prepare только собирает образы и ничего не запускает: после прогона в
+docker не остаётся контейнеров/сетей/томов панели или контура.

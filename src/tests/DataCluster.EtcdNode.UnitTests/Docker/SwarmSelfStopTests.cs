@@ -43,6 +43,7 @@ public class SwarmSelfStopTests
         public Task<Result> NetworkConnectAsync(string network, string container, CancellationToken ct) => Ns();
         public Task<Result> RemoveVolumeAsync(string name, CancellationToken ct) => Ns();
         public Task<Result<bool>> VolumeExistsAsync(string name, CancellationToken ct) => Ns<bool>();
+        public Task<Result<bool>> ImageExistsAsync(string image, CancellationToken ct) => Ns<bool>();
         public Task<Result> EnsureVolumeAsync(string name, CancellationToken ct) => Ns();
         public Task<Result<IReadOnlyList<string>>> ListVolumesAsync(string namePrefix, CancellationToken ct) => Ns<IReadOnlyList<string>>();
         public Task<Result> EnsureVolumeAsync(string name, string labelKey, string label, CancellationToken ct) => Ns();

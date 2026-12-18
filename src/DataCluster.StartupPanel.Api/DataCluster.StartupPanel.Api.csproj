@@ -1,0 +1,10 @@
+<Project Sdk="Microsoft.NET.Sdk.Web">
+
+    <!-- Панель старта контура DataCluster (arch/startup-panel): endpoints
+         /api/startup|state|start|stop|export|import + static wwwroot. -->
+
+    <ItemGroup>
+        <ProjectReference Include="..\DataCluster.StartupPanel.Core\DataCluster.StartupPanel.Core.csproj"/>
+    </ItemGroup>
+
+</Project>

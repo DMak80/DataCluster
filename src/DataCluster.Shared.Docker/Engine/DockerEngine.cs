@@ -293,6 +293,20 @@ public sealed class DockerEngine(HttpClient httpClient, string? hostAlias) : IDo
             }
         });
 
+    public async Task<Result<bool>> ImageExistsAsync(string image, CancellationToken ct)
+        => await Result<bool>.FromAsync(async () =>
+        {
+            try
+            {
+                await SendAsync(HttpMethod.Get, $"/images/{Uri.EscapeDataString(image)}/json", ct: ct);
+                return true;
+            }
+            catch (DockerHttpException e) when (e.StatusCode == 404)
+            {
+                return false; // образа на демоне нет — docker-check fail-fast
+            }
+        });
+
     // POST /volumes/create; 409 «volume already exists» = успех (идемпотентность).
     public async Task<Result> EnsureVolumeAsync(string name, CancellationToken ct)
         => await EnsureVolumeAsync(name, labelKey: null!, label: null!, ct);
