@@ -187,7 +187,8 @@ JSON расширяется необязательным полем `client_ca_k
 Контейнер создаётся docker-транспортом из `/settings/docker/hosts/0`
 (Plain), в сети `/settings/docker/network`, hostname и network-alias =
 `<name>`, restart-политика `unless-stopped`, без томов, env — из
-декларации плюс выданный клиентский серт (для `adminpanel`).
+декларации; клиентский серт сервиса в env НЕ передаётся — сервис читает его
+из etcd (см. §4.4).
 
 ### 4.2. Состояния контейнера сервиса и переходы
 
@@ -418,7 +419,7 @@ tls/client.key
   `Parsing/{EtcdDomainParser,EtcdSnapshotsParser,WorkJournalParser,WorkerCertParser,WorkerEndpointsParser}`,
   `Workers/{WorkerApiGateway,WorkerCertService,WorkerHealthPoller,EtcdNodeHealthStore,WorkerNames,WorkerTlsHandler}`.
 - `Core`: `EtcdDomainInfo`, `EtcdStatus`, `EtcdSnapshot(Key)`,
-  `EtcdSnapshotExportInfo`, `WorkJournalInfo`, `WorkerApiCert/Endpoint/Health`,
+  `EtcdSnapshotExportInfo`, `WorkerApiCert/Endpoint/Health`,
   `Alert/AlertEngine`; правила: `etcd-unreachable`, `etcd-no-quorum`,
   `etcd-endpoint-down`, `etcd-alarm`, `snapshot-stale`,
   `etcd-snapshot-export-failed`, `etcd-snapshot-export-stale`,
