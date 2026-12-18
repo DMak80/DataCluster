@@ -188,13 +188,17 @@ EtcdNode сопровождает управляемые сервисы (`/setti
   "updated_by":"<username|etcdnode>"}`;
   писатель — seed (bootstrap) и лидер EtcdNode (перевыпуск серверного
   серта); читатели — каждый агент; панель читает только метаданные серта и
-  `client_ca_pem`; закрытые ключи (`key_pem`, `client_ca_key_pem`) панель не
-  читает и не отдаёт.
+  `client_ca_pem`; закрытые ключи серверного серта (`key_pem`,
+  `client_ca_key_pem`) панель не читает и не отдаёт. Свой клиентский серт
+  и его `key_pem` панель читает из
+  `/workers/api_tls/clients/adminpanel` (исключение для mTLS).
 - В таблицу §1 добавить строку `/workers/api_tls/clients/<name>`: JSON
   `{"cert_pem":"<PEM>","key_pem":"<PEM>","updated_unix":<unix>,
   "updated_by":"etcdnode"}`; пишет только лидер EtcdNode; читает сам сервис
-  (свой ключ) и панель (свой ключ и проверка сертов всех объявленных
-  клиентов); удаление сервиса из декларации ключ не удаляет.
+  (свой `cert_pem`+`key_pem`) и панель (свой
+  `/workers/api_tls/clients/adminpanel` — `cert_pem`+`key_pem`; чужие
+  клиенты — только `cert_pem` для проверки); удаление сервиса из
+  декларации ключ не удаляет.
 - Переписать абзац под таблицей §1 о писателях/читателях: панель НЕ пишет
   `/workers/api_tls/**`; серверный серт пишут seed и лидер; клиентские —
   только лидер.
@@ -229,6 +233,10 @@ EtcdNode сопровождает управляемые сервисы (`/setti
 
 - `grep -n 'client_ca_key_pem\|СОХРАНЯЕТ\|clients/<name>'
   arch/etcdnode/00-etcd-contract.md` — поле, инвариант и ветка есть.
+- `grep -n 'key_pem' arch/etcdnode/00-etcd-contract.md` — есть запрет
+  серверного `key_pem` и исключение для `clients/adminpanel`.
+- `grep -n 'clients/adminpanel' arch/etcdnode/00-etcd-contract.md` — есть
+  исключение для собственного `cert_pem`+`key_pem` панели.
 - `grep -ni 'удаление.*ключ' arch/etcdnode/00-etcd-contract.md` —
   зафиксировано, что удаление декларации не удаляет ключ.
 
@@ -362,8 +370,9 @@ EtcdNode сопровождает управляемые сервисы (`/setti
 - `07-api.md`:
   - в §3 «Серверный серт и дискавери» заменить писателя: серверный серт
     пишут seed (bootstrap) и лидер EtcdNode (перевыпуск), панель — только
-    читает; панель читает метаданные и `client_ca_pem`, но не `key_pem` и
-    не `client_ca_key_pem`;
+    читает; панель читает метаданные и `client_ca_pem` серверного ключа, но
+    не его `key_pem` и не `client_ca_key_pem`; свой клиентский серт и
+    `key_pem` панель читает из `/workers/api_tls/clients/adminpanel`;
   - добавить абзац о `/workers/api_tls/clients/<name>`: пишет только лидер,
     читают сервис и панель; внешней инициации выпуска нет;
   - в §4 «Потребители» зафиксировать: панель — клиент только мутаций
@@ -678,11 +687,12 @@ ZIP.
      и по тику; слушает 8080; публикация `0.0.0.0:7080` — EtcdNode по
      декларации; HTTP-режима нет; docker HEALTHCHECK
      `curl -fk https://127.0.0.1:8080/api/healthz`.
-  6. mTLS: клиентский серт из `/workers/api_tls/clients/adminpanel`,
-     перечитывание по `updated_unix`; доверие `client_ca_pem` из
-     `/workers/api_tls/etcdnode`; URL — живые `/etcd/api/*`; нет живых —
-     503 + `worker-api-unreachable`; периодический `/healthz` агентов →
-     `worker-unhealthy`; панель не читает `key_pem`/`client_ca_key_pem`.
+  6. mTLS: клиентский серт из `/workers/api_tls/clients/adminpanel` —
+     панель читает `cert_pem`+`key_pem`, перечитывает по `updated_unix`;
+     доверие `client_ca_pem` из `/workers/api_tls/etcdnode`; URL — живые
+     `/etcd/api/*`; нет живых — 503 + `worker-api-unreachable`;
+     периодический `/healthz` агентов → `worker-unhealthy`; серверный
+     `key_pem`/`client_ca_key_pem` панель не читает.
   7. Отказы: etcd недоступен — снапшот жив, stale-алерт, вход
      fail-closed; нет клиентского серта — read-only etcd, мутации
      недоступны, проверка сертов красная; нет CA-ключа — выпуск
@@ -723,8 +733,10 @@ ZIP.
   2. Читаемые ключи — таблица «Ключ/префикс | В модель | Назначение |
      Канон»: `/etcd/config`, `/etcd/nodes/*/state|placed_on`,
      `/etcd/snapshots`, `/etcd/api/*`, `/workers/api_tls/etcdnode`
-     (только метаданные и `client_ca_pem`), `/workers/api_tls/clients/
-     <name>` (свой и проверка всех объявленных), `/settings/services/**`
+     (только метаданные и `client_ca_pem`; серверный `key_pem`/
+     `client_ca_key_pem` не читает), `/workers/api_tls/clients/<name>`
+     (свой `adminpanel` — `cert_pem`+`key_pem`; чужие — только `cert_pem`
+     для проверки), `/settings/services/**`
      (только `api-client` и имена для проверки), `/settings/adminpanel/**`,
      `/settings/docker/network`. Форматы НЕ дублировать — ссылка на
      `../etcdnode/00-etcd-contract.md` §1/§5/§6/§7.
@@ -760,14 +772,20 @@ ZIP.
   7. Обработка сбоев: нет живых `/etcd/api/*` — 503 + critical
      `worker-api-unreachable`; битый JSON — parseError, ключ не трогаем.
 - Явно: панель никогда не пишет `/etcd/**` и `/workers/api_tls/**`;
-  закрытые ключи (`key_pem`, `client_ca_key_pem`) не читает и не отдаёт.
+  серверный `key_pem`/`client_ca_key_pem` не читает и не отдаёт; свой
+  клиентский `key_pem` читает из `/workers/api_tls/clients/adminpanel` для
+  mTLS, но не отдаёт в API/UI/логи; `cert_pem` чужих клиентов читает
+  только для проверки.
 
 **Проверка.**
 
 - `grep -ni 'clusters/\|/service/\|pgworker\|kafkaworker\|valkeyworker\|
   s3worker\|Patroni\|Npgsql' arch/adminpanel/02-etcd-contract.md` — пусто.
-- `grep -n 'client_ca_key_pem\|key_pem' arch/adminpanel/02-etcd-contract.md`
-  — только явные запреты чтения.
+- `grep -n 'key_pem' arch/adminpanel/02-etcd-contract.md` — есть запрет
+  для `/workers/api_tls/etcdnode` и исключение для
+  `/workers/api_tls/clients/adminpanel` (`cert_pem`+`key_pem`).
+- `grep -n 'client_ca_key_pem' arch/adminpanel/02-etcd-contract.md` — только
+  запрет чтения/отдачи.
 - В таблице ключей нет колонки с полным JSON-форматом: форматы — по
   ссылке на 00.
 
@@ -1011,7 +1029,7 @@ ZIP.
 | Пропущен `tls/ca.key` в ZIP | Импорт без CA-ключа молча стартует и не выпускает серты | T9: 6 файлов, fail-fast; гейт по `grep` |
 | 11/12 шагов расходятся между 02/03/README | Старт-панель и канон противоречат | T7/T8: 12 шагов, `panel-ready` после `managed-nodes`; T16 §9 |
 | Перепутаны имена `datacluster/adminpanel:dev` и `pgworker/etcdnode:dev` | Проверка образа и compose смотрят не туда | T16 §9: точные строки, запрет pg-префиксов |
-| Панель читает закрытые ключи | Утечка `key_pem`/`client_ca_key_pem` в API | T3/T12/T13: только метаданные и `client_ca_pem`; гейт по `key_pem` |
+| Панель читает чужие/серверные ключи | Утечка `key_pem`/`client_ca_key_pem` в API | T3/T12/T13: серверный `key_pem`/`client_ca_key_pem` не читает; свой клиентский `key_pem` читает для mTLS, но не отдаёт; гейт `key_pem` проверяет исключение |
 | Ремонт панели запускает зачистку | Живой контур уничтожается при неудаче ремонта | T8: неудача ремонта — `Failed` без зачистки |
 | Численные бюджеты «подкручены» | Нарушение правил проекта | Новых бюджетов нет: `nodeBootSec`, `scanIntervalSec` — существующие |
 
@@ -1153,6 +1171,7 @@ C1 создаёт контракт и процессы; C2 ссылается н
 | N22 | T6 перечисляет все три фразы 08 §1 и заменяет их на две группы функций; «Больше в 08 не менять» заменено на «Других правок в 08 нет» |
 | N23 | итог §7 пересчитан по таблице: 1 159…1 494 строки |
 | N24 | T16 §3: adminpanel/README ссылается на родителя и соседей по матрице §4, дочерние — только 01–03 |
+| N25 | запрет `key_pem`/`client_ca_key_pem` сужен до серверного `/workers/api_tls/etcdnode`; T3/T6/T12/T13 и проверки фиксируют чтение своего `cert_pem`+`key_pem` из `/workers/api_tls/clients/adminpanel` |
 
-N1–N24 и согласованность 08 §1 закрыты; новых требований вне спеки не
+N1–N25 и согласованность 08 §1 закрыты; новых требований вне спеки не
 добавлено.
