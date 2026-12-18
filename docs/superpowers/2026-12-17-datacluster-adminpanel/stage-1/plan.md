@@ -23,7 +23,8 @@ EtcdNode сопровождает управляемые сервисы (`/setti
 - новые `arch/etcdnode/processes/e-services.md`,
   `arch/etcdnode/processes/f-api-tls.md`;
 - `arch/etcdnode/01-agent.md`, `arch/etcdnode/07-api.md`,
-  `arch/etcdnode/README.md` — место функций, читатели/писатели;
+  `arch/etcdnode/08-operability.md`, `arch/etcdnode/README.md` — место
+  функций, читатели/писатели, лидерские группы;
 - `arch/startup-panel/README.md`, `01-module.md`, `02-api.md`,
   `03-startup-process.md`, `04-tls-zip.md`, `05-deployment.md`;
 - новые `arch/adminpanel/README.md`, `01-architecture.md`,
@@ -32,7 +33,7 @@ EtcdNode сопровождает управляемые сервисы (`/setti
 
 **Не входит:** `src/**`, `docker/**`, `deploy/**`, тесты; `arch/roadmap/**`;
 `arch/etcdnode/02-snapshots.md`, `03-restore.md`, `04-placement.md`,
-`05-membership.md`, `06-node-supervision.md`, `08-operability.md`,
+`05-membership.md`, `06-node-supervision.md`,
 `processes/a-membership.md`…`d-seed-lifecycle.md`, `processes/enums.md`;
 `docs/superpowers/.../spec.md`, `draft.md`; `pg/**` — только чтение.
 
@@ -40,8 +41,8 @@ EtcdNode сопровождает управляемые сервисы (`/setti
 канон не противоречит `arch/etcdnode/00-etcd-contract.md` и
 `arch/startup-panel/*`; все ссылки ведут на существующие документы и
 иерархичны; в `arch/` нет дублей форматов ключей и исторических пассажей; в
-диффе нет файлов вне `arch/**`, этого плана и `stage-1/review.md`;
-`git diff --check` чистый.
+диффе нет файлов вне `arch/**` (включая `arch/etcdnode/08-operability.md`),
+этого плана и `stage-1/review.md`; `git diff --check` чистый.
 
 ## 1. Таблица «пункт спеки → задача плана»
 
@@ -216,8 +217,8 @@ EtcdNode сопровождает управляемые сервисы (`/setti
   слепки/обслуживание).
 - Ссылки: `processes/f-api-tls.md` — состояния и выпуск;
   `processes/e-services.md` — когда нужен клиентский серт.
-- Согласование: `08-operability.md` §1 не переписывается; e-services и
-  f-api-tls — шаги существующего лидерского reconcile-тика, отдельного
+- Согласование: `08-operability.md` §1 переписывается по T6 (две группы
+  функций; `ReconcileLoop` включает e-services/f-api-tls); отдельного
   клейма/цикла нет (см. §9).
 
 **Проверка.**
@@ -336,7 +337,7 @@ EtcdNode сопровождает управляемые сервисы (`/setti
 карту обязанностей EtcdNode; убрать писательство сертов панелью.
 
 **Файлы.** `arch/etcdnode/01-agent.md`, `arch/etcdnode/07-api.md`,
-`arch/etcdnode/README.md`.
+`arch/etcdnode/README.md`, `arch/etcdnode/08-operability.md`.
 
 **Что сделать.**
 
@@ -378,6 +379,14 @@ EtcdNode сопровождает управляемые сервисы (`/setti
     проверки и своего mTLS;
   - в §5 «Свойства» зафиксировать: все лидерские функции — под одним
     клеймом; операции сервисов идемпотентны по факту.
+- `08-operability.md` §1:
+  - заменить «Под единым лидер-клеймом работают две функции: состав и
+    надзор… (и слепки/обслуживание)» на формулировку про две ГРУППЫ
+    функций под одним клеймом: `ReconcileLoop` — состав/надзор +
+    сопровождение сервисов (`e-services`) + серты API (`f-api-tls`);
+    `SnapshotLoop` — слепки/обслуживание;
+  - в таблице §1 в строке `ReconcileLoop` добавить шаги сопровождения
+    сервисов и сертов API. Больше в 08 ничего не менять.
 
 **Проверка.**
 
@@ -385,8 +394,10 @@ EtcdNode сопровождает управляемые сервисы (`/setti
   T6).
 - `grep -Rni 'обе лидерские функции' arch/etcdnode/00-etcd-contract.md
   arch/etcdnode/01-agent.md arch/etcdnode/07-api.md
-  arch/etcdnode/README.md` — пусто (08 не входит в правку и проверяется
-  отдельно по §9).
+  arch/etcdnode/08-operability.md arch/etcdnode/README.md` — пусто.
+- `grep -ni 'две группы функций' arch/etcdnode/08-operability.md` — новая
+  формулировка есть; в строке `ReconcileLoop` таблицы §1 добавлены
+  `e-services` и `f-api-tls`.
 - `grep -Rni 'e-services\|f-api-tls' arch/etcdnode/01-agent.md
   arch/etcdnode/README.md` — процессы упомянуты, прямых ссылок README на
   уровень 4 нет.
@@ -848,7 +859,8 @@ ZIP.
    `git diff --name-only "$BASE"...HEAD` и `git status --short`.
    Допустимы только `arch/README.md`, `arch/etcdnode/00-etcd-contract.md`,
    `arch/etcdnode/01-agent.md`, `arch/etcdnode/07-api.md`,
-   `arch/etcdnode/README.md`, `arch/etcdnode/processes/e-services.md`,
+   `arch/etcdnode/08-operability.md`, `arch/etcdnode/README.md`,
+   `arch/etcdnode/processes/e-services.md`,
    `arch/etcdnode/processes/f-api-tls.md`, `arch/startup-panel/README.md`,
    `arch/startup-panel/01-module.md`, `arch/startup-panel/02-api.md`,
    `arch/startup-panel/03-startup-process.md`,
@@ -962,7 +974,7 @@ ZIP.
 | Иерархия | добавленные/изменённые ссылки | матрица §4 и T16 §3 соблюдены |
 | Якоря | `§N` указывает на существующий раздел | все `§` разрешаются |
 | Дубли | формат ключей и хэш — только в 00 | в остальных — ссылки |
-| Непротиворечивость | 00 §5 не перенумерован; startup-panel 11→12 согласован; писатель сертов — seed/лидер | расхождений нет |
+| Непротиворечивость | 00 §5 не перенумерован; startup-panel 11→12; 08 §1 — две группы функций; писатель сертов — seed/лидер | расхождений нет |
 | Историчность | нет «перенесено/ранее/было 11» | пусто |
 | Точные строки | `$sha256$`, `tls/ca.key`, `panel-ready`, `0.0.0.0:7080`, `client_ca_key_pem` | присутствуют |
 | Опечатки имён | `datacluster/adminpanel:dev`, `datacluster/etcdnode:dev` | без pg-префиксов |
@@ -976,7 +988,6 @@ ZIP.
 |---|---|---|
 | Серт сервиса — из etcd, env не используется (спека §4.1/§4.4); риск — реализация попытается передать серт через env | Канон может закрепить лишний env и сломать mTLS | T4/§9.1: серт читается из `/workers/api_tls/clients/<name>`, env не используется; сверять с решениями спеки №3/№10 |
 | `WorkJournalInfo` есть в списке Core §6.2, но `/etcd/work` вне панельного контракта 00 §1 | Панель получит мёртвый DTO или лишний ключ | Канон adminpanel не включает журнал (T12/T13); источник ключей — 00 §1 |
-| `08-operability.md` §1 говорит о двух лидерских функциях | Читатель может увидеть противоречие с e-services/f-api-tls | Новые процессы — шаги существующего reconcile-тика под тем же `/etcd/leader`, без нового клейма/цикла (T4/T5/T6); 08 не переписывается |
 | `d-seed-lifecycle.md` §0 перечисляет поля JSON без `client_ca_key_pem` | Формально неполный перечень bootstrap-записи | 00 §1/§7 — источник формата; процесс ссылается на 00; при ревью — проверить, что перечень не читается как исчерпывающий |
 | Дублирование форматов ключей в startup-panel/adminpanel | Расхождение канона при будущих правках | Гейт T16 §5: форматы и хэш — только в 00; остальные — ссылки |
 | Неверная иерархия cross-branch ссылок | Ссылка «через уровень» | Матрица §4; проверка T16 §3 |
@@ -1000,6 +1011,7 @@ ZIP.
 | `arch/etcdnode/01-agent.md` | правка | +15…20 |
 | `arch/etcdnode/07-api.md` | правка | +20…30 |
 | `arch/etcdnode/README.md` | правка | +20…30 |
+| `arch/etcdnode/08-operability.md` | правка | +5…8 |
 | `arch/startup-panel/README.md` | правка | +12…18 |
 | `arch/startup-panel/01-module.md` | правка | +10…15 |
 | `arch/startup-panel/02-api.md` | правка | +15…20 |
@@ -1012,7 +1024,7 @@ ZIP.
 | `arch/adminpanel/03-panels.md` | новый | 200…250 |
 | `arch/README.md` | правка | +10…15 |
 
-Итого: 17 файлов, оценка объёма — 1 150…1 450 строк; кода нет.
+Итого: 18 файлов, оценка объёма — 1 155…1 458 строк; кода нет.
 
 **Предлагаемые коммиты (выполняет лид/исполнитель; автор плана не
 коммитит):**
@@ -1020,7 +1032,7 @@ ZIP.
 | Коммит | Содержание | Файлы |
 |---|---|---|
 | C1 | контракт управляемых сервисов, CA-ключ и клиентские серты | 00, `e-services.md`, `f-api-tls.md` |
-| C2 | место функций в EtcdNode и читатели/писатели | 01, 07, `etcdnode/README.md` |
+| C2 | место функций в EtcdNode и читатели/писатели | 01, 07, 08, `etcdnode/README.md` |
 | C3 | канон старт-панели: пароль, 12 шагов, CA-ключ, ремонт, образ | `startup-panel/*` (6 файлов) |
 | C4 | канон админ-панели и состав компонентов | `adminpanel/*` (4 файла), `arch/README.md` |
 
@@ -1034,9 +1046,8 @@ C1 создаёт контракт и процессы; C2 ссылается н
 - `arch/roadmap/**` — `t04-adminpanel-settings` уже заведён; новых пунктов
   нет.
 - `arch/etcdnode/02-snapshots.md`, `03-restore.md`, `04-placement.md`,
-  `05-membership.md`, `06-node-supervision.md`, `08-operability.md` —
-  факты этих документов не переписываются; новые процессы встроены в
-  существующий лидерский reconcile-тик (см. §9).
+  `05-membership.md`, `06-node-supervision.md` — факты этих документов не
+  переписываются.
 - `arch/etcdnode/processes/a-membership.md`, `b-node-supervisor.md`,
   `c-snapshot-export.md`, `d-seed-lifecycle.md`, `enums.md` — не
   правятся; перечни этих документов не дублируются в новых файлах.
@@ -1075,8 +1086,8 @@ C1 создаёт контракт и процессы; C2 ссылается н
 8. **Новые процессы — внутри существующего лидерского тика.** e-services
    и f-api-tls исполняются под тем же `/etcd/leader` и тем же
    `scanIntervalSec`, без нового клейма и без нового цикла. Поэтому 08
-   §1 (две группы лидерских циклов) не переписывается; README/01
-   фиксируют новые шаги.
+   §1 переписывается по T6: две группы функций, `ReconcileLoop` включает
+   e-services/f-api-tls; README/01 фиксируют новые шаги.
 9. **`d-seed-lifecycle.md` не правится.** `/settings/services/**` и
    `/settings/adminpanel/**` входят в уже названный `/settings/**`;
    формат JSON `/workers/api_tls/etcdnode` — источник 00 §1, а не
@@ -1121,5 +1132,7 @@ C1 создаёт контракт и процессы; C2 ссылается н
 | N18 | T16 фиксирует базу гейтов: до коммитов или `git diff "$BASE"...HEAD` + `git status --short` |
 | N19 | сводная таблица §5: «Состав диффа» включает `stage-1/review.md` |
 | N20 | риск-строка и §9.1 переформулированы под текущую спеку §4.1/§4.4 (серт из etcd, env не используется); ссылка на решения №3/№10 |
+| 08 §1 | T6 включает `08-operability.md`: две группы функций, `ReconcileLoop` + e-services/f-api-tls; §7/§8/T16/§0 обновлены, риск-строка удалена |
 
-N1–N20 закрыты; новых требований вне спеки не добавлено.
+N1–N20 и согласованность 08 §1 закрыты; новых требований вне спеки не
+добавлено.
