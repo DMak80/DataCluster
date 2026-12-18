@@ -100,7 +100,7 @@ ZIP `settings.json` — [04-tls-zip.md](04-tls-zip.md) §2) и использу�
   "finishedAtUnix": null,
   "lastError": null,
   "steps": [
-    { "id": "docker-check", "title": "Проверка docker и образа",
+    { "id": "docker-check", "title": "Проверка docker и образов",
       "state": "Ok", "detail": "" }
     // … ровно 12 шагов [03-startup-process.md](03-startup-process.md)
   ]

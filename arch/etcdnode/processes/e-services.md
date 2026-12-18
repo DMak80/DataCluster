@@ -73,7 +73,7 @@
 | `STOPPED` | контейнер есть, но не Running | `start` | `RUNNING`; ошибка docker-операции → `FAILED` |
 | `DRIFTED` | Running, но image ID, env или порты не совпадают с декларацией | `remove force` → `create` → `start` | `RUNNING`; ошибка docker-операции → `FAILED` |
 | `RUNNING` | Running и конфигурация совпадает | ничего | `RUNNING` |
-| `FAILED` | операция выпуска серта контейнера или docker-операция не удалась | лог «сервис, операция, причина»; повтор на следующем тике | `ABSENT`/`STOPPED`/`DRIFTED` по факту следующего тика |
+| `FAILED` | docker-операция не удалась | лог «сервис, операция, причина»; повтор на следующем тике | `ABSENT`/`STOPPED`/`DRIFTED` по факту следующего тика |
 
 Попытка выпуска серта при `api-client=true` не блокирует `create`/`start`:
 отказ выпуска серта (например, нет `client_ca_key_pem`) фиксирует

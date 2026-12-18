@@ -52,7 +52,7 @@ managed-узлы читают его из etcd ([etcdnode/01-agent.md](../etcdno
 | `GET /api/export` | выгрузка настроек + сертов в ZIP |
 | `POST /api/import` | загрузка ZIP (настройки + серты) |
 | `GET /api/images` | список образов контура (`datacluster/etcdnode:dev` и `datacluster/adminpanel:dev`) |
-| `POST /api/check` | проверка docker-соединения (версия/архитектура демона) и образа узла по параметрам подключения |
+| `POST /api/check` | проверка docker-соединения (версия/архитектура демона) и обоих образов по параметрам подключения |
 
 Полные контракты — [02-api.md](02-api.md); статическая страница —
 `wwwroot/index.html` (форма, кнопки «Старт»/«Стоп», таблица шагов,

@@ -22,6 +22,8 @@ EtcdNode сопровождает управляемые сервисы (`/setti
   `/workers/api_tls/clients/<name>`;
 - новые `arch/etcdnode/processes/e-services.md`,
   `arch/etcdnode/processes/f-api-tls.md`;
+- `arch/etcdnode/processes/d-seed-lifecycle.md` — точечно: поле
+  `client_ca_key_pem?` в перечне bootstrap-JSON;
 - `arch/etcdnode/01-agent.md`, `arch/etcdnode/07-api.md`,
   `arch/etcdnode/08-operability.md`, `arch/etcdnode/README.md` — место
   функций, читатели/писатели, лидерские группы;
@@ -34,7 +36,8 @@ EtcdNode сопровождает управляемые сервисы (`/setti
 **Не входит:** `src/**`, `docker/**`, `deploy/**`, тесты; `arch/roadmap/**`;
 `arch/etcdnode/02-snapshots.md`, `03-restore.md`, `04-placement.md`,
 `05-membership.md`, `06-node-supervision.md`,
-`processes/a-membership.md`…`d-seed-lifecycle.md`, `processes/enums.md`;
+`processes/a-membership.md`, `b-node-supervisor.md`,
+`c-snapshot-export.md`, `processes/enums.md`;
 `docs/superpowers/.../spec.md`, `draft.md`; `pg/**` — только чтение.
 
 **Критерий достижения:** по каждому пункту спеки §3–§6 есть задача плана;
@@ -889,7 +892,9 @@ ZIP.
    `arch/etcdnode/01-agent.md`, `arch/etcdnode/07-api.md`,
    `arch/etcdnode/08-operability.md`, `arch/etcdnode/README.md`,
    `arch/etcdnode/processes/e-services.md`,
-   `arch/etcdnode/processes/f-api-tls.md`, `arch/startup-panel/README.md`,
+   `arch/etcdnode/processes/f-api-tls.md`,
+   `arch/etcdnode/processes/d-seed-lifecycle.md`,
+   `arch/startup-panel/README.md`,
    `arch/startup-panel/01-module.md`, `arch/startup-panel/02-api.md`,
    `arch/startup-panel/03-startup-process.md`,
    `arch/startup-panel/04-tls-zip.md`,
@@ -1022,7 +1027,6 @@ ZIP.
 |---|---|---|
 | Серт сервиса — из etcd, env не используется (спека §4.1/§4.4); риск — реализация попытается передать серт через env | Канон может закрепить лишний env и сломать mTLS | T4/§9.1: серт читается из `/workers/api_tls/clients/<name>`, env не используется; сверять с решениями спеки №3/№10 |
 | `WorkJournalInfo` есть в списке Core §6.2, но `/etcd/work` вне панельного контракта 00 §1 | Панель получит мёртвый DTO или лишний ключ | Канон adminpanel не включает журнал (T12/T13); источник ключей — 00 §1 |
-| `d-seed-lifecycle.md` §0 перечисляет поля JSON без `client_ca_key_pem` | Формально неполный перечень bootstrap-записи | 00 §1/§7 — источник формата; процесс ссылается на 00; при ревью — проверить, что перечень не читается как исчерпывающий |
 | Дублирование форматов ключей в startup-panel/adminpanel | Расхождение канона при будущих правках | Гейт T16 §5: форматы и хэш — только в 00; остальные — ссылки |
 | Неверная иерархия cross-branch ссылок | Ссылка «через уровень» | Матрица §4; проверка T16 §3 |
 | Исторические пассажи «перенесено из pg» | Нарушение правил канона | Гейт T16 §6 |
@@ -1042,6 +1046,7 @@ ZIP.
 | `arch/etcdnode/00-etcd-contract.md` | правка | +110…140 |
 | `arch/etcdnode/processes/e-services.md` | новый | 140…180 |
 | `arch/etcdnode/processes/f-api-tls.md` | новый | 130…170 |
+| `arch/etcdnode/processes/d-seed-lifecycle.md` | правка | +1 |
 | `arch/etcdnode/01-agent.md` | правка | +15…20 |
 | `arch/etcdnode/07-api.md` | правка | +20…30 |
 | `arch/etcdnode/README.md` | правка | +20…30 |
@@ -1058,14 +1063,14 @@ ZIP.
 | `arch/adminpanel/03-panels.md` | новый | 200…250 |
 | `arch/README.md` | правка | +10…15 |
 
-Итого: 18 файлов, оценка объёма — 1 159…1 494 строк; кода нет.
+Итого: 19 файлов, оценка объёма — 1 160…1 495 строк; кода нет.
 
 **Предлагаемые коммиты (выполняет лид/исполнитель; автор плана не
 коммитит):**
 
 | Коммит | Содержание | Файлы |
 |---|---|---|
-| C1 | контракт управляемых сервисов, CA-ключ и клиентские серты | 00, `e-services.md`, `f-api-tls.md` |
+| C1 | контракт управляемых сервисов, CA-ключ и клиентские серты | 00, `d-seed-lifecycle.md`, `e-services.md`, `f-api-tls.md` |
 | C2 | место функций в EtcdNode и читатели/писатели | 01, 07, 08, `etcdnode/README.md` |
 | C3 | канон старт-панели: пароль, 12 шагов, CA-ключ, ремонт, образ | `startup-panel/*` (6 файлов) |
 | C4 | канон админ-панели и состав компонентов | `adminpanel/*` (4 файла), `arch/README.md` |
@@ -1083,8 +1088,8 @@ C1 создаёт контракт и процессы; C2 ссылается н
   `05-membership.md`, `06-node-supervision.md` — факты этих документов не
   переписываются.
 - `arch/etcdnode/processes/a-membership.md`, `b-node-supervisor.md`,
-  `c-snapshot-export.md`, `d-seed-lifecycle.md`, `enums.md` — не
-  правятся; перечни этих документов не дублируются в новых файлах.
+  `c-snapshot-export.md`, `enums.md` — не правятся; перечни этих
+  документов не дублируются в новых файлах.
 - `docs/superpowers/2026-12-17-datacluster-adminpanel/spec.md` и
   `draft.md` — только чтение.
 - `pg/**` — только чтение исходников для trim; в канон не переносится
@@ -1122,10 +1127,10 @@ C1 создаёт контракт и процессы; C2 ссылается н
    `scanIntervalSec`, без нового клейма и без нового цикла. Поэтому 08
    §1 переписывается по T6: две группы функций, `ReconcileLoop` включает
    e-services/f-api-tls; README/01 фиксируют новые шаги.
-9. **`d-seed-lifecycle.md` не правится.** `/settings/services/**` и
-   `/settings/adminpanel/**` входят в уже названный `/settings/**`;
-   формат JSON `/workers/api_tls/etcdnode` — источник 00 §1, а не
-   перечень полей процесса.
+9. **`d-seed-lifecycle.md` дополняется точечно.** Перечень полей
+   bootstrap-JSON `/workers/api_tls/etcdnode` дополняется полем
+   `client_ca_key_pem?`; формат остаётся в 00 §1. Других правок в
+   d-seed-lifecycle нет.
 10. **SAN серверного серта** = канонический набор + фактические DNS-имена
     членов из member list; дубликаты убираются. Число managed-узлов сверх
     7 покрывается фактическими именами.
@@ -1172,6 +1177,7 @@ C1 создаёт контракт и процессы; C2 ссылается н
 | N23 | итог §7 пересчитан по таблице: 1 159…1 494 строки |
 | N24 | T16 §3: adminpanel/README ссылается на родителя и соседей по матрице §4, дочерние — только 01–03 |
 | N25 | запрет `key_pem`/`client_ca_key_pem` сужен до серверного `/workers/api_tls/etcdnode`; T3/T6/T12/T13 и проверки фиксируют чтение своего `cert_pem`+`key_pem` из `/workers/api_tls/clients/adminpanel` |
+| Код-ревью N7 | `d-seed-lifecycle.md` §0 дополняется полем `client_ca_key_pem?`; обновлены §0/§7/§8/T16/§9.9, риск-строка снята |
 
-N1–N25 и согласованность 08 §1 закрыты; новых требований вне спеки не
-добавлено.
+N1–N25, код-ревью N7 и согласованность 08 §1 закрыты; новых требований
+вне спеки не добавлено.
