@@ -27,8 +27,9 @@ Dockerfile и численные бюджеты не меняются; проч�
 5 Средняя, 5 Низкая. Повторный отчёт: 7 пунктов — 0 Критично, 4 Высокая,
 2 Средняя, 1 Низкая. Третий отчёт: 4 пункта — 0 Критично, 2 Высокая,
 1 Средняя, 1 Низкая (N19 не был закрыт, N24–N26 новые). Пятый отчёт по T19:
-4 пункта — 1 Критично, 1 Высокая, 2 Средняя. Все 30 пунктов N1–N30 закрыты
-в этом плане:
+4 пункта — 1 Критично, 1 Высокая, 2 Средняя. Шестой отчёт по приёмке T10:
+1 пункт — 0 Критично, 0 Высокая, 1 Средняя (N31). Все 31 пункт N1–N31
+закрыты в этом плане:
 
 | N | Важность | Правка |
 |---|---|---|
@@ -62,6 +63,7 @@ Dockerfile и численные бюджеты не меняются; проч�
 | N28 | Высокая | T19: убраны retry/ожидание/параметр `delay`/тест ожидания; managed — `LoadRaw` → один `RangeAsync` → merge → `EnsureValid`, отказ Range — прежний fail-fast |
 | N29 | Средняя | T19: после prepare сохраняется статус `wwwroot` и восстанавливается `wwwroot/index.html` до T1 |
 | N30 | Средняя | T19: перед prepare/integration — fail-fast проверка `docker image inspect owns3:dev` с подсказкой `../OwnS3` |
+| N31 | Средняя | T10–T14: сравнения длины обёрнуты — `(.workers|length)==N`, `([...]|length)==N`; pipe не уводит массив вправо (`jq -e` не падает на зелёном) |
 
 **Дефект живой приёмки (T19).** 2026-12-19 приёмка на
 `/tmp/datacluster-stage5-5f85dc10dec141b79c5c45102890bea5/` поймала
@@ -76,7 +78,7 @@ crash-loop managed-узлов (`defect.md`): `EtcdNodeEnv.LoadAsync` валид�
 показывал 3 healthy инстанса, а `/api/overview.workers` ещё содержал
 `etcd-seed` (lease TTL 15 с + refresh 3 с) — это не дефект продукта, а
 слишком ранний ассерт. T10 теперь после проверки `/api/workers` выполняет
-bounded-поллинг `/api/overview` до `workers|length==3` (≤30 с, шаг 3 с);
+bounded-поллинг `/api/overview` до `(.workers|length)==3` (≤30 с, шаг 3 с);
 таймаут — fail с диагностикой `workers/snapshotAgeMs/stale`, без маскировки.
 
 **Счётчики плана.** Задач — 19 (T1–T19); T16 — повторный старт из ZIP,
@@ -84,7 +86,7 @@ T19 — исправление дефекта managed-env по разрешен�
 финальные гейты сдвинуты в T17/T18. Объём: те же три документа плюс три файла
 T19 (`Options.cs`, `SettingsFromEtcdTests.cs`, `FakeEtcdGateway.cs`); канон
 не меняется. T19 — минимальный фикс порядка без retry/ожидания etcd. Правки
-N17–N30 не добавляют задач, только уточняют проверки и текст документов.
+N17–N31 не добавляют задач, только уточняют проверки и текст документов.
 
 ## 0. Соответствие спеке: пункт → задача
 
@@ -748,14 +750,14 @@ if ! jq -e '(.workers|length)==3' "$ART/api-overview.json" >/dev/null; then
 fi
 
 jq -e '.etcd.reachable==true and .etcd.endpointsOk==3 and .etcd.endpointsTotal==3
-  and .declaredNodes==3 and .managedNodes==3 and .leader!=null and (.workers|length==3)' \
+  and .declaredNodes==3 and .managedNodes==3 and .leader!=null and ((.workers|length)==3)' \
   "$ART/api-overview.json" > "$ART/overview-check.txt"
 
 jq -e '(.members|length)==3 and ([.members[]|select(.isLeader==true)]|length)==1
   and (.alarms|length)==0 and .declaredNodes==3 and (.nodes|length)==3' \
   "$ART/api-etcd.json" > "$ART/etcd-check.txt"
 
-jq -e '.workers|length==1 and .workers[0].worker=="etcdnode"
+jq -e '(.workers|length)==1 and .workers[0].worker=="etcdnode"
   and (.workers[0].instances|length)==3
   and all(.workers[0].instances[]; .health=="healthy")
   and (.workers[0].targetCert!=null)
@@ -781,7 +783,7 @@ jq -e 'type=="array"' "$ART/api-alerts-kind.json" >/dev/null
 **Ожидание (гонка снапшота).** `/api/workers` уже может показывать 3 healthy
 инстанса, а `/api/overview.workers` ещё содержит `etcd-seed` (lease TTL 15 с
 + refresh снапшота 3 с). Перед ассертом overview выполняется bounded-поллинг
-до `workers|length==3` (≤30 с, шаг 3 с); таймаут — fail с диагностикой
+до `(.workers|length)==3` (≤30 с, шаг 3 с); таймаут — fail с диагностикой
 `workers/snapshotAgeMs/stale` (не маскируется). После поллинга действуют
 обычные проверки overview/etcd/workers/алертов.
 
