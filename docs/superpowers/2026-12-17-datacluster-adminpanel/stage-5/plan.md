@@ -24,7 +24,9 @@ AGENTS и roadmap согласованы со спекой и каноном, б
 
 Первый отчёт `stage-5/review.md`: 16 пунктов — 2 Критично, 4 Высокая,
 5 Средняя, 5 Низкая. Повторный отчёт: 7 пунктов — 0 Критично, 4 Высокая,
-2 Средняя, 1 Низкая. Все 23 закрыты в этом плане:
+2 Средняя, 1 Низкая. Третий отчёт: 4 пункта — 0 Критично, 2 Высокая,
+1 Средняя, 1 Низкая (N19 не был закрыт, N24–N26 новые). Все 26 пунктов
+N1–N26 закрыты в этом плане:
 
 | N | Важность | Правка |
 |---|---|---|
@@ -46,16 +48,20 @@ AGENTS и roadmap согласованы со спекой и каноном, б
 | N16 | Низкая | T7: `HOST_NAME` непуст и не `localhost` |
 | N17 | Высокая | T14: `connectionType` сравнивается регистронезависимо (`ascii_downcase`) — сериализуется `Unix` |
 | N18 | Высокая | T15/T16: health снимается только у `adminpanel`; у `etcd-node-*` — `Name/Status` без `.State.Health` |
-| N19 | Высокая | T3/T18: `grep -F 'Failed: 0'/'Skipped: 0'`; `\s` заменён на `[[:space:]]`/`grep -E` |
+| N19 | Высокая | T3/T18: `grep -E 'Failed:[[:space:]]+0'` / `Skipped:[[:space:]]+0` — выдерживает несколько пробелов `dotnet test` |
 | N20 | Высокая | T18: отчёт создаётся до гейта; объём проверяется по рабочему дереву (`git diff` без `..HEAD` + `git ls-files --others` + `git status -uall`) |
 | N21 | Средняя | T6: чистота проверяется после AdminPanel-серии (до EtcdNode) и после EtcdNode-серии |
-| N22 | Средняя | T17.1: README требует выделенный хост и прямо говорит, что `cleanup-repeat` удаляет все префиксы `etcd-node-`/`etcd-seed`; ручная зачистка — фиксированные имена |
+| N22 | Средняя | T17.1: README требует выделенный хост и прямо говорит, что `cleanup-repeat` удаляет все префиксы `etcd-node-`/`etcd-seed` |
 | N23 | Низкая | T17.1: реальные каталоги `src/DataCluster.AdminPanel.{Api,Core,Etcd}`, а не `Api/Core/Etcd` |
+| N24 | Высокая | T15/T16: положительные проверки «Стоп — только панель» выполняются только при `run=Completed`; при `Failed` — телеметрия, self-stop, own-only зачистка и ассерт отсутствия остатков |
+| N25 | Средняя | T17.1: `POST /api/stop` останавливает только панель, `compose down` убирает панель; контур удаляется отдельной own-only зачисткой фиксированных имён/томов/сети |
+| N26 | Низкая | T17.1/T17.2: убраны план-внутренние отсылки `T7` и «показать diff лиду» из содержимого README/AGENTS; проверка чужих объектов описана операционно, показ diff — исполнительский шаг вне документа |
 
 **Счётчики плана.** Задач — 18 (T1–T18); добавлена T16 (повторный старт из
 ZIP), документация и финальные гейты сдвинуты в T17/T18. Объём файлов тот же:
-код/канон не меняются, этап 5 — только приёмка и три документа. Правки N17–N23
-не добавляют задач: уточнены проверки T3/T6/T14/T15/T16/T17/T18.
+код/канон не меняются, этап 5 — только приёмка и три документа. Правки
+N17–N26 не добавляют задач: уточнены проверки T3/T6/T14/T15/T16/T17/T18 и
+текст документов.
 
 ## 0. Соответствие спеке: пункт → задача
 
@@ -242,10 +248,11 @@ for p in Shared.Core Shared.Docker Shared.Etcd Shared.Metrics EtcdNode StartupPa
 done
 ```
 
-**Ожидание.** В каждом логе: финальная строка `Passed!`, `Failed: 0`,
-`Skipped: 0`; ни одного `Failed!`/`Skipped` (кроме допустимого отсутствия
-строки Skipped при 0 — проверяется `grep -F 'Skipped: 0'` или отсутствие
-`grep -E 'Skipped: +[1-9]'`).
+**Ожидание.** В каждом логе: финальная строка `Passed!`,
+`grep -E 'Failed:[[:space:]]+0'` и `grep -E 'Skipped:[[:space:]]+0'`; ни
+одного `Failed!`/`Skipped` (кроме допустимого отсутствия строки Skipped при
+0 — проверяется `grep -E 'Skipped:[[:space:]]+0'` или отсутствие
+`grep -E 'Skipped:[[:space:]]+[1-9]'`).
 
 **Гейт отсутствия скипов.**
 
@@ -1089,6 +1096,11 @@ password_leak=0; key_leak=0
 grep -R -l -F -- "$(cat "$ART/password")" "$ART"/logs-*.log && password_leak=1 || true
 grep -R -l -- 'BEGIN .*PRIVATE KEY' "$ART"/logs-*.log && key_leak=1 || true
 curl -sS http://127.0.0.1:5080/api/state -o "$ART/state-before-cleanup.json" 2>&1 || true
+run_completed=0
+if [ -s "$ART/state-final.json" ] \
+   && [ "$(jq -r '.run' "$ART/state-final.json")" = "Completed" ]; then
+  run_completed=1
+fi
 ```
 
 **Self-stop и compose down.**
@@ -1148,12 +1160,14 @@ set -euo pipefail
   docker network ls --format '{{.Name}}' | grep -Fx 'startup-panel_default' || true
 } > "$ART/clean-assert.txt" 2>&1
 test ! -s "$ART/clean-assert.txt"
-test "$stop_code" = "200"
-test "${st:-skipped}" = "false" || test "$st" = "missing"
-grep -qx '/adminpanel running healthy' "$ART/contour-after-stop.txt"
-for k in 1 2 3; do
-  grep -q "^/etcd-node-$k running" "$ART/contour-after-stop.txt"
-done
+if [ "$run_completed" = "1" ]; then
+  test "$stop_code" = "200"
+  test "${st:-skipped}" = "false" || test "$st" = "missing"
+  grep -qx '/adminpanel running healthy' "$ART/contour-after-stop.txt"
+  for k in 1 2 3; do
+    grep -q "^/etcd-node-$k running" "$ART/contour-after-stop.txt"
+  done
+fi
 test "$password_leak" = "0"
 test "$key_leak" = "0"
 
@@ -1174,12 +1188,14 @@ fi
 test ! -s "$ART/ports-after.txt"
 ```
 
-**Ожидание.** `stop` — 200, контейнер панели остановлен, а контур ЖИВ:
-`adminpanel` — `running healthy`, все три `etcd-node-*` — `running`;
-`compose down` — код 0; после удаления нет ни одного объекта прогона
-(контейнеры/тома/сеть), порты 5080/7080 свободны. Если зачистка упала —
-остатки перечислены в отчёте точными именами; `docker network prune` без
-отдельного решения не выполняется.
+**Ожидание.** При `run=Completed`: `stop` — 200, контейнер панели остановлен,
+а контур ЖИВ (`adminpanel` — `running healthy`, все три `etcd-node-*` —
+`running`). При `run=Failed` положительные проверки «Стоп — только панель» не
+выполняются (оркестратор уже мог удалить контур): проверяются только
+телеметрия, self-stop и отсутствие остатков. В обоих случаях `compose down` —
+код 0; после удаления нет ни одного объекта прогона (контейнеры/тома/сеть),
+порты 5080/7080 свободны. Если зачистка упала — остатки перечислены в отчёте
+точными именами; `docker network prune` без отдельного решения не выполняется.
 
 **Логи.** `ps-before-cleanup.txt`, `inspect-contour.txt`,
 `network-before-cleanup.json`, `logs-*.log`, `compose-down.log`,
@@ -1295,6 +1311,11 @@ done
 second_password_leak=0; second_key_leak=0
 grep -R -l -F -- "$(cat "$ART/password")" "$ART"/second-logs-*.log && second_password_leak=1 || true
 grep -R -l -- 'BEGIN .*PRIVATE KEY' "$ART"/second-logs-*.log && second_key_leak=1 || true
+second_run_completed=0
+if [ -s "$ART/second-state-final.json" ] \
+   && [ "$(jq -r '.run' "$ART/second-state-final.json")" = "Completed" ]; then
+  second_run_completed=1
+fi
 
 second_stop_code=$(curl -sS -X POST http://127.0.0.1:5080/api/stop \
   -o "$ART/second-stop.json" -w '%{http_code}' 2>/dev/null || echo 000)
@@ -1339,20 +1360,25 @@ docker network rm "$NET" >> "$ART/second-cleanup.log" 2>&1 || true
   docker network ls --format '{{.Name}}' | grep -Fx 'startup-panel_default' || true
 } > "$ART/second-clean-assert.txt" 2>&1
 test ! -s "$ART/second-clean-assert.txt"
-test "$second_stop_code" = "200"
-test "${st:-skipped}" = "false" || test "$st" = "missing"
-grep -qx '/adminpanel running healthy' "$ART/second-contour-after-stop.txt"
-for k in 1 2 3; do
-  grep -q "^/etcd-node-$k running" "$ART/second-contour-after-stop.txt"
-done
+if [ "$second_run_completed" = "1" ]; then
+  test "$second_stop_code" = "200"
+  test "${st:-skipped}" = "false" || test "$st" = "missing"
+  grep -qx '/adminpanel running healthy' "$ART/second-contour-after-stop.txt"
+  for k in 1 2 3; do
+    grep -q "^/etcd-node-$k running" "$ART/second-contour-after-stop.txt"
+  done
+fi
 test "$second_password_leak" = "0"
 test "$second_key_leak" = "0"
 ```
 
 **Ожидание.** Импорт — 200 и `tlsMode=Import`; старт — 202 и `Completed`
 (12/12 `Ok`); новый контур на `$NET`: 3 узла, `adminpanel` Running+healthy,
-seed удалён, `/api/healthz` — 200; self-stop останавливает только панель, а
-контур остаётся жив; после зачистки нет контейнеров/томов/сети прогона.
+seed удалён, `/api/healthz` — 200; при `Completed` self-stop останавливает
+только панель, а контур остаётся жив; при `Failed` положительные проверки
+«Стоп — только панель» не выполняются (оркестратор уже мог удалить контур),
+проверяются только телеметрия, self-stop и отсутствие остатков; после
+зачистки нет контейнеров/томов/сети прогона.
 Провал импорта или старта — не продолжать шаги 2–3, сразу выполнить шаг 4
 (телеметрия и зачистка), затем отчёт.
 
@@ -1385,11 +1411,13 @@ seed удалён, `/api/healthz` — 200; self-stop останавливает 
    N», рестарт узла, effective-config; проверка сертов read-only; правка
    `/settings/**` из панели не входит (roadmap `t04-adminpanel-settings`).
 6. Зачистка и предупреждение: приёмка/старт — только на выделенном
-   docker-хосте; `cleanup-repeat` старт-панели удаляет ВСЕ контейнеры и тома с
-   префиксами `etcd-node-`/`etcd-seed` (включая чужие), поэтому перед стартом
-   выполняется проверка T7, на общем хосте контур не запускается. Ручная
-   зачистка (`POST /api/stop`, `docker compose … down`) удаляет только
-   фиксированные `adminpanel`, `etcd-node-1..3`, их тома и сеть прогона.
+   docker-хосте; перед стартом операционно убедиться, что на хосте нет чужих
+   `etcd-node-*`/`etcd-seed*`, `adminpanel`, `startup-panel` (cleanup-repeat
+   удаляет ВСЕ объекты по префиксам). `POST /api/stop` останавливает ТОЛЬКО
+   панель; `docker compose … down` убирает панель и её сеть; контур удаляется
+   отдельной own-only зачисткой: `docker rm -f adminpanel etcd-node-1
+   etcd-node-2 etcd-node-3`, `docker volume rm
+   etcd-node-{1..3}-{data,snapshots}`, `docker network rm <сеть>`.
 7. Ссылки — только на `arch/**`; формулы хэша, таблицы ключей и перечни
    состояний не пересказывать.
 
@@ -1418,8 +1446,10 @@ curl -X POST http://127.0.0.1:5080/api/start
    self-stop и ремонт при живых узлах — штатные операции старт-панели.
    Детали HTTPS/auth/сертов/контракта не пересказывать — ссылка на
    `arch/adminpanel/README.md`.
-3. Перед коммитом показать лиду точный diff `AGENTS.md` (правка — по прямому
-   указанию заказчика в задании этапа).
+
+Исполнительский шаг (не содержимое `AGENTS.md`): перед коммитом показать лиду
+точный diff `AGENTS.md` (правка — по прямому указанию заказчика в задании
+этапа).
 
 **T17.3. `arch/roadmap/infrastructure.md`.** Проверить и привести к
 текущему состоянию:
@@ -1547,8 +1577,8 @@ untracked-файлы (`git ls-files --others`).
 ```bash
 set -euo pipefail
 for f in "$ART"/unit-*.log "$ART"/integration-*.log; do
-  grep -F 'Failed: 0' "$f" >/dev/null || { echo "FAILED: $f"; exit 1; }
-  grep -F 'Skipped: 0' "$f" >/dev/null || { echo "SKIP? $f"; exit 1; }
+  grep -E 'Failed:[[:space:]]+0' "$f" >/dev/null || { echo "FAILED: $f"; exit 1; }
+  grep -E 'Skipped:[[:space:]]+0' "$f" >/dev/null || { echo "SKIP? $f"; exit 1; }
 done
 grep -E 'Build succeeded' "$ART/build.log" >/dev/null
 grep -E '\[PHASE\] e2e-prepare: done' "$ART/prepare.log" >/dev/null
