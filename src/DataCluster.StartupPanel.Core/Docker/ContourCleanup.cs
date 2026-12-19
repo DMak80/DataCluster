@@ -28,6 +28,9 @@ public sealed class ContourCleanup(IStartupDocker docker)
             foreach (var name in container.Names)
                 (await docker.RemoveContainerAsync(name, force: true, ct)).Throw();
 
+        // adminpanel — точное имя управляемого сервиса, не префикс (own-only).
+        (await docker.RemoveContainerAsync(AdminPanelSpecBuilder.Name, force: true, ct)).Throw();
+
         // 2) Тома managed-узлов и временные тома seed'а (точные префиксы).
         var volumes = await docker.ListVolumesAsync(ManagedPrefix, ct);
         if (!volumes.IsSuccess)

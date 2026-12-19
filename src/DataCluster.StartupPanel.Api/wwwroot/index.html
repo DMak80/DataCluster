@@ -75,8 +75,9 @@
 <body>
     <div class="header">
         <h1>Панель старта — DataCluster</h1>
-        <p>Параметры старта контура (сеть, N managed-узлов, TLS), прогон старта
-           с online-статусами шагов, self-stop и перенос настроек ZIP.</p>
+        <p>Параметры старта контура (сеть, N managed-узлов, пароль панели, TLS),
+           прогон старта с online-статусами 12 шагов, self-stop и перенос
+           настроек ZIP.</p>
     </div>
 
     <div class="container">
@@ -97,6 +98,10 @@
                         <option value="Generate">сгенерировать</option>
                         <option value="Import">импортированный (ZIP)</option>
                     </select>
+                </div>
+                <div>
+                    <label for="password">Пароль панели</label>
+                    <input id="password" type="password" autocomplete="new-password" />
                 </div>
                 <div>
                     <label for="tls-file">ZIP-архив настроек (для импорта)</label>
@@ -152,7 +157,7 @@
                 <span id="docker-status" class="hint" style="margin: 0"></span>
             </div>
             <p class="hint">
-                Эти же параметры использует прогон старта (шаг «Проверка docker и образа»).
+                Эти же параметры использует прогон старта (шаг «Проверка docker и образов»).
                 Настройки хранятся в памяти панели.
             </p>
         </div>
@@ -168,7 +173,8 @@
             </div>
             <p class="hint">
                 «Стоп» останавливает только контейнер панели — контур продолжает работать.
-                Повторный «Старт» при живом контуре — сообщение «уже запущено».
+                Повторный «Старт» при живом контуре — сообщение «уже запущено»;
+                если панели нет при живых узлах, она будет восстановлена.
             </p>
         </div>
 
@@ -180,9 +186,10 @@
                 <tbody id="images-body"></tbody>
             </table>
             <p class="hint">
-                Единственный образ, используемый контуром, — узел datacluster/etcdnode:dev
-                (сборка E2ePrepare). Заполняется кнопкой «Проверить соединение»;
-                отсутствие образа блокирует старт.
+                Образы контура — datacluster/etcdnode:dev и
+                datacluster/adminpanel:dev (сборка E2ePrepare). Заполняется
+                кнопкой «Проверить соединение»; отсутствие любого образа
+                блокирует старт.
             </p>
         </div>
 
@@ -253,6 +260,7 @@
             $('network').value = p.network ?? '';
             $('node-count').value = p.nodeCount ?? 3;
             $('tls-mode').value = p.tlsMode ?? 'Generate';
+            $('password').value = p.password ?? '';
             fillDocker(p.docker);
         };
 
@@ -261,6 +269,7 @@
                 network: $('network').value.trim(),
                 nodeCount: parseInt($('node-count').value, 10),
                 tlsMode: $('tls-mode').value,
+                password: $('password').value,
                 docker: collectDocker(),
             };
             const response = await fetch('/api/startup', {

@@ -12,7 +12,7 @@ namespace DataCluster.Shared.Docker;
 // Общий движок трёх воркеров : pg-канон + влитые методы kfw/vwk,
 // канон-суперсет семантики: start 304-идемпотентен, create при
 // отсутствии образа — pull+retry, exec-ошибка включает stderr И stdout.
-public sealed class DockerEngine(HttpClient httpClient, string? hostAlias) : IDockerEngine, IDockerImageInspector
+public sealed class DockerEngine(HttpClient httpClient, string? hostAlias) : IDockerEngine, IDockerImageInspector, IDockerHostInspector, IDockerNetworkInspector
 {
     private const string Api = "/v1.44";
 
@@ -39,6 +39,30 @@ public sealed class DockerEngine(HttpClient httpClient, string? hostAlias) : IDo
             var dto = await GetAsync<VersionDto>("/version", ct)
                       ?? throw new ApplicationException("version response is empty");
             return new DockerServerVersion(dto.Version ?? string.Empty, dto.Arch ?? string.Empty);
+        });
+
+    // GET /info — имя docker-хоста (панель: SAN сертификата adminpanel).
+    public async Task<Result<DockerHostInfo>> GetHostInfoAsync(CancellationToken ct)
+        => await Result<DockerHostInfo>.FromAsync(async () =>
+        {
+            var dto = await GetAsync<HostInfoDto>("/info", ct)
+                      ?? throw new ApplicationException("host info response is empty");
+            return new DockerHostInfo(dto.Name ?? string.Empty);
+        });
+
+    // GET /networks/<name> — docker-факт существования сети; 404 = false.
+    public async Task<Result<bool>> NetworkExistsAsync(string name, CancellationToken ct)
+        => await Result<bool>.FromAsync(async () =>
+        {
+            try
+            {
+                await GetAsync<NetworkInspectDto>($"/networks/{Uri.EscapeDataString(name)}", ct);
+                return true;
+            }
+            catch (DockerHttpException e) when (e.StatusCode == 404)
+            {
+                return false;
+            }
         });
 
     public async Task<Result<IReadOnlyList<DockerContainer>>> ListContainersAsync(
@@ -96,7 +120,8 @@ public sealed class DockerEngine(HttpClient httpClient, string? hostAlias) : IDo
             return new DockerContainerInspect(dto.Id, dto.Config?.Hostname ?? "", aliases, dto.Config?.Env ?? [],
                 ports.Distinct().ToArray(),
                 dto.State?.Running, dto.State?.ExitCode, StartedAtUnix: startedAtUnix,
-                Networks: networks, ImageId: dto.Image);
+                Networks: networks, ImageId: dto.Image,
+                HealthStatus: dto.State?.Health?.Status);
         });
 
     // GET /containers/<id>/logs — тело raw-stream (мультиплексировано), demux
@@ -1363,6 +1388,14 @@ public sealed class DockerEngine(HttpClient httpClient, string? hostAlias) : IDo
 
         // RFC3339-момент старта контейнера — бюджет running-джоба.
         [JsonPropertyName("StartedAt")] public string? StartedAt { get; set; }
+
+        // Docker-healthcheck управляемого сервиса (State.Health.Status).
+        [JsonPropertyName("Health")] public ContainerHealthDto? Health { get; set; }
+    }
+
+    private sealed class ContainerHealthDto
+    {
+        [JsonPropertyName("Status")] public string? Status { get; set; }
     }
 
     private sealed class ContainerConfigDto
@@ -1466,6 +1499,17 @@ public sealed class DockerEngine(HttpClient httpClient, string? hostAlias) : IDo
         [JsonPropertyName("PublishedPort")] public int? PublishedPort { get; set; }
 
         [JsonPropertyName("PublishMode")] public string? PublishMode { get; set; }
+    }
+
+    private sealed class HostInfoDto
+    {
+        [JsonPropertyName("Name")] public string? Name { get; set; }
+    }
+
+    // GET /networks/<name> — только факт наличия (тело движку не нужно).
+    private sealed class NetworkInspectDto
+    {
+        [JsonPropertyName("Name")] public string? Name { get; set; }
     }
 
     private sealed class VersionDto

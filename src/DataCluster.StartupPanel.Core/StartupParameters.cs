@@ -17,6 +17,10 @@ public sealed class StartupParameters
     /// решение по N=0 «режим наблюдения»: он стартом не является).</summary>
     public int NodeCount { get; set; } = 3;
 
+    /// <summary>Пароль панели: только память панели; открытое значение —
+    /// settings.json ZIP; в логи и detail не пишется.</summary>
+    public string Password { get; set; } = string.Empty;
+
     /// <summary>Режим TLS: генерация пакета панелью или импортированный ZIP.</summary>
     [JsonConverter(typeof(JsonStringEnumConverter))]
     public StartupTlsMode TlsMode { get; set; } = StartupTlsMode.Generate;

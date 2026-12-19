@@ -5,18 +5,18 @@ public class StartupOrchestratorTests
 {
     private static StartupParameters Valid(int nodeCount = 3) => new()
     {
-        Network = "dc-net", NodeCount = nodeCount, TlsMode = StartupTlsMode.Generate,
+        Network = "dc-net", NodeCount = nodeCount, TlsMode = StartupTlsMode.Generate, Password = "secret",
     };
 
     private static (FakeStartupDocker Docker, StartupOrchestrator Orchestrator, StartupRunState State)
-        Build(FakeStartupDocker? docker = null)
+        Build(FakeStartupDocker? docker = null, TestTimeProvider? clock = null)
     {
-        docker ??= new FakeStartupDocker { Images = { StartupDefaults.Image } };
+        docker ??= new FakeStartupDocker { Images = { StartupDefaults.Image, FakeStartupDocker.AdminPanelImage } };
         var state = new StartupRunState();
         // Фасад прогона — из docker-подключения параметров: фабрика подменяет
         // создание движка fake-фасадом (arch/startup-panel/01-module.md §3).
         var orchestrator = new StartupOrchestrator(
-            new StartupParametersStore(), state, _ => docker);
+            new StartupParametersStore(), state, _ => docker, clock);
         return (docker, orchestrator, state);
     }
 
@@ -51,7 +51,7 @@ public class StartupOrchestratorTests
         await WaitFinishedAsync(orchestrator);
 
         state.Snapshot().Run.Should().Be(StartupRunStatus.Completed);
-        state.Snapshot().Steps.Should().HaveCount(11)
+        state.Snapshot().Steps.Should().HaveCount(12)
             .And.OnlyContain(s => s.State == StartupStepState.Ok);
 
         // Порядок: сеть и seed созданы, seed удалён, тома seed'а удалены.
@@ -66,7 +66,7 @@ public class StartupOrchestratorTests
     public async Task HappyPath_GeneratesTlsIntoStore()
     {
         var store = new StartupParametersStore();
-        var docker = new FakeStartupDocker { Images = { StartupDefaults.Image } };
+        var docker = new FakeStartupDocker { Images = { StartupDefaults.Image, FakeStartupDocker.AdminPanelImage } };
         var state = new StartupRunState();
         var orchestrator = new StartupOrchestrator(store, state, _ => docker);
 
@@ -81,10 +81,14 @@ public class StartupOrchestratorTests
     [Fact]
     public async Task AlreadyRunning_CompletesWithoutActions()
     {
-        var docker = new FakeStartupDocker { Images = { StartupDefaults.Image } };
+        var docker = new FakeStartupDocker { Images = { StartupDefaults.Image, FakeStartupDocker.AdminPanelImage } };
         docker.Networks.Add("dc-net");
-        docker.Containers["etcd-node-1"] =
-            new FakeStartupDocker.ContainerRecord("etcd-node-1", "running", ["dc-net"]);
+        for (var k = 1; k <= 3; k++)
+            docker.Containers[$"etcd-node-{k}"] =
+                new FakeStartupDocker.ContainerRecord($"etcd-node-{k}", "running", ["dc-net"]);
+        docker.Containers[FakeStartupDocker.AdminPanelName] =
+            new FakeStartupDocker.ContainerRecord(
+                FakeStartupDocker.AdminPanelName, "running", ["dc-net"], HealthStatus: "healthy");
         var (_, orchestrator, state) = Build(docker);
 
         orchestrator.TryStart(Valid()).Should().BeTrue();
@@ -98,9 +102,51 @@ public class StartupOrchestratorTests
     }
 
     [Fact]
+    public async Task AlreadyRunning_NodeCountMismatch_IsNotAlreadyRunning()
+    {
+        var docker = new FakeStartupDocker { Images = { StartupDefaults.Image, FakeStartupDocker.AdminPanelImage } };
+        docker.Networks.Add("dc-net");
+        docker.Containers["etcd-node-1"] =
+            new FakeStartupDocker.ContainerRecord("etcd-node-1", "running", ["dc-net"]);
+        docker.Containers[FakeStartupDocker.AdminPanelName] =
+            new FakeStartupDocker.ContainerRecord(
+                FakeStartupDocker.AdminPanelName, "running", ["dc-net"], HealthStatus: "healthy");
+        var (_, orchestrator, state) = Build(docker);
+
+        orchestrator.TryStart(Valid()).Should().BeTrue();
+        await WaitFinishedAsync(orchestrator);
+
+        Step(state, StepIds.AlreadyRunning).State.Should().Be(StartupStepState.Ok);
+        Step(state, StepIds.AlreadyRunning).Detail.Should().Be("не запущен");
+        Step(state, StepIds.CleanupRepeat).State.Should().Be(StartupStepState.Ok);
+    }
+
+    [Fact]
+    public async Task AlreadyRunning_SeedPresent_IsNotAlreadyRunning()
+    {
+        var docker = new FakeStartupDocker { Images = { StartupDefaults.Image, FakeStartupDocker.AdminPanelImage } };
+        docker.Networks.Add("dc-net");
+        for (var k = 1; k <= 3; k++)
+            docker.Containers[$"etcd-node-{k}"] =
+                new FakeStartupDocker.ContainerRecord($"etcd-node-{k}", "running", ["dc-net"]);
+        docker.Containers["etcd-seed"] =
+            new FakeStartupDocker.ContainerRecord("etcd-seed", "exited", ["dc-net"]);
+        docker.Containers[FakeStartupDocker.AdminPanelName] =
+            new FakeStartupDocker.ContainerRecord(
+                FakeStartupDocker.AdminPanelName, "running", ["dc-net"], HealthStatus: "healthy");
+        var (_, orchestrator, state) = Build(docker);
+
+        orchestrator.TryStart(Valid()).Should().BeTrue();
+        await WaitFinishedAsync(orchestrator);
+
+        Step(state, StepIds.AlreadyRunning).Detail.Should().Be("не запущен");
+        Step(state, StepIds.CleanupRepeat).State.Should().Be(StartupStepState.Ok);
+    }
+
+    [Fact]
     public async Task ManagedInOtherNetwork_IsNotAlreadyRunning()
     {
-        var docker = new FakeStartupDocker { Images = { StartupDefaults.Image } };
+        var docker = new FakeStartupDocker { Images = { StartupDefaults.Image, FakeStartupDocker.AdminPanelImage } };
         docker.Containers["etcd-node-1"] =
             new FakeStartupDocker.ContainerRecord("etcd-node-1", "running", ["other-net"]);
         var (_, orchestrator, state) = Build(docker);
@@ -138,7 +184,7 @@ public class StartupOrchestratorTests
     [Fact]
     public async Task StepFailure_CleansEverything_AndFailsRun()
     {
-        var docker = new FakeStartupDocker { Images = { StartupDefaults.Image } };
+        var docker = new FakeStartupDocker { Images = { StartupDefaults.Image, FakeStartupDocker.AdminPanelImage } };
         docker.StartHook = () => Task.FromResult<Result>(
             Result.Failed(new ApplicationException("start failed")));
         var (_, orchestrator, state) = Build(docker);
@@ -159,9 +205,24 @@ public class StartupOrchestratorTests
     }
 
     [Fact]
-    public async Task MissingImage_FailsBeforeCreatingAnything()
+    public async Task DockerCheck_MissingAdminpanel_FailsBeforeCreatingAnything()
     {
-        var docker = new FakeStartupDocker(); // Images пуст
+        var docker = new FakeStartupDocker { Images = { StartupDefaults.Image } };
+        var (_, orchestrator, state) = Build(docker);
+
+        orchestrator.TryStart(Valid()).Should().BeTrue();
+        await WaitFinishedAsync(orchestrator);
+
+        state.Snapshot().Run.Should().Be(StartupRunStatus.Failed);
+        Step(state, StepIds.DockerCheck).State.Should().Be(StartupStepState.Failed);
+        docker.Networks.Should().BeEmpty("docker-check обязан fail-fast'ить ДО создания сети");
+        docker.Created.Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task DockerCheck_MissingEtcdnode_FailsBeforeCreatingAnything()
+    {
+        var docker = new FakeStartupDocker { Images = { FakeStartupDocker.AdminPanelImage } };
         var (_, orchestrator, state) = Build(docker);
 
         orchestrator.TryStart(Valid()).Should().BeTrue();
@@ -176,7 +237,7 @@ public class StartupOrchestratorTests
     [Fact]
     public async Task CleanupRepeat_RemovesLeftoversOfPreviousFailure()
     {
-        var docker = new FakeStartupDocker { Images = { StartupDefaults.Image } };
+        var docker = new FakeStartupDocker { Images = { StartupDefaults.Image, FakeStartupDocker.AdminPanelImage } };
         SeedWithLeftovers(docker);
         var (_, orchestrator, state) = Build(docker);
 
@@ -193,7 +254,7 @@ public class StartupOrchestratorTests
     [Fact]
     public async Task SecondStart_WhileRunning_IsRejected()
     {
-        var docker = new FakeStartupDocker { Images = { StartupDefaults.Image } };
+        var docker = new FakeStartupDocker { Images = { StartupDefaults.Image, FakeStartupDocker.AdminPanelImage } };
         var started = new TaskCompletionSource();
         var release = new TaskCompletionSource();
         docker.StartHook = () =>

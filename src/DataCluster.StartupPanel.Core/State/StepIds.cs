@@ -1,6 +1,6 @@
 namespace DataCluster.StartupPanel.Core.State;
 
-/// <summary>Идентификаторы 11 шагов старта в каноническом порядке
+/// <summary>Идентификаторы 12 шагов старта в каноническом порядке
 /// (arch/startup-panel/03-startup-process.md §3).</summary>
 public static class StepIds
 {
@@ -12,6 +12,7 @@ public static class StepIds
     public const string SeedCreate = "seed-create";
     public const string EtcdInit = "etcd-init";
     public const string ManagedNodes = "managed-nodes";
+    public const string PanelReady = "panel-ready";
     public const string SeedExit = "seed-exit";
     public const string SeedRemove = "seed-remove";
     public const string Verify = "verify";
@@ -20,7 +21,7 @@ public static class StepIds
     public static readonly string[] All =
     [
         DockerCheck, AlreadyRunning, CleanupRepeat, Network, TlsSettings,
-        SeedCreate, EtcdInit, ManagedNodes, SeedExit, SeedRemove, Verify,
+        SeedCreate, EtcdInit, ManagedNodes, PanelReady, SeedExit, SeedRemove, Verify,
     ];
 
     /// <summary>Человеческие названия шагов (UI).</summary>
@@ -34,6 +35,7 @@ public static class StepIds
         SeedCreate => "Создание seed-контейнера",
         EtcdInit => "Инициализация etcd",
         ManagedNodes => "Доводка managed-узлов",
+        PanelReady => "Готовность adminpanel",
         SeedExit => "Вывод seed",
         SeedRemove => "Удаление seed-контейнера",
         Verify => "Проверка контура",

@@ -9,6 +9,7 @@ public class StartupParametersDefaultsTests
         parameters.Network.Should().Be("datacluster-contour");
         parameters.NodeCount.Should().Be(3);
         parameters.TlsMode.Should().Be(StartupTlsMode.Generate);
+        parameters.Password.Should().BeEmpty();
     }
 
     [Fact]

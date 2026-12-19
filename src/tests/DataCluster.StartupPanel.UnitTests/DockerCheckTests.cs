@@ -5,7 +5,7 @@ public class DockerCheckTests
     [Fact]
     public async Task Run_DockerOk_ReturnsImages()
     {
-        var docker = new FakeStartupDocker { Images = { StartupDefaults.Image } };
+        var docker = new FakeStartupDocker { Images = { StartupDefaults.Image, FakeStartupDocker.AdminPanelImage } };
 
         var result = await DockerCheckRunner.RunAsync(docker, CancellationToken.None);
 
@@ -13,7 +13,8 @@ public class DockerCheckTests
         result.Docker.Error.Should().BeNull();
         result.Docker.Version.Should().Be("27.3.1");
         result.Docker.Architecture.Should().Be("arm64");
-        result.Images.Should().ContainSingle();
+        result.Images.Select(i => i.Image).Should().Equal(
+            [StartupDefaults.Image, FakeStartupDocker.AdminPanelImage]);
         result.Images.Should().OnlyContain(i => i.Present && i.Error == null);
     }
 

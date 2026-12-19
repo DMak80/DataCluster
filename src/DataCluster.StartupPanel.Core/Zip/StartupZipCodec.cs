@@ -1,4 +1,6 @@
 using System.IO.Compression;
+using System.Security.Cryptography;
+using System.Security.Cryptography.X509Certificates;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
@@ -6,11 +8,10 @@ using System.Text.Json.Serialization;
 using DataCluster.StartupPanel.Core.Tls;
 namespace DataCluster.StartupPanel.Core.Zip;
 
-/// <summary>ZIP export/import настроек панели + сертов (arch/startup-panel/04-tls-zip.md §2):
-/// settings.json (параметры формы) + отдельные файлы tls/ca.pem, tls/server.crt,
-/// tls/server.key, tls/client.crt, tls/client.key. Import — fail-fast валидация:
-/// битый ZIP/JSON — ошибка; при наличии tls/ — все 5 сертов парсятся и пакет
-/// кладётся в память (режим Import), иначе — Generate.</summary>
+/// <summary>ZIP export/import настроек панели + TLS (arch/startup-panel/04-tls-zip.md §2):
+/// settings.json + tls/ca.pem, ca.key, server.crt/key, client.crt/key. Import —
+/// fail-fast: битые материалы и неполный набор не применяются; серт панели в
+/// ZIP не входит.</summary>
 public static class StartupZipCodec
 {
     private const string SettingsEntry = "settings.json";
@@ -42,6 +43,8 @@ public static class StartupZipCodec
             if (tls is not null)
             {
                 WriteEntry(zip, TlsPrefix + "ca.pem", tls.CaPem);
+                WriteEntry(zip, TlsPrefix + "ca.key", tls.CaKeyPem
+                    ?? throw new ApplicationException("TLS runtime package incomplete: CaKeyPem is missing"));
                 WriteEntry(zip, TlsPrefix + "server.crt", tls.ServerCertPem);
                 WriteEntry(zip, TlsPrefix + "server.key", tls.ServerKeyPem);
                 WriteEntry(zip, TlsPrefix + "client.crt", tls.ClientCertPem);
@@ -52,9 +55,8 @@ public static class StartupZipCodec
         return stream.ToArray();
     }
 
-    /// <summary>Разобрать архив. Возвращает параметры и TLS-пакет (null — tls/ в
-    /// архиве нет: режим остаётся Generate). Ошибки — ApplicationException
-    /// (импорт не применяется, fail-fast).</summary>
+    /// <summary>Разобрать архив. Возвращает параметры и TLS-пакет. Ошибки —
+    /// ApplicationException (импорт не применяется, fail-fast).</summary>
     public static (StartupParameters Parameters, TlsPackage? Tls) Import(Stream zipStream)
     {
         ArgumentNullException.ThrowIfNull(zipStream);
@@ -91,19 +93,18 @@ public static class StartupZipCodec
             if (parameters.Validate() is { } validationError)
                 throw new ApplicationException($"Настройки в архиве невалидны: {validationError}");
 
-            // Каталог tls/ ОБЯЗАТЕЛЕН (arch/startup-panel/04-tls-zip.md §2):
-            // импорт без сертов — валидационная ошибка, молчаливая генерация
-            // запрещена (старт в режиме Generate затёр бы серты другой установки).
+            // Каталог tls/ ОБЯЗАТЕЛЕН: импорт без полного набора — ошибка.
             if (zip.GetEntry(TlsPrefix + "ca.pem") is null)
                 throw new ApplicationException(
                     $"В архиве нет {TlsPrefix} — импорт без сертов не применяется");
 
             var tls = new TlsPackage(
-                CaPem: ReadRequiredPem(zip, "tls/ca.pem"),
+                CaPem: ReadCertificate(zip, "tls/ca.pem"),
+                CaKeyPem: ReadRsaPrivateKey(zip, "tls/ca.key"),
                 ServerCertPem: ReadCertificate(zip, "tls/server.crt"),
-                ServerKeyPem: ReadRequiredPem(zip, "tls/server.key"),
+                ServerKeyPem: ReadRsaPrivateKey(zip, "tls/server.key"),
                 ClientCertPem: ReadCertificate(zip, "tls/client.crt"),
-                ClientKeyPem: ReadRequiredPem(zip, "tls/client.key"));
+                ClientKeyPem: ReadRsaPrivateKey(zip, "tls/client.key"));
 
             // Режим нормализуется по факту tls/ в архиве: tlsMode из
             // settings.json игнорируется — серты не затираются генерацией.
@@ -119,15 +120,55 @@ public static class StartupZipCodec
         writer.Write(content);
     }
 
-    private static string ReadRequiredPem(ZipArchive zip, string path)
-        => ReadEntry(zip, path) ?? throw new ApplicationException($"В архиве нет {path}");
-
     private static string ReadCertificate(ZipArchive zip, string path)
     {
-        var pem = ReadRequiredPem(zip, path);
-        if (!pem.Contains("BEGIN CERTIFICATE", StringComparison.Ordinal))
-            throw new ApplicationException($"{path} — не сертификат (PEM)");
+        var pem = ReadEntry(zip, path)
+            ?? throw new ApplicationException($"В архиве нет {path} — импорт не применяется");
+        try
+        {
+            _ = X509CertificateLoader.LoadCertificate(GetPemBytes(pem, "CERTIFICATE", path));
+        }
+        catch (Exception e) when (e is ApplicationException == false)
+        {
+            throw new ApplicationException($"{path} — невалидный сертификат", e);
+        }
         return pem;
+    }
+
+    private static string ReadRsaPrivateKey(ZipArchive zip, string path)
+    {
+        var pem = ReadEntry(zip, path)
+            ?? throw new ApplicationException($"В архиве нет {path} — импорт не применяется");
+        if (!pem.Contains("BEGIN PRIVATE KEY", StringComparison.Ordinal)
+            && !pem.Contains("BEGIN RSA PRIVATE KEY", StringComparison.Ordinal))
+            throw new ApplicationException($"{path} — не закрытый ключ (PEM)");
+
+        try
+        {
+            using var rsa = RSA.Create();
+            rsa.ImportFromPem(pem);
+        }
+        catch (Exception e)
+        {
+            throw new ApplicationException($"{path} — невалидный закрытый RSA-ключ", e);
+        }
+        return pem;
+    }
+
+    private static byte[] GetPemBytes(string pem, string label, string path)
+    {
+        var base64 = string.Concat(pem
+            .Split('\n')
+            .Where(line => !line.Contains("-----", StringComparison.Ordinal))
+            .Select(line => line.Trim()));
+        try
+        {
+            return Convert.FromBase64String(base64);
+        }
+        catch (Exception e)
+        {
+            throw new ApplicationException($"{path} — невалидный сертификат", e);
+        }
     }
 
     private static string? ReadEntry(ZipArchive zip, string path)

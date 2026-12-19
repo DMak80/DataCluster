@@ -73,12 +73,28 @@ public interface IDockerImageInspector
     Task<Result<string?>> GetImageIdAsync(string image, CancellationToken ct);
 }
 
+/// <summary>Факт о сервере docker (GET /info): имя хоста для сертификатов
+/// и диагностики.</summary>
+public interface IDockerHostInspector
+{
+    Task<Result<DockerHostInfo>> GetHostInfoAsync(CancellationToken ct);
+}
+
+/// <summary>Факт существования сети по точному имени (GET /networks/&lt;name&gt;):
+/// 404 — false, другой отказ — Failed.</summary>
+public interface IDockerNetworkInspector
+{
+    Task<Result<bool>> NetworkExistsAsync(string name, CancellationToken ct);
+}
+
 // Контейнер из /containers/json (Names — с ведущим "/"; Labels — label'ы
 // контейнера, напр. s3worker=<C> — точность перечисления объектов кластера,
 // null — ответ без labels, фейк-движки).
 /// <summary>Факт о сервере docker (GET /version): версия демона и
 /// архитектура процессора хоста.</summary>
 public sealed record DockerServerVersion(string Version, string Architecture);
+
+public sealed record DockerHostInfo(string Name);
 
 public sealed record DockerContainer(
     string Id, string[] Names, string State, string Image,
@@ -101,7 +117,10 @@ public sealed record DockerContainerInspect(
     // — сверка ensure-инварианта «нода и её wal-агенты в одной сети кластера»;
     // null = инспект без сетей (фейки/урезанный ответ).
     string[]? Networks = null,
-    string? ImageId = null);
+    string? ImageId = null,
+    // docker-факт готовности управляемого сервиса (State.Health.Status):
+    // healthy/unhealthy/starting; null — healthcheck не задан.
+    string? HealthStatus = null);
 
 // Swarm-нода из /nodes + число работающих тасков. Labels — node.Spec.Labels
 // (placement-селекторы swarm_labels); у ноды без labels — пустой

@@ -11,12 +11,18 @@ public sealed class ContourDocker : IStartupDocker, IAsyncDisposable
 {
     private readonly DockerEngineFactory _factory;
     private readonly IDockerEngine _engine;
+    private readonly IDockerHostInspector _hostInspector;
+    private readonly IDockerNetworkInspector _networkInspector;
 
     public ContourDocker(DockerSettings? settings = null, DockerEngineFactory? factory = null)
     {
         settings ??= new DockerSettings();
         _factory = factory ?? settings.CreateFactory();
         _engine = _factory.Create(settings.Endpoint);
+        _hostInspector = _engine as IDockerHostInspector
+            ?? throw new ApplicationException("docker engine does not expose host info");
+        _networkInspector = _engine as IDockerNetworkInspector
+            ?? throw new ApplicationException("docker engine does not expose network inspector");
     }
 
     public Task<Result> PingAsync(CancellationToken ct) => _engine.PingAsync(ct);
@@ -24,8 +30,14 @@ public sealed class ContourDocker : IStartupDocker, IAsyncDisposable
     public Task<Result<DockerServerVersion>> GetServerVersionAsync(CancellationToken ct)
         => _engine.GetVersionAsync(ct);
 
+    public Task<Result<DockerHostInfo>> GetHostInfoAsync(CancellationToken ct)
+        => _hostInspector.GetHostInfoAsync(ct);
+
     public Task<Result<bool>> ImageExistsAsync(string image, CancellationToken ct)
         => _engine.ImageExistsAsync(image, ct);
+
+    public Task<Result<bool>> NetworkExistsAsync(string name, CancellationToken ct)
+        => _networkInspector.NetworkExistsAsync(name, ct);
 
     public Task<Result> EnsureNetworkAsync(string name, CancellationToken ct)
         => _engine.EnsureNetworkAsync(name, ct);

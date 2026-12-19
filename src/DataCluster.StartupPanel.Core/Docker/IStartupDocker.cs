@@ -15,11 +15,17 @@ public interface IStartupDocker : IAsyncDisposable
     /// <summary>Версия и архитектура сервера docker (GET /version).</summary>
     Task<Result<DockerServerVersion>> GetServerVersionAsync(CancellationToken ct);
 
+    /// <summary>Имя docker-хоста из GET /info (панель: SAN серта adminpanel).</summary>
+    Task<Result<DockerHostInfo>> GetHostInfoAsync(CancellationToken ct);
+
     /// <summary>Наличие образа на демоне (404 = false).</summary>
     Task<Result<bool>> ImageExistsAsync(string image, CancellationToken ct);
 
     /// <summary>Ensure сети контура (409 «already exists» = успех).</summary>
     Task<Result> EnsureNetworkAsync(string name, CancellationToken ct);
+
+    /// <summary>Существование сети по точному имени (404 = false).</summary>
+    Task<Result<bool>> NetworkExistsAsync(string name, CancellationToken ct);
 
     /// <summary>Удалить сеть (404 = успех).</summary>
     Task<Result> DeleteNetworkAsync(string name, CancellationToken ct);

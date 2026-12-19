@@ -36,6 +36,15 @@ public static class SeedSpecBuilder
             "--quota-backend-bytes=8589934592",
         };
 
+        // Runtime-обязательства: ключ CA и панельный TLS заполняются шагом
+        // tls-settings; null не допускается (env без них бесполезен).
+        var caKeyPem = tls.CaKeyPem
+            ?? throw new ApplicationException("TLS runtime package incomplete: CaKeyPem is missing");
+        var panelCertPem = tls.PanelCertPem
+            ?? throw new ApplicationException("TLS runtime package incomplete: PanelCertPem is missing");
+        var panelKeyPem = tls.PanelKeyPem
+            ?? throw new ApplicationException("TLS runtime package incomplete: PanelKeyPem is missing");
+
         return new Dictionary<string, string>(StringComparer.Ordinal)
         {
             ["ETCD_ARGS"] = string.Join(' ', args),
@@ -95,12 +104,45 @@ public static class SeedSpecBuilder
             ["ETCDNODE_API_TLS_CERT"] = tls.ServerCertPem,
             ["ETCDNODE_API_TLS_KEY"] = tls.ServerKeyPem,
             ["ETCDNODE_API_TLS_CLIENT_CA"] = tls.CaPem,
+
+            // Adminpanel: ключ CA, хэш пароля (пароль сам не передаётся) и
+            // самоподписанный HTTPS-серт панели (etcdnode/00-etcd-contract.md §6.1/§7).
+            ["ETCDNODE_API_TLS_CLIENT_CA_KEY"] = caKeyPem,
+            ["ETCDNODE_ADMINPANEL__AUTH__PASSWORD_HASH"] = PasswordHasher.Compute(
+                parameters.Password, parameters.Network),
+            ["ETCDNODE_ADMINPANEL__TLS__CERT"] = panelCertPem,
+            ["ETCDNODE_ADMINPANEL__TLS__KEY"] = panelKeyPem,
         };
     }
 
     /// <summary>Спека контейнера etcd-seed: сеть из формы, docker.sock bind,
     /// временные тома (данные + слепки), hostname = имени, БЕЗ host-портов,
     /// Cmd пуст (CMD образа — supervisord).</summary>
+    /// <summary>Спека seed-контейнера с уже готовым env (панель собирает env
+    /// на шаге tls-settings; повторная сборка на seed-create запрещена).</summary>
+    public static ContainerSpec BuildSpec(
+        StartupParameters parameters,
+        Tls.TlsPackage tls,
+        IReadOnlyDictionary<string, string> env)
+    {
+        var binds = new List<string> { "/var/run/docker.sock:/var/run/docker.sock" };
+        return new ContainerSpec(
+            Image: StartupDefaults.Image,
+            Ports: [],
+            Hostname: SeedName,
+            Env: env,
+            Cmd: null,
+            ResetEntrypoint: false,
+            VolumeName: SeedDataVolume,
+            VolumeDest: "/etcd-data",
+            SnapshotsVolumeName: SeedSnapshotsVolume,
+            SnapshotsVolumeDest: "/snapshots",
+            Binds: binds,
+            Network: parameters.Network,
+            NetworkAliases: [SeedName]);
+    }
+
+    /// <summary>Спека seed-контейнера (совместимый API вне оркестратора).</summary>
     public static ContainerSpec BuildSpec(StartupParameters parameters, Tls.TlsPackage tls)
     {
         var binds = new List<string> { "/var/run/docker.sock:/var/run/docker.sock" };

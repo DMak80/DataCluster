@@ -1,16 +1,12 @@
 using System.Text;
 
-// ZIP roundtrip: настройки + 5 файлов сертов; без сертов — Generate; битый ZIP —
+// ZIP roundtrip: settings.json + 6 файлов tls/*; без сертов — Generate; битый ZIP —
 // fail-fast (arch/startup-panel/04-tls-zip.md §2).
 public class StartupZipCodecTests
 {
     // PEM-подобные строки: cert-файлы валидируются на «BEGIN CERTIFICATE».
-    private static readonly TlsPackage Tls = new(
-        "-----BEGIN CERTIFICATE-----\nCA\n-----END CERTIFICATE-----",
-        "-----BEGIN CERTIFICATE-----\nSCRT\n-----END CERTIFICATE-----",
-        "SKEY",
-        "-----BEGIN CERTIFICATE-----\nCCRT\n-----END CERTIFICATE-----",
-        "CKEY");
+    // Реальные PEM-материалы: импорт обязан полноценно парсить серты и ключи.
+    private static readonly TlsPackage Tls = DataCluster.StartupPanel.Core.Tls.TlsGenerator.Generate();
 
     [Fact]
     public void ExportImport_Roundtrip_KeepsSettingsAndCerts()
@@ -25,11 +21,80 @@ public class StartupZipCodecTests
         imported.NodeCount.Should().Be(5);
         imported.TlsMode.Should().Be(StartupTlsMode.Import);
         tls.Should().NotBeNull();
-        tls!.CaPem.Should().Contain("CA\n-----");
-        tls.ServerCertPem.Should().Contain("SCRT");
-        tls.ServerKeyPem.Should().Be("SKEY");
-        tls.ClientCertPem.Should().Contain("CCRT");
-        tls.ClientKeyPem.Should().Be("CKEY");
+        tls!.CaPem.Should().Contain("BEGIN CERTIFICATE");
+        tls.CaKeyPem.Should().Contain("PRIVATE KEY");
+        tls.ServerCertPem.Should().Contain("BEGIN CERTIFICATE");
+        tls.ServerKeyPem.Should().Contain("PRIVATE KEY");
+        tls.ClientCertPem.Should().Contain("BEGIN CERTIFICATE");
+        tls.ClientKeyPem.Should().Contain("PRIVATE KEY");
+    }
+
+    [Fact]
+    public void Export_SixTlsFiles_AndNoPanelCertificate()
+    {
+        var parameters = new StartupParameters { Password = "secret" };
+        var tls = Tls with { PanelCertPem = "PANELCERT", PanelKeyPem = "PANELKEY" };
+        var archive = StartupZipCodec.Export(parameters, tls);
+        var names = EntryNames(archive);
+
+        names.Should().BeEquivalentTo([
+            "settings.json",
+            "tls/ca.pem", "tls/ca.key", "tls/server.crt", "tls/server.key",
+            "tls/client.crt", "tls/client.key",
+        ]);
+        names.Should().NotContain("tls/panel.crt");
+        names.Should().NotContain("tls/panel.key");
+        ReadSettingsJson(archive).Should().Contain("\"password\":\"secret\"");
+    }
+
+    [Fact]
+    public void Roundtrip_KeepsPasswordAndCaKey()
+    {
+        var parameters = new StartupParameters { Network = "dc-net", Password = "secret" };
+        var tls = Tls with { PanelCertPem = "PANELCERT", PanelKeyPem = "PANELKEY" };
+        var (imported, importedTls) = StartupZipCodec.Import(new MemoryStream(StartupZipCodec.Export(parameters, tls)));
+
+        imported.Password.Should().Be("secret");
+        importedTls!.CaKeyPem.Should().Contain("PRIVATE KEY");
+        importedTls.PanelCertPem.Should().BeNull();
+        importedTls.PanelKeyPem.Should().BeNull();
+    }
+
+    [Fact]
+    public void Import_WithoutCaKey_IsRejected()
+    {
+        var archive = StartupZipCodec.Export(new StartupParameters(), Tls);
+        var withoutCaKey = RemoveEntry(archive, "tls/ca.key");
+        var act = () => StartupZipCodec.Import(new MemoryStream(withoutCaKey));
+        act.Should().Throw<ApplicationException>().WithMessage("*tls/ca.key*");
+    }
+
+    [Fact]
+    public void Import_InvalidPrivateKey_IsRejected()
+    {
+        var archive = StartupZipCodec.Export(new StartupParameters(), Tls with { CaKeyPem = "not a key" });
+        var act = () => StartupZipCodec.Import(new MemoryStream(archive));
+        act.Should().Throw<ApplicationException>().WithMessage("*tls/ca.key*");
+    }
+
+    [Fact]
+    public void Import_OldFiveFileArchive_IsRejected()
+    {
+        var archive = StartupZipCodec.Export(new StartupParameters(), Tls);
+        var oldArchive = RemoveEntry(archive, "tls/ca.key");
+        var act = () => StartupZipCodec.Import(new MemoryStream(oldArchive));
+        act.Should().Throw<ApplicationException>().WithMessage("*tls/ca.key*");
+    }
+
+    [Fact]
+    public void Import_CorruptCertificateWithPemHeader_IsRejected()
+    {
+        var archive = StartupZipCodec.Export(new StartupParameters(), Tls with
+        {
+            CaPem = "-----BEGIN CERTIFICATE-----\nnot-base64!!!\n-----END CERTIFICATE-----",
+        });
+        var act = () => StartupZipCodec.Import(new MemoryStream(archive));
+        act.Should().Throw<ApplicationException>().WithMessage("*tls/ca.pem*");
     }
 
     [Fact]
@@ -152,6 +217,27 @@ public class StartupZipCodecTests
         imported.Docker.Endpoint.Should().Be("tcp://192.168.0.5:2376");
     }
 
+    private static IReadOnlyList<string> EntryNames(byte[] archive)
+    {
+        using var zip = new System.IO.Compression.ZipArchive(new MemoryStream(archive));
+        return [.. zip.Entries.Select(e => e.FullName)];
+    }
+
+    private static byte[] RemoveEntry(byte[] archive, string entryName)
+    {
+        using var source = new MemoryStream(archive);
+        using var target = new MemoryStream();
+        using (var input = new System.IO.Compression.ZipArchive(source, System.IO.Compression.ZipArchiveMode.Read))
+        using (var output = new System.IO.Compression.ZipArchive(target, System.IO.Compression.ZipArchiveMode.Create, leaveOpen: true))
+        {
+            foreach (var entry in input.Entries.Where(e => e.FullName != entryName))
+                using (var src = entry.Open())
+                using (var dst = output.CreateEntry(entry.FullName).Open())
+                    src.CopyTo(dst);
+        }
+        return target.ToArray();
+    }
+
     private static string ReadSettingsJson(byte[] archive)
     {
         using var zip = new System.IO.Compression.ZipArchive(new MemoryStream(archive));
@@ -169,9 +255,9 @@ public class StartupZipCodecTests
                 writer.Write(settingsJson);
             foreach (var (path, content) in new[]
                      {
-                         ("tls/ca.pem", Tls.CaPem), ("tls/server.crt", Tls.ServerCertPem),
-                         ("tls/server.key", Tls.ServerKeyPem), ("tls/client.crt", Tls.ClientCertPem),
-                         ("tls/client.key", Tls.ClientKeyPem),
+                         ("tls/ca.pem", Tls.CaPem), ("tls/ca.key", Tls.CaKeyPem!),
+                         ("tls/server.crt", Tls.ServerCertPem), ("tls/server.key", Tls.ServerKeyPem),
+                         ("tls/client.crt", Tls.ClientCertPem), ("tls/client.key", Tls.ClientKeyPem),
                      })
             {
                 var tlsEntry = zip.CreateEntry(path);

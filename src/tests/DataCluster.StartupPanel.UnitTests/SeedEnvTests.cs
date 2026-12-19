@@ -2,7 +2,8 @@
 // без host-портов, сеть из формы, docker.sock bind (arch/startup-panel/03 §3 шаг 6).
 public class SeedEnvTests
 {
-    private static readonly TlsPackage Tls = new("CA-PEM", "SERVER-CRT", "SERVER-KEY", "CLIENT-CRT", "CLIENT-KEY");
+    private static readonly TlsPackage Tls = new("CA-PEM", "SERVER-CRT", "SERVER-KEY", "CLIENT-CRT", "CLIENT-KEY", "CA-KEY", "PANEL-CRT", "PANEL-KEY");
+    private static readonly StartupParameters PasswordParameters = new() { Network = "dc-net", NodeCount = 5, Password = "secret" };
     private static readonly StartupParameters Parameters = new() { Network = "dc-net", NodeCount = 5 };
 
     [Fact]
@@ -69,6 +70,32 @@ public class SeedEnvTests
         env["ETCDNODE_API_TLS_CERT"].Should().Be("SERVER-CRT");
         env["ETCDNODE_API_TLS_KEY"].Should().Be("SERVER-KEY");
         env["ETCDNODE_API_TLS_CLIENT_CA"].Should().Be("CA-PEM");
+    }
+
+    [Fact]
+    public void Env_ContainsPasswordHash()
+    {
+        var env = SeedSpecBuilder.BuildEnv(PasswordParameters, Tls);
+        env["ETCDNODE_ADMINPANEL__AUTH__PASSWORD_HASH"].Should()
+            .Be(PasswordHasher.Compute(PasswordParameters.Password, PasswordParameters.Network));
+    }
+
+    [Fact]
+    public void Env_DoesNotContainPlainPassword()
+    {
+        var env = SeedSpecBuilder.BuildEnv(PasswordParameters, Tls);
+        env.Values.Should().NotContain("secret");
+        env.Keys.Should().NotContain("ETCDNODE_ADMINPANEL__AUTH__PASSWORD");
+    }
+
+    [Fact]
+    public void Env_ContainsCaKeyAndPanelTls()
+    {
+        var env = SeedSpecBuilder.BuildEnv(PasswordParameters, Tls);
+
+        env["ETCDNODE_API_TLS_CLIENT_CA_KEY"].Should().Be("CA-KEY");
+        env["ETCDNODE_ADMINPANEL__TLS__CERT"].Should().Be("PANEL-CRT");
+        env["ETCDNODE_ADMINPANEL__TLS__KEY"].Should().Be("PANEL-KEY");
     }
 
     [Fact]

@@ -3,6 +3,9 @@
 // событию старта seed-контейнера (порядок шагов оркестратора сохраняется).
 public sealed class FakeStartupDocker : IStartupDocker
 {
+    public const string AdminPanelImage = "datacluster/adminpanel:dev";
+    public const string AdminPanelName = "adminpanel";
+
     public HashSet<string> Networks { get; } = new(StringComparer.Ordinal);
     public HashSet<string> Volumes { get; } = new(StringComparer.Ordinal);
     public HashSet<string> Images { get; } = new(StringComparer.Ordinal);
@@ -14,12 +17,20 @@ public sealed class FakeStartupDocker : IStartupDocker
 
     public Func<Task<Result>>? PingHook { get; set; }
     public Func<Task<Result>>? StartHook { get; set; }
-    public Func<Task<Result>>? CreateHook { get; set; }
+    public Func<ContainerSpec, string, Task<Result>>? CreateHook { get; set; }
+    public List<(ContainerSpec Spec, string Name)> CreateAttempts { get; } = [];
+    public Func<Result<DockerContainerInspect>>? InspectAdminpanelHook { get; set; }
+    public Func<Result<bool>>? NetworkExistsHook { get; set; }
+    public bool CreateAdminpanelOnSeedStart { get; set; } = true;
+    public Func<string, Task>? PanelWaitInspectHook { get; set; }
+    public Func<string, Task>? PanelWaitListHook { get; set; }
     public Func<Task<Result<bool>>>? ImageHook { get; set; }
 
-    public sealed record ContainerRecord(string Name, string State, string[] Networks);
+    public sealed record ContainerRecord(string Name, string State, string[] Networks, string? HealthStatus = null);
 
     public bool PingOk { get; set; } = true;
+
+    public string DockerHostName { get; set; } = "docker-host";
 
     public Task<Result> PingAsync(CancellationToken ct) => PingHook is not null
         ? PingHook()
@@ -36,9 +47,17 @@ public sealed class FakeStartupDocker : IStartupDocker
         : Task.FromResult(Result<DockerServerVersion>.Success(
             new DockerServerVersion(ServerVersion, ServerArchitecture)));
 
+    public Task<Result<DockerHostInfo>> GetHostInfoAsync(CancellationToken ct)
+        => Task.FromResult(Result<DockerHostInfo>.Success(new DockerHostInfo(DockerHostName)));
+
     public Task<Result<bool>> ImageExistsAsync(string image, CancellationToken ct) => ImageHook is not null
         ? ImageHook()
         : Task.FromResult(Result<bool>.Success(Images.Contains(image)));
+
+    public Task<Result<bool>> NetworkExistsAsync(string name, CancellationToken ct)
+        => Task.FromResult(NetworkExistsHook is not null
+            ? NetworkExistsHook()
+            : Result<bool>.Success(Networks.Contains(name)));
 
     public Task<Result> EnsureNetworkAsync(string name, CancellationToken ct)
     {
@@ -53,9 +72,11 @@ public sealed class FakeStartupDocker : IStartupDocker
         return Task.FromResult(Result.Success());
     }
 
-    public Task<Result<IReadOnlyList<DockerContainer>>> ListContainersAsync(
+    public async Task<Result<IReadOnlyList<DockerContainer>>> ListContainersAsync(
         string namePrefix, bool all, CancellationToken ct)
     {
+        if (PanelWaitListHook is not null)
+            await PanelWaitListHook(namePrefix);
         // docker-семантика: all=false — только running-контейнеры.
         IEnumerable<FakeStartupDocker.ContainerRecord> source = Containers.Values
             .Where(c => c.Name.StartsWith(namePrefix, StringComparison.Ordinal));
@@ -64,23 +85,30 @@ public sealed class FakeStartupDocker : IStartupDocker
         IReadOnlyList<DockerContainer> list = source
             .Select(c => new DockerContainer(c.Name, [c.Name], c.State, StartupDefaults.Image))
             .ToList();
-        return Task.FromResult(Result<IReadOnlyList<DockerContainer>>.Success(list));
+        return Result<IReadOnlyList<DockerContainer>>.Success(list);
     }
 
-    public Task<Result<DockerContainerInspect>> InspectContainerAsync(string id, CancellationToken ct)
+    public async Task<Result<DockerContainerInspect>> InspectContainerAsync(string id, CancellationToken ct)
     {
+        if (PanelWaitInspectHook is not null)
+            await PanelWaitInspectHook(id);
+        if (id == AdminPanelName && InspectAdminpanelHook is not null)
+            return InspectAdminpanelHook();
         if (!Containers.TryGetValue(id, out var record))
-            return Task.FromResult(Result<DockerContainerInspect>.Failed(new ApplicationException("no such container")));
-        return Task.FromResult(Result<DockerContainerInspect>.Success(
+            return Result<DockerContainerInspect>.Failed(
+                new DockerHttpException("GET", $"/containers/{id}/json", 404, "No such container"));
+        return Result<DockerContainerInspect>.Success(
             new DockerContainerInspect(id, record.Name, [], [], [],
-                Running: record.State == "running", Networks: record.Networks)));
+                Running: record.State == "running", Networks: record.Networks,
+                HealthStatus: record.HealthStatus));
     }
 
     public async Task<Result> CreateContainerAsync(ContainerSpec spec, string name, CancellationToken ct)
     {
+        CreateAttempts.Add((spec, name));
         if (CreateHook is not null)
         {
-            var hook = await CreateHook();
+            var hook = await CreateHook(spec, name);
             if (!hook.IsSuccess)
                 return hook;
         }
@@ -104,6 +132,13 @@ public sealed class FakeStartupDocker : IStartupDocker
         // Сценарий: seed стартует → bootstrap дошёл до доводки, managed-узлы
         // поднимаются (N — из env спеки seed'а), seed самовыводится (exit) —
         // docker-факты оркестратора.
+        if (idOrName == AdminPanelName)
+            Containers[idOrName] = Containers[idOrName] with
+            {
+                State = "running",
+                HealthStatus = "healthy",
+            };
+
         if (idOrName == SeedSpecBuilder.SeedName)
         {
             var nodeCount = Created
@@ -118,6 +153,9 @@ public sealed class FakeStartupDocker : IStartupDocker
                 Containers[$"etcd-node-{k}"] = new ContainerRecord(
                     $"etcd-node-{k}", "running", [network]);
             Containers[idOrName] = Containers[idOrName] with { State = "exited" };
+            if (CreateAdminpanelOnSeedStart)
+                Containers[AdminPanelName] = new ContainerRecord(
+                    AdminPanelName, "running", [network], HealthStatus: "healthy");
         }
 
         return Result.Success();

@@ -1,23 +1,15 @@
-# Ревью плана этапа 3 — StartupPanel
+# Ревью кода этапа 3 — StartupPanel (финальная проверка N3)
 
-- Вид: повторное ревью плана (после правок N23–N25, полное).
+- Вид: повторная финальная проверка N3 после обёртывания финального пересчёта `ContourHealth`.
 - Дата: 2026-12-19.
-- Ревьюится: `docs/superpowers/2026-12-17-datacluster-adminpanel/stage-3/plan.md` на коммите `f4cb63d04ad869276abf6924428a94c76a4b0434`.
-- Отчёт: перезаписан; изменяемый файл только `stage-3/review.md`.
-
-## Что сверялось
-
-- Спека: `docs/superpowers/2026-12-17-datacluster-adminpanel/spec.md` §5.1–§5.8, §7.1, §7.4, §8.
-- Канон: `arch/startup-panel/README.md`, `01-module.md`, `02-api.md`, `03-startup-process.md`, `04-tls-zip.md`, `05-deployment.md`; `arch/etcdnode/00-etcd-contract.md` §1, §6, §6.1, §7; `arch/etcdnode/processes/e-services.md`.
-- План: `stage-3/plan.md` целиком, включая таблицу покрытия, счётчики, риски, объём и гейты.
-- Фактический код: `src/DataCluster.StartupPanel.Core/**`, `src/DataCluster.StartupPanel.Api/**`, `src/DataCluster.Shared.Docker/**`, соответствующие юнит-тесты; `src/tests/DataCluster.E2ePrepare/Program.cs` — по гейту.
-- Вне объёма: AdminPanel, этапы 1–2 и 4–5, приёмка §7.3, реальные docker-прогоны, сборка/тесты.
+- Ревьюится: фактический рабочий дифф против `a0ddebb`; акцент на `AlreadyRunningAsync`, `PanelReadyAsync`, `ContourHealth` и тестах ремонта/готовности.
+- Отчёт перезаписан.
 
 ## Метод
 
-- Прочитаны указанные документы, план целиком и фактические файлы кода/тестов; проверены типы, сигнатуры, существование путей, порядок задач, команды, тестовые счётчики и соответствие канону.
-- Сборка, тесты, docker и другие проверяющие команды не запускались.
-- Постоянный SHA-256 в T2 по чтению не пересчитывался; сверена только формула со спекой. Поведение реального docker/E2ePrepare по чтению не проверяется.
+- Прочитаны текущие правки `StartupOrchestrator.cs`, `ContourHealth.cs`, `AdminPanelRepairTests.cs`, `PanelReadyTests.cs`.
+- Сборка и тесты ревьюером не запускались; гейты прочитаны из переданных логов.
+- `git diff --check` выполнен, код 0.
 
 ## Вердикт и счётчики
 
@@ -28,67 +20,34 @@
 - Средняя: 0
 - Низкая: 0
 - NIT: 0
+- Открытых пунктов: 0
 
-Открытых пунктов нет. Новая нумерация не требуется: N1–N25 закрыты, новых N26 и далее нет.
+## Проверка пунктов
 
-## Проверка пунктов предыдущего ревью
+| Пункт | Статус | Доказательство |
+|---|---|---|
+| N1 — не-404 inspect `adminpanel` чистил живой контур | исправлено | Непредвиденный inspect-отказ возвращает `PanelError` (`ContourHealth.cs:50-64`); в ремонтной ветви он превращается в `PanelRepairFailedException`, а отдельный catch завершает Failed без cleanup до общего catch (`StartupOrchestrator.cs:198-203`, `:86-105`). Тест `InspectAdminpanel_500_FailsWithoutCleanup` проверяет Failed и пустые списки удалений (`AdminPanelRepairTests.cs:182-199`). |
+| N2 — устаревшие комментарии | исправлено | `SystemImages.cs:17-24` фиксирует оба образа; `StartupZipCodecTests.cs:1-8` и `:40-47` фиксируют шесть TLS-файлов ZIP. |
+| N3 — финальный пересчёт и отказ docker-факта после ремонта | исправлено | После ремонта вызывается `ContourHealth.CheckAsync`, любой его отказ обёрнут в `PanelRepairFailedException`, а успех принимается только при полном предикате (`StartupOrchestrator.cs:215-235`). Ремонтный catch без cleanup стоит до общего catch (`StartupOrchestrator.cs:86-105`). Появление seed между расчётом и завершением проверяет `RepairHealthyButPredicateChanged_FailsWithoutCleanup` (`AdminPanelRepairTests.cs:202-229`). Docker-отказ финальной проверки проверяет `FinalHealthCheck_DockerError_FailsWithoutCleanup` (`AdminPanelRepairTests.cs:232-252`): Failed с деталью финальной проверки, узлы и сеть сохранены, удалений нет. Красная фаза — 1 failed (`n3final-red.log:15,29`), зелёная — 12 passed (`n3final-green.log:11`). |
+| N4 — подстрочный `adminpanel` в `panel-ready` | исправлено | Список фильтруется по точному имени, затем инспектируется именно `adminpanel` (`StartupOrchestrator.cs:346-359`). Тест `PanelReady_RequiresExactName` для `adminpanel-other` ожидает Failed и сохранение чужого контейнера (`PanelReadyTests.cs:131-153`). |
 
-| Пункт | Важность | Статус | Доказательство |
-|---|---|---|---|
-| N1 | Критично | Исправлено | T7 задаёт `TimeProvider? timeProvider = null` и `_timeProvider ?? TimeProvider.System` — `plan.md:595-597`; бюджета не меняет — `plan.md:597-598`. |
-| N2 | Критично | Исправлено | T3 объявляет `CaKeyPem`/`Panel*` nullable — `plan.md:315-327`; T6 требует явный null fail-fast и значения из ненулевых локалов — `plan.md:510-530`. |
-| N3 | Критично | Исправлено | T6 указывает место вызова `BuildEnv` в `tls-settings` — `plan.md:533-535`; T7 строит `_seedEnv` в `TlsSettingsAsync`, а `SeedCreateAsync` только использует готовый env — `plan.md:599-612`; порядок проверяется тестом — `plan.md:580-585`. |
-| N4 | Высокая | Исправлено | `DockerCheckTests.cs` входит в T5 — `plan.md:435-438`; ожидание двух результатов с `present` каждого — `plan.md:450-453`. |
-| N5 | Высокая | Исправлено | T9 определяет полный предикат, ремонт, обычный прогон и отказ ремонта без зачистки — `plan.md:757-782,784-786`. |
-| N6 | Средняя | Исправлено | T4 требует X509-парсинг сертификатов и RSA-парсинг ключей — `plan.md:404-412`; есть тест битого сертификата с корректным заголовком — `plan.md:392-393`. |
-| N7 | Средняя | Исправлено | Сводка корректна: `TlsGeneratorTests — 5`, `DockerHostResolverTests — 4` — `plan.md:929-931`. |
-| N8 | Средняя | Исправлено | T5 заявляет 5 единиц — `plan.md:442,484`; таблица §4 даёт 65 — `plan.md:926-940`. |
-| N9 | Низкая | Исправлено | T2 явно называет красную фазу компиляционной и объясняет прохождение после заглушки — `plan.md:265-269`. |
-| N10 | NIT | Исправлено | `StartupRunState.cs` остался одной строкой с уточнением «только комментарий 11 → 12» — `plan.md:978-979`. |
-| N11 | Критично | Исправлено | Этап 3 не собирает и не проверяет наличие `datacluster/adminpanel:dev` — `plan.md:124-126,886-893,910-911`; T5 покрывает оба имени на fake docker — `plan.md:442-469`. |
-| N12 | Критично | Исправлено | T11 добавляет обязательную интеграционную серию EtcdNode на свежем Release с `--no-build` и требованием 0 failed/skipped — `plan.md:894-902`. |
-| N13 | Высокая | Исправлено | T5 обновляет fake/`Build()` на два образа — `plan.md:442-445`; T6 обновляет `SeedEnvTests.Tls` — `plan.md:499-509`; T7 обновляет `Valid()` ненулевым паролем при отдельном empty-password кейсе — `plan.md:567-569,577`. |
-| N14 | Высокая | Исправлено | T8 обновляет `AlreadyRunning_CompletesWithoutActions` до полного здорового контура и добавляет кейс отсутствия панели — `plan.md:657-672`. |
-| N15 | Высокая | Исправлено | T8 задаёт семантику 404 `adminpanel` как `PanelHealthy=false`, а не отказ контура — `plan.md:665-692`; T9 сохраняет 404 как `ABSENT` в ensure-ветви — `plan.md:776-778,787-788`. |
-| N16 | Средняя | Исправлено | T7 описывает `CreateHook(ContainerSpec spec, string name)` и `CreateAttempts` с фиксацией попытки до hook/ошибки — `plan.md:621-625`; T9 использует то же — `plan.md:787-793`. |
-| N17 | Средняя | Исправлено | Обычная ветвь `already-running` делает `MarkOk(..., "не запущен")`, а тест ассертит `Ok` и detail — `plan.md:770-775`. |
-| N18 | Средняя | Исправлено | T7 добавляет юнит-тест отсутствия `parameters.Password` в detail — `plan.md:577-579`; detail ограничен режимом и N — `plan.md:605-607`. |
-| N19 | Низкая | Исправлено | Существующий тест явно переименовывается/дополняется в `DockerCheck_MissingEtcdnode_FailsBeforeCreatingAnything` — `plan.md:461-465`. |
-| N20 | Низкая | Исправлено | `StepIdsTests.cs` указан как создаваемый файл — `plan.md:559-560`. |
-| N21 | Высокая | Исправлено | Семантика 404 inspect вводится в зелёной фазе T8 — `plan.md:686-692`; T9 только использует её в ensure-ветви — `plan.md:787-788`. |
-| N22 | Высокая | Исправлено | `ImageCheckTests.cs` входит в T5 — `plan.md:435-438`; старые `ContainSingle()` заменяются на ровно два образа с фактическим `present` — `plan.md:454-457`. |
-| N23 | Высокая | Исправлено | В T8 отсутствие панели проверяется только как факт предиката — `plan.md:662-666,695-697`; ремонт этого состояния перенесён в T9 — `plan.md:736-739,763-768`. |
-| N24 | Средняя | Исправлено | Обычный прогон — только при отсутствии/несовпадении managed-узлов или лишнем seed; нездоровая панель не переводит живой контур в обычный прогон — `plan.md:770-775`. |
-| N25 | Средняя | Исправлено | T1 задаёт дефолт `DockerHostName = "docker-host"` — `plan.md:232-235`; T7 явно использует его для unix-резолва — `plan.md:569-572`. |
+## Финальная проверка N3
 
-## Проверка исполнимости
+- Docker-отказ при финальном пересчёте больше не попадает в общий catch: `NetworkExistsHook` возвращает 500 на втором вызове, состояние становится `Failed`, в `detail` содержатся `финальная проверка контура` и `daemon error` (`AdminPanelRepairTests.cs:232-252`).
+- Тест явно проверяет отсутствие cleanup: контейнеры узлов и сеть сохранены, `RemovedContainers`, `RemovedVolumes`, `DeletedNetworks` пусты (`AdminPanelRepairTests.cs:244-251`).
+- Красная фаза подтверждает значимость теста до правки: он падал из-за отсутствия детали финальной проверки (`n3final-red.log:15-29`); после правки фильтр даёт 12 passed, 0 failed, 0 skipped (`n3final-green.log:11`).
 
-- Пути задач T1–T11 существуют или явно помечены создаваемыми; списки файлов T1–T10 согласованы с §6 (`plan.md:179-193`, `249-261`, `300-308`, `373-377`, `431-438`, `492-495`, `552-563`, `645-653`, `720-729`, `810-816`, `849-854`, `960-993`).
-- Фактическая точка старта соответствует коду: 11 шагов в `StepIds.All` (`src/DataCluster.StartupPanel.Core/State/StepIds.cs:3,20-24`), один образ (`src/DataCluster.StartupPanel.Core/Images/SystemImages.cs:20-25`), старый `TlsPackage` (`src/DataCluster.StartupPanel.Core/Tls/TlsPackage.cs:5-10`), `BuildSpec` вызывает `BuildEnv` в `seed-create` (`src/DataCluster.StartupPanel.Core/Docker/SeedSpecBuilder.cs:104-121`, `src/DataCluster.StartupPanel.Core/Docker/StartupOrchestrator.cs:195-218`).
-- Сниппеты согласованы с фактическими типами: `TlsPackage` расширяется опциональными полями без поломки существующих позиционных конструкторов; `DockerContainerInspect` уже содержит опциональные поля, добавление `HealthStatus` последним совместимо (`src/DataCluster.Shared.Docker/Engine/IDockerEngine.cs:94-104`); `EndpointScheme.Parse` действительно возвращает `Host` без user/port для tcp/ssh (`src/DataCluster.Shared.Docker/Engine/EndpointScheme.cs:14-48`).
-- `DockerEngine` фактически реализует `IDockerEngine, IDockerImageInspector` (`src/DataCluster.Shared.Docker/Engine/DockerEngine.cs:15`), добавление двух узких интерфейсов и реализация их в `DockerEngine` исполнимы; `ContourDocker` создаёт движок через `DockerEngineFactory.Create` и может держать ссылки на эти интерфейсы (`src/DataCluster.StartupPanel.Core/Docker/ContourDocker.cs:15-20`).
-- Команды задач валидны: фильтры соответствуют классам; финальная Release-сборка ссылается на существующий `src/DataCluster.slnx`, где включены StartupPanel, Shared.Docker и EtcdNode.IntegrationTests (`src/DataCluster.slnx:12-25`). Юнит-гейты и интеграция — отдельные команды с `--no-build` (`plan.md:878-899`).
-- Счётчики согласованы: 7 + 4 + 9 + 6 + 5 + 3 + 7 + 10 + 9 + 5 = 65; предикат — 10, ремонт — 9 (`plan.md:926-940`). Перечни задач T1–T10 дают те же числа по областям.
-- Порядок T1→T11 корректен: сначала docker-факты и пароль, затем TLS/ZIP, образы/env, шаги/предикат, ремонт и зачистка, финальный гейт (`plan.md:1019-1034`).
+## Гейты
 
-## Соответствие спеке и канону
-
-- Пароль и хэш: поле/ZIP/хэш `$sha256$` и запрет утечки соответствуют §5.1, `04-tls-zip.md` §2 и `00-etcd-contract.md` §7 (`plan.md:139-142`, `265-282`, `397-414`, `502-530`, `600-607`).
-- TLS и CA-ключ: закрытый ключ CA, самоподписанный серт панели, CN/SAN/O/EKU/RSA/срок и хост unix/tcp/ssh соответствуют §5.2 и `04-tls-zip.md` §1 (`plan.md:312-356`).
-- env seed: четыре новых значения собираются в `tls-settings`, без host-портов у seed-спеки — §5.3, `00-etcd-contract.md` §7, `03-startup-process.md` §3 (`plan.md:502-535`, `608-612`).
-- Образы и 12 шагов: оба образа, fail-fast `docker-check`, `panel-ready` после `managed-nodes`, дедлайн `nodeBootSec` и опрос `scanIntervalSec` без правки бюджетов — §5.4 и `03-startup-process.md` §3 (`plan.md:466-472`, `591-598`, `613-617`).
-- Здоровье и ремонт: полный docker-предикат, 404 панели как `false`, ремонт только при живом совпадающем контуре, отказ ремонта без зачистки — §5.5, `03-startup-process.md` §3, `e-services.md` §3–§6 (`plan.md:639-711`, `757-793`).
-- Зачистка: `adminpanel` удаляется по точному имени, 404 — успех, порядок контейнеры → тома → сеть, ремонт-ветвь не вызывает cleanup — §5.6 и `03-startup-process.md` §4 (`plan.md:805-840`).
-- ZIP: шесть файлов `tls/*`, отсутствие серта панели, полный fail-fast PEM-парсинг, password в settings.json — §5.7 и `04-tls-zip.md` §2 (`plan.md:368-422`).
-- Гейт объёма исключает служебные файлы этапа и не требует реального образа adminpanel; канон и EtcdNode/AdminPanel вне правок — `plan.md:903-916`, `995-1005`.
-
-## Гейты, объём и риски
-
-- Обязательный гейт достаточен и достижим: Release-сборка, обе юнит-серии, `E2ePrepare`, интеграционная серия EtcdNode, запрет скипов, неизменность `StartupDefaults`, контроль объёма и чистого статуса (`plan.md:871-920`, `129-133`).
-- Гейт объёма сравнивается с зафиксированным `BaseCommit`; служебные файлы `stage-3/**` исключены (`plan.md:166-167`, `912-915`).
-- Риски имеют последствие и способ обнаружения, включая ломку интеграционного контура, nullable-конструкторы, старый ZIP, утечку пароля, зачистку живого контура, таймаут и отсутствие образа adminpanel (`plan.md:946-958`).
-- TBD и открытых формулировок нет; откаты описаны, численные бюджеты не меняются (`plan.md:1019-1034`).
+- Release-сборка: 0 warnings, 0 errors (`n3final-gate.log:26-28`).
+- StartupPanel: 110 passed, 0 failed, 0 skipped (`n3final-tests-startuppanel.log:4`).
+- Shared.Docker: 82 passed, 0 failed, 0 skipped (`n3final-tests-shareddocker.log:4`).
+- EtcdNode юниты: 321 passed, 0 failed, 0 skipped (`n3final-tests-etcdnode-units.log:4`).
+- E2ePrepare: `[PHASE] e2e-prepare: done` (`n3final-e2eprepare.log:10`).
+- EtcdNode интеграция: 55 passed, 0 failed, 0 skipped (`n3final-tests-etcdnode-integration.log:4`).
+- Красная/зелёная фазы N3: 1 failed → 12 passed (`n3final-red.log:29`, `n3final-green.log:11`).
+- `git diff --check` — 0.
 
 ## Итог
 
-Все 25 прошлых пунктов закрыты. Противоречий спеке или канону, а также новых блокеров не найдено. План принимается; открытых пунктов нет.
+Все четыре пункта закрыты. Открытых замечаний нет; дифф принимается.

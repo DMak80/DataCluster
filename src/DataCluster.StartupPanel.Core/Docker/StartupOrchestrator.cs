@@ -1,34 +1,41 @@
 using DataCluster.Shared.Docker;
 using DataCluster.StartupPanel.Core.Images;
+using DataCluster.StartupPanel.Core.Tls;
 using DataCluster.StartupPanel.Core.State;
 
 namespace DataCluster.StartupPanel.Core.Docker;
 
 /// <summary>Оркестратор старта контура (arch/startup-panel/03-startup-process.md):
-/// последовательный автомат 11 шагов на фасаде IStartupDocker, online-обновление
+/// последовательный автомат 12 шагов на фасаде IStartupDocker, online-обновление
 /// доски StartupRunState, дедлайны ожиданий — дефолты канона (NodeBootSec),
 /// опрос — ScanIntervalSec; при ошибке любого шага — полная own-only зачистка
-/// (ContourCleanup) и прогон Failed; фоновое исполнение, одновременно один прогон.
-/// Фасад создаётся НА КАЖДЫЙ прогон из параметров docker-подключения формы
-/// (arch/startup-panel/02-api.md §2.1; дефолт — локальный сокет).</summary>
+/// (ContourCleanup) и прогон Failed. Фасад создаётся НА КАЖДЫЙ прогон из
+/// параметров docker-подключения формы.</summary>
 public sealed class StartupOrchestrator
 {
+    private const string AdminPanelImage = "datacluster/adminpanel:dev";
+    private const string AdminPanelName = "adminpanel";
+
     private readonly StartupParametersStore _store;
     private readonly StartupRunState _state;
     private readonly Func<DockerSettings, IStartupDocker> _dockerFactory;
+    private readonly TimeProvider _timeProvider;
     private int _running;
     private string _currentStep = StepIds.DockerCheck;
     private string _network = "";
     private string? _engineError;
+    private IReadOnlyDictionary<string, string>? _seedEnv;
 
     public StartupOrchestrator(
         StartupParametersStore store,
         StartupRunState state,
-        Func<DockerSettings, IStartupDocker>? dockerFactory = null)
+        Func<DockerSettings, IStartupDocker>? dockerFactory = null,
+        TimeProvider? timeProvider = null)
     {
         _store = store;
         _state = state;
         _dockerFactory = dockerFactory ?? (settings => new ContourDocker(settings));
+        _timeProvider = timeProvider ?? TimeProvider.System;
     }
 
     /// <summary>Идёт ли сейчас прогон (второй старт — конфликт 409).</summary>
@@ -52,9 +59,7 @@ public sealed class StartupOrchestrator
     private async Task RunAsync(StartupParameters parameters)
     {
         _network = parameters.Network;
-        // Фасад прогона — из docker-подключения формы (02-api.md §2.1).
-        // Создание движка может упасть (ssh-туннель, TLS-материал) — оно
-        // ДОЛЖНО приводить к Failed, а не оставлять прогон Running.
+        _seedEnv = null;
         await using IStartupDocker? docker = TryCreateEngine(parameters);
         try
         {
@@ -66,10 +71,11 @@ public sealed class StartupOrchestrator
             {
                 await CleanupRepeatAsync(cleanup, parameters.Network);
                 await NetworkAsync(docker, parameters.Network);
-                await TlsSettingsAsync(parameters);
+                await TlsSettingsAsync(docker, parameters);
                 await SeedCreateAsync(docker, parameters);
                 await EtcdInitAsync(docker);
                 await ManagedNodesAsync(docker, parameters.NodeCount);
+                await PanelReadyAsync(docker);
                 await SeedExitAsync(docker);
                 await SeedRemoveAsync(docker);
                 await VerifyAsync(docker, parameters.NodeCount);
@@ -77,10 +83,12 @@ public sealed class StartupOrchestrator
 
             _state.MarkCompleted();
         }
+        catch (PanelRepairFailedException e)
+        {
+            _state.MarkFailed(StepIds.AlreadyRunning, e.Message);
+        }
         catch (Exception e)
         {
-            // Полная зачистка созданного этим прогоном (движок мог не создаться —
-            // тогда зачищать нечего); сама зачистка не должна скрыть первопричину.
             var message = e.Message;
             if (docker is not null)
             {
@@ -102,8 +110,6 @@ public sealed class StartupOrchestrator
         }
     }
 
-    /// <summary>Создание движка из параметров подключения: исключение (ssh-туннель,
-    /// TLS-материал) — не исключение прогона, а его Failed с текстом ошибки.</summary>
     private IStartupDocker? TryCreateEngine(StartupParameters parameters)
     {
         try
@@ -117,7 +123,42 @@ public sealed class StartupOrchestrator
         }
     }
 
-    // ===== Шаги (порядок канона arch/startup-panel/03-startup-process.md §3) =====
+    /// <summary>Ремонт панели в ветке already-running: ensure/start, без
+    /// пересоздания живого контейнера (конкуренция с лидером EtcdNode
+    /// безопасна по канону e-services).</summary>
+    private async Task EnsurePanelAsync(IStartupDocker docker, StartupParameters parameters)
+    {
+        var inspect = await docker.InspectContainerAsync(AdminPanelSpecBuilder.Name, CancellationToken.None);
+        if (!inspect.IsSuccess)
+        {
+            if (inspect.Error is not DockerHttpException notFound || notFound.StatusCode != 404)
+                throw new PanelRepairFailedException(
+                    $"инспект adminpanel: {inspect.Error!.Message}");
+            var created = await docker.CreateContainerAsync(
+                AdminPanelSpecBuilder.Build(parameters), AdminPanelSpecBuilder.Name, CancellationToken.None);
+            if (!created.IsSuccess)
+            {
+                if (created.Error is DockerHttpException conflict && conflict.StatusCode == 409
+                    && conflict.Body.Contains("already", StringComparison.OrdinalIgnoreCase))
+                    return; // имя занято — победил лидер/предыдущий запуск
+                throw new PanelRepairFailedException(
+                    $"создание adminpanel: {created.Error!.Message}");
+            }
+        }
+        else if (inspect.Value.Running == true)
+        {
+            return; // контейнер жив — дрифт не лечится в ремонте панели
+        }
+
+        var started = await docker.StartContainerAsync(AdminPanelSpecBuilder.Name, CancellationToken.None);
+        if (!started.IsSuccess)
+        {
+            if (started.Error is DockerHttpException notModified && notModified.StatusCode == 304)
+                return; // уже запущен
+            throw new PanelRepairFailedException(
+                $"старт adminpanel: {started.Error!.Message}");
+        }
+    }
 
     private async Task DockerCheckAsync(IStartupDocker docker)
     {
@@ -128,31 +169,73 @@ public sealed class StartupOrchestrator
         if (!ping.IsSuccess)
             throw new ApplicationException($"docker недоступен: {ping.Error!.Message}");
 
-        // Образ узла — тот же механизм, что у POST /api/check (02-api.md §2.2);
-        // отсутствие образа блокирует старт ДО создания чего-либо.
         var checks = await new ImageChecker(docker).CheckAllAsync(CancellationToken.None);
-        var nodeImage = checks.Single(c => c.Image == StartupDefaults.Image);
-        if (!nodeImage.Present)
+        var missing = checks
+            .Where(c => !c.Present)
+            .Select(c => c.Image)
+            .ToArray();
+        if (missing.Length > 0)
             throw new ApplicationException(
-                nodeImage.Error ?? $"образ {StartupDefaults.Image} отсутствует на docker-хосте — соберите его (E2ePrepare)");
-        _state.MarkOk(step, $"образ {StartupDefaults.Image} на месте");
+                $"образы отсутствуют на docker-хосте: {string.Join(", ", missing)} — соберите их (E2ePrepare)");
+        _state.MarkOk(step, $"образы {StartupDefaults.Image}, {AdminPanelImage} на месте");
     }
 
-    /// <summary>Шаг 2: «уже запущено?» — true завершает прогон (Completed),
-    /// false — старт продолжается шагом 3.</summary>
     private async Task<bool> AlreadyRunningAsync(IStartupDocker docker, StartupParameters parameters)
     {
         const string step = StepIds.AlreadyRunning;
         _currentStep = step;
         _state.MarkRunning(step);
-        var running = await RunningManagedAsync(docker, parameters.Network);
-        if (running.Count > 0)
+        var health = await ContourHealth.CheckAsync(docker, parameters.Network, parameters.NodeCount, CancellationToken.None);
+        if (health.NetworkExists && health.RunningNodes == parameters.NodeCount
+            && health.SeedAbsent && health.PanelHealthy)
         {
             _state.CompleteAlreadyRunning("Контур уже запущен — действий не требуется");
             return true;
         }
 
-        _state.MarkOk(step, "работающих etcdNode нет — старт продолжается");
+        // Живые managed-узлы и отсутствие seed'а: панель ремонтируется, живой
+        // контур не зачищается (arch/startup-panel/03-startup-process.md §3).
+        if (health.NetworkExists && health.RunningNodes == parameters.NodeCount && health.SeedAbsent)
+        {
+            if (health.PanelError is not null)
+                throw new PanelRepairFailedException(
+                    $"инспект adminpanel: {health.PanelError.Message}");
+            await EnsurePanelAsync(docker, parameters);
+            var repaired = await WaitUntilAsync(async () =>
+            {
+                var inspect = await docker.InspectContainerAsync(
+                    AdminPanelSpecBuilder.Name, CancellationToken.None);
+                return inspect.IsSuccess
+                    && inspect.Value.Running == true
+                    && inspect.Value.HealthStatus == "healthy";
+            }, CancellationToken.None);
+            if (!repaired)
+                throw new PanelRepairFailedException(
+                    $"adminpanel не стала healthy за {StartupDefaults.ThresholdsNodeBootSec} с");
+            ContourHealthResult finalHealth;
+            try
+            {
+                finalHealth = await ContourHealth.CheckAsync(
+                    docker, parameters.Network, parameters.NodeCount, CancellationToken.None);
+            }
+            catch (Exception e)
+            {
+                throw new PanelRepairFailedException(
+                    $"финальная проверка контура: {e.Message}");
+            }
+
+            if (finalHealth.NetworkExists && finalHealth.RunningNodes == parameters.NodeCount
+                && finalHealth.SeedAbsent && finalHealth.PanelHealthy)
+            {
+                _state.CompleteAlreadyRunning("уже запущено — adminpanel восстановлена");
+                return true;
+            }
+
+            throw new PanelRepairFailedException(
+                "контур не здоров после ремонта adminpanel");
+        }
+
+        _state.MarkOk(step, "не запущен");
         return false;
     }
 
@@ -176,19 +259,25 @@ public sealed class StartupOrchestrator
         _state.MarkOk(step, network);
     }
 
-    private async Task TlsSettingsAsync(StartupParameters parameters)
+    private async Task TlsSettingsAsync(IStartupDocker docker, StartupParameters parameters)
     {
         const string step = StepIds.TlsSettings;
         _currentStep = step;
         _state.MarkRunning(step);
+        if (string.IsNullOrEmpty(parameters.Password))
+            throw new ApplicationException("пароль обязателен");
+
         var tls = parameters.TlsMode == StartupTlsMode.Import
             ? _store.Tls
-            : Tls.TlsGenerator.Generate();
+            : TlsGenerator.Generate();
         if (tls is null)
             throw new ApplicationException(
                 "режим TLS Import, но пакет не импортирован — загрузите ZIP");
-        if (parameters.TlsMode == StartupTlsMode.Generate)
-            _store.SetTls(tls);
+
+        var host = await DockerHostResolver.ResolveAsync(docker, parameters.Docker, CancellationToken.None);
+        var runtimeTls = TlsGenerator.WithPanelCertificate(tls, host, parameters.Network);
+        _store.SetTls(runtimeTls);
+        _seedEnv = SeedSpecBuilder.BuildEnv(parameters, runtimeTls);
         _state.MarkOk(step, $"TLS: {parameters.TlsMode}, N={parameters.NodeCount}");
     }
 
@@ -200,7 +289,6 @@ public sealed class StartupOrchestrator
         var tls = _store.Tls
             ?? throw new ApplicationException("TLS-пакет отсутствует — шаг tls-settings не выполнялся");
 
-        // Временные тома seed'а создаёт панель (удаляет зачистка/seed-remove).
         foreach (var volume in new[] { SeedSpecBuilder.SeedDataVolume, SeedSpecBuilder.SeedSnapshotsVolume })
         {
             var ensured = await docker.EnsureVolumeAsync(volume, CancellationToken.None);
@@ -208,7 +296,9 @@ public sealed class StartupOrchestrator
                 throw new ApplicationException($"том {volume}: {ensured.Error!.Message}");
         }
 
-        var spec = SeedSpecBuilder.BuildSpec(parameters, tls);
+        var env = _seedEnv
+            ?? throw new ApplicationException("env seed'а отсутствует — шаг tls-settings не выполнялся");
+        var spec = SeedSpecBuilder.BuildSpec(parameters, tls, env);
         var created = await docker.CreateContainerAsync(spec, SeedSpecBuilder.SeedName, CancellationToken.None);
         if (!created.IsSuccess)
             throw new ApplicationException($"создание {SeedSpecBuilder.SeedName}: {created.Error!.Message}");
@@ -218,8 +308,6 @@ public sealed class StartupOrchestrator
         _state.MarkOk(step, SeedSpecBuilder.SeedName);
     }
 
-    /// <summary>Шаг 7: bootstrap дошёл до доводки состава — появился первый
-    /// работающий managed-контейнер (docker-факт, панель API узлов не зовёт).</summary>
     private async Task EtcdInitAsync(IStartupDocker docker)
     {
         const string step = StepIds.EtcdInit;
@@ -235,7 +323,6 @@ public sealed class StartupOrchestrator
         _state.MarkOk(step, "первый managed-узел работает");
     }
 
-    /// <summary>Шаг 8: все N managed-узлов Running.</summary>
     private async Task ManagedNodesAsync(IStartupDocker docker, int nodeCount)
     {
         const string step = StepIds.ManagedNodes;
@@ -251,7 +338,33 @@ public sealed class StartupOrchestrator
         _state.MarkOk(step, $"{nodeCount} из {nodeCount} работают");
     }
 
-    /// <summary>Шаг 9: штатный self-stop seed'а — контейнер Exited.</summary>
+    private async Task PanelReadyAsync(IStartupDocker docker)
+    {
+        const string step = StepIds.PanelReady;
+        _currentStep = step;
+        _state.MarkRunning(step);
+        var ready = await WaitUntilAsync(async () =>
+        {
+            var list = await docker.ListContainersAsync(AdminPanelName, all: true, CancellationToken.None);
+            if (!list.IsSuccess)
+                return false;
+            var panel = list.Value.FirstOrDefault(container =>
+                container.Names.Contains(AdminPanelName, StringComparer.Ordinal));
+            if (panel is null)
+                return false;
+            var inspect = await docker.InspectContainerAsync(
+                AdminPanelSpecBuilder.Name, CancellationToken.None);
+            return inspect.IsSuccess
+                && inspect.Value.Running == true
+                && inspect.Value.HealthStatus == "healthy";
+        }, CancellationToken.None);
+
+        if (!ready)
+            throw new ApplicationException(
+                $"adminpanel не стала healthy за {StartupDefaults.ThresholdsNodeBootSec} с");
+        _state.MarkOk(step, "adminpanel Running, health healthy");
+    }
+
     private async Task SeedExitAsync(IStartupDocker docker)
     {
         const string step = StepIds.SeedExit;
@@ -288,24 +401,22 @@ public sealed class StartupOrchestrator
         const string step = StepIds.Verify;
         _currentStep = step;
         _state.MarkRunning(step);
-        var network = _network;
-        var running = await RunningManagedAsync(docker, network);
-        if (running.Count != nodeCount)
+        var health = await ContourHealth.CheckAsync(docker, _network, nodeCount, CancellationToken.None);
+        if (!health.NetworkExists)
+            throw new ApplicationException($"проверка не пройдена: сеть {_network} отсутствует");
+        if (health.RunningNodes != nodeCount)
             throw new ApplicationException(
-                $"проверка не пройдена: работающих etcdNode {running.Count}, ожидается {nodeCount}");
-        var seed = await docker.ListContainersAsync(
-            ContourCleanup.SeedPrefix, all: true, CancellationToken.None);
-        if (!seed.IsSuccess)
-            throw new ApplicationException($"проверка seed: {seed.Error!.Message}");
-        if (seed.Value.Count > 0)
-            throw new ApplicationException("seed-контейнер не удалён после вывода");
-        _state.MarkOk(step, $"{nodeCount} работающих etcdNode, seed удалён");
+                $"проверка не пройдена: работающих etcdNode {health.RunningNodes}, ожидается {nodeCount}");
+        if (!health.SeedAbsent)
+            throw new ApplicationException("проверка не пройдена: seed-контейнер остался");
+        if (health.PanelError is not null)
+            throw new ApplicationException(
+                $"проверка не пройдена: adminpanel недоступна: {health.PanelError.Message}");
+        if (!health.PanelHealthy)
+            throw new ApplicationException("проверка не пройдена: adminpanel не Running/healthy");
+        _state.MarkOk(step, $"{nodeCount} работающих etcdNode, adminpanel healthy, seed удалён");
     }
 
-    // ===== Помощники =====
-
-    /// <summary>Работающие managed-контейнеры В СЕТИ параметров (docker-факты:
-    /// list running по префиксу + инспект сетей — контур других сетей не считается).</summary>
     private async Task<List<DockerContainer>> RunningManagedAsync(IStartupDocker docker, string network)
     {
         var list = await docker.ListContainersAsync(
@@ -325,19 +436,21 @@ public sealed class StartupOrchestrator
         return running;
     }
 
-    /// <summary>Поллинг условия: первый опрос немедленный, далее ScanIntervalSec;
-    /// дедлайн — ThresholdsNodeBootSec (дефолты канона, новых бюджетов нет).</summary>
     private async Task<bool> WaitUntilAsync(Func<Task<bool>> condition, CancellationToken ct)
     {
-        var deadline = DateTime.UtcNow.AddSeconds(StartupDefaults.ThresholdsNodeBootSec);
+        var deadline = _timeProvider.GetUtcNow().AddSeconds(StartupDefaults.ThresholdsNodeBootSec);
         var poll = TimeSpan.FromSeconds(StartupDefaults.LoopsScanIntervalSec);
         while (true)
         {
             if (await condition())
                 return true;
-            if (DateTime.UtcNow >= deadline)
+                        if (_timeProvider.GetUtcNow() >= deadline)
                 return false;
             await Task.Delay(poll, ct);
         }
     }
 }
+
+/// <summary>Отказ ремонта adminpanel в already-running: живой контур не
+/// зачищается (arch/startup-panel/03-startup-process.md §3).</summary>
+public sealed class PanelRepairFailedException(string message) : ApplicationException(message);

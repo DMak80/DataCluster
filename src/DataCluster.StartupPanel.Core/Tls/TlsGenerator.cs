@@ -82,7 +82,43 @@ public static class TlsGenerator
             ServerCertPem: serverCert.ExportCertificatePem(),
             ServerKeyPem: serverRsa.ExportPkcs8PrivateKeyPem(),
             ClientCertPem: clientCert.ExportCertificatePem(),
-            ClientKeyPem: clientRsa.ExportPkcs8PrivateKeyPem());
+            ClientKeyPem: clientRsa.ExportPkcs8PrivateKeyPem(),
+            CaKeyPem: caRsa.ExportPkcs8PrivateKeyPem());
+    }
+
+    /// <summary>Самоподписанный HTTPS-серт панели под текущий docker-хост
+    /// (arch/startup-panel/04-tls-zip.md §1): CN/SAN — хост, O — сеть,
+    /// EKU serverAuth, RSA 2048, 3650 дней.</summary>
+    public static TlsPackage WithPanelCertificate(TlsPackage tls, string host, string network)
+    {
+        if (string.IsNullOrWhiteSpace(host))
+            throw new ApplicationException("хост docker-подключения не определён");
+        if (string.IsNullOrWhiteSpace(network))
+            throw new ApplicationException("имя сети контура не определено");
+
+        using var rsa = RSA.Create(LeafKeyBits);
+        var builder = new X500DistinguishedNameBuilder();
+        builder.AddCommonName(host);
+        builder.AddOrganizationName(network);
+        var request = new CertificateRequest(
+            builder.Build(), rsa, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
+        request.CertificateExtensions.Add(new X509EnhancedKeyUsageExtension(
+            [new Oid("1.3.6.1.5.5.7.3.1")], critical: false));
+
+        var san = new SubjectAlternativeNameBuilder();
+        if (System.Net.IPAddress.TryParse(host, out var ipAddress))
+            san.AddIpAddress(ipAddress);
+        else
+            san.AddDnsName(host);
+        request.CertificateExtensions.Add(san.Build());
+
+        var cert = request.CreateSelfSigned(
+            DateTimeOffset.UtcNow.AddDays(-1), DateTimeOffset.UtcNow.AddDays(Days));
+        return tls with
+        {
+            PanelCertPem = cert.ExportCertificatePem(),
+            PanelKeyPem = rsa.ExportPkcs8PrivateKeyPem(),
+        };
     }
 
     private static byte[] GenerateSerial()

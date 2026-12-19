@@ -41,9 +41,11 @@ public class PanelSelfStopTests
     {
         public Task<Result> PingAsync(CancellationToken ct) => inner.PingAsync(ct);
         public Task<Result<DockerServerVersion>> GetServerVersionAsync(CancellationToken ct) => inner.GetServerVersionAsync(ct);
+        public Task<Result<DockerHostInfo>> GetHostInfoAsync(CancellationToken ct) => inner.GetHostInfoAsync(ct);
         public Task<Result<bool>> ImageExistsAsync(string image, CancellationToken ct) => inner.ImageExistsAsync(image, ct);
         public Task<Result> EnsureNetworkAsync(string name, CancellationToken ct) => inner.EnsureNetworkAsync(name, ct);
         public Task<Result> DeleteNetworkAsync(string name, CancellationToken ct) => inner.DeleteNetworkAsync(name, ct);
+        public Task<Result<bool>> NetworkExistsAsync(string name, CancellationToken ct) => inner.NetworkExistsAsync(name, ct);
         public Task<Result<IReadOnlyList<DockerContainer>>> ListContainersAsync(string namePrefix, bool all, CancellationToken ct) => inner.ListContainersAsync(namePrefix, all, ct);
         public Task<Result<DockerContainerInspect>> InspectContainerAsync(string id, CancellationToken ct) => inner.InspectContainerAsync(id, ct);
         public Task<Result> CreateContainerAsync(ContainerSpec spec, string name, CancellationToken ct) => inner.CreateContainerAsync(spec, name, ct);

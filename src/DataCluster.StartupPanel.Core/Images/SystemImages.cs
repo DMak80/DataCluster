@@ -14,14 +14,14 @@ public static class ImageOrigins
 /// <summary>Образ списка панели: имя + происхождение.</summary>
 public sealed record SystemImage(string Image, string Origin);
 
-/// <summary>Список образов, проверяемых панелью, — ТОЛЬКО используемый
-/// контуром образ узла (arch/startup-panel/02-api.md §2.2). Образ самой панели
-/// и базы сборки в проверку не входят: контур их не использует.</summary>
+/// <summary>Список образов, проверяемых панелью: контурный образ узла и
+/// образ adminpanel (arch/startup-panel/02-api.md §2.2).</summary>
 public static class SystemImageList
 {
     public static readonly IReadOnlyList<SystemImage> Images =
     [
         new("datacluster/etcdnode:dev", ImageOrigins.Local),
+        new("datacluster/adminpanel:dev", ImageOrigins.Local),
     ];
 }
 

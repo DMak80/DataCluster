@@ -7,7 +7,7 @@ using DataCluster.StartupPanel.Core.Tls;
 using DataCluster.StartupPanel.Core.Zip;
 
 // Панель старта контура DataCluster (arch/startup-panel/02-api.md): форма
-// параметров, прогон старта с online-статусами 11 шагов, self-stop, ZIP
+// параметров, прогон старта с online-статусами 12 шагов, self-stop, ZIP
 // export/import. Настройки — только в памяти; логина нет; публикация —
 // 127.0.0.1:5080 (compose), в контейнере — 0.0.0.0:8080 (ASPNETCORE_URLS).
 
@@ -48,7 +48,7 @@ app.MapPut("/api/startup", (StartupParametersStore store, StartupParameters para
     return Results.Ok(store.Current);
 });
 
-// Состояние прогона + доска 11 шагов (поллинг UI); DTO — общий с 202 /api/start.
+// Состояние прогона + доска 12 шагов (поллинг UI); DTO — общий с 202 /api/start.
 static object StateDto(StartupRunState state)
 {
     var (run, startedAt, finishedAt, lastError, steps) = state.Snapshot();
@@ -80,7 +80,7 @@ app.MapPost("/api/stop", (HttpContext http, PanelSelfStop selfStop) =>
     return Results.Ok(new { stopping = true });
 });
 
-// Единственный образ контура — узел datacluster/etcdnode:dev, origin local
+// Образы контура — узел и adminpanel, origin local
 // (arch/startup-panel/02-api.md §2.2).
 app.MapGet("/api/images", () => SystemImageList.Images);
 
