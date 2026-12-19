@@ -125,6 +125,14 @@ feat-datacluster-adminpanel`. Дата: 2026-12-19.
 - **N44.** Seed пишет ключ `/settings/services/adminpanel/api-client` со
   значением `true`; `WrittenKeys` хранит ключ без `=true`.
 
+**Шестое ревью (N45–N46).** 2 пункта: 0 критичных, 0 высоких, 1 средняя
+(N45), 1 низкая (N46), NIT — 0:
+
+- **N45.** T13 dev-proxy целится в `https://localhost:7080`; `secure: false`
+  указан только для самоподписанного dev-серта.
+- **N46.** Unknown `/api/*` без сессии — 401 по default-deny; под валидной
+  cookie — 404 ProblemDetails; T12/T14 синхронизированы.
+
 Счётчики плана: задач по-прежнему 17 (T1–T17); объём — около 95–115
 новых/изменённых файлов.
 
@@ -953,8 +961,9 @@ env-маппинг.
    health poller, auth, `IWorkerApiGateway -> WorkerApiGateway` singleton,
    cert checker. Background-сервисы запускаются из DI.
 5. Cookie auth и `UseApiAuthorization` до mapping API.
-6. default-deny `/api/*`, кроме `/api/auth/login` и `/api/healthz`; unknown
-   `/api/*` — 404 ProblemDetails; `/api/healthz` — только live-чек.
+6. default-deny `/api/*`, кроме `/api/auth/login` и `/api/healthz`:
+   без сессии неизвестный `/api/*` — 401; под валидной cookie — 404
+   ProblemDetails. `/api/healthz` — только live-чек.
 7. SPA из `wwwroot` после сборки T13; `index.html` не игнорируется git и
    отдаётся с `no-cache`, unknown SPA-path fallback. В T12 placeholder не
    создаётся; отсутствие бандла — предупреждение, API продолжает работать.
@@ -1041,7 +1050,9 @@ DOTNET_CLI_UI_LANGUAGE=en dotnet test src/tests/DataCluster.AdminPanel.UnitTests
    `pending-restart`. После зелёной фазы `npm run build` включает typecheck.
 9. Обновить `vite.config.ts`: outDir
    `../src/DataCluster.AdminPanel.Api/wwwroot`, dev-proxy `/api` →
-   `https://localhost:8080`. `npm run build` создаёт
+   `https://localhost:7080` (публикуемый host-порт; внутри контейнера
+   `8080`), `secure: false` — только для dev-прокси к самоподписанному
+   серту. `npm run build` создаёт
    `src/DataCluster.AdminPanel.Api/wwwroot/index.html` (tracked) и
    `wwwroot/assets/**` (ignored).
 
@@ -1129,7 +1140,8 @@ cd frontend && npm ci && npm run test && npm run typecheck && npm run build
    - refresher строит снапшот из живого etcd;
    - `/api/healthz` открыт;
    - без сессии защищённые API — 401;
-   - host-level guard: login/healthz исключены, unknown `/api/foo` — 404;
+   - host-level guard: login/healthz исключены; unknown `/api/foo` без cookie —
+     401, под валидной cookie — 404;
    - `AuthIntegrationTests` на TestServer: только в тестовой фабрике
      `CookieSecurePolicy.Never` (production остаётся `Always`); неверный пароль
      401, верный 204, `/api/auth/me` 200 с той же cookie;
