@@ -12,6 +12,44 @@ feat-datacluster-adminpanel`. Дата: 2026-12-19.
 не правятся; допустимо только добавление нового шага подготовки в тестовый
 проект `DataCluster.E2ePrepare` и связанная сборка нового образа.
 
+## Правки по ревью
+
+Отчёт `stage-4/review.md`: 15 пунктов — 3 критичных, 4 высоких, 7 средних,
+1 низкая. Все пункты учтены без расширения границ этапа:
+
+- **N1 (критично).** T1 создаёт минимальный компилируемый
+  `DataCluster.AdminPanel.Api/Program.cs`; T7/T12 только изменяют его.
+- **N2 (критично).** T4 строит снапшот без `AlertEngine` и
+  `EtcdNodeHealthStore`; T5 и T9 подключают их отдельными шагами.
+- **N3 (критично).** T16 публикует Api с linux-RID и `--self-contained`, как
+  существующие шаги E2ePrepare.
+- **N4 (высокая).** T15 фиксирует `WORKDIR` node-стадии и точный путь
+  `/src/src/DataCluster.AdminPanel.Api/wwwroot`.
+- **N5 (высокая).** `.dockerignore` исключает host `node_modules`/`dist`/
+  сгенерированный `wwwroot`/`bin`/`obj`; production-образ ставит зависимости в
+  контейнере.
+- **N6 (высокая).** `Dockerfile.e2e` получает `WORKDIR /opt/adminpanel`.
+- **N7 (высокая).** T16 использует `npm --prefix <root>/frontend`, абсолютный
+  publish-путь и `NoMsBuildReuseEnv`.
+- **N8 (средняя).** Один источник данных: `PanelSettingsSnapshot` — только
+  auth/HTTPS/own mTLS; `EtcdSnapshot.WorkerCerts` — все проверяемые серты,
+  `EtcdSnapshot.ServerClientCaPem` — единственный `client_ca_pem`.
+- **N9 (средняя).** T13 проверяет `frontend/src`, не `src/frontend`.
+- **N10 (средняя).** T14 использует отдельный etcd-контейнер на сценарий без
+  фиктивного префикса и проверяет реально записанные канонические ключи.
+- **N11 (средняя).** T17 ищет write-вызовы `PutAsync|DeleteAsync|TxnAsync` и
+  `KeyOf(...)`, включая `/etcd/**`.
+- **N12 (средняя).** §0.1 фиксирует отказ от `WorkerCertService` и
+  `EtcdSnapshotKey`.
+- **N13 (средняя).** T3/T6–T12/T14 называют первый красный тест и ожидаемое
+  падение.
+- **N14 (средняя).** `.gitignore` исключает `node_modules/`, `dist/` и
+  сгенерированный `wwwroot`.
+- **N15 (низкая).** Из T5/T12 убраны формулировки «при необходимости».
+
+Счётчики плана: задач по-прежнему 17 (T1–T17); объём — около 90–110
+новых/изменённых файлов.
+
 ## 0. Цель, границы, критерий
 
 **Цель этапа.** Реализовать по принятому канону:
@@ -47,6 +85,10 @@ feat-datacluster-adminpanel`. Дата: 2026-12-19.
 - подготовка E2E:
   - `src/tests/DataCluster.E2ePrepare/Program.cs` — только новый шаг
     `EnsureAdminPanelImageAsync`;
+- инфраструктура сборочного контекста:
+  - `.gitignore` — сгенерированные `frontend/node_modules`, `frontend/dist`,
+    `src/DataCluster.AdminPanel.Api/wwwroot`;
+  - `.dockerignore` — host `node_modules`/`dist`/`bin`/`obj`;
 - возможно `src/Directory.Packages.props` — только если при переносе понадобится
   новый NuGet-пакет; добавлять доменные пакеты pg (AWS/Kafka/SQL/Probe)
   запрещено.
@@ -76,6 +118,13 @@ skipped=0; `git status` после работы исполнителя чист�
   исключает `/etcd/work` из панельного контракта. Формулировка §6.2 спеки
   рассматривается как унаследованный список pg; блокирующего расхождения с
   каноном нет, потому что план следует канону.
+- `WorkerCertService` из pg не переносится: он содержит generate/PUT/DELETE
+  сертов, запрещённые §6.7 и `arch/adminpanel/03-panels.md`. Его read-only
+  функция проверки заменяется `CertificateCheckService` (T9), источник —
+  только `EtcdSnapshot.WorkerCerts`.
+- `EtcdSnapshotKey` не переносится: панель читает статус `/etcd/snapshots`, а
+  грамматика имён объектов S3 относится к домену выгрузки EtcdNode, не к
+  AdminPanel.
 - Вместо двух отдельных эндпоинтов pg `GET /api/etcd/status` и
   `GET /api/etcd/domain` используется канонический один `GET /api/etcd`; внутри
   он проецирует и `EtcdStatus`, и `EtcdDomainInfo` из снапшота.
@@ -128,7 +177,7 @@ skipped=0; `git status` после работы исполнителя чист�
   принятые в этом файле бюджеты publish/docker-build (`TimeSpan.FromMinutes(10)`
   для каждого внешнего процесса), не ужимая и не расширяя существующие шаги.
 - Интеграционные тесты:
-  - GUID `RunTag = dcadm-<guid>` во всех именах контейнеров/сетей/префиксов;
+  - GUID `RunTag = dcadm-<guid>` во всех именах контейнеров/сетей;
   - etcd и любой контейнер стартуют с `assignRandomHostPort: true` или
     динамически выбранным свободным портом;
   - teardown выполняется в `finally`/`IAsyncDisposable` при любом исходе,
@@ -150,9 +199,12 @@ skipped=0; `git status` после работы исполнителя чист�
 - создать `src/DataCluster.AdminPanel.Core/DataCluster.AdminPanel.Core.csproj`;
 - создать `src/DataCluster.AdminPanel.Etcd/DataCluster.AdminPanel.Etcd.csproj`;
 - создать `src/DataCluster.AdminPanel.Api/DataCluster.AdminPanel.Api.csproj`;
+- создать `src/DataCluster.AdminPanel.Api/Program.cs`;
 - создать `src/tests/DataCluster.AdminPanel.UnitTests/DataCluster.AdminPanel.UnitTests.csproj`;
 - создать `src/tests/DataCluster.AdminPanel.IntegrationTests/DataCluster.AdminPanel.IntegrationTests.csproj`;
-- изменить `src/DataCluster.slnx`.
+- изменить `src/DataCluster.slnx`;
+- изменить `.gitignore`;
+- создать `.dockerignore`.
 
 **Шаги.**
 
@@ -164,10 +216,19 @@ skipped=0; `git status` после работы исполнителя чист�
 3. Api — `Microsoft.NET.Sdk.Web`, ссылки на AdminPanel.Core/Etcd и
    `DataCluster.Shared.Core`; без `AdminPanel.Probes`, `Shared.Metrics` и
    OpenAPI.
-4. UnitTests — xunit.v3, FluentAssertions, ссылка на AdminPanel.Api/Etcd/Core.
-5. IntegrationTests — xunit.v3, FluentAssertions, `Microsoft.AspNetCore.Mvc.
+4. `Program.cs` — минимальный компилируемый host:
+   `WebApplication.CreateBuilder(args)`, `app.Run()` и
+   `public partial class Program;`. Позже T7/T12 изменяют только его
+   композицию.
+5. `.gitignore` — добавить `frontend/node_modules/`, `frontend/dist/`,
+   `src/DataCluster.AdminPanel.Api/wwwroot/`.
+6. `.dockerignore` — добавить `frontend/node_modules/`, `frontend/dist/`,
+   `src/DataCluster.AdminPanel.Api/wwwroot/`, `**/bin/`, `**/obj/`.
+   `artifacts/` не исключать: E2E-образы собираются из `artifacts/e2e/*`.
+7. UnitTests — xunit.v3, FluentAssertions, ссылка на AdminPanel.Api/Etcd/Core.
+8. IntegrationTests — xunit.v3, FluentAssertions, `Microsoft.AspNetCore.Mvc.
    Testing`, `Testcontainers`, ссылки на все три проекта.
-6. В `DataCluster.slnx` добавить `/admin/` с тремя проектами AdminPanel и два
+9. В `DataCluster.slnx` добавить `/admin/` с тремя проектами AdminPanel и два
    новых тестовых проекта в `/tests/`.
 
 **Проверка.**
@@ -212,7 +273,9 @@ DOTNET_CLI_UI_LANGUAGE=en dotnet build src/DataCluster.slnx -c Release --nologo
    компиляционных заглушек падают ассерты на канонические поля и толерантность.
 2. Модель — immutable records по `arch/adminpanel/02-etcd-contract.md` §4:
    `EtcdSnapshot(BuiltAtUtc, EtcdStatus, Domain, SnapshotExport, WorkerCerts,
-   WorkerEndpoints, WorkerHealth, Alerts, ParseErrors)`.
+   ApiClientServices, ServerClientCaPem, WorkerEndpoints, WorkerHealth, Alerts,
+   ParseErrors)`. `ServerClientCaPem` — внутреннее поле для mTLS; в API/DTO не
+   сериализуется.
 3. `EtcdDomainParser.Parse` читает точечный `/etcd/config` и префикс
    `/etcd/nodes/*`; `nodes` и `created_unix` — JSON; `state`/`placed_on` —
    строки; битый JSON даёт `KeyParseError`, тик не роняет.
@@ -221,10 +284,11 @@ DOTNET_CLI_UI_LANGUAGE=en dotnet build src/DataCluster.slnx -c Release --nologo
 5. `WorkerEndpointsParser.Parse` разбирает живые `/etcd/api/<id>`
    (`url`, `instance`, `since_unix`, `cert_thumbprint`).
 6. `WorkerCertParser.Parse`:
-   - читает только `cert_pem`-метаданные;
-   - для собственного `adminpanel` дополнительно возвращает `key_pem`
-     отдельной внутренней записью, не попадающей в API/DTO;
-   - для чужих клиентов читает только `cert_pem`;
+   - читает только `cert_pem`-метаданные публичных сертов;
+   - собственный клиентский `key_pem` здесь не читается: он принадлежит
+     runtime-снапшоту T3;
+   - для серверного ключа дополнительно выделяет `client_ca_pem` во внутреннее
+     поле снапшота `ServerClientCaPem`;
    - битый JSON/PEM даёт `KeyParseError`.
 7. В тестах ассертить, что `WorkerApiCert` и DTO-сериализация не содержат
    `key_pem`/PEM-материала.
@@ -239,10 +303,10 @@ DOTNET_CLI_UI_LANGUAGE=en dotnet test src/tests/DataCluster.AdminPanel.UnitTests
 
 ---
 
-### T3. Настройки панели и read-only `/settings/**`
+### T3. Runtime-настройки панели: auth, HTTPS и own mTLS
 
-**Цель.** Отдельный runtime-снапшот настроек для auth/HTTPS/mTLS и проверки
-клиентов.
+**Цель.** Отдельный runtime-снапшот только для auth/HTTPS/own mTLS. Проверка
+сертов и все публичные серты живут в `EtcdSnapshot` (T4).
 
 **Файлы:**
 
@@ -257,31 +321,31 @@ DOTNET_CLI_UI_LANGUAGE=en dotnet test src/tests/DataCluster.AdminPanel.UnitTests
 
 **Шаги.**
 
-1. Красная фаза: тесты отсутствуют, компиляция падает.
+1. Красная фаза: `PanelSettingsParserTests.Parses_OwnClientCert_And_PanelTls`
+   не компилируется (`CS0246: PanelSettingsParser not found`). После
+   компиляционной заглушки падает с `ActualCertificate`/`OwnClientCertPem =
+   null` вместо ожидаемой пары.
 2. `PanelSettingsSnapshot` — immutable:
    - `Network`;
    - `PasswordHash`;
    - `PanelCertPem`, `PanelKeyPem`;
-   - `ApiClientNames`;
-   - `ServerClientCaPem`;
    - `OwnClientCertPem`, `OwnClientKeyPem`, `OwnClientUpdatedUnix`;
-   - `OtherClientCerts` — только cert-материал для проверки.
+   - флаги `PasswordHashValid`, `NetworkValid`.
 3. `PanelSettingsParser` читает:
    - `/settings/docker/network`;
    - `/settings/adminpanel/auth/passwordHash`;
    - `/settings/adminpanel/tls/{cert,key}`;
-   - `/settings/services/<name>/api-client` и имена сервисов;
-   - `/workers/api_tls/etcdnode` — только метаданные и `client_ca_pem`;
-   - `/workers/api_tls/clients/adminpanel` — `cert_pem` + `key_pem`;
-   - `/workers/api_tls/clients/*` — чужие только `cert_pem`.
+   - `/workers/api_tls/clients/adminpanel` — только `cert_pem` + `key_pem` +
+     `updated_unix` для mTLS панели.
+   - `/workers/api_tls/etcdnode`, `/workers/api_tls/clients/*` и
+     `/settings/services/**` здесь НЕ читаются.
 4. `PanelSettingsStore.Replace` публикует новый снапшот атомарно. При отказе
    etcd старый снапшот не очищается.
 5. `PanelSettingsRefresher` — `BackgroundService` с тиком
    `AdminPanel:Etcd:RefreshIntervalSeconds` (3 c). Он не пишет etcd и не
    обрабатывает `/etcd/work`.
 6. Тесты:
-   - парсинг всех канонических ключей;
-   - собственный cert+key и чужой cert-only;
+   - парсинг auth/HTTPS и собственного client cert+key;
    - битые JSON/PEM → parse error, остальные ключи сохраняются;
    - отказ gateway не затирает предыдущий снапшот;
    - отсутствие сети/hash — `PasswordHashValid=false`, `NetworkValid=false`.
@@ -299,41 +363,53 @@ DOTNET_CLI_UI_LANGUAGE=en dotnet test src/tests/DataCluster.AdminPanel.UnitTests
 ### T4. Etcd-only снапшот и refresher
 
 **Цель.** Один immutable снапшот домена с метаданными etcd, живыми агентами и
-health.
+публичными сертами для проверки. На этом шаге `Alerts` и `WorkerHealth` пусты:
+их владельцы подключаются в T5/T9, чтобы T4 оставался собираемым сам по себе.
 
 **Файлы:**
 
 - создать `src/DataCluster.AdminPanel.Etcd/SnapshotStore.cs`;
 - создать `src/DataCluster.AdminPanel.Etcd/SnapshotRefresher.cs`;
 - создать `src/DataCluster.AdminPanel.Etcd/SnapshotBuilder.cs`;
+- создать `src/DataCluster.AdminPanel.Etcd/Parsing/ServicesParser.cs`;
 - создать `src/DataCluster.AdminPanel.Etcd/EtcdHealthCheck.cs`;
 - создать тесты
   `src/tests/DataCluster.AdminPanel.UnitTests/Etcd/{SnapshotBuilderTests,
-  SnapshotRefresherTests,SnapshotStoreTests}.cs`.
+  SnapshotRefresherTests,SnapshotStoreTests}.cs`;
+- создать тест
+  `src/tests/DataCluster.AdminPanel.UnitTests/Parsing/ServicesParserTests.cs`.
 
 **Шаги.**
 
-1. Красная фаза: тесты на отсутствии `ISnapshotStore` и refresher.
+1. Красная фаза: `SnapshotRefresherTests.Reads_SeededDomain_And_BuildsSnapshot`
+   не компилируется (`CS0246: SnapshotRefresher/ISnapshotStore not found`).
+   После заглушки падает: `store.Current is null`, ожидался снапшот с
+   `Domain.DeclaredNodes == 3`.
 2. `SnapshotRefresher` на каждом тике:
    - `POST /v3/maintenance/status` на каждый endpoint;
    - `POST /v3/cluster/member/list` и `POST /v3/maintenance/alarm` на активный
      endpoint;
    - префиксы `/etcd/config`, `/etcd/nodes/*`, `/etcd/snapshots`, `/etcd/api/*`,
-     `/workers/api_tls/etcdnode`, `/workers/api_tls/clients/*`, `/settings/**`;
+     `/workers/api_tls/etcdnode`, `/workers/api_tls/clients/*`,
+     `/settings/services/**`;
    - строит `EtcdSnapshot` через `SnapshotBuilder`;
    - атомарно заменяет снапшот.
 3. При полном совпадении KV и метаданных обновляются только штампы свежести.
    При отказе etcd предыдущий снапшот сохраняется, `ConsecutiveFailures`
    увеличивается, `BuiltAtUtc` не форсируется.
 4. `EtcdHealthCheck` возвращает статус refresher, но не помечается `live`.
-5. Health агентов вносится из `EtcdNodeHealthStore`, алерты — из `AlertEngine`
-   (T5, T9).
+5. `WorkerCerts` содержит публичные метаданные серверного и клиентских сертов;
+   `ServerClientCaPem` — внутреннее поле для mTLS; `ApiClientServices` — только
+   имена из `/settings/services/**/api-client=true`, разобранные
+   `ServicesParser`. `Alerts = []`,
+   `WorkerHealth = []`.
 6. Тесты:
    - успешный тик строит канонический снапшот;
    - отказ одного endpoint даёт failover;
    - отказ всех endpoints сохраняет прежний снапшот;
    - битые ключи попадают в `ParseErrors`;
-   - store заменяет снапшот атомарно.
+   - store заменяет снапшот атомарно;
+   - T4 не требует типов T5/T9.
 
 **Проверка.**
 
@@ -360,7 +436,12 @@ DOTNET_CLI_UI_LANGUAGE=en dotnet test src/tests/DataCluster.AdminPanel.UnitTests
   WorkerApiUnreachableRule,WorkerUnhealthyRule}.cs`;
 - создать тесты
   `src/tests/DataCluster.AdminPanel.UnitTests/Alerting/{AlertEngineTests,
-  AlertCatalogTests}.cs` и по одному файлу правила при необходимости.
+  AlertCatalogTests,EtcdUnreachableRuleTests,EtcdNoQuorumRuleTests,
+  EtcdEndpointDownRuleTests,EtcdAlarmRuleTests,SnapshotStaleRuleTests,
+  EtcdSnapshotExportFailedRuleTests,EtcdSnapshotExportStaleRuleTests,
+  WorkerApiUnreachableRuleTests,WorkerUnhealthyRuleTests}.cs`;
+- изменить `src/DataCluster.AdminPanel.Etcd/SnapshotRefresher.cs` —
+  подключить `IAlertEngine`.
 
 **Шаги.**
 
@@ -379,7 +460,9 @@ DOTNET_CLI_UI_LANGUAGE=en dotnet test src/tests/DataCluster.AdminPanel.UnitTests
    - `worker-unhealthy` — warning, target `etcdnode`.
 4. Удалить pg-ссылки из remedy-текстов; тексты адаптируются под DataCluster и
    `arch/adminpanel/03-panels.md`.
-5. Тест-кейсы:
+5. После T5 `SnapshotRefresher` получает `IAlertEngine` и заполняет
+   `EtcdSnapshot.Alerts`; `WorkerHealth` остаётся пустым до T9.
+6. Тест-кейсы:
    - точный каталог `Kind`;
    - порог каждого правила;
    - target `etcdnode` у worker-алертов;
@@ -389,7 +472,7 @@ DOTNET_CLI_UI_LANGUAGE=en dotnet test src/tests/DataCluster.AdminPanel.UnitTests
 **Проверка.**
 
 ```bash
-DOTNET_CLI_UI_LANGUAGE=en dotnet test src/tests/DataCluster.AdminPanel.UnitTests -c Release --nologo --filter "FullyQualifiedName~AlertEngineTests|FullyQualifiedName~AlertCatalogTests"
+DOTNET_CLI_UI_LANGUAGE=en dotnet test src/tests/DataCluster.AdminPanel.UnitTests -c Release --nologo --filter "FullyQualifiedName~Alerting"
 ```
 
 Ожидается: тесты passed, 0 failed, 0 skipped.
@@ -411,7 +494,9 @@ DOTNET_CLI_UI_LANGUAGE=en dotnet test src/tests/DataCluster.AdminPanel.UnitTests
 
 **Шаги.**
 
-1. Красная фаза: тесты отсутствующих hash/auth-типов.
+1. Красная фаза: `PasswordHashTests.Compute_MatchesCanonicalSha256` не
+   компилируется (`CS0246: PasswordHasher not found`). После заглушки падает:
+   ожидался `$sha256$<64 hex>`, получено `null`.
 2. `PasswordHasher.Compute(password, network)` — `UTF8(password + network)`,
    hex lowercase, формат `$sha256$<64 hex>`.
 3. `AdminAuthenticator`:
@@ -452,15 +537,17 @@ DOTNET_CLI_UI_LANGUAGE=en dotnet test src/tests/DataCluster.AdminPanel.UnitTests
 **Файлы:**
 
 - создать `src/DataCluster.AdminPanel.Api/Https/{PanelTlsStore,PanelTlsLoader}.cs`;
-- изменить `src/DataCluster.AdminPanel.Api/Program.cs` — создать host-builder и
-  HTTPS-конфигурацию;
+- изменить существующий `src/DataCluster.AdminPanel.Api/Program.cs` — расширить
+  host-builder HTTPS-конфигурацией;
 - создать тесты
   `src/tests/DataCluster.AdminPanel.UnitTests/Https/{PanelTlsStoreTests,
   PanelTlsLoaderTests}.cs`.
 
 **Шаги.**
 
-1. Красная фаза: тесты отсутствующих TLS-стора/лоадера.
+1. Красная фаза: `PanelTlsLoaderTests.Loads_ValidPemPair` не компилируется
+   (`CS0246: PanelTlsLoader not found`). После заглушки падает:
+   `ActiveCertificate is null`, ожидался серт с отпечатком тестовой пары.
 2. `PanelTlsLoader` читает cert/key из `PanelSettingsStore.Current`, парсит
    PEM-пару через `DataCluster.Shared.Tls.TlsMaterial.LoadPemPair`.
 3. `PanelTlsStore` публикует `X509Certificate2` и fingerprint; повторная загрузка
@@ -503,14 +590,17 @@ DOTNET_CLI_UI_LANGUAGE=en dotnet test src/tests/DataCluster.AdminPanel.UnitTests
 
 **Шаги.**
 
-1. Красная фаза: тесты отсутствующих handler/gateway.
-2. `WorkerTlsMaterial` держит `X509Certificate2` клиента и CA серверов;
+1. Красная фаза: `WorkerTlsHandlerTests.Applies_ClientCert_And_ServerCa` не
+   компилируется (`CS0246: WorkerTlsHandler not found`). После заглушки падает:
+   `SslOptions.ClientCertificates` пуст, ожидался клиентский серт панели.
+2. `WorkerTlsMaterial` держит только `X509Certificate2` клиента панели;
    входной ключ обновления — `OwnClientUpdatedUnix` из
    `/workers/api_tls/clients/adminpanel`.
 3. `WorkerTlsHandler` создаёт `SocketsHttpHandler`:
    - client certificate = материал панели;
-   - remote certificate validation = цепочка к `client_ca_pem`
-     (`DataCluster.Shared.Tls.TlsChain.ValidateChain`);
+   - remote certificate validation = цепочка к `EtcdSnapshot.ServerClientCaPem`
+     (единственный источник `client_ca_pem`, выделенный T4 из
+     `/workers/api_tls/etcdnode`);
    - при смене `updated_unix` пересоздаёт активный handler; старый disposal
      безопасен после текущих запросов.
 4. `WorkerApiGateway` принимает только `etcdnode`, берёт endpoints из
@@ -555,23 +645,28 @@ DOTNET_CLI_UI_LANGUAGE=en dotnet test src/tests/DataCluster.AdminPanel.UnitTests
 
 **Шаги.**
 
-1. Красная фаза: тесты отсутствующих поллера и чекера.
+1. Красная фаза: `CertificateCheckServiceTests.Missing_ClientCert_IsRed` не
+   компилируется (`CS0246: CertificateCheckService not found`). После заглушки
+   падает: ожидался `Red`, получен `null`.
 2. `WorkerHealthPoller` — фоновый цикл с интервалом
    `AdminPanel:Workers:HealthIntervalSec` (15 c):
    - берёт живые `/etcd/api/*` из снапшота;
    - вызывает `GET /healthz` через mTLS-handler;
    - 200 → healthy, 503 → degraded, сеть/таймаут → unreachable;
    - пишет результат в `EtcdNodeHealthStore`.
-3. `CertificateCheckService` вычисляет по снапшоту:
+3. `CertificateCheckService` вычисляет ТОЛЬКО по `EtcdSnapshot.WorkerCerts` и
+   `EtcdSnapshot.ApiClientServices`:
    - валидность серверного `/workers/api_tls/etcdnode`;
-   - для каждого `/settings/services/<name>` с `api-client=true` наличие и
-     валидность `/workers/api_tls/clients/<name>`;
+   - для каждого имени `ApiClientServices` наличие и валидность
+     `/workers/api_tls/clients/<name>`;
    - не истёк, EKU `clientAuth` у клиентских, `serverAuth` у серверного,
-     цепочка к `client_ca_pem`;
+     цепочка к `ServerClientCaPem`;
    - собственный ключ `adminpanel` доступен/недоступен — отдельный флаг.
-4. Панель не предлагает и не выполняет выпуск/загрузку/удаление. Методов write
+4. `SnapshotRefresher` получает `IEtcdNodeHealthStore` и вносит health в
+   `EtcdSnapshot.WorkerHealth`; до T9 использовался пустой список.
+5. Панель не предлагает и не выполняет выпуск/загрузку/удаление. Методов write
    в `/workers/api_tls/**` в AdminPanel нет.
-5. Тесты:
+6. Тесты:
    - valid cert → green;
    - expired/broken/missing/нет EKU/нет цепочки → red;
    - серверный серт и клиентские проверки не смешиваются;
@@ -601,7 +696,9 @@ DOTNET_CLI_UI_LANGUAGE=en dotnet test src/tests/DataCluster.AdminPanel.UnitTests
 
 **Шаги.**
 
-1. Красная фаза: тесты отсутствующих query/handler.
+1. Красная фаза: `OverviewMapperTests.Maps_EtcdOnlySnapshot` не компилируется
+   (`CS0246: OverviewQuery/Mapper not found`). После заглушки падает:
+   `actual is null`, ожидался DTO с `DeclaredNodes == 3`.
 2. Все handler читают только `ISnapshotStore.Current` и не ходят в etcd на
    пользовательский запрос.
 3. `GET /api/overview` возвращает health etcd, N, managed nodes, leader,
@@ -643,7 +740,9 @@ DOTNET_CLI_UI_LANGUAGE=en dotnet test src/tests/DataCluster.AdminPanel.UnitTests
 
 **Шаги.**
 
-1. Красная фаза: тесты отсутствующих command handlers.
+1. Красная фаза: `EtcdConfigCommandsTests.ValidNodes_ProxiesToAgent` не
+   компилируется (`CS0246: EtcdConfigCommands not found`). После заглушки
+   падает: `gateway.Calls == 0`, ожидался один `PUT /api/etcd/config`.
 2. `PUT /api/etcd/config`:
    - body `{"nodes":N}`;
    - панель дублирует UX-валидацию целого `0..7`;
@@ -689,12 +788,15 @@ env-маппинг.
 - создать тесты
   `src/tests/DataCluster.AdminPanel.UnitTests/Program/{AdminPanelEnvironmentSourceTests,
   ApiGuardTests}.cs`;
-- при необходимости добавить `src/DataCluster.AdminPanel.Api/wwwroot/index.html`
-  временный минимальный файл до SPA-сборки.
+- создать `src/DataCluster.AdminPanel.Api/wwwroot/index.html` — временный
+  минимальный документ до SPA-сборки T13; T13 заменит его бандлом.
 
 **Шаги.**
 
-1. Красная фаза: тест env-провайдера и guard.
+1. Красная фаза:
+   `AdminPanelEnvironmentSourceTests.Maps_EndpointsArray` не компилируется
+   (`CS0246: AdminPanelEnvironmentSource not found`). После заглушки падает:
+   ключ `AdminPanel:Etcd:Endpoints:0` отсутствует в `IConfiguration`.
 2. `AdminPanelEnvironmentSource` отображает `ADMINPANEL_ETCD__ENDPOINTS__0`
    в `AdminPanel:Etcd:Endpoints:0`; `ADMINPANEL_<NAME__...>` →
    `AdminPanel:<Name>:...`. Напрямую `AddEnvironmentVariables("ADMINPANEL_")`
@@ -789,7 +891,7 @@ cd frontend && npm ci && npm run test && npm run typecheck && npm run build
 ```
 
 Ожидается: тесты/typecheck/build зелёные; в `src/DataCluster.AdminPanel.Api/wwwroot`
-есть свежий `index.html` и хешированные ассеты; grep по `src/frontend` не находит
+есть свежий `index.html` и хешированные ассеты; grep по `frontend/src` не находит
 `BackupsPage`, `HaPage`, `Kafka`, `S3ClustersPage`, `ValkeyClustersPage`,
 `UploadWorkerCertModal`, `EventsPage`.
 
@@ -816,30 +918,38 @@ cd frontend && npm ci && npm run test && npm run typecheck && npm run build
 
 **Шаги.**
 
-1. `EtcdContainerFixture`:
+1. Красная фаза: `EtcdSnapshotIntegrationTests.Refresher_Reads_SeededEtcd`
+   сначала не компилируется (`EtcdContainerFixture/HostPortAllocator not
+   found`). После заглушек падает: `store.Current is null`, ожидался
+   `Domain.DeclaredNodes == 3`.
+2. `EtcdContainerFixture`:
    - образ `192.168.0.1:5000/quay.io/coreos/etcd:v3.5.21`;
-   - GUID в имени контейнера;
+   - отдельный etcd-контейнер на каждый тестовый класс/сценарий, GUID в имени;
    - клиентский порт `assignRandomHostPort: true`;
-   - префикс etcd `/dcadm-<RunTag>/`;
-   - seed необходимых ключей через `/v3/kv/put`;
-   - teardown удаляет только свой контейнер и ассертит отсутствие своего
-     префикса; логи/inspect снимаются до удаления.
-2. `TestPki` создаёт CA, серверный и клиентские серты в памяти. Исходник можно
+   - изоляция — сам контейнер; фиктивного namespace-префикса нет;
+   - фикстура ведёт `HashSet<string> WrittenKeys` и при seed добавляет туда
+     каждый реально записанный канонический ключ;
+   - перед teardown фикстура делает range по `/etcd/`, `/settings/` и
+     `/workers/api_tls/` и ассертит, что множество ключей ровно равно
+     `WrittenKeys` (нет чужих/лишних ключей);
+   - teardown удаляет только свой контейнер и после удаления ассертит его
+     отсутствие; логи/inspect снимаются до удаления.
+3. `TestPki` создаёт CA, серверный и клиентские серты в памяти. Исходник можно
    взять из pg только чтением и переименовать namespace.
-3. `FakeEtcdNodeAgent` — in-process HTTPS-агент:
+4. `FakeEtcdNodeAgent` — in-process HTTPS-агент:
    - динамический свободный порт;
    - серверный серт из TestPki;
    - `/healthz` 200/503;
    - `/api/config`, `/api/etcd/config`, `/api/restart`;
    - проверяет клиентский серт и CA.
-4. Seed в etcd:
+5. Seed в etcd (каждый ключ попадает в `WrittenKeys`):
    - `/etcd/config`, `/etcd/nodes/1/state`, `/etcd/api/<id>`;
    - `/workers/api_tls/etcdnode`;
    - `/workers/api_tls/clients/adminpanel`;
    - `/settings/adminpanel/{auth/tls}`;
    - `/settings/docker/network`;
    - `/settings/services/adminpanel/api-client=true`.
-5. Тесты:
+6. Тесты:
    - refresher строит снапшот из живого etcd;
    - `/api/healthz` открыт;
    - без сессии защищённые API — 401;
@@ -852,7 +962,7 @@ cd frontend && npm ci && npm run test && npm run typecheck && npm run build
      алерт `worker-api-unreachable`;
    - check cert показывает valid/invalid клиентов;
    - панель не создаёт записи в `/etcd/**` и `/workers/api_tls/**`.
-6. Серия не содержит Skip. Если etcd/агент не поднялся — тест падает.
+7. Серия не содержит Skip. Если etcd/агент не поднялся — тест падает.
 
 **Проверка.**
 
@@ -878,11 +988,13 @@ DOTNET_CLI_UI_LANGUAGE=en dotnet test src/tests/DataCluster.AdminPanel.Integrati
 
 1. Стадия frontend:
    - `FROM 192.168.0.1:5000/library/node:22-alpine`;
+   - `WORKDIR /src/frontend`;
    - `COPY frontend/package.json frontend/package-lock.json frontend/.npmrc ./`;
    - `RUN npm ci`;
    - `COPY frontend/ ./`;
-   - `RUN npm run build` — результат в
-     `/src/src/DataCluster.AdminPanel.Api/wwwroot`.
+   - `RUN npm run build` — результат ровно в
+     `/src/src/DataCluster.AdminPanel.Api/wwwroot` (vite outDir
+     `../src/DataCluster.AdminPanel.Api/wwwroot` от `/src/frontend`).
 2. Стадия publish:
    - `FROM 192.168.0.1:5000/mcr.microsoft.com/dotnet/sdk:10.0`;
    - `COPY src/ ./src/`;
@@ -891,7 +1003,8 @@ DOTNET_CLI_UI_LANGUAGE=en dotnet test src/tests/DataCluster.AdminPanel.Integrati
 3. Runtime:
    - `FROM 192.168.0.1:5000/mcr.microsoft.com/dotnet/aspnet:10.0`;
    - установить `curl`;
-   - copy publish и SPA;
+   - `COPY --from=publish /app ./`;
+   - `COPY --from=frontend /src/src/DataCluster.AdminPanel.Api/wwwroot ./wwwroot`;
    - `ASPNETCORE_URLS=https://0.0.0.0:8080`;
    - `EXPOSE 8080`;
    - no `VOLUME`;
@@ -899,7 +1012,10 @@ DOTNET_CLI_UI_LANGUAGE=en dotnet test src/tests/DataCluster.AdminPanel.Integrati
    - `HEALTHCHECK CMD curl -fk https://127.0.0.1:8080/api/healthz || exit 1`;
    - entrypoint `dotnet /app/DataCluster.AdminPanel.Api.dll`.
 4. Никаких исходников, sdk и node_modules в runtime-слое.
-5. Образ локальный. В registry не пушить.
+5. `.dockerignore` из T1 не даёт `COPY frontend/` затащить host
+   `node_modules`/`dist`, а `COPY src/` — сгенерированный `wwwroot`;
+   зависимости ставятся только `npm ci` в контейнере.
+6. Образ локальный. В registry не пушить.
 
 **Проверка.**
 
@@ -930,19 +1046,23 @@ docker image inspect datacluster/adminpanel:dev-prod-build
    - `COPY ${ADMINPANEL_PUBLISH_DIR} /opt/adminpanel/`;
    - `RUN chmod +x /opt/adminpanel/DataCluster.AdminPanel.Api`;
    - install curl;
+   - `WORKDIR /opt/adminpanel`;
    - `ENV ASPNETCORE_URLS=https://0.0.0.0:8080`;
    - `EXPOSE 8080`;
    - no volumes;
    - `HEALTHCHECK CMD curl -fk https://127.0.0.1:8080/api/healthz || exit 1`;
-   - entrypoint `./DataCluster.AdminPanel.Api`.
+   - `ENTRYPOINT ["./DataCluster.AdminPanel.Api"]`.
 2. В `Program.cs` добавить `EnsureAdminPanelImageAsync` после StartupPanel:
-   - `npm ci` в `frontend/`;
-   - `npm run build`;
-   - `dotnet publish src/DataCluster.AdminPanel.Api/DataCluster.AdminPanel.Api.csproj
-     -c Release -o artifacts/e2e/adminpanel --nologo /nodeReuse:false`;
-   - `docker build -q -f docker/adminpanel/Dockerfile.e2e
+   - вычислить RID как в `EnsureEtcdNodeImageAsync`: `linux-arm64` для
+     `Architecture.Arm64`, иначе `linux-x64`;
+   - `npm --prefix $"{root}/frontend" ci`;
+   - `npm --prefix $"{root}/frontend" run build`;
+   - `dotnet publish $"{root}/src/DataCluster.AdminPanel.Api/DataCluster.AdminPanel.Api.csproj"
+     -c Release -r {rid} --self-contained -o $"{root}/artifacts/e2e/adminpanel"
+     --nologo /nodeReuse:false`, с `env: NoMsBuildReuseEnv`;
+   - `docker build -q -f $"{root}/docker/adminpanel/Dockerfile.e2e"
      --build-arg ADMINPANEL_PUBLISH_DIR=artifacts/e2e/adminpanel
-     -t datacluster/adminpanel:dev root`.
+     -t datacluster/adminpanel:dev $"{root}"`.
 3. Все шаги выводят `[PHASE]` и тайминг, пишут per-process логи через
    существующий `RunAsync`/`StaticPhase`; lock подготовки и порядок
    существующих шагов не менять.
@@ -979,12 +1099,15 @@ docker image inspect datacluster/adminpanel:dev
 grep -R -nE 'AdminPanel\.Probes|ClustersQuery|ClusterDetailsQuery|HaQuery|BackupsStorageQuery|KafkaQuery|S3Query|ValkeyQuery|ReliabilityQuery|PatroniRestProbe|SqlProbe|UploadWorkerCertModal|GenerateCert|UploadCert|DeleteCert' \
   src/DataCluster.AdminPanel.* frontend/src || true
 
-grep -R -nE 'Put.*workers/api_tls|Delete.*workers/api_tls|/v3/kv/put.*workers/api_tls|/v3/kv/delete.*workers/api_tls' \
-  src/DataCluster.AdminPanel.* || true
+grep -R -nE 'PutAsync|DeleteAsync|TxnAsync|KeyOf\(' src/DataCluster.AdminPanel.* || true
+grep -R -nE '/etcd/|/workers/api_tls/' src/DataCluster.AdminPanel.* \
+  | grep -E 'PutAsync|DeleteAsync|TxnAsync|KeyOf\(' || true
 ```
 
-Ожидание: первое — только комментарии о запрете pg-доменов, если есть; второе —
-пусто. Реальных write-операций AdminPanel в `/workers/api_tls/**` нет.
+Ожидание: первое — только комментарии о запрете pg-доменов, если есть;
+второе и третье — пусто. Это ловит `KeyOf(...)`-формы pg и любые
+`PutAsync`/`DeleteAsync`/`TxnAsync`, включая записи в `/etcd/**` и
+`/workers/api_tls/**`.
 
 2. Release-сборка:
 
@@ -1029,7 +1152,9 @@ git diff --name-only "$BaseCommit"..HEAD
 ```
 
 Ожидание: только файлы §0 «Входит» и этот план; StartupPanel/EtcdNode не
-изменены; `arch/**` не изменён.
+изменены; `arch/**` не изменён; `git status --short` не содержит
+`frontend/node_modules`, `frontend/dist` или
+`src/DataCluster.AdminPanel.Api/wwwroot`.
 
 ## 4. Риски и митигации
 
@@ -1042,13 +1167,13 @@ git diff --name-only "$BaseCommit"..HEAD
 | В SPA затесались pg-домены | T13 удаляет их на уровне файлов, T17 grep-аудит |
 | Production Dockerfile копирует лишнее или соберёт другой образ | T15 multi-stage; runtime-слой только `/app` и SPA; вспомогательный тег не перетирает E2E |
 | E2ePrepare затрёт образ, собранный production-стадией | production build использует `dev-prod-build`, artifact-only — `dev` |
-| Интеграционные остатки в docker/etcd | T14 GUID/RunTag, own-only teardown, teardown в `finally`, ассерт чистоты |
+| Интеграционные остатки в docker/etcd | T14 отдельный etcd-контейнер на сценарий с GUID-именем, `WrittenKeys`, проверка реальных ключей до удаления, own-only teardown в `finally` |
 | Не совпадают версии npm из pg | берётся `package-lock.json` из pg, `npm ci` в гейте |
 | NuGet-пакет пригодится только для pg-домена | T1 запрещает доменные пакеты; добавления только по фактической потребности AdminPanel |
 
 ## 5. Объём и коммиты
 
-**Ожидаемый объём:** около 70–90 новых файлов, в том числе:
+**Ожидаемый объём:** около 90–110 новых/изменённых файлов, в том числе:
 
 - 3 проекта AdminPanel;
 - 2 тестовых проекта;
@@ -1056,6 +1181,8 @@ git diff --name-only "$BaseCommit"..HEAD
 - 2 Dockerfile;
 - 1 правка `DataCluster.slnx`;
 - 1 правка `DataCluster.E2ePrepare/Program.cs`.
+- 1 правка `.gitignore`; 1 новый `.dockerignore`; минимальный
+  `Program.cs` и 9 тестовых файлов правил алертов.
 
 **Рекомендуемые коммиты исполнителя:**
 
