@@ -23,7 +23,8 @@ AGENTS и roadmap согласованы со спекой и каноном, б
 ## 0.1. Правки по ревью
 
 Первый отчёт `stage-5/review.md`: 16 пунктов — 2 Критично, 4 Высокая,
-5 Средняя, 5 Низкая. Все закрыты в этом плане:
+5 Средняя, 5 Низкая. Повторный отчёт: 7 пунктов — 0 Критично, 4 Высокая,
+2 Средняя, 1 Низкая. Все 23 закрыты в этом плане:
 
 | N | Важность | Правка |
 |---|---|---|
@@ -43,10 +44,18 @@ AGENTS и roadmap согласованы со спекой и каноном, б
 | N14 | Низкая | T13: `docker rm -f adminpanel && curl …/api/start` одной командной строкой |
 | N15 | Низкая | T15: fallback `ss -ltn` при отсутствии `lsof` |
 | N16 | Низкая | T7: `HOST_NAME` непуст и не `localhost` |
+| N17 | Высокая | T14: `connectionType` сравнивается регистронезависимо (`ascii_downcase`) — сериализуется `Unix` |
+| N18 | Высокая | T15/T16: health снимается только у `adminpanel`; у `etcd-node-*` — `Name/Status` без `.State.Health` |
+| N19 | Высокая | T3/T18: `grep -F 'Failed: 0'/'Skipped: 0'`; `\s` заменён на `[[:space:]]`/`grep -E` |
+| N20 | Высокая | T18: отчёт создаётся до гейта; объём проверяется по рабочему дереву (`git diff` без `..HEAD` + `git ls-files --others` + `git status -uall`) |
+| N21 | Средняя | T6: чистота проверяется после AdminPanel-серии (до EtcdNode) и после EtcdNode-серии |
+| N22 | Средняя | T17.1: README требует выделенный хост и прямо говорит, что `cleanup-repeat` удаляет все префиксы `etcd-node-`/`etcd-seed`; ручная зачистка — фиксированные имена |
+| N23 | Низкая | T17.1: реальные каталоги `src/DataCluster.AdminPanel.{Api,Core,Etcd}`, а не `Api/Core/Etcd` |
 
 **Счётчики плана.** Задач — 18 (T1–T18); добавлена T16 (повторный старт из
 ZIP), документация и финальные гейты сдвинуты в T17/T18. Объём файлов тот же:
-код/канон не меняются, этап 5 — только приёмка и три документа.
+код/канон не меняются, этап 5 — только приёмка и три документа. Правки N17–N23
+не добавляют задач: уточнены проверки T3/T6/T14/T15/T16/T17/T18.
 
 ## 0. Соответствие спеке: пункт → задача
 
@@ -76,9 +85,10 @@ ZIP), документация и финальные гейты сдвинуты
 
 1. Приёмка идёт на **выделенном docker-хосте**: на нём не должно быть других
    контуров `etcd-node-*`, `etcd-seed*`, контейнера `adminpanel` и панели
-   `startup-panel` — даже остановленных. Причина: own-only зачистка
-   старт-панели работает по точным префиксам `etcd-node-*`/`etcd-seed*` и
-   удалит чужие остатки; фиксированные имена `startup-panel`/`adminpanel` и
+   `startup-panel` — даже остановленных. Причина: префиксная зачистка
+   старт-панели (`cleanup-repeat`) удаляет ВСЕ объекты по префиксам
+   `etcd-node-*`/`etcd-seed*`, включая чужие; фиксированные имена
+   `startup-panel`/`adminpanel` и
    порт 7080 не допускают параллельной приёмки. Найдено чужое — остановка,
    перечень в отчёт; чужое не удаляется.
 2. Все долгие команды (сборка, prepare, серии, прогон) — в фоне; исполнитель
@@ -234,14 +244,14 @@ done
 
 **Ожидание.** В каждом логе: финальная строка `Passed!`, `Failed: 0`,
 `Skipped: 0`; ни одного `Failed!`/`Skipped` (кроме допустимого отсутствия
-строки Skipped при 0 — проверяется `grep -E 'Skipped:\s+0'` или отсутствие
-`Skipped:\s+[1-9]`).
+строки Skipped при 0 — проверяется `grep -F 'Skipped: 0'` или отсутствие
+`grep -E 'Skipped: +[1-9]'`).
 
 **Гейт отсутствия скипов.**
 
 ```bash
 set -euo pipefail
-grep -R -nE --include='*.cs' '\[(Fact|Theory)\(Skip|Skip\s*=' \
+grep -R -nE --include='*.cs' '\[(Fact|Theory)\(Skip|Skip[[:space:]]*=' \
   src/tests/DataCluster.Shared.Core.UnitTests \
   src/tests/DataCluster.Shared.Docker.UnitTests \
   src/tests/DataCluster.Shared.Etcd.UnitTests \
@@ -348,6 +358,13 @@ docker image inspect 192.168.0.1:5000/quay.io/coreos/etcd:v3.5.21 >/dev/null 2>&
 set -euo pipefail
 DOTNET_CLI_UI_LANGUAGE=en dotnet test src/tests/DataCluster.AdminPanel.IntegrationTests \
   -c Release --no-build --nologo > "$ART/integration-adminpanel.log" 2>&1
+docker ps -a --format '{{.Names}}' | grep -E '^dcadm-' \
+  > "$ART/left-dcadm-adminpanel.txt" 2>&1 || true
+docker network ls --format '{{.Name}}' \
+  | grep -E '^(etcdn-|etcds-|etcdm-|etcdl-|datacluster-test-dcadm-)' \
+  > "$ART/left-test-nets-adminpanel.txt" 2>&1 || true
+test ! -s "$ART/left-dcadm-adminpanel.txt"
+test ! -s "$ART/left-test-nets-adminpanel.txt"
 ```
 
 Ожидание: код 0, `Failed: 0`, `Skipped: 0`; после прогона нет контейнеров с
@@ -360,6 +377,13 @@ DOTNET_CLI_UI_LANGUAGE=en dotnet test src/tests/DataCluster.AdminPanel.Integrati
 set -euo pipefail
 DOTNET_CLI_UI_LANGUAGE=en dotnet test src/tests/DataCluster.EtcdNode.IntegrationTests \
   -c Release --no-build --nologo > "$ART/integration-etcdnode.log" 2>&1
+docker ps -a --format '{{.Names}}' | grep -E '^dcadm-' \
+  > "$ART/left-dcadm-etcdnode.txt" 2>&1 || true
+docker network ls --format '{{.Name}}' \
+  | grep -E '^(etcdn-|etcds-|etcdm-|etcdl-|datacluster-test-dcadm-)' \
+  > "$ART/left-test-nets-etcdnode.txt" 2>&1 || true
+test ! -s "$ART/left-dcadm-etcdnode.txt"
+test ! -s "$ART/left-test-nets-etcdnode.txt"
 ```
 
 Ожидание: код 0, `Failed: 0`, `Skipped: 0`; после прогона нет сетей
@@ -367,24 +391,22 @@ DOTNET_CLI_UI_LANGUAGE=en dotnet test src/tests/DataCluster.EtcdNode.Integration
 контейнеров, подключённых к ним; артефакты падения — в
 `/tmp/datacluster-etcdn-it-<RunTag>/`.
 
-**Проверка чистоты между сериями и после.**
+**Снимок docker после обеих серий.**
 
 ```bash
 set -euo pipefail
-docker ps -a --format '{{.Names}}' | grep -E '^dcadm-' > "$ART/left-dcadm.txt" 2>&1 || true
-docker network ls --format '{{.Name}}' \
-  | grep -E '^(etcdn-|etcds-|etcdm-|etcdl-|datacluster-test-dcadm-)' \
-  > "$ART/left-test-nets.txt" 2>&1 || true
 docker ps -a --format '{{.Names}}' > "$ART/ps-after-integration.txt" 2>&1
 ```
 
-**Ожидание.** `left-dcadm.txt` и `left-test-nets.txt` пусты: не осталось
+**Ожидание.** Одинаковые проверки выполнены после AdminPanel-серии (до старта
+EtcdNode) и после EtcdNode-серии: обе пары файлов пусты — не осталось
 контейнеров `dcadm-*` и сетей `etcdn-*`, `etcds-*`, `etcdm-*`, `etcdl-*`,
-`datacluster-test-dcadm-*`. Ручной
-`docker rm -f`/`network prune` между сериями не выполняется.
+`datacluster-test-dcadm-*`. Ручной `docker rm -f`/`network prune` между
+сериями не выполняется.
 
 **Логи.** `$ART/integration-adminpanel.log`, `$ART/integration-etcdnode.log`,
-`left-dcadm.txt`, `left-test-nets.txt`, `ps-after-integration.txt`.
+`left-dcadm-{adminpanel,etcdnode}.txt`,
+`left-test-nets-{adminpanel,etcdnode}.txt`, `ps-after-integration.txt`.
 
 ### T7. Docker/порты: предусловия приёмки
 
@@ -427,7 +449,7 @@ if command -v lsof >/dev/null 2>&1; then
   { lsof -nP -iTCP:5080 -sTCP:LISTEN; lsof -nP -iTCP:7080 -sTCP:LISTEN; } \
     > "$ART/ports-before.txt" 2>&1 || true
 else
-  ss -ltn 2>/dev/null | grep -E ':(5080|7080)\s' > "$ART/ports-before.txt" 2>&1 || true
+  ss -ltn 2>/dev/null | grep -E ':(5080|7080)[[:space:]]' > "$ART/ports-before.txt" 2>&1 || true
 fi
 test ! -s "$ART/ports-before.txt" \
   || { echo "STOP: 5080/7080 заняты"; cat "$ART/ports-before.txt"; exit 1; }
@@ -465,7 +487,7 @@ test -s "$ART/state-initial.json" || { echo "STOP: старт-панель не 
 
 jq -n --arg net "$NET" --arg pw "$(cat "$ART/password")" \
   '{network:$net,nodeCount:3,tlsMode:"Generate",password:$pw,
-    docker:{connectionType:"unix",endpoint:"unix:///var/run/docker.sock"}}' \
+    docker:{connectionType:"Unix",endpoint:"unix:///var/run/docker.sock"}}' \
   > "$ART/startup.json"
 chmod 600 "$ART/startup.json"
 
@@ -1008,7 +1030,7 @@ diff -u "$ART/export-expected.txt" "$ART/export-entries.txt"
 unzip -p "$ART/export.zip" settings.json \
   | jq -e --arg net "$NET" --arg pw "$(cat "$ART/password")" \
       '.network==$net and .nodeCount==3 and .tlsMode=="Generate"
-       and .password==$pw and .docker.connectionType=="unix"' \
+       and .password==$pw and ((.docker.connectionType|ascii_downcase)=="unix")' \
   > "$ART/export-settings-check.json"
 
 docker inspect -f '{{.Id}}' adminpanel etcd-node-1 etcd-node-2 etcd-node-3 \
@@ -1051,8 +1073,10 @@ T15; docker-объекты текущего контура не изменили
 set -euo pipefail
 docker ps -a --format '{{.Names}}\t{{.Status}}' > "$ART/ps-before-cleanup.txt" 2>&1
 {
-  docker inspect -f '{{.Name}} {{.State.Status}} {{.State.Health.Status}} {{.Config.Image}} {{.HostConfig.RestartPolicy.Name}}' \
-    adminpanel etcd-node-1 etcd-node-2 etcd-node-3
+  docker inspect -f '{{.Name}} {{.State.Status}} {{if .State.Health}}{{.State.Health.Status}}{{end}} {{.Config.Image}} {{.HostConfig.RestartPolicy.Name}}' \
+    adminpanel
+  docker inspect -f '{{.Name}} {{.State.Status}} {{.Config.Image}} {{.HostConfig.RestartPolicy.Name}}' \
+    etcd-node-1 etcd-node-2 etcd-node-3
   docker inspect -f '{{json .NetworkSettings.Networks}} {{json .HostConfig.PortBindings}}' \
     adminpanel etcd-node-1 etcd-node-2 etcd-node-3
 } > "$ART/inspect-contour.txt" 2>&1 || true
@@ -1082,8 +1106,10 @@ if [ "$stop_code" = "200" ]; then
     [ "$st" = "false" ] && break
     sleep 2
   done
-  docker inspect -f '{{.Name}} {{.State.Status}} {{.State.Health.Status}}' \
-    adminpanel etcd-node-1 etcd-node-2 etcd-node-3 > "$ART/contour-after-stop.txt" 2>&1 || true
+  docker inspect -f '{{.Name}} {{.State.Status}} {{if .State.Health}}{{.State.Health.Status}}{{end}}' \
+    adminpanel > "$ART/contour-after-stop.txt" 2>&1 || true
+  docker inspect -f '{{.Name}} {{.State.Status}}' \
+    etcd-node-1 etcd-node-2 etcd-node-3 >> "$ART/contour-after-stop.txt" 2>&1 || true
 fi
 
 docker compose -f deploy/startup-panel/docker-compose.yml down --remove-orphans \
@@ -1140,7 +1166,7 @@ if command -v lsof >/dev/null 2>&1; then
   done
 else
   for i in $(seq 1 6); do
-    ss -ltn 2>/dev/null | grep -E ':(5080|7080)\s' > "$ART/ports-after.txt" 2>&1 || true
+    ss -ltn 2>/dev/null | grep -E ':(5080|7080)[[:space:]]' > "$ART/ports-after.txt" 2>&1 || true
     [ ! -s "$ART/ports-after.txt" ] && break
     sleep 5
   done
@@ -1281,8 +1307,10 @@ if [ "$second_stop_code" = "200" ]; then
     [ "$st" = "false" ] && break
     sleep 2
   done
-  docker inspect -f '{{.Name}} {{.State.Status}} {{.State.Health.Status}}' \
-    adminpanel etcd-node-1 etcd-node-2 etcd-node-3 > "$ART/second-contour-after-stop.txt" 2>&1 || true
+  docker inspect -f '{{.Name}} {{.State.Status}} {{if .State.Health}}{{.State.Health.Status}}{{end}}' \
+    adminpanel > "$ART/second-contour-after-stop.txt" 2>&1 || true
+  docker inspect -f '{{.Name}} {{.State.Status}}' \
+    etcd-node-1 etcd-node-2 etcd-node-3 >> "$ART/second-contour-after-stop.txt" 2>&1 || true
 fi
 
 docker compose -f deploy/startup-panel/docker-compose.yml down --remove-orphans \
@@ -1339,7 +1367,8 @@ seed удалён, `/api/healthz` — 200; self-stop останавливает 
 
 1. Вступление — текущее состояние включает EtcdNode, StartupPanel и
    AdminPanel (ссылки на `arch/README.md`, `arch/adminpanel/README.md`).
-2. Структура репозитория — добавить `src/DataCluster.AdminPanel.Api/Core/Etcd`,
+2. Структура репозитория — добавить `src/DataCluster.AdminPanel.Api`,
+   `src/DataCluster.AdminPanel.Core`, `src/DataCluster.AdminPanel.Etcd`,
    `frontend/`, `docker/adminpanel/`.
 3. Сборка и тесты — Release-сборка; команда всех 7 юнит-серий циклом;
    `DataCluster.E2ePrepare` (три локальных образа: etcdnode, startup-panel,
@@ -1355,9 +1384,12 @@ seed удалён, `/api/healthz` — 200; self-stop останавливает 
    из формы старта; страницы Обзор/etcd/Воркеры/Алерты; мутации «Поддерживать
    N», рестарт узла, effective-config; проверка сертов read-only; правка
    `/settings/**` из панели не входит (roadmap `t04-adminpanel-settings`).
-6. Зачистка — `POST /api/stop`, `docker compose … down`, удаление
-   `adminpanel`, `etcd-node-*`, их томов и сети контура; предупреждение, что
-   удаляются только объекты своего контура.
+6. Зачистка и предупреждение: приёмка/старт — только на выделенном
+   docker-хосте; `cleanup-repeat` старт-панели удаляет ВСЕ контейнеры и тома с
+   префиксами `etcd-node-`/`etcd-seed` (включая чужие), поэтому перед стартом
+   выполняется проверка T7, на общем хосте контур не запускается. Ручная
+   зачистка (`POST /api/stop`, `docker compose … down`) удаляет только
+   фиксированные `adminpanel`, `etcd-node-1..3`, их тома и сеть прогона.
 7. Ссылки — только на `arch/**`; формулы хэша, таблицы ключей и перечни
    состояний не пересказывать.
 
@@ -1437,51 +1469,10 @@ git diff --name-only -- README.md AGENTS.md arch/roadmap/infrastructure.md \
 **Цель.** Доказать, что этап 5 не изменил код/канон, все серии зелёные,
 приёмка пройдена, docker чист, документы согласованы; оформить отчёт.
 
-**Гейт объёма (только документация).**
+**T18.1. Отчёт (черновик) до гейта объёма.**
 
-```bash
-set -euo pipefail
-BaseCommit=$(git log --format=%H -1 -- docs/superpowers/2026-12-17-datacluster-adminpanel/stage-5/plan.md)
-test -n "$BaseCommit"
-
-git diff --name-only "$BaseCommit"..HEAD -- src docker deploy frontend \
-  > "$ART/scope-code.txt" 2>&1
-test ! -s "$ART/scope-code.txt"
-
-git diff --name-only "$BaseCommit"..HEAD -- arch \
-  ':(exclude)arch/roadmap' > "$ART/scope-canon.txt" 2>&1
-test ! -s "$ART/scope-canon.txt"
-
-git diff --name-only "$BaseCommit"..HEAD \
-  > "$ART/scope-all.txt" 2>&1
-
-git status --short -- src/DataCluster.AdminPanel.Api/wwwroot \
-  > "$ART/scope-wwwroot.txt" 2>&1
-test ! -s "$ART/scope-wwwroot.txt"
-```
-
-**Ожидание.** `scope-code.txt`, `scope-canon.txt` и `scope-wwwroot.txt` пусты;
-`scope-all.txt`
-содержит только `README.md`, `AGENTS.md`, `arch/roadmap/infrastructure.md` и
-`docs/superpowers/2026-12-17-datacluster-adminpanel/stage-5/{report.md,review.md}`
-(`plan.md` — база сравнения, в дифф не входит); `git status --short` не
-содержит ничего вне этого списка.
-
-**Проверка зелёных серий по логам.**
-
-```bash
-set -euo pipefail
-for f in "$ART"/unit-*.log "$ART"/integration-*.log; do
-  grep -E 'Failed:\s+0' "$f" >/dev/null || { echo "FAILED: $f"; exit 1; }
-  grep -E 'Skipped:\s+0' "$f" >/dev/null || { echo "SKIP? $f"; exit 1; }
-done
-grep -E 'Build succeeded' "$ART/build.log" >/dev/null
-grep -E '\[PHASE\] e2e-prepare: done' "$ART/prepare.log" >/dev/null
-test -s "$ART/frontend.log"
-! grep -E 'FAIL |error TS[0-9]+' "$ART/frontend.log"
-```
-
-**Отчёт `stage-5/report.md`.** Содержание:
+Создать `docs/superpowers/2026-12-17-datacluster-adminpanel/stage-5/report.md`
+с разделами:
 
 1. Дата, коммит, ветка, docker host/version/arch, `$ART`.
 2. Таблица гейтов: Release, 7 юнит-серий, SPA, prepare, 2 интеграционные
@@ -1495,6 +1486,84 @@ test -s "$ART/frontend.log"
 6. Чистота docker: команды ассерта и пустой вывод.
 7. Непроверенное/ограничения (например, доступ из другой машины не
    проверялся, если на хосте нет внешнего клиента).
+
+Отчёт создаётся ДО гейта объёма, чтобы `scope-all` видел его; результаты
+T18.2–T18.3 вписываются в разделы 2 и 6 после их выполнения.
+
+**T18.2. Гейт объёма по рабочему дереву.**
+
+```bash
+set -euo pipefail
+BaseCommit=$(git log --format=%H -1 -- docs/superpowers/2026-12-17-datacluster-adminpanel/stage-5/plan.md)
+test -n "$BaseCommit"
+git status --short -uall > "$ART/scope-status.txt" 2>&1
+
+{
+  git diff --name-only "$BaseCommit" -- src docker deploy frontend
+  git ls-files --others --exclude-standard -- src docker deploy frontend
+} | sort -u > "$ART/scope-code.txt"
+test ! -s "$ART/scope-code.txt"
+
+{
+  git diff --name-only "$BaseCommit" -- arch
+  git ls-files --others --exclude-standard -- arch
+} | awk '!/^arch\/roadmap\//' | sort -u > "$ART/scope-canon.txt"
+test ! -s "$ART/scope-canon.txt"
+
+{
+  git diff --name-only "$BaseCommit" --
+  git ls-files --others --exclude-standard
+} | sort -u > "$ART/scope-all.txt"
+
+while IFS= read -r f; do
+  case "$f" in
+    README.md|AGENTS.md|arch/roadmap/infrastructure.md) ;;
+    docs/superpowers/2026-12-17-datacluster-adminpanel/stage-5/plan.md) ;;
+    docs/superpowers/2026-12-17-datacluster-adminpanel/stage-5/report.md) ;;
+    docs/superpowers/2026-12-17-datacluster-adminpanel/stage-5/review.md) ;;
+    *) echo "unexpected path: $f"; exit 1 ;;
+  esac
+done < "$ART/scope-all.txt"
+
+for f in README.md AGENTS.md arch/roadmap/infrastructure.md \
+         docs/superpowers/2026-12-17-datacluster-adminpanel/stage-5/report.md; do
+  grep -qx "$f" "$ART/scope-all.txt"
+done
+
+git status --short -uall -- src/DataCluster.AdminPanel.Api/wwwroot \
+  > "$ART/scope-wwwroot.txt" 2>&1
+test ! -s "$ART/scope-wwwroot.txt"
+```
+
+**Ожидание.** `scope-code.txt`, `scope-canon.txt` и `scope-wwwroot.txt` пусты;
+`scope-all.txt` содержит только разрешённые пути (`README.md`, `AGENTS.md`,
+`arch/roadmap/infrastructure.md`, `stage-5/{plan,report,review}.md`), причём
+`README.md`, `AGENTS.md`, `arch/roadmap/infrastructure.md` и `report.md`
+обязательны. Гейт видит и незакоммиченные правки (`git diff` без `..HEAD`), и
+untracked-файлы (`git ls-files --others`).
+
+**T18.3. Проверка зелёных серий по логам.**
+
+```bash
+set -euo pipefail
+for f in "$ART"/unit-*.log "$ART"/integration-*.log; do
+  grep -F 'Failed: 0' "$f" >/dev/null || { echo "FAILED: $f"; exit 1; }
+  grep -F 'Skipped: 0' "$f" >/dev/null || { echo "SKIP? $f"; exit 1; }
+done
+grep -E 'Build succeeded' "$ART/build.log" >/dev/null
+grep -E '\[PHASE\] e2e-prepare: done' "$ART/prepare.log" >/dev/null
+test -s "$ART/frontend.log"
+if grep -E 'FAIL |error TS[0-9]+' "$ART/frontend.log"; then
+  echo "FAIL: frontend log содержит ошибки"; exit 1
+fi
+```
+
+**T18.4. Финализация отчёта и повторный гейт.**
+
+Вписать в `report.md` результаты T18.2–T18.3 и вывод ассертов чистоты; после
+записи повторно выполнить T18.2 (`report.md` — разрешённый путь) и убедиться,
+что `scope-code.txt`/`scope-canon.txt`/`scope-wwwroot.txt` по-прежнему пусты,
+а `scope-all.txt` содержит только разрешённые пути.
 
 **Коммиты (после приёмки и одобрения лида):**
 
