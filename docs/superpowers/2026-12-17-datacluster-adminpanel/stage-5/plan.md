@@ -26,8 +26,9 @@ Dockerfile и численные бюджеты не меняются; проч�
 Первый отчёт `stage-5/review.md`: 16 пунктов — 2 Критично, 4 Высокая,
 5 Средняя, 5 Низкая. Повторный отчёт: 7 пунктов — 0 Критично, 4 Высокая,
 2 Средняя, 1 Низкая. Третий отчёт: 4 пункта — 0 Критично, 2 Высокая,
-1 Средняя, 1 Низкая (N19 не был закрыт, N24–N26 новые). Все 26 пунктов
-N1–N26 закрыты в этом плане:
+1 Средняя, 1 Низкая (N19 не был закрыт, N24–N26 новые). Пятый отчёт по T19:
+4 пункта — 1 Критично, 1 Высокая, 2 Средняя. Все 30 пунктов N1–N30 закрыты
+в этом плане:
 
 | N | Важность | Правка |
 |---|---|---|
@@ -57,22 +58,26 @@ N1–N26 закрыты в этом плане:
 | N24 | Высокая | T15/T16: положительные проверки «Стоп — только панель» выполняются только при `run=Completed`; при `Failed` — телеметрия, self-stop, own-only зачистка и ассерт отсутствия остатков |
 | N25 | Средняя | T17.1: `POST /api/stop` останавливает только панель, `compose down` убирает панель; контур удаляется отдельной own-only зачисткой фиксированных имён/томов/сети |
 | N26 | Низкая | T17.1/T17.2: убраны план-внутренние отсылки `T7` и «показать diff лиду» из содержимого README/AGENTS; проверка чужих объектов описана операционно, показ diff — исполнительский шаг вне документа |
+| N27 | Критично | T19: `RangeCalls` добавлен в `FakeEtcdGateway` в красной фазе до сборки; тесты компилируются и падают по поведению |
+| N28 | Высокая | T19: убраны retry/ожидание/параметр `delay`/тест ожидания; managed — `LoadRaw` → один `RangeAsync` → merge → `EnsureValid`, отказ Range — прежний fail-fast |
+| N29 | Средняя | T19: после prepare сохраняется статус `wwwroot` и восстанавливается `wwwroot/index.html` до T1 |
+| N30 | Средняя | T19: перед prepare/integration — fail-fast проверка `docker image inspect owns3:dev` с подсказкой `../OwnS3` |
 
 **Дефект живой приёмки (T19).** 2026-12-19 приёмка на
 `/tmp/datacluster-stage5-5f85dc10dec141b79c5c45102890bea5/` поймала
 crash-loop managed-узлов (`defect.md`): `EtcdNodeEnv.LoadAsync` валидирует
 минимальный managed-env до merge `/settings/**`. Исправление добавлено
-задачей T19 по разрешению лида: `LoadRaw` без валидации для managed, ожидание
-локального etcd, merge, затем `EnsureValid`; seed/external — прежний
-env-валидируемый путь. T19 выполняется и коммитится до повторной приёмки
-T1–T18.
+задачей T19 по разрешению лида: `LoadRaw` без валидации для managed, один
+`RangeAsync`, merge `/settings/**`, затем `EnsureValid`; seed/external —
+прежний env-валидируемый путь. T19 выполняется и коммитится до повторной
+приёмки T1–T18.
 
 **Счётчики плана.** Задач — 19 (T1–T19); T16 — повторный старт из ZIP,
 T19 — исправление дефекта managed-env по разрешению лида; документация и
 финальные гейты сдвинуты в T17/T18. Объём: те же три документа плюс три файла
 T19 (`Options.cs`, `SettingsFromEtcdTests.cs`, `FakeEtcdGateway.cs`); канон
-не меняется. Правки N17–N26 не добавляют задач, только уточняют проверки и
-текст документов.
+не меняется. T19 — минимальный фикс порядка без retry/ожидания etcd. Правки
+N17–N30 не добавляют задач, только уточняют проверки и текст документов.
 
 ## 0. Соответствие спеке: пункт → задача
 
@@ -1651,9 +1656,12 @@ fi
 - `src/tests/DataCluster.EtcdNode.UnitTests/App/SettingsFromEtcdTests.cs` —
   регрессионные юниты;
 - `src/tests/DataCluster.EtcdNode.UnitTests/Fakes/FakeEtcdGateway.cs` —
-  `RangeCalls` и управляемый первый отказ `RangeAsync` для теста ожидания.
+  счётчик `RangeCalls` (тестовая инфраструктура, добавляется в красной фазе).
 
-**Красная фаза.** Добавить тесты до правки:
+**Красная фаза.** Сначала добавить тестовую инфраструктуру, чтобы тесты
+КОМПИЛИРОВАЛИСЬ на текущем коде: в `FakeEtcdGateway` — `public int
+RangeCalls` и инкремент в `RangeAsync` (`FailRangeRemaining` не вводится:
+тест ожидания снят по N28). Затем добавить тесты:
 
 1. `LoadAsync_ManagedMinimalEnv_MergesEtcdBeforeValidation`: env — только
    `ETCDNODE_ROLE=managed`; gateway отдаёт валидные
@@ -1665,9 +1673,7 @@ fi
    `ETCDNODE_THRESHOLDS__NODE_BOOT_SEC`/retention. Ожидание — исключение
    `invalid thresholds`/`invalid intervals` и `RangeCalls==1`; если
    `EnsureValid` вызван до merge, будет `invalid topology` и `RangeCalls==0`.
-3. `LoadAsync_ManagedWaitsForEtcd`: первый `RangeAsync` — отказ, второй —
-   успех; `delay` подменён no-op; ожидание — успех и `RangeCalls==2`.
-4. `LoadAsync_SeedUsesEnvOnly_NoRange`: seed с полным env; ожидание —
+3. `LoadAsync_SeedUsesEnvOnly_NoRange`: seed с полным env; ожидание —
    `ConfigSource=env-fallback`, `RangeCalls==0`; существующий тест
    `LoadAsync_ManagedReadsEtcd_SeedUsesEnvOnly` разделить/обновить:
    managed-часть — с минимальным env, seed-часть — с полным.
@@ -1684,10 +1690,9 @@ DOTNET_CLI_UI_LANGUAGE=en dotnet test src/tests/DataCluster.EtcdNode.UnitTests \
   > "$ART/t19-unit-red.log" 2>&1
 ```
 
-Ожидание красной фазы: тесты 1–3 падают; тест 1 — `invalid topology` при
-`RangeCalls==0`, тест 2 — `invalid topology` вместо ошибки merged-настроек,
-тест 3 — исключение до Range (`RangeCalls==0`) вместо retry. Логи — в
-`$ART/t19-unit-red.log`.
+Ожидание красной фазы: сборка УСПЕШНА (поля фейка уже есть); managed-тесты
+1–2 и обновлённая managed-часть падают по поведению — `invalid topology` при
+`RangeCalls==0`; seed-тест 3 проходит. Логи — в `$ART/t19-unit-red.log`.
 
 **Зелёная фаза.**
 
@@ -1699,20 +1704,14 @@ DOTNET_CLI_UI_LANGUAGE=en dotnet test src/tests/DataCluster.EtcdNode.UnitTests \
    - `insecure` (WAF) и `seed` — `Load` (env-only, с валидацией), как сейчас;
    - `external` — без изменения поведения: `Load` (env-валидация) →
      range/merge → `EnsureValid(merged)`;
-   - `managed` — `LoadRaw` (без `EnsureValid`), затем ожидание локального
-     etcd, чтение/merge `/settings/**`, затем `EnsureValid(merged)`.
-3. Ожидание локального etcd для managed: retry `RangeAsync` до успеха;
-   дедлайн — `raw.Thresholds.NodeBootSec` (env-фоллбек/дефолт 100 с), пауза —
-   `raw.Loops.ScanIntervalSec` (дефолт 5 с); новых численных бюджетов не
-   вводить. Для теста — необязательный
-   `Func<TimeSpan, CancellationToken, Task>? delay = null` (дефолт
-   `Task.Delay`); при истечении — `InvalidOperationException` с последней
-   ошибкой Range.
+   - `managed` — `LoadRaw` (без `EnsureValid`), ОДИН `RangeAsync`, затем
+     merge `/settings/**` и `EnsureValid(merged)`; при отказе Range —
+     прежний fail-fast с сообщением `local etcd must be up before the agent
+     reads /settings/**` (supervisord перезапустит агента).
+3. Никакого retry/ожидания/`delay` нет: меняется только порядок
+   env-разбора и etcd-merge для managed; seed/external/stand не меняются.
 4. После успешного Range — существующий `Merge`, `WatchdogGuard`,
    `EnsureValid(merged)`; при ошибке merge/валидации — fail-fast.
-5. `FakeEtcdGateway`: добавить `int RangeCalls`, `int FailRangeRemaining`;
-   при `FailRangeRemaining>0` возвращать `Result.Failed` и уменьшать счётчик,
-   не меняя `Store`.
 
 **Проверка зелёной фазы.**
 
@@ -1725,21 +1724,30 @@ DOTNET_CLI_UI_LANGUAGE=en dotnet test src/tests/DataCluster.EtcdNode.UnitTests \
   > "$ART/t19-unit-green.log" 2>&1
 ```
 
-Ожидание: все `SettingsFromEtcdTests` passed, 0 failed, 0 skipped; красные
-тесты 1–3 зелёные; seed-тест подтверждает `RangeCalls==0`.
+Ожидание: все `SettingsFromEtcdTests` passed, 0 failed, 0 skipped; тесты 1–2
+зелёные; seed-тест подтверждает `RangeCalls==0`.
 
 **Гейты T19 (до повторной приёмки).**
 
 ```bash
 set -euo pipefail
+docker image inspect owns3:dev >/dev/null 2>&1 \
+  || { echo "owns3:dev отсутствует — соберите его в ../OwnS3 (deploy/build-image.sh)"; exit 1; }
 DOTNET_CLI_UI_LANGUAGE=en dotnet run --project src/tests/DataCluster.E2ePrepare -c Release \
   > "$ART/t19-prepare.log" 2>&1
+git status --short src/DataCluster.AdminPanel.Api/wwwroot \
+  > "$ART/t19-wwwroot-status.txt" 2>&1 || true
+if ! git diff --quiet -- src/DataCluster.AdminPanel.Api/wwwroot/index.html; then
+  git checkout -- src/DataCluster.AdminPanel.Api/wwwroot/index.html
+fi
 DOTNET_CLI_UI_LANGUAGE=en dotnet test src/tests/DataCluster.EtcdNode.IntegrationTests \
   -c Release --no-build --nologo > "$ART/t19-integration-etcdnode.log" 2>&1
 ```
 
 Ожидание: prepare — `[PHASE] e2e-prepare: done`; интеграция EtcdNode —
-`Failed: 0`, `Skipped: 0`, own-only чистота. `owns3:dev` — предусловие T6.
+`Failed: 0`, `Skipped: 0`, own-only чистота; `wwwroot/index.html` восстановлен
+до T1 (статус — `t19-wwwroot-status.txt`). Перед prepare проверено наличие
+`owns3:dev` (иначе fail-fast с подсказкой `../OwnS3`).
 
 **Коммит.** `Этап 5: T19 — managed env merge before validation` —
 `Options.cs`, `SettingsFromEtcdTests.cs`, `FakeEtcdGateway.cs`, `plan.md`.
@@ -1847,6 +1855,6 @@ T9 → T10 → T11 → T12 → T13 → T14 → T15 → T16 → T17 → T18.
    старт-панелью или лидером) — T13; критерий не зависит от победителя.
 5. Доступ с другой физической машины: проверяется non-loopback адрес на
    docker-хосте; отдельный внешний клиент в план не входит.
-6. Исправление T19 до исполнения не проверено: порядок env→etcd и ожидание
-   локального etcd подтверждаются красной/зелёной фазами, EtcdNode
+6. Исправление T19 до исполнения не проверено: порядок env→etcd и fail-fast
+   при отказе Range подтверждаются красной/зелёной фазами, EtcdNode
    unit/integration и повторной приёмкой T1–T18.
