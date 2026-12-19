@@ -72,6 +72,13 @@ crash-loop managed-узлов (`defect.md`): `EtcdNodeEnv.LoadAsync` валид�
 прежний env-валидируемый путь. T19 выполняется и коммитится до повторной
 приёмки T1–T18.
 
+**Гонка снапшота T10 (приёмка).** На повторной приёмке `/api/workers` уже
+показывал 3 healthy инстанса, а `/api/overview.workers` ещё содержал
+`etcd-seed` (lease TTL 15 с + refresh 3 с) — это не дефект продукта, а
+слишком ранний ассерт. T10 теперь после проверки `/api/workers` выполняет
+bounded-поллинг `/api/overview` до `workers|length==3` (≤30 с, шаг 3 с);
+таймаут — fail с диагностикой `workers/snapshotAgeMs/stale`, без маскировки.
+
 **Счётчики плана.** Задач — 19 (T1–T19); T16 — повторный старт из ZIP,
 T19 — исправление дефекта managed-env по разрешению лида; документация и
 финальные гейты сдвинуты в T17/T18. Объём: те же три документа плюс три файла
@@ -725,6 +732,21 @@ done
 # Поллинг workers — не более 30 с (тик health 15 с, refresh снапшота 3 с);
 # не дождались трёх healthy-инстансов и валидного клиентского серта — Failed.
 
+# overview — отдельный снапшот: seed lease TTL 15 с + refresh 3 с может
+# ещё показывать etcd-seed. Bounded-поллинг до трёх workers (≤30 с, шаг 3 с).
+for i in $(seq 1 10); do
+  curl -k -sS -b "$ART/cookies.txt" "https://$HOST_ADDR:7080/api/overview" \
+    -o "$ART/api-overview.json"
+  jq -e '(.workers|length)==3' "$ART/api-overview.json" && break
+  sleep 3
+done
+if ! jq -e '(.workers|length)==3' "$ART/api-overview.json" >/dev/null; then
+  echo "FAIL: overview.workers != 3 (гонка снапшота не разрешилась за 30 с)"
+  jq '{workers:.workers, snapshotAgeMs:.snapshotAgeMs, stale:.stale}' \
+    "$ART/api-overview.json" || true
+  exit 1
+fi
+
 jq -e '.etcd.reachable==true and .etcd.endpointsOk==3 and .etcd.endpointsTotal==3
   and .declaredNodes==3 and .managedNodes==3 and .leader!=null and (.workers|length==3)' \
   "$ART/api-overview.json" > "$ART/overview-check.txt"
@@ -755,6 +777,13 @@ test "$(cat "$ART/alerts-kind-code.txt")" = "200"
 jq -e 'type=="array"' "$ART/api-alerts-critical.json" >/dev/null
 jq -e 'type=="array"' "$ART/api-alerts-kind.json" >/dev/null
 ```
+
+**Ожидание (гонка снапшота).** `/api/workers` уже может показывать 3 healthy
+инстанса, а `/api/overview.workers` ещё содержит `etcd-seed` (lease TTL 15 с
++ refresh снапшота 3 с). Перед ассертом overview выполняется bounded-поллинг
+до `workers|length==3` (≤30 с, шаг 3 с); таймаут — fail с диагностикой
+`workers/snapshotAgeMs/stale` (не маскируется). После поллинга действуют
+обычные проверки overview/etcd/workers/алертов.
 
 **Каталог 9 алертов (сверка с каноном).**
 
