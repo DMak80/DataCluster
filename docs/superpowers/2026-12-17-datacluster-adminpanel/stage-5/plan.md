@@ -889,6 +889,30 @@ curl -k -sS -b "$ART/cookies.txt" -X POST \
 test "$(cat "$ART/restart-code.txt")" = "202"
 ```
 
+**Гонка проверки рестарта (приёмка).** На прогоне
+`/tmp/datacluster-stage5-83a1fe7775274b359cb9aeee40caa8fd/t11-restart-race.md`
+`POST /api/restart` вернул 202, но `RestartCount` остался `0→0`: агент
+останавливает контейнер отложенно (через 1 с), а поллинг восстановления
+завершился на первом тике по ещё не устаревшему снапшоту (3 healthy / 3
+RUNNING). Это гонка проверки, не дефект продукта. После 202 — bounded-ожидание
+роста `RestartCount` (≤30 с, шаг 1 с), доказывающее фактический рестарт; только
+затем существующий поллинг восстановления и неизменные проверки ID/rc.
+
+```bash
+set -euo pipefail
+# Рестарт отложен агентом (1 с) и выполняется docker-политикой: сначала
+# доказываем фактический рестарт ростом RestartCount, затем ждём восстановление.
+before_rc=$(cut -d' ' -f2 "$ART/restart-before.txt")
+restart_rc="$before_rc"
+for i in $(seq 1 30); do
+  restart_rc=$(docker inspect -f '{{.RestartCount}}' "$LEADER")
+  [ "$restart_rc" -gt "$before_rc" ] && break
+  sleep 1
+done
+[ "$restart_rc" -gt "$before_rc" ] \
+  || { echo "FAIL: restart did not happen (RestartCount=$restart_rc)"; exit 1; }
+```
+
 Поллинг (порциями 30 с) до восстановления:
 
 ```bash

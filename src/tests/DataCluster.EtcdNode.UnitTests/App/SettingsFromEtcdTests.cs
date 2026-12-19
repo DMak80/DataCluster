@@ -82,8 +82,9 @@ public class SettingsFromEtcdTests
             [SettingsKeys.DockerHostEndpoint(0)] = "unix:///var/run/docker.sock",
         });
 
-        var managedEnv = Env();
-        managedEnv["ETCDNODE_ROLE"] = "managed";
+        // Managed-узел по канону получает РОВНО ETCDNODE_ROLE: топология и
+        // остальная конфигурация приходят из /settings/**.
+        var managedEnv = new Dictionary<string, string?> { ["ETCDNODE_ROLE"] = "managed" };
         var managed = await EtcdNodeEnv.LoadAsync(
             gateway, Endpoint, k => managedEnv.TryGetValue(k, out var v) ? v : null,
             ct: TestContext.Current.CancellationToken);
@@ -99,6 +100,70 @@ public class SettingsFromEtcdTests
         seed.ConfigSource.Should().Be("env-fallback", "seed is configured from env only");
         seed.Thresholds.NodeBootSec.Should().Be(60);
         seed.Docker.Network.Should().Be("env-contour");
+    }
+
+    [Fact]
+    public async Task LoadAsync_ManagedMinimalEnv_MergesEtcdBeforeValidation()
+    {
+        var gateway = new FakeEtcdGateway(new Dictionary<string, string>
+        {
+            [SettingsKeys.DockerHostName(0)] = "local",
+            [SettingsKeys.DockerHostEndpoint(0)] = "unix:///var/run/docker.sock",
+            [SettingsKeys.DockerNetwork] = "etcd-contour",
+        });
+        var env = new Dictionary<string, string?> { ["ETCDNODE_ROLE"] = "managed" };
+
+        var loaded = await EtcdNodeEnv.LoadAsync(
+            gateway, Endpoint, k => env.TryGetValue(k, out var v) ? v : null,
+            ct: TestContext.Current.CancellationToken);
+
+        loaded.Role.Should().Be(EtcdNodeRole.Managed);
+        loaded.ConfigSource.Should().Be("etcd");
+        loaded.Docker.Network.Should().Be("etcd-contour");
+        loaded.Docker.Hosts.Should().ContainSingle()
+            .Which.Endpoint.Should().Be("unix:///var/run/docker.sock");
+        gateway.RangeCalls.Should().Be(1, "managed reads /settings/** exactly once before validation");
+    }
+
+    [Fact]
+    public async Task LoadAsync_ManagedMinimalEnv_InvalidMergedSettingsFailsAfterRange()
+    {
+        var gateway = new FakeEtcdGateway(new Dictionary<string, string>
+        {
+            [SettingsKeys.DockerHostName(0)] = "local",
+            [SettingsKeys.DockerHostEndpoint(0)] = "unix:///var/run/docker.sock",
+            [SettingsKeys.DockerNetwork] = "etcd-contour",
+            [SettingsKeys.ThresholdsNodeBootSec] = "0",
+        });
+        var env = new Dictionary<string, string?> { ["ETCDNODE_ROLE"] = "managed" };
+
+        var act = async () => await EtcdNodeEnv.LoadAsync(
+            gateway, Endpoint, k => env.TryGetValue(k, out var v) ? v : null,
+            ct: TestContext.Current.CancellationToken);
+
+        var ex = await act.Should().ThrowAsync<InvalidOperationException>();
+        ex.Which.Message.Should().Contain("invalid thresholds",
+            "validation runs on the merged set after /settings/** is read");
+        gateway.RangeCalls.Should().Be(1);
+    }
+
+    [Fact]
+    public async Task LoadAsync_SeedUsesEnvOnly_NoRange()
+    {
+        var gateway = new FakeEtcdGateway(new Dictionary<string, string>
+        {
+            [SettingsKeys.DockerNetwork] = "etcd-contour",
+        });
+        var seedEnv = Env();
+        seedEnv["ETCDNODE_ROLE"] = "seed";
+
+        var seed = await EtcdNodeEnv.LoadAsync(
+            gateway, Endpoint, k => seedEnv.TryGetValue(k, out var v) ? v : null,
+            ct: TestContext.Current.CancellationToken);
+
+        seed.ConfigSource.Should().Be("env-fallback", "seed is configured from env only");
+        seed.Docker.Network.Should().Be("env-contour");
+        gateway.RangeCalls.Should().Be(0, "seed never reads /settings/**");
     }
 
     [Fact]

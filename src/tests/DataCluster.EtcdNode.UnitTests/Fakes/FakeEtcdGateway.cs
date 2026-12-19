@@ -24,8 +24,13 @@ internal sealed class FakeEtcdGateway(IReadOnlyDictionary<string, string> kv) : 
 
     public List<DataCluster.Shared.Etcd.Client.EtcdMember> Members { get; } = [];
 
+    // Число фактических чтений префикса /settings/** (регрессия порядка загрузки:
+    // managed-узел обязан прочитать etcd ДО валидации env).
+    public int RangeCalls { get; private set; }
+
     public Task<Result<IReadOnlyList<Kv>>> RangeAsync(string endpoint, string prefix, CancellationToken ct)
     {
+        RangeCalls++;
         // Все ключи с данным префиксом, детерминированный порядок — по ключу.
         IReadOnlyList<Kv> found = Store
             .Where(p => p.Key.StartsWith(prefix, StringComparison.Ordinal))

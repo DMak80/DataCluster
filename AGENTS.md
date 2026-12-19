@@ -55,10 +55,18 @@ self-stop панели, контур не трогается. Конфигура
 [arch/startup-panel/README.md](arch/startup-panel/README.md),
 [arch/etcdnode/00-etcd-contract.md](arch/etcdnode/00-etcd-contract.md).
 Приёмка задач, меняющих панель/развёртывание: Release-сборка → юнит-серии
-(вкл. панель) → `DataCluster.E2ePrepare` (оба образа) → интеграционная серия
-EtcdNode → приёмочный прогон панели (подъём compose → старт контура →
-проверки → повторный старт → export → stop → зачистка без остатков), логи в
-`/tmp/datacluster-stage3-*.log`.
+(вкл. панель) → `DataCluster.E2ePrepare` (три образа: etcdnode, startup-panel,
+adminpanel) → интеграционные серии → приёмочный прогон панели (подъём
+compose → старт контура → проверки → повторный старт → export → stop →
+зачистка без остатков). `POST /api/check` проверяет docker-соединение и
+образы `datacluster/etcdnode:dev`/`datacluster/adminpanel:dev`; артефакты
+прогона — каталог `/tmp/datacluster-stage5-<guid>/` с журналом
+`commands.log`.
+
+**Админ-панель** (`adminpanel`) — управляемый сервис EtcdNode, docker-only;
+отдельного compose нет. Self-stop и ремонт панели при живых узлах —
+штатные операции панели старта. Детали HTTPS/auth/сертов/контракта —
+[arch/adminpanel/README.md](arch/adminpanel/README.md).
 
 ⚠️ **Порты docker-контейнеров в тестах — динамические.** Это правило относится
 к тестовому контуру: тесты НЕ хардкодят host-порты и диапазоны, получают

@@ -93,6 +93,15 @@ public static class EtcdNodeEnv
 {
     public static EtcdNodeOptions Load(Func<string, string?>? getenv = null, string? s3CaPemPath = null)
     {
+        var o = LoadRaw(getenv, s3CaPemPath);
+        EtcdNodeStartupChecks.EnsureValid(o); // fail-fast: сообщение перечисляет нарушенное правило и ключ ETCDNODE_*
+        return o;
+    }
+
+    // Разбор env БЕЗ валидации: managed-узел получает по канону только роль,
+    // остальная конфигурация приходит из /settings/** и валидируется после merge.
+    private static EtcdNodeOptions LoadRaw(Func<string, string?>? getenv = null, string? s3CaPemPath = null)
+    {
         getenv ??= Environment.GetEnvironmentVariable;
         var rawRole = getenv("ETCDNODE_ROLE");
         var role = rawRole switch
@@ -176,7 +185,6 @@ public static class EtcdNodeEnv
                 TlsKeyPem = NonEmpty(getenv("ETCDNODE_ADMINPANEL__TLS__KEY")),
             },
         };
-        EtcdNodeStartupChecks.EnsureValid(o); // fail-fast: сообщение перечисляет нарушенное правило и ключ ETCDNODE_*
         return o;
     }
 
@@ -303,7 +311,11 @@ public static class EtcdNodeEnv
     {
         getenv ??= Environment.GetEnvironmentVariable;
         var insecure = Bool(getenv, "ETCDNODE_API_TLS_ALLOW_INSECURE_HTTP", false);
-        var options = Load(getenv, s3CaPemPath); // env-фоллбек + fail-fast env-инвариантов
+        var options = LoadRaw(getenv, s3CaPemPath); // env-фоллбек
+        // seed/external/stand — прежний env-only путь: валидация env до etcd.
+        // managed валидируется ПОСЛЕ чтения и merge /settings/** (топология в env пуста).
+        if (options.Role != EtcdNodeRole.Managed || insecure)
+            EtcdNodeStartupChecks.EnsureValid(options);
         if (options.Role == EtcdNodeRole.Seed || insecure)
             return options;
 
