@@ -9,16 +9,17 @@
 `arch/etcdnode/00-etcd-contract.md` §1, §5–§7, `arch/etcdnode/processes/e-services.md`,
 `arch/etcdnode/processes/f-api-tls.md`, `arch/README.md`.
 
-**Границы этапа.** Только приёмочный прогон на docker-хосте (живой контур) и
-документация (`README.md`, `AGENTS.md`, `arch/roadmap/`). Код продукта,
-канон `arch/**` (кроме разрешённого `arch/roadmap/`), образы, compose,
-Dockerfile и численные бюджеты не меняются. Найденный дефект фиксируется в
-`stage-5/report.md` и плане; исправление — отдельное решение лида.
+**Границы этапа.** Приёмочный прогон на docker-хосте (живой контур),
+документация (`README.md`, `AGENTS.md`, `arch/roadmap/`) и исправление
+найденного приёмкой дефекта — T19 (`Options.cs` + тесты) по разрешению лида.
+Канон `arch/**` (кроме разрешённого `arch/roadmap/`), образы, compose,
+Dockerfile и численные бюджеты не меняются; прочий код продукта не
+затрагивается. Дефект и ход исправления фиксируются в `stage-5/report.md`.
 
-**Итог этапа (гейт).** Release-сборка и все серии зелёные; приёмочный прогон
-§7.3 пройден на живом контуре; docker после прогона чист (own-only); README,
-AGENTS и roadmap согласованы со спекой и каноном, без дублей канона и
-исторических пассажей.
+**Итог этапа (гейт).** T19 исправлен и закоммичен; Release-сборка и все серии
+зелёные; приёмочный прогон §7.3 повторно пройден на живом контуре; docker
+после прогона чист (own-only); README, AGENTS и roadmap согласованы со спекой
+и каноном, без дублей канона и исторических пассажей.
 
 ## 0.1. Правки по ревью
 
@@ -57,10 +58,20 @@ N1–N26 закрыты в этом плане:
 | N25 | Средняя | T17.1: `POST /api/stop` останавливает только панель, `compose down` убирает панель; контур удаляется отдельной own-only зачисткой фиксированных имён/томов/сети |
 | N26 | Низкая | T17.1/T17.2: убраны план-внутренние отсылки `T7` и «показать diff лиду» из содержимого README/AGENTS; проверка чужих объектов описана операционно, показ diff — исполнительский шаг вне документа |
 
-**Счётчики плана.** Задач — 18 (T1–T18); добавлена T16 (повторный старт из
-ZIP), документация и финальные гейты сдвинуты в T17/T18. Объём файлов тот же:
-код/канон не меняются, этап 5 — только приёмка и три документа. Правки
-N17–N26 не добавляют задач: уточнены проверки T3/T6/T14/T15/T16/T17/T18 и
+**Дефект живой приёмки (T19).** 2026-12-19 приёмка на
+`/tmp/datacluster-stage5-5f85dc10dec141b79c5c45102890bea5/` поймала
+crash-loop managed-узлов (`defect.md`): `EtcdNodeEnv.LoadAsync` валидирует
+минимальный managed-env до merge `/settings/**`. Исправление добавлено
+задачей T19 по разрешению лида: `LoadRaw` без валидации для managed, ожидание
+локального etcd, merge, затем `EnsureValid`; seed/external — прежний
+env-валидируемый путь. T19 выполняется и коммитится до повторной приёмки
+T1–T18.
+
+**Счётчики плана.** Задач — 19 (T1–T19); T16 — повторный старт из ZIP,
+T19 — исправление дефекта managed-env по разрешению лида; документация и
+финальные гейты сдвинуты в T17/T18. Объём: те же три документа плюс три файла
+T19 (`Options.cs`, `SettingsFromEtcdTests.cs`, `FakeEtcdGateway.cs`); канон
+не меняется. Правки N17–N26 не добавляют задач, только уточняют проверки и
 текст документов.
 
 ## 0. Соответствие спеке: пункт → задача
@@ -77,11 +88,12 @@ N17–N26 не добавляют задач: уточнены проверки 
 | §7.3.8 | ремонт: удалить `adminpanel` при живых узлах → повторный «Старт» | T13 |
 | §7.3.9 | зачистка: нет контейнеров/томов/сети прогона; факты сняты до удаления | T15, T16 |
 | §7.4 | динамические порты, GUID, own-only teardown, ассерт чистоты, телеметрия, без скипов | T1–T16 |
-| §8 этап 5 | полный прогон §7.3, README/AGENTS/roadmap, docker чист | T8–T18 |
+| §8 этап 5 | T19 (дефект managed-env) → полный прогон §7.3, README/AGENTS/roadmap, docker чист | T19, T1–T18 |
 | Задание, п. 1 | Release-сборка, все юнит-серии, E2ePrepare (3 образа), docker/порты | T2–T7 |
 | Задание, п. 5 | «Поддерживать N» (3→3), effective-config | T11 |
 | Задание, п. 9 | README, AGENTS, roadmap (t03/t04), без дублей и истории | T17 |
 | Задание, п. 10 | все серии зелёные, критерии, риски | §4, §5, T18 |
+| Дефект приёмки | managed env валидируется до merge `/settings/**` → crash-loop | T19 |
 
 Дополнительно в «все серии» входят SPA-серия (`frontend`) и две
 интеграционные серии — они уже входят в мерж-гейты этапов 3–4 и в критерий
@@ -176,6 +188,7 @@ export-settings-check.json — проверка settings.json
 import-response.json     — ответ импорта
 second-*                 — повторный старт нового контура из ZIP (T16)
 phase-*.log              — логи долгих фаз старта/рестарта/ремонта
+t19-*.log                — красная/зелёная фаза и гейты T19
 ps-before-cleanup.txt, inspect-contour.txt, logs-*.log — телеметрия до удаления
 cleanup.log              — зачистка
 clean-assert.txt         — ассерт чистоты docker
@@ -198,6 +211,7 @@ set -euo pipefail
 cd /Users/demakaev/ZCodeProject/DataCluster/.worktrees/feat-datacluster-adminpanel
 git status --short > "$ART/git-status-start.txt" 2>&1
 git log -1 --oneline > "$ART/git-head.txt" 2>&1
+git rev-parse HEAD > "$ART/commit.txt" 2>&1
 uname -a > "$ART/uname.txt" 2>&1
 docker version > "$ART/docker-version.log" 2>&1
 docker info --format '{{.Name}} {{.Architecture}} {{.OperatingSystem}}' > "$ART/docker-info.log" 2>&1
@@ -205,11 +219,11 @@ docker compose version > "$ART/compose-version.log" 2>&1
 docker compose -f deploy/startup-panel/docker-compose.yml config -q > "$ART/compose-config.log" 2>&1
 ```
 
-**Ожидание.** Ветка `feat-datacluster-adminpanel`; `git status --short`
-содержит только незакоммиченные служебные файлы этапа 5 (`stage-5/plan.md`,
-позже `report.md`) и не содержит правок `src/`, `docker/`, `deploy/`,
-`frontend/`, `arch/` кроме `arch/roadmap/`. Docker доступен, compose-файл
-валиден (код 0).
+**Ожидание.** T19 уже закоммичен; ветка `feat-datacluster-adminpanel`;
+`git status --short` пуст, кроме untracked `stage-5/review.md` (отчёт
+ревью); правок `src/`, `docker/`, `deploy/`, `frontend/`, `arch/` кроме
+`arch/roadmap/` нет. `$ART/commit.txt` — HEAD после T19 (база приёмки).
+Docker доступен, compose-файл валиден (код 0).
 
 **Логи.** `$ART/git-status-start.txt`, `git-head.txt`, `uname.txt`,
 `docker-version.log`, `docker-info.log`, `compose-version.log`,
@@ -1496,8 +1510,9 @@ git diff --name-only -- README.md AGENTS.md arch/roadmap/infrastructure.md \
 
 ### T18. Финальные гейты, отчёт, коммиты
 
-**Цель.** Доказать, что этап 5 не изменил код/канон, все серии зелёные,
-приёмка пройдена, docker чист, документы согласованы; оформить отчёт.
+**Цель.** Доказать, что после T19 приёмка не изменила код/канон, все серии
+зелёные, приёмка пройдена, docker чист, документы согласованы; оформить
+отчёт.
 
 **T18.1. Отчёт (черновик) до гейта объёма.**
 
@@ -1524,7 +1539,7 @@ T18.2–T18.3 вписываются в разделы 2 и 6 после их в
 
 ```bash
 set -euo pipefail
-BaseCommit=$(git log --format=%H -1 -- docs/superpowers/2026-12-17-datacluster-adminpanel/stage-5/plan.md)
+BaseCommit=$(cat "$ART/commit.txt")
 test -n "$BaseCommit"
 git status --short -uall > "$ART/scope-status.txt" 2>&1
 
@@ -1599,11 +1614,137 @@ fi
 
 1. `Этап 5: план приёмки и документации` — `stage-5/plan.md` (коммитит лид
    после ревью плана).
-2. `Этап 5: приёмка — отчёт` — `stage-5/report.md`.
-3. `Этап 5: документация — README/AGENTS/roadmap` — `README.md`,
+2. `Этап 5: T19 — managed env merge before validation` — `Options.cs`,
+   `SettingsFromEtcdTests.cs`, `FakeEtcdGateway.cs`, `stage-5/plan.md`
+   (коммитится ДО T1).
+3. `Этап 5: приёмка — отчёт` — `stage-5/report.md`.
+4. `Этап 5: документация — README/AGENTS/roadmap` — `README.md`,
    `AGENTS.md`, `arch/roadmap/infrastructure.md`.
 
 Пуш и мерж — только по отдельному требованию лида.
+
+### T19. Исправление порядка загрузки конфигурации managed-узла (дефект приёмки)
+
+**Выполняется ПЕРЕД T1.** Основание — дефект живой приёмки:
+`/tmp/datacluster-stage5-5f85dc10dec141b79c5c45102890bea5/defect.md`
+(логи `defect-logs-etcd-node-{1,2,3}.log`,
+`defect-api-workers.json`, `state-final.json`).
+
+**Симптом.** `etcd-node-1..3` crash-loop с
+`InvalidOperationException: ETCDNODE_DOCKER__*: invalid topology` (129/119/112
+повторов в логах); старт-панель при этом получает `Completed` (12/12 `Ok`),
+но `/api/workers.instances` пуст, `/api/overview.workers` пуст, активен
+`worker-api-unreachable`. T10–T11 не проходят.
+
+**Причина.** `EtcdNodeEnv.LoadAsync` вызывает env-only `Load` → `EnsureValid`
+ДО чтения/merge `/settings/**`. Managed-env по канону — только
+`ETCDNODE_ROLE=managed` (`RenderManagedEnv`): топология в env пустая, поэтому
+`EnsureValid` падает до etcd. Юнит
+`LoadAsync_ManagedReadsEtcd_SeedUsesEnvOnly` подсовывает богатый env и дефект
+не ловит.
+
+**Файлы.**
+
+- `src/DataCluster.EtcdNode.App/Options.cs` — разделить `Load` на
+  `LoadRaw` (без `EnsureValid`) и `Load` (raw + `EnsureValid`); изменить
+  порядок в `LoadAsync`;
+- `src/tests/DataCluster.EtcdNode.UnitTests/App/SettingsFromEtcdTests.cs` —
+  регрессионные юниты;
+- `src/tests/DataCluster.EtcdNode.UnitTests/Fakes/FakeEtcdGateway.cs` —
+  `RangeCalls` и управляемый первый отказ `RangeAsync` для теста ожидания.
+
+**Красная фаза.** Добавить тесты до правки:
+
+1. `LoadAsync_ManagedMinimalEnv_MergesEtcdBeforeValidation`: env — только
+   `ETCDNODE_ROLE=managed`; gateway отдаёт валидные
+   `/settings/docker/hosts/0/{name,endpoint}` и `/settings/docker/network`;
+   остальные значения — дефолты `LoadRaw` (валидны). Ожидание — успешная
+   загрузка, `ConfigSource=etcd`, `RangeCalls==1`.
+2. `LoadAsync_ManagedMinimalEnv_InvalidMergedSettingsFailsAfterRange`: env —
+   только роль; gateway отдаёт валидную топологию, но невалидный
+   `ETCDNODE_THRESHOLDS__NODE_BOOT_SEC`/retention. Ожидание — исключение
+   `invalid thresholds`/`invalid intervals` и `RangeCalls==1`; если
+   `EnsureValid` вызван до merge, будет `invalid topology` и `RangeCalls==0`.
+3. `LoadAsync_ManagedWaitsForEtcd`: первый `RangeAsync` — отказ, второй —
+   успех; `delay` подменён no-op; ожидание — успех и `RangeCalls==2`.
+4. `LoadAsync_SeedUsesEnvOnly_NoRange`: seed с полным env; ожидание —
+   `ConfigSource=env-fallback`, `RangeCalls==0`; существующий тест
+   `LoadAsync_ManagedReadsEtcd_SeedUsesEnvOnly` разделить/обновить:
+   managed-часть — с минимальным env, seed-часть — с полным.
+
+Команда красной фазы:
+
+```bash
+set -euo pipefail
+DOTNET_CLI_UI_LANGUAGE=en dotnet build src/DataCluster.slnx -c Release --nologo \
+  > "$ART/t19-build-red.log" 2>&1
+DOTNET_CLI_UI_LANGUAGE=en dotnet test src/tests/DataCluster.EtcdNode.UnitTests \
+  -c Release --no-build --nologo \
+  --filter "FullyQualifiedName~SettingsFromEtcdTests" \
+  > "$ART/t19-unit-red.log" 2>&1
+```
+
+Ожидание красной фазы: тесты 1–3 падают; тест 1 — `invalid topology` при
+`RangeCalls==0`, тест 2 — `invalid topology` вместо ошибки merged-настроек,
+тест 3 — исключение до Range (`RangeCalls==0`) вместо retry. Логи — в
+`$ART/t19-unit-red.log`.
+
+**Зелёная фаза.**
+
+1. В `Options.cs` ввести `private static EtcdNodeOptions LoadRaw(
+   Func<string,string?> getenv, string? s3CaPemPath)` — ровно текущий разбор
+   env без `EnsureValid`; `Load` = `var o = LoadRaw(...);
+   EtcdNodeStartupChecks.EnsureValid(o); return o;`.
+2. `LoadAsync`:
+   - `insecure` (WAF) и `seed` — `Load` (env-only, с валидацией), как сейчас;
+   - `external` — без изменения поведения: `Load` (env-валидация) →
+     range/merge → `EnsureValid(merged)`;
+   - `managed` — `LoadRaw` (без `EnsureValid`), затем ожидание локального
+     etcd, чтение/merge `/settings/**`, затем `EnsureValid(merged)`.
+3. Ожидание локального etcd для managed: retry `RangeAsync` до успеха;
+   дедлайн — `raw.Thresholds.NodeBootSec` (env-фоллбек/дефолт 100 с), пауза —
+   `raw.Loops.ScanIntervalSec` (дефолт 5 с); новых численных бюджетов не
+   вводить. Для теста — необязательный
+   `Func<TimeSpan, CancellationToken, Task>? delay = null` (дефолт
+   `Task.Delay`); при истечении — `InvalidOperationException` с последней
+   ошибкой Range.
+4. После успешного Range — существующий `Merge`, `WatchdogGuard`,
+   `EnsureValid(merged)`; при ошибке merge/валидации — fail-fast.
+5. `FakeEtcdGateway`: добавить `int RangeCalls`, `int FailRangeRemaining`;
+   при `FailRangeRemaining>0` возвращать `Result.Failed` и уменьшать счётчик,
+   не меняя `Store`.
+
+**Проверка зелёной фазы.**
+
+```bash
+set -euo pipefail
+DOTNET_CLI_UI_LANGUAGE=en dotnet build src/DataCluster.slnx -c Release --nologo \
+  > "$ART/t19-build-green.log" 2>&1
+DOTNET_CLI_UI_LANGUAGE=en dotnet test src/tests/DataCluster.EtcdNode.UnitTests \
+  -c Release --no-build --nologo \
+  > "$ART/t19-unit-green.log" 2>&1
+```
+
+Ожидание: все `SettingsFromEtcdTests` passed, 0 failed, 0 skipped; красные
+тесты 1–3 зелёные; seed-тест подтверждает `RangeCalls==0`.
+
+**Гейты T19 (до повторной приёмки).**
+
+```bash
+set -euo pipefail
+DOTNET_CLI_UI_LANGUAGE=en dotnet run --project src/tests/DataCluster.E2ePrepare -c Release \
+  > "$ART/t19-prepare.log" 2>&1
+DOTNET_CLI_UI_LANGUAGE=en dotnet test src/tests/DataCluster.EtcdNode.IntegrationTests \
+  -c Release --no-build --nologo > "$ART/t19-integration-etcdnode.log" 2>&1
+```
+
+Ожидание: prepare — `[PHASE] e2e-prepare: done`; интеграция EtcdNode —
+`Failed: 0`, `Skipped: 0`, own-only чистота. `owns3:dev` — предусловие T6.
+
+**Коммит.** `Этап 5: T19 — managed env merge before validation` —
+`Options.cs`, `SettingsFromEtcdTests.cs`, `FakeEtcdGateway.cs`, `plan.md`.
+После коммита — T1 (фиксирует новый HEAD как базу приёмки) и полная
+приёмка T1–T18 повторно.
 
 ## 4. Критерии готовности
 
@@ -1650,6 +1791,9 @@ fi
 
 **Изменяемые/создаваемые файлы этапа 5:**
 
+- `src/DataCluster.EtcdNode.App/Options.cs` — T19 (разрешено лидом);
+- `src/tests/DataCluster.EtcdNode.UnitTests/App/SettingsFromEtcdTests.cs` — T19;
+- `src/tests/DataCluster.EtcdNode.UnitTests/Fakes/FakeEtcdGateway.cs` — T19;
 - `README.md`;
 - `AGENTS.md`;
 - `arch/roadmap/infrastructure.md`;
@@ -1659,8 +1803,8 @@ fi
 
 **Не трогать:**
 
-- `src/**` (включая тесты), `docker/**`, `deploy/**`, `frontend/**` — только
-  сборка/запуск;
+- `src/**` кроме трёх файлов T19, `docker/**`, `deploy/**`, `frontend/**` —
+  только сборка/запуск;
 - `arch/**` кроме `arch/roadmap/infrastructure.md`;
 - `AGENTS.base.md`, `TASKS.md`, `REVIEW.md`, `TESTS.md`;
 - численные бюджеты, пороги, таймауты, compose/Dockerfile;
@@ -1669,11 +1813,17 @@ fi
 
 ## 7. Порядок исполнения и остановки
 
-Строго: T1 → T2 → T3 → T4 → T5 → T6 → T7 → T8 → T9 → T10 → T11 → T12 →
-T13 → T14 → T15 → T16 → T17 → T18.
+Строго: T19 (фикс + коммит) → T1 → T2 → T3 → T4 → T5 → T6 → T7 → T8 →
+T9 → T10 → T11 → T12 → T13 → T14 → T15 → T16 → T17 → T18.
 
+- T19 выполняется и коммитится ДО T1; повторная приёмка T1–T18 идёт на
+  закоммиченном T19 (база `$ART/commit.txt`).
+- Провал T19 (красная фаза не воспроизвела дефект, зелёная не прошла,
+  EtcdNode unit/integration красные): остановка, разбор логов; приёмка
+  T1–T18 не начинается.
 - Провал сборки/юнитов/SPA/prepare/интеграции: остановка до следующей
-  задачи, разбор лога, причина в отчёт; код в этапе 5 не правится.
+  задачи, разбор лога, причина в отчёт; код в этапе 5 не правится (кроме
+  T19, разрешённого лидом).
 - Провал старта (`Failed`): снять `lastError`, `state`, docker-логи/инспекты,
   выполнить T15 (первый контур) или зачистку T16 (второй контур); повтор —
   только после анализа и согласия лида.
@@ -1697,3 +1847,6 @@ T13 → T14 → T15 → T16 → T17 → T18.
    старт-панелью или лидером) — T13; критерий не зависит от победителя.
 5. Доступ с другой физической машины: проверяется non-loopback адрес на
    docker-хосте; отдельный внешний клиент в план не входит.
+6. Исправление T19 до исполнения не проверено: порядок env→etcd и ожидание
+   локального etcd подтверждаются красной/зелёной фазами, EtcdNode
+   unit/integration и повторной приёмкой T1–T18.
