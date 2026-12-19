@@ -39,9 +39,9 @@
 - **N10 (NIT).** Дубль `StartupRunState.cs` в списке объёма удалён; осталась
   одна строка с уточнением комментария 11 → 12.
 
-### Правки по повторному ревью (`N8`, `N11–N20`)
+### Правки по повторному ревью (`N8`, `N11–N22`)
 
-Повторный отчёт — 11 пунктов: 2 критичных, 3 высоких, 4 средних, 2 низких.
+Повторный отчёт — 13 пунктов: 2 критичных, 5 высоких, 4 средних, 2 низких.
 
 - **N8 (средняя).** В T5 пять заявленных тестовых единиц; таблица §4
   синхронизирована. Итог пересчитан: 65.
@@ -72,6 +72,12 @@
 - **N19 (низкая).** Фактический тест `MissingImage_FailsBeforeCreatingAnything`
   явно переименован/дополнен под `DockerCheck_MissingEtcdnode_...`.
 - **N20 (низкая).** `StepIdsTests.cs` в T7 описан как создаваемый файл.
+- **N21 (высокая).** Fake-семантика 404 inspect `adminpanel` вводится
+  в зелёной фазе T8; T9 только использует её в ensure-ветви и не повторяет
+  перенос фейка.
+- **N22 (высокая).** `ImageCheckTests.cs` явно входит в T5; старые
+  `ContainSingle`-ожидания обновляются на ровно два образа с фактическим
+  `present`.
 
 ## 0. Цель, границы, критерий
 
@@ -435,6 +441,10 @@ DOTNET_CLI_UI_LANGUAGE=en dotnet test src/tests/DataCluster.StartupPanel.UnitTes
      `DockerCheckTests.Run_DockerOk_ReturnsImages`: при `docker.ok=true`
      ожидается ровно два результата — `datacluster/etcdnode:dev` и
      `datacluster/adminpanel:dev`, каждый с фактическим `present`;
+   - обновление существующих `ImageCheckTests`: удалить/заменить все
+     `ContainSingle()`-ожидания; при успешном списке — ровно два имени
+     (`etcdnode`, `adminpanel`) и `present` каждого, при отсутствующем
+     одном — этот образ `present=false`;
    - `DockerCheck_MissingAdminpanel_FailsBeforeCreatingAnything` — красная:
      прогон не падает и начинает создавать сеть; зелёная: `docker-check`
      Failed до сети/контейнеров;
@@ -452,7 +462,8 @@ DOTNET_CLI_UI_LANGUAGE=en dotnet test src/tests/DataCluster.StartupPanel.UnitTes
    `образы datacluster/etcdnode:dev, datacluster/adminpanel:dev на месте`.
 4. `/api/images` и `/api/check` остаются на том же списке, поэтому их контракт
    обновляется без изменений кода в `Program.cs`, кроме комментария, если он
-   остался про один образ.
+   остался про один образ. Обновления `ImageCheckTests` — переработка
+   существующих ожиданий, а не новая тестовая единица в счётчике T5.
 
 **Проверка.**
 
@@ -625,7 +636,8 @@ Running + healthy.
 - создать
   `src/tests/DataCluster.StartupPanel.UnitTests/ContourHealthTests.cs`;
 - изменить
-  `src/tests/DataCluster.StartupPanel.UnitTests/StartupOrchestratorTests.cs`.
+  `src/tests/DataCluster.StartupPanel.UnitTests/StartupOrchestratorTests.cs`;
+- изменить `src/tests/DataCluster.StartupPanel.UnitTests/FakeStartupDocker.cs`.
 
 **Точные шаги.**
 
@@ -658,10 +670,13 @@ Running + healthy.
    }
    ```
 
-   Inspect `adminpanel`: 404 — штатный docker-факт
-   `PanelHealthy=false`, а не исключение. Любой другой отказ вызова —
-   исключение с `network=<имя>`, `nodes`, `seed` или `panel` в тексте;
-   это переводит шаг в `Failed` штатно.
+   В зелёной фазе T8 обновить `FakeStartupDocker`: отсутствующий
+   `adminpanel` возвращает inspect-результат `DockerHttpException` 404 как
+   штатный docker-факт отсутствия, без обобщённой ошибки контура; эта
+   семантика существует с T8, а не с T9. `ContourHealth` трактует 404 как
+   `PanelHealthy=false`. Любой другой отказ вызова — исключение с
+   `network=<имя>`, `nodes`, `seed` или `panel` в тексте; это переводит
+   шаг в `Failed` штатно.
 3. `AlreadyRunningAsync` сначала вычисляет предикат. При полном `true` —
    `CompleteAlreadyRunning("Контур уже запущен — действий не требуется")`.
    Обычная неполная ветвь явно делает
@@ -680,7 +695,8 @@ Running + healthy.
 DOTNET_CLI_UI_LANGUAGE=en dotnet test src/tests/DataCluster.StartupPanel.UnitTests -c Release --nologo --filter "FullyQualifiedName~ContourHealthTests|FullyQualifiedName~StartupOrchestratorTests"
 ```
 
-Ожидается все тесты классов passed, 0 failed, 0 skipped.
+Ожидается все тесты классов passed, 0 failed, 0 skipped; фейк уже
+   поддерживает 404 inspect `adminpanel`.
 
 ---
 
@@ -749,8 +765,9 @@ DOTNET_CLI_UI_LANGUAGE=en dotnet test src/tests/DataCluster.StartupPanel.UnitTes
 4. В `RunAsync` обработать `PanelRepairFailedException` отдельным `catch`
    до общего catch: `MarkFailed(StepIds.AlreadyRunning, detail)`, возврат без
    `ContourCleanup`; общий catch с зачисткой для этой ветви не вызывается.
-5. `FakeStartupDocker` обновляется: absent-инспект возвращает
-   `DockerHttpException` 404; сигнатура
+5. Использовать фейк из T8: absent-inspect `adminpanel` уже возвращает
+   `DockerHttpException` 404, а ensure-ветвь переводит этот 404 в `ABSENT`.
+   Дополнительные правки фикстуры только для ремонта: сигнатура
    `CreateHook(ContainerSpec spec, string name)` и список `CreateAttempts`
    позволяют вызвать 409/ошибку после фиксации попытки; `StartHook` умеет
    304/ошибку; `PanelWaitInspectHook` позволяет в юните таймаута сдвинуть
@@ -893,7 +910,7 @@ DOTNET_CLI_UI_LANGUAGE=en dotnet test src/tests/DataCluster.StartupPanel.UnitTes
 | Пароль/хэш | `PasswordHashTests` | 4 | 4 passed |
 | TLS/хост/SAN | `TlsGeneratorTests` — 5, `DockerHostResolverTests` — 4 | 9 | 9 passed |
 | ZIP | `StartupZipCodecTests` | 6 | 6 passed |
-| Образы | `DockerCheckTests`, `ImageCheckTests`, `StartupOrchestratorTests` | 5 | все passed |
+| Образы | `DockerCheckTests`, `ImageCheckTests`, `StartupOrchestratorTests` | 5 | все passed; `ImageCheckTests` — переработка |
 | Seed env | `SeedEnvTests` | 3 | все passed |
 | Шаги/panel-ready | `StepIdsTests`, `StartupOrchestratorTests` | 7 | все passed |
 | Предикат | `ContourHealthTests`, `StartupOrchestratorTests` | 11 | все passed |
