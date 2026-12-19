@@ -1626,6 +1626,7 @@ while IFS= read -r f; do
     docs/superpowers/2026-12-17-datacluster-adminpanel/stage-5/plan.md) ;;
     docs/superpowers/2026-12-17-datacluster-adminpanel/stage-5/report.md) ;;
     docs/superpowers/2026-12-17-datacluster-adminpanel/stage-5/review.md) ;;
+    docs/superpowers/2026-12-17-datacluster-adminpanel/stage-5/review-fixes.md) ;;
     *) echo "unexpected path: $f"; exit 1 ;;
   esac
 done < "$ART/scope-all.txt"
@@ -1642,7 +1643,8 @@ test ! -s "$ART/scope-wwwroot.txt"
 
 **Ожидание.** `scope-code.txt`, `scope-canon.txt` и `scope-wwwroot.txt` пусты;
 `scope-all.txt` содержит только разрешённые пути (`README.md`, `AGENTS.md`,
-`arch/roadmap/infrastructure.md`, `stage-5/{plan,report,review}.md`), причём
+`arch/roadmap/infrastructure.md`,
+`stage-5/{plan,report,review,review-fixes}.md`), причём
 `README.md`, `AGENTS.md`, `arch/roadmap/infrastructure.md` и `report.md`
 обязательны. Гейт видит и незакоммиченные правки (`git diff` без `..HEAD`), и
 untracked-файлы (`git ls-files --others`).
@@ -1680,6 +1682,9 @@ fi
 3. `Этап 5: приёмка — отчёт` — `stage-5/report.md`.
 4. `Этап 5: документация — README/AGENTS/roadmap` — `README.md`,
    `AGENTS.md`, `arch/roadmap/infrastructure.md`.
+5. `Этап 5: правки код-ревью N32–N39` — `Options.cs`,
+   `SettingsFromEtcdTests.cs`, `SnapshotExporterTests.cs`, `README.md`,
+   `AGENTS.md`, `stage-5/{plan,report,review-fixes}.md`.
 
 Пуш и мерж — только по отдельному требованию лида.
 
@@ -1871,8 +1876,9 @@ T1–T18 не запускается.
 **N39 [Средняя] — `SnapshotExporterTests.TransientTarget_FailedThenCatchUp`
 нестабилен: гонка общего `/etcd/snapshots` с живым агентом.**
 
-- **Где:** `src/tests/DataCluster.EtcdNode.IntegrationTests/SnapshotExporterTests.cs:179`
-  (кейс), решающий ассерт — `:229` (`value.State.Should().Be("OK")`).
+- **Где:** `SnapshotExporterTests` — кейс
+  `TransientTarget_FailedThenCatchUp`, решающий ассерт —
+  `value.State.Should().Be("OK")`.
 - **Состояние:** ветка `feat-datacluster-adminpanel`, коммит
   `4a1a94f209af101fe9508b6ae2434f490a13b483` + незакоммиченные правки
   N32–N38.
@@ -1899,24 +1905,26 @@ T1–T18 не запускается.
   Expected value.State to be "OK" with a length of 2, but "FAILED" has a length of 6, differs near "FAI" (index 0).
   ```
 
-  Стек — `SnapshotExporterTests.cs:line 229`; серия —
+  Стек — кейс `TransientTarget_FailedThenCatchUp`, ассерт
+  `value.State.Should().Be("OK")`; серия —
   `Failed: 1, Passed: 54, Skipped: 0, Total: 55` (6 m 17 s). Тот же тест в
   предыдущей приёмке прошёл: `prior-integration-etcdnode-pass.log` —
   `Failed: 0, Passed: 55, Skipped: 0, Total: 55`. Нестабильность
   подтверждена.
 - **Причина:** кейс делит статус-ключ `/etcd/snapshots` и bucket с ЖИВЫМ
-  агентом контура (`SnapshotExporterTests.cs:12-17`). После
-  `SeedEtcdBackupClusterBrokenEndpointsAsync()` (`:192`) на битую цель
+  агентом контура (комментарий класса `SnapshotExporterTests`). После
+  `SeedEtcdBackupClusterBrokenEndpointsAsync()` на битую цель
   выгружаются оба — хостовой экспортёр кейса и живой агент node1. Живой
   агент пишет свой `FAILED` в общий ключ вне бюджета попытки
-  (`SnapshotExporter.cs:190-199`, `FailAsync`), и эта запись не упорядочена
-  с записью `OK` от `CatchUpAsync` кейса. После восстановления цели (`:206`)
-  и успешного `CatchUpAsync` (`:207`) запоздавший `FAILED` живого агента
-  может лечь ПОСЛЕ `OK` доводки; немедленное чтение (`:226`) тогда видит
-  `FAILED`, хотя продукт отработал верно.
+  (`SnapshotExporter.FailAsync`), и эта запись не упорядочена
+  с записью `OK` от `CatchUpAsync` кейса. После восстановления цели
+  (`SeedEtcdBackupClusterAsync`) и успешного `CatchUpAsync` запоздавший
+  `FAILED` живого агента может лечь ПОСЛЕ `OK` доводки; немедленное чтение
+  статуса тогда видит `FAILED`, хотя продукт отработал верно.
 - **Доказательства:**
   - `integration-etcdnode.log` — падение
-    `TransientTarget_FailedThenCatchUp [3 s]`, стек `:229`, итог
+    `TransientTarget_FailedThenCatchUp [3 s]`, ассерт
+    `value.State.Should().Be("OK")`, итог
     `Failed: 1, Passed: 54, Skipped: 0`.
   - `telemetry-7cc8e33e/node1.log:6189-6190` — живой агент снял слепок
     `2026-12-19T15:45:38`; `:6806-6807` — его выгрузка на битую цель упала:
@@ -1929,24 +1937,24 @@ T1–T18 не запускается.
   `CatchUpAsync` статус `/etcd/snapshots` в итоге становится `OK` (живой
   агент выполняет следующий успешный цикл) и остаётся `OK`; финальный
   ассерт видит `OK`. Продуктовый код менять не требуется.
-- **Точечная правка теста:** после `SeedEtcdBackupClusterAsync()` (`:206`)
-  и до финального чтения статуса (`:226-229`) дождаться стабилизации живого
-  лидера — bounded-поллинг статуса `OK` с
-  `LastUploadedUnix >= unix-времени восстановления цели`, то есть `OK` от
-  слепка, снятого уже ПОСЛЕ восстановления, а не `OK` доводки старого
-  слепка. Бюджет и шаг — существующие, как в `WaitLiveLeaderSettledAsync`
-  (`:49-62`): 30 с, 500 мс; для этого helper получает необязательный
-  параметр `minTakenUnix` (или рядом появляется
-  `WaitLiveLeaderSettledAfterAsync`), вызов до поломки (`:183`) остаётся
-  прежним. После такого `OK` запоздавший `FAILED` битой фазы уже записан
-  (цикл агента последовательный), и финальные ассерты не гоняются с
-  агентом.
+- **Точечная правка теста:** после `SeedEtcdBackupClusterAsync()` и
+  успешного `CatchUpAsync`, до финального чтения статуса, дождаться
+  стабилизации живого лидера — bounded-поллинг статуса `OK` со строгой
+  границей:
+  `LastUploadedUnix > Math.Max(restoredAtUnix, failedTaken)`, где
+  `restoredAtUnix` — unix-время восстановления цели, `failedTaken` — метка
+  из `failedKey`. То есть принимается `OK` от слепка, снятого СТРОГО ПОСЛЕ
+  восстановления и старого слепка, а не `OK` доводки старого слепка. Бюджет
+  и шаг — существующие, как в `WaitLiveLeaderSettledAsync`: 30 с, 500 мс;
+  helper получает необязательный параметр `afterTakenUnix` (строгая
+  граница), вызов до поломки остаётся прежним. После такого `OK`
+  запоздавший `FAILED` битой фазы уже записан (цикл агента
+  последовательный), и финальные ассерты не гоняются с агентом.
 
   **Запрещено:** фиксированный `Task.Delay`, ослабление или удаление
   `value.State.Should().Be("OK")`, ретраи вместо ожидания, `skip`/
-  `Ignore`. Строгие проверки `caughtUp.IsSuccess`/`caughtUp.Value`
-  (`:211-212`), ключа в S3 (`:216`), отсутствия `.meta.json` (`:218`) и
-  SHA-256 (`:220`) не меняются.
+  `Ignore`. Строгие проверки `caughtUp.IsSuccess`/`caughtUp.Value`,
+  ключа в S3, отсутствия `.meta.json` и SHA-256 не меняются.
 - **После исправления — полный повторный прогон интеграционной серии** (не
   только целевой фильтр), на свежем Release; сборка и тесты — отдельными
   командами:
@@ -2015,6 +2023,8 @@ T1–T18 не запускается.
 - `docs/superpowers/2026-12-17-datacluster-adminpanel/stage-5/plan.md`;
 - `docs/superpowers/2026-12-17-datacluster-adminpanel/stage-5/report.md`
   (создаётся по итогам прогона).
+- `docs/superpowers/2026-12-17-datacluster-adminpanel/stage-5/review-fixes.md`
+  (отчёт правок N32–N39).
 
 **Не трогать:**
 

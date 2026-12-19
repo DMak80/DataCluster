@@ -1,300 +1,237 @@
-# Ревью кода этапа 5 — приёмка, T19 и документация (первое)
+# Ревью кода этапа 5 — повторное (N32–N39)
 
 Дата: 2026-12-19.
-Вид ревью: код, первое, весь дифф задачи.
-Предмет: коммит `4a1a94f` (диапазон `b31bed8..4a1a94f`): `Options.cs`,
-`SettingsFromEtcdTests.cs`, `FakeEtcdGateway.cs`, `README.md`, `AGENTS.md`,
-`arch/roadmap/infrastructure.md`, `stage-5/{plan,report}.md`.
+Вид ревью: код, повторное, полное по затронутым правкам: исполняемый код,
+тесты, нестабильный тест и документы.
+Предмет: коммит `70f9fac` (диапазон `4a1a94f..70f9fac`): правки N32–N38,
+исправление нестабильного теста N39, обновлённые план/отчёт/документация.
 Ветка/worktree: `feat-datacluster-adminpanel`,
 `/Users/demakaev/ZCodeProject/DataCluster/.worktrees/feat-datacluster-adminpanel`.
 
 **Краткий вердикт:** правки нужны, блокеров нет. Критично — 0,
-Высокая — 0, Средняя — 4 (N32–N35), Низкая — 3 (N36–N38), NIT — 0.
+Высокая — 0, Средняя — 1 (N40), Низкая — 2 (N41–N42), NIT — 0.
 
 ## 1. Что сверялось и метод
 
 - Спека: `spec.md` §7.3, §7.4, §8 (этап 5).
-- План: `stage-5/plan.md` — T19, T17, T18, порядок исполнения и гейты.
+- План: `stage-5/plan.md` — T19, T17, T18 и правки N32–N39.
 - Канон: `arch/etcdnode/01-agent.md` §3, `arch/etcdnode/00-etcd-contract.md`
-  §5, `arch/etcdnode/08-operability.md` §5, `arch/startup-panel/*`,
+  §3, §5, `arch/etcdnode/08-operability.md` §5, `arch/startup-panel/*`,
   `arch/adminpanel/README.md`.
+- Отчёт исполнителя: `stage-5/review-fixes.md` прочитан как объяснение, но
+  проверялся по коду и документам.
 - Код и тесты: только чтение текущего коммита; сборка, тесты, docker и
-  скрипты не запускались.
-- Вне объёма: чужие этапы, неизменённый код вне влияния T19, повторный
-  прогон приёмки.
+  скрипты не запускались. Существующие артефакты прогонов прочитаны как
+  evidence, но не заменяют прогон.
 
 ## 2. Чек-лист проверок
 
 | # | Проверка | Статус |
 |---|---|---|
-| 1 | Дифф и объём: только разрешённые планом файлы | ОК: ровно 8 файлов, `src/**` — три файла T19 |
-| 2 | Порядок загрузки managed: `LoadRaw` → Range → merge → EnsureValid | ОК: порядок соблюдён (`Options.cs:314-331`) |
-| 3 | Watchdog-гард в эффективном наборе | **Дефект N32**: результат `WatchdogGuard` отбрасывается |
-| 4 | Seed/external/insecure не изменили поведение | Код ОК; формулировки «external — env-only» неверны (N35) |
-| 5 | Регрессионные тесты и красная фаза | ОК по коду и прочитанным red/green-логам; нет теста watchdog (N32) |
-| 6 | Сборка по чтению: типы, сигнатуры, usings | ОК по чтению; сборка не запускалась |
-| 7 | Документация: спека/план/канон, дубли, история | Есть пункты N33–N38 |
-| 8 | Секреты и чувствительные данные | ОК: секретов в диффе нет |
-| 9 | Согласованность плана и отчёта приёмки | **Дефекты N33–N35** |
-| 10 | Пункты N27–N30 предыдущего ревью | Закрыты; N31 вне изменённого кода |
+| 1 | Дифф и объём: правки N32–N39 | ОК по коду; `review-fixes.md` не входит в scope/gate плана (N42) |
+| 2 | N32: watchdog fail-fast в `LoadAsync` | Закрыт: проверка результата и red/green-тест |
+| 3 | N33: отчёт о продуктовом дефекте T19 | Закрыт: T19 назван продуктовым дефектом |
+| 4 | N34: база приёмки/коммит T19 | Закрыт: отчёт честно помечает прогон предварительным |
+| 5 | N35: seed/external env-only | Закрыт: seed — env-only, external — env+merge |
+| 6 | N36: stage5-путь в AGENTS | Закрыт: нейтральный путь |
+| 7 | N37: пример зачистки README | Закрыт: цикл по N |
+| 8 | N38: комментарии managed-env | Закрыт: env агента и `ETCD_ARGS` разделены |
+| 9 | N39: исправление нестабильного теста | **Частично**: остаётся same-second гонка (N40) |
+| 10 | Регрессионные тесты и отсутствие ослабления | N32-тест и N39-правка не ослабляют проверки; N39 неполон (N40) |
+| 11 | План/отчёт/канон, история, секреты | N41/N42; секретов и исторических пассажей в live-документах нет |
 
 ### 2.1. Результаты по пунктам
 
-1. **Дифф/объём — ОК.** `git show --stat 4a1a94f` перечисляет ровно
-   `Options.cs`, два тестовых файла, `README.md`, `AGENTS.md`,
-   `arch/roadmap/infrastructure.md` и `stage-5/{plan,report}.md`; `src/**` —
-   только три файла T19 (`plan.md:1857-1859`).
-2. **Порядок managed — ОК.** `LoadAsync` вызывает `LoadRaw`
-   (`Options.cs:314`), для managed не валидирует env (`:317-318`), затем
-   делает один `RangeAsync` (`:322`), `Merge` (`:327`) и `EnsureValid`
-   (`:331`).
-3. **Watchdog — дефект N32.** Вызов `WatchdogGuard` (`Options.cs:328-330`)
-   отбрасывает `bool`; `EnsureValid` (`EtcdStartupChecks.cs:54-67`) его не
-   содержит.
-4. **Seed/external/insecure — код ОК.** Seed и `insecure` возвращаются до
-   Range (`Options.cs:319-320`), external идёт в Range/merge; формулировки
-   «external — env-only» неверны (N35).
-5. **Тесты — ОК.** Тесты `SettingsFromEtcdTests.cs:105-167` покрывают
-   минимальный managed-env, отказ после Range и seed без Range; red-лог
-   (существующий артефакт) показывает 3 падения по `invalid topology` до
-   Range, green-лог — 324 passed/0 failed/0 skipped. Теста watchdog нет —
-   часть N32.
-6. **Сборка по чтению — ОК.** `LoadRaw` — `private static`, вызывается из
-   `Load`/`LoadAsync`; `RangeCalls` объявлен в фейке; usings и типы в тестах
-   на месте. Сборка не запускалась.
-7. **Документация — дефекты N33–N38.** README/AGENTS/roadmap в целом
-   соответствуют спеке и канону, секретов и дублей канона нет; N33–N35 —
-   отчёт, N36 — stage5-путь в AGENTS, N37 — пример зачистки, N38 —
-   комментарии про managed-env.
-8. **Секреты — ОК.** В диффе и цитируемых документах нет паролей, PEM,
-   cookie; README использует только плейсхолдер `<пароль>`.
-9. **План/отчёт — дефекты N33–N35.** Отчёт фиксирует базу `b31bed8` без
-   коммита T19 (N34), отрицает продуктовый дефект T19 (N33) и называет
-   external env-only (N35).
-10. **Предыдущие пункты — ОК.** N27 (`RangeCalls`), N28 (один Range, без
-    retry), N29/N30 (гейты плана), N31 вне изменённого кода.
+1. **Дифф/объём — код ОК.** `git show --stat 70f9fac` содержит
+   `Options.cs`, `SettingsFromEtcdTests.cs`, `SnapshotExporterTests.cs`,
+   `README.md`, `AGENTS.md`, `plan.md`, `report.md`, `review-fixes.md`,
+   `review.md`. Правки кода — ровно N32/N39; расширения продукта нет.
+   План/гейт не учитывают `review-fixes.md` — N42.
+2. **N32 — закрыт.** В `LoadAsync` после merge проверяется
+   `EtcdNodeStartupChecks.WatchdogGuard(merged)` и бросается
+   `InvalidOperationException("... invalid watchdog ...")`
+   (`Options.cs:331-340`). Тест
+   `LoadAsync_ManagedMinimalEnv_InvalidWatchdogFailsAfterRange`
+   (`SettingsFromEtcdTests.cs:151-176`) проверяет fail-fast и
+   `RangeCalls == 1`; red-лог фиксирует прежнее отсутствие исключения,
+   green-лог — 325 passed/0 failed/0 skipped.
+3. **N33 — закрыт.** `report.md:108-114`: T19 назван продуктовым дефектом,
+   найденным приёмкой и исправленным в `Options.cs`; «новых дефектов на
+   повторной приёмке не найдено» отделено от T19.
+4. **N34 — закрыт как запись.** `report.md:5-8,21-23,134-137,161`
+   прямо говорит, что прогон был по рабочему дереву `b31bed8` + T19 и
+   является предварительным; финальный прогон на закоммиченном состоянии
+   ещё предстоит. Ложной привязки к коммиту больше нет.
+5. **N35 — закрыт.** `report.md:41-43`: seed — env-only, external —
+   env-валидация + merge `/settings/**`; комментарий `Options.cs:317-319`
+   переформулирован так же.
+6. **N36 — закрыт.** `AGENTS.md:63` использует нейтральный
+   `/tmp/datacluster-<run>-<guid>/`.
+7. **N37 — закрыт.** `README.md:164-173` формирует списки контейнеров и
+   томов циклом по `N` (1..7).
+8. **N38 — закрыт.** `Options.cs:101-104,192-196`,
+   `SettingsFromEtcdTests.cs:85-87` и `plan.md:1700-1702` разделяют env
+   агента (`ETCDNODE_ROLE`) и `ETCD_ARGS` (флаги etcd-процесса,
+   добавляет `EtcdNodeSpecBuilder`).
+9. **N39 — частично.** Ожидание `WaitLiveLeaderSettledAsync` с
+   `minTakenUnix` добавлено (`SnapshotExporterTests.cs:52-77,244`), финальные
+   ассерты не ослаблены. Однако условие `uploaded >= min` (`:61-63`) в
+   same-second случае принимает OK для слепка, снятого ДО восстановления;
+   это N40.
+10. **Тесты/ослабление.** В N39-диффе нет `Skip`/`Ignore`, удаления
+    ассертов или ретраев; добавлено только bounded-ожидание. N32-тест
+    падал до фикса по поведению и проходит после; артефакты red/green и
+    интеграции 55/0/0 прочитаны, но не перезапускались.
+11. **План/отчёт/канон/секреты.** Корректность watchdog-фикса канону
+    соответствует; N41 — неверные номера строк в N39-разделе плана, N42 —
+    неполный scope/gate. Секретов и исторических пассажей в live-документах
+    (`README.md`, `AGENTS.md`, `arch/roadmap`) нет.
 
-## 3. Вердикт
+## 3. Проверка пунктов предыдущего ревью (N32–N39)
+
+| Пункт | Важность | Статус | Доказательство |
+|---|---|---|---|
+| N32 | Средняя | закрыт | `Options.cs:331-340`; `SettingsFromEtcdTests.cs:151-176`; red `unit-red-watchdog.log`, green 325/0/0 |
+| N33 | Средняя | закрыт | `report.md:108-114` |
+| N34 | Средняя | закрыт | `report.md:5-8,21-23,134-137,161`; финальный прогон прямо помечен предстоящим |
+| N35 | Средняя | закрыт | `report.md:41-43`; `Options.cs:317-319` |
+| N36 | Низкая | закрыт | `AGENTS.md:63` |
+| N37 | Низкая | закрыт | `README.md:164-173` |
+| N38 | Низкая | закрыт | `Options.cs:101-104,192-196`; `SettingsFromEtcdTests.cs:85-87`; `plan.md:1700-1702` |
+| N39 | Средняя | **частично** | `SnapshotExporterTests.cs:52-77,244`; остаётся N40 |
+
+## 4. Вердикт
 
 **Правки нужны, блокеров нет.**
 
-Счётчики: Критично — 0, Высокая — 0, Средняя — 4 (N32–N35),
-Низкая — 3 (N36–N38), NIT — 0. Открытых пунктов — 7.
+Счётчики: Критично — 0, Высокая — 0, Средняя — 1 (N40),
+Низкая — 2 (N41–N42), NIT — 0. Открытых пунктов — 3.
 
-Порядок загрузки managed-конфигурации исправлен по существу: env больше не
-валидируется до чтения `/settings/**`, merge выполняется до `EnsureValid`.
-Замечания касаются не применённого watchdog-гарда (N32) и согласованности
-документации/отчёта (N33–N38); блокеров нет.
-
-## 4. Проверка пунктов предыдущего ревью
-
-Предыдущий отчёт проверял план T19. N1–N26 — пункты плана вне изменённого
-кода T19; N27–N30 перепроверены, N31 относится к T10 и в коммит `4a1a94f`
-не входит.
-
-| Пункт | Статус | Доказательство |
-|---|---|---|
-| N27 | закрыт: `RangeCalls` есть до red-фазы | `FakeEtcdGateway.cs:27-33`; red-лог `/tmp/datacluster-stage5-t19-043af2a964a64992b37542a1248346f6/t19-unit-red.log` — 3 падения по поведению |
-| N28 | закрыт: retry/delay нет, managed — один Range | `Options.cs:314-322`; `SettingsFromEtcdTests.cs:125` (`RangeCalls == 1`) |
-| N29 | закрыт на уровне плана/гейта; в коде T19 не проверяется | `plan.md:1793-1796`; `report.md:26` (`prepare-wwwroot-status.txt`) |
-| N30 | закрыт на уровне плана/гейта; в коде T19 не проверяется | `plan.md:1789-1790`; `plan.md:1802-1805` |
-| N31 | вне объёма изменённого кода: T10 в `4a1a94f` не менялся | `plan.md:66`; `git show --stat 4a1a94f` |
+N32–N38 закрыты по фактам; N39 исправляет причину нестабильности не
+полностью из-за границы `>=` в `WaitLiveLeaderSettledAsync`. Продуктовый
+код N32 соответствует канону; блокеров нет.
 
 ## 5. Открытые пункты
 
-### N32. **[Средняя] `LoadAsync` не применяет watchdog-гард: результат `WatchdogGuard` отбрасывается**
+### N40. **[Средняя] `WaitLiveLeaderSettledAsync` принимает OK для слепка, снятого до восстановления, если метки попали в одну секунду**
 
-- **Где:** `src/DataCluster.EtcdNode.App/Options.cs:328-331`;
-  `src/DataCluster.EtcdNode.App/EtcdStartupChecks.cs:54-67`;
-  `src/DataCluster.EtcdNode.App/EtcdNodeSettingsApplier.cs:34-39`;
-  `src/DataCluster.EtcdNode.App/Program.cs:269-271`.
-- **Почему дефект:** `SettingsValidation.WatchdogGuard` возвращает `bool`
-  (`SettingsValidation.cs:31-38`), но в `LoadAsync` результат вызова не
-  проверяется, а `EnsureValid` watchdog-гард не содержит. Набор из
-  `/settings/**`, где `scan/keepalive >= multiplier × checkIntervalSec`,
-  принимается: при выключенном watchdog стартовая проверка в `Program.cs`
-  вообще не выполняется (`Program.cs:269` — `if (loopsWatchdog.Enabled)`), и агент стартует с
-  невалидным по канону набором. Канон требует fail-fast для значений из etcd,
-  включая watchdog-гард (`arch/etcdnode/00-etcd-contract.md:178-184`), а план
-  T19 прямо называет `WatchdogGuard` частью managed-пути
-  (`plan.md:1768-1769`). Вызов существует и до T19, но T19 объявляет его
-  частью нового managed-пути и не делает проверку результата. При включённом
-  watchdog дефект маскируется повторной
-  проверкой в `Program.cs:269-271`, поэтому важность — Средняя, а не Высокая.
-- **Правка:** заменить отбрасываемый вызов на явную проверку с fail-fast,
-  например `if (!EtcdNodeStartupChecks.WatchdogGuard(merged)) throw new
-  InvalidOperationException("...invalid watchdog...")`, либо вызвать
-  `WatchdogConfigGuard.EnsureFastLoopsBelowStaleThreshold(...)`. Добавить
-  регрессионный тест: минимальный managed-env, валидная топология в
-  `/settings/**`, невалидный watchdog; ожидать исключение и `RangeCalls == 1`.
-- **Доказательство:**
-  ```csharp
-  // Options.cs:328-331
-  DataCluster.EtcdNode.Core.Etcd.SettingsValidation.WatchdogGuard(
-      merged.Loops.ScanIntervalSec, merged.Loops.KeepaliveSec,
-      merged.Loops.Watchdog.Multiplier, merged.Loops.Watchdog.CheckIntervalSec);
-  EtcdNodeStartupChecks.EnsureValid(merged); // fail-fast инвариантов эффективного набора
-  ```
-  В `EtcdNodeStartupChecks.EnsureValid` (`:54-67`) проверяются имя,
-  advertise-URL, топология, пороги, циклы и слепки, но не watchdog-гард.
-
-### N33. **[Средняя] Отчёт утверждает «дефектов продукта не найдено», хотя T19 — дефект продукта**
-
-- **Где:** `docs/superpowers/2026-12-17-datacluster-adminpanel/stage-5/report.md:99-104`.
-- **Почему дефект:** T19 — дефект продукта, найденный живой приёмкой:
-  managed-узлы уходили в crash-loop с `invalid topology` до чтения
-  `/settings/**` (`plan.md:1692-1704`); этот же коммит меняет продуктовый
-  `Options.cs` (`Options.cs:94-103`). Фраза «Дефектов продукта не найдено» и
-  «продукт не менялся» противоречит и плану, и составу коммита; читатель
-  отчёта теряет единственный продуктовый дефект этапа.
-- **Правка:** заменить на «на повторной приёмке новых дефектов продукта не
-  найдено; найден и исправлен T19 (managed-env валидировался до merge
-  `/settings/**`); продуктовый код менялся только в T19». Две гонки проверок
-  (снапшот overview и `RestartCount`) оставить как не-продуктовые.
+- **Где:** `src/tests/DataCluster.EtcdNode.IntegrationTests/SnapshotExporterTests.cs:223-225`
+  (восстановление, `restoredAtUnix`, `CatchUpAsync`), `:244` (ожидание),
+  `:61-63` (условие `uploaded >= min`), `:208-209` (слепок снят до
+  восстановления); `EtcdSnapshotStatus.cs:65-68`; `SnapshotExporter.cs:95-96,145`.
+- **Почему дефект:** `restoredAtUnix` — целые секунды
+  (`SnapshotExporterTests.cs:224`), а `CatchUpAsync` кейса после
+  восстановления пишет `OK` для **старого** слепка `failedKey`, снятого до
+  восстановления. `EtcdSnapshotStatusJson.Ok` кладёт метку взятого слепка в
+  `LastUploadedUnix` (`EtcdSnapshotStatus.cs:65-68`, канон
+  `arch/etcdnode/00-etcd-contract.md:100-103`). Если `failedKey` и
+  `restoredAtUnix` попали в одну секунду, условие `uploaded >= min`
+  (`SnapshotExporterTests.cs:63`) принимает этот старый `OK`; запоздавший
+  `FAILED` живого лидера может лечь после него, и финальный ассерт
+  `value.State == "OK"` (`SnapshotExporterTests.cs:253`) снова увидит
+  `FAILED`. Заявленное «OK от слепка, снятого уже ПОСЛЕ восстановления» не
+  гарантируется; `review-fixes.md:93` объявляет N39 закрытым, но условие
+  `>=` этого не обеспечивает.
+- **Правка:** использовать строгую границу: `uploaded > min` при
+  `min = Math.Max(restoredAtUnix, failedTaken)`, либо оставить `>=` и взять
+  `min = Math.Max(restoredAtUnix, failedTaken) + 1`. В план/комментарии
+  заменить `>=` на `>`/«строго после». Тогда OK доводки старого слепка
+  отбрасывается, а новый OK живого лидера принимается.
 - **Доказательство:**
   ```text
-  report.md:101-104
-  Дефектов продукта не найдено. В процедуре приёмки уточнены две гонки
-  проверок (не продукт): ... Оба уточнения внесены в план; продукт не менялся.
+  SnapshotExporterTests.cs:223-225
+  await env.SeedEtcdBackupClusterAsync();
+  var restoredAtUnix = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+  var caughtUp = await exporter.CatchUpAsync(dir, ct);
+
+  SnapshotExporterTests.cs:61-63
+  if (minTakenUnix is not { } min)
+      return true;
+  return status.LastUploadedUnix is { } uploaded && uploaded >= min;
   ```
-  При этом `report.md:35-37` описывает T19 как исправление порядка загрузки,
-  а `Options.cs` входит в коммит.
+  `CatchUpAsync` (`SnapshotExporter.cs:145`) вызывает `ExportAsync`, который
+  пишет `EtcdSnapshotStatusJson.Ok(taken, ...)` (`SnapshotExporter.cs:95-96`)
+  с `taken` старого слепка.
 
-### N34. **[Средняя] Приёмка зафиксирована на `b31bed8` с незакоммиченным T19, план требует коммит T19 до приёмки**
+### N41. **[Низкая] План N39 ссылается на старые номера строк теста**
 
-- **Где:** `report.md:5-6`, `report.md:124-131`; `plan.md:19`,
-  `plan.md:1807-1810`, `plan.md:1882-1883`.
-- **Почему дефект:** отчёт фиксирует базу приёмки `b31bed8` и правки T19
-  «в рабочем дереве без коммита», а гейт объёма — «в варианте для T19 без
-  коммита». План же требует: «T19 исправлен и закоммичен», «После коммита —
-  T1 (фиксирует новый HEAD как базу приёмки)» и «повторная приёмка T1–T18
-  идёт на закоммиченном T19». Ссылки на артефакты прогона не привязывают
-  результат к коммиту: `commit.txt` содержит `b31bed8`. Совпадение строк в
-  red-логе с текущим файлом (`SettingsFromEtcdTests.cs:116`, `:144`) снижает
-  риск, но не заменяет привязку приёмки к закоммиченному состоянию.
-- **Правка:** либо повторить приёмку на коммите с T19 и указать его в
-  `report.md`, либо явно зафиксировать согласованное отклонение: указать
-  коммит/хэш содержимого, на котором шла приёмка, и привести `plan.md` T19/T1
-  в соответствие с этим порядком.
+- **Где:** `stage-5/plan.md:1874-1875,1909,1913-1915,1932-1933,1938,1940`;
+  фактический `src/tests/DataCluster.EtcdNode.IntegrationTests/SnapshotExporterTests.cs`.
+- **Почему дефект:** после добавления ожидания номера строк сдвинулись:
+  план указывает `:179`/`:229`, а кейс начинается на `:194`, финальный
+  ассерт — на `:253`; `:192` → фактическое `:207`; `:206`/`:207` →
+  `:223`/`:225`; `:226` → `:250`; helper `:49-62` → `:52-77`; вызов до
+  поломки `:183` → `:198`. Читатель проверяет не тот код/ассерт, план
+  перестаёт быть буквально проверяемым.
+- **Правка:** обновить номера строк по текущему файлу либо заменить их
+  именами методов/выражений (`TransientTarget_FailedThenCatchUp`,
+  `WaitLiveLeaderSettledAsync`, `value.State.Should().Be("OK")`).
 - **Доказательство:**
   ```text
-  report.md:5-6
-  База приёмки: `b31bed8` ...; правки T19 находятся в
-  рабочем дереве без коммита (по указанию).
+  plan.md:1874-1875
+  - **Где:** ...:179
+    (кейс), решающий ассерт — `:229` (`value.State.Should().Be("OK")`).
 
-  plan.md:1882-1883
-  - T19 выполняется и коммитится ДО T1; повторная приёмка T1–T18 идёт на
-    закоммиченном T19 (база `$ART/commit.txt`).
+  SnapshotExporterTests.cs:194
+  public async Task TransientTarget_FailedThenCatchUp()
+  SnapshotExporterTests.cs:253
+  value.State.Should().Be("OK");
   ```
+  Аналогично устарели `:192`, `:206`, `:207`, `:226`, `:49-62`, `:183`
+  (см. список выше).
 
-### N35. **[Средняя] Отчёт называет seed/external «env-only»; external читает `/settings/**`**
+### N42. **[Низкая] План и финальный гейт не учитывают `review-fixes.md` и N39 в объёме**
 
-- **Где:** `report.md:35-36`; тот же смысл в комментарии
-  `src/DataCluster.EtcdNode.App/Options.cs:315`.
-- **Почему дефект:** env-only — только seed: он возвращается до `RangeAsync`
-  (`Options.cs:319-320`). External проходит `RangeAsync` и merge
-  `/settings/**`, как и раньше (`Options.cs:319-327`);
-  канон прямо описывает external как полный env-фоллбек при отсутствии ключей
-  `/settings/**` (`arch/etcdnode/01-agent.md:99-102`). Фраза в отчёте
-  искажает область действия T19: читатель может решить, что external не
-  читает etcd.
-- **Правка:** записать «seed — env-only; external — прежний путь
-  env-валидации и merge `/settings/**`; stand/WAF — env-only без чтения etcd»;
-  комментарий `Options.cs:315` переформулировать так же.
+- **Где:** `stage-5/plan.md:1623-1631` (разрешённые пути T18.2),
+  `stage-5/plan.md:2006-2017` (список файлов этапа),
+  `stage-5/plan.md:1673-1682` (список коммитов),
+  `stage-5/report.md:8,161` (финальный гейт назван как T19/N32–N38);
+  новый файл `stage-5/review-fixes.md`.
+- **Почему дефект:** `review-fixes.md` — законный артефакт правок (план сам
+  ссылается на него, `plan.md:1863`), но T18.2 отклоняет любой путь вне
+  `README.md`, `AGENTS.md`, `arch/roadmap/infrastructure.md`,
+  `stage-5/{plan,report,review}.md`. Если гейт выполняется по рабочему
+  дереву до коммита `review-fixes.md` (`git ls-files --others`), он падает
+  на легальном файле; список объёма и коммитов N32–N39 неполон, а финальный
+  гейт в отчёте не упоминает N39.
+- **Правка:** добавить `review-fixes.md` в разрешённые пути T18.2 и в
+  `## 6. Объём`, добавить коммит правок N32–N39 в список коммитов; в
+  `report.md:8,161` писать `T19/N32–N39`.
 - **Доказательство:**
   ```text
-  report.md:35-36
-  T19 ... покрыт этой приёмкой: `LoadRaw` →
-  один `Range /settings/**` → merge → `EnsureValid`; seed/external — env-only.
+  plan.md:1623-1630
+  case "$f" in
+    README.md|AGENTS.md|arch/roadmap/infrastructure.md) ;;
+    .../plan.md) ;;
+    .../report.md) ;;
+    .../review.md) ;;
+    *) echo "unexpected path: $f"; exit 1 ;;
+  esac
 
-  Options.cs:319-320
-  if (options.Role == EtcdNodeRole.Seed || insecure)
-      return options;
+  plan.md:2006-2017
+  - ... SnapshotExporterTests.cs — N39;
+  - README.md; ...
   ```
-  Сразу после этого external идёт в `RangeAsync` (`Options.cs:322`), то есть
-  env-only для него неверно.
-
-### N36. **[Низкая] `AGENTS.md` закрепляет stage5-путь артефактов как постоянное правило**
-
-- **Где:** `AGENTS.md:62-64`; требование плана — `plan.md:1516-1517`.
-- **Почему дефект:** `AGENTS.md` — постоянные операционные правила, а
-  `/tmp/datacluster-stage5-<guid>/` привязан к номеру этапа. После слияния
-  этапа 5 это историческая ссылка, а для следующего этапа путь станет
-  неверным. Задание требует отсутствия исторических пассажей в документации
-  (кроме архива `docs/superpowers/`).
-- **Правка:** заменить на нейтральный путь, например
-  `/tmp/datacluster-<run>-<guid>/` или `/tmp/datacluster-stage-<N>-<guid>/`;
-  если нужен именно `stage5`, оставить его только в `docs/superpowers/`.
-- **Доказательство:**
-  ```text
-  AGENTS.md:62-64
-  ... артефакты
-  прогона — каталог `/tmp/datacluster-stage5-<guid>/` с журналом
-  `commands.log`.
-  ```
-
-### N37. **[Низкая] Пример зачистки в README удаляет только 3 узла, хотя N — 1..7**
-
-- **Где:** `README.md:163-168`; `src/DataCluster.StartupPanel.Core/StartupParameters.cs:16-18`.
-- **Почему дефект:** форма старта допускает `NodeCount` 1..7, а пример
-  удаляет только `etcd-node-1..3` и шесть томов. Для контура с N > 3 команда
-  оставляет работающие контейнеры и тома, то есть зачистка неполная — именно
-  тот класс остатков, который правила проекта требуют исключать.
-- **Правка:** добавить оговорку «пример для N=3» либо заменить перечисление
-  циклом по фактическому N (и том же для томов); сеть удалять после
-  контейнеров.
-- **Доказательство:**
-  ```bash
-  # README.md:164-167
-  docker rm -f adminpanel etcd-node-1 etcd-node-2 etcd-node-3
-  docker volume rm etcd-node-1-data etcd-node-1-snapshots \
-    etcd-node-2-data etcd-node-2-snapshots \
-    etcd-node-3-data etcd-node-3-snapshots
-  ```
-
-### N38. **[Низкая] Комментарии «managed получает ровно ETCDNODE_ROLE» расходятся с каноном (ETCD_ARGS + роль)**
-
-- **Где:** `plan.md:1700-1701`; `src/DataCluster.EtcdNode.App/Options.cs:101-102`;
-  `src/tests/DataCluster.EtcdNode.UnitTests/App/SettingsFromEtcdTests.cs:85-86`;
-  `src/DataCluster.EtcdNode.Core/Membership/EtcdNodeSpecBuilder.cs:36-41`.
-- **Почему дефект:** канон говорит, что env managed-контейнера — РОВНО две
-  переменные: `ETCD_ARGS` (флаги etcd) и `ETCDNODE_ROLE=managed`
-  (`arch/etcdnode/01-agent.md:87-92`); `ETCD_ARGS` добавляет
-  `EtcdNodeSpecBuilder` (`EtcdNodeSpecBuilder.cs:41`). Формулировки «managed-узел
-  получает только роль» / «РОВНО ETCDNODE_ROLE» смешивают env агента и env
-  контейнера и могут создать впечатление, что флаги etcd приходят из
-  `/settings/**`. Код при этом корректен; дефект — только в комментариях.
-- **Правка:** писать «env агента managed-узла — только `ETCDNODE_ROLE`;
-  `ETCD_ARGS` — флаги etcd-процесса, добавляет `EtcdNodeSpecBuilder`;
-  топология и остальная конфигурация агента — `/settings/**`».
-- **Доказательство:**
-  ```text
-  arch/etcdnode/01-agent.md:87-88
-  - **managed-узел** — env РОВНО из двух переменных: `ETCD_ARGS` (флаги etcd,
-    [04-placement.md](04-placement.md) §2) и `ETCDNODE_ROLE=managed`.
-
-  SettingsFromEtcdTests.cs:85-86
-  // Managed-узел по канону получает РОВНО ETCDNODE_ROLE: топология и
-  // остальная конфигурация приходят из /settings/**.
-  ```
+  `review-fixes.md` в этом перечне отсутствует.
 
 ## 6. Что не проверено
 
-- Сборка, тесты, docker, приёмка и скрипты не запускались; вывод «зелёно»
-  не делается.
-- Существующие артефакты `/tmp/datacluster-stage5-01e5b97d110a4f3da263ffc1df8d91c7/`
-  и `/tmp/datacluster-stage5-t19-043af2a964a64992b37542a1248346f6/` прочитаны
-  как evidence отчёта; они вне git и не заменяют прогон.
-- Точное совпадение рабочего дерева, на котором шла приёмка, с коммитом
-  `4a1a94f` чтением git не устанавливается (N34).
-- Поведение watchdog при `watchdog.enabled=false` в живом агенте не
-  проверялось; вывод N32 — по коду и канону.
+- Сборка, тесты, docker и приёмка не запускались; вывод «зелёно» не
+  делается. Red/green и интеграционные артефакты прочитаны как evidence.
+- Финальный приёмочный прогон T1–T18 на закоммиченном состоянии не
+  выполнялся; отчёт сам помечает его предстоящим.
+- Повторные прогоны N39 после фикса не выполнялись; в артефакте один
+  полный прогон 55/0/0.
+- Живое поведение N39 при совпадении секундного штампа не
+  воспроизводилось; N40 — по коду и канону семантики
+  `last_uploaded_unix`.
 
 ## 7. Итог
 
-T19 решает исходный дефект: managed-узел больше не валидирует пустой env до
-etcd; порядок `LoadRaw` → один `RangeAsync` → merge → `EnsureValid` соблюдён,
-seed и внешние узлы не сломаны, регрессионные тесты покрывают минимальный
-managed-env и порядок merge/валидации. Блокеров нет. Перед приёмкой нужно
-закрыть N32 (watchdog-гард) и привести отчёт/AGENTS/README/комментарии в
-соответствие с фактами и каноном (N33–N38).
+N32–N38 закрыты по коду и документам: watchdog fail-fast теперь проверяет
+результат гарда, отчёт честно фиксирует T19 и предварительный характер
+приёмки, seed/external и managed-env описаны по канону, AGENTS/README
+исправлены. N39 закрыт не полностью: ожидание добавлено, но граница `>=`
+оставляет same-second гонку со старым OK (N40). Дополнительно нужно
+обновить номера строк плана (N41) и учесть `review-fixes.md`/N39 в
+scope/гейте (N42). Блокеров нет.
