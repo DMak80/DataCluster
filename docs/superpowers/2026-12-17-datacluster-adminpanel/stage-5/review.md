@@ -1,174 +1,183 @@
-# Ревью плана этапа 5 — приёмка и документация (четвёртое, после N19/N24–N26)
+# Ревью плана этапа 5 — T19 (шестое, после правок N27–N30)
 
 Дата: 2026-12-19.
-Вид ревью: план, повторное, полное (после правок высокой важности N19/N24
-перечитывается весь план).
+Вид ревью: план, повторное, полное по T19: исправлялся критичный пункт
+N27, поэтому перечитывается вся задача T19 и её влияние на порядок
+T19 → T1–T18, гейты, коммиты и объём.
 Предмет: `docs/superpowers/2026-12-17-datacluster-adminpanel/stage-5/plan.md`
-(коммит `b8c7d00`), спека §7.3/§7.4/§8, канон `arch/`, прошлый отчёт
-(N1–N26), фактический код и конфиги, на которые ссылается план.
+(коммит `7b5a265`), прошлый отчёт N1–N30, фактический код
+`src/DataCluster.EtcdNode.App/Options.cs`, `EtcdStartupChecks.cs`,
+`src/tests/DataCluster.EtcdNode.UnitTests/App/SettingsFromEtcdTests.cs`,
+`src/tests/DataCluster.EtcdNode.UnitTests/Fakes/FakeEtcdGateway.cs`,
+`src/tests/DataCluster.EtcdNode.IntegrationTests/EtcdNodeEnvironment.cs`.
 Ветка/worktree: `feat-datacluster-adminpanel`,
 `/Users/demakaev/ZCodeProject/DataCluster/.worktrees/feat-datacluster-adminpanel`.
 
 ## 1. Что сверялось и метод
 
-- спека: §7.3 (приёмка), §7.4 (правила тестов), §8 (этап 5), а также §5–§6
-  (поведение панели/EtcdNode, на которое опирается приёмка);
-- план: целиком, §0–§8, T1–T18, на текущем коммите;
-- канон: `arch/README.md`, `arch/startup-panel/01–05`, `arch/adminpanel/01–03`,
-  `arch/etcdnode/00-etcd-contract.md`, `arch/etcdnode/07-api.md`,
-  `arch/roadmap/README.md`, `arch/roadmap/infrastructure.md`;
-- код/конфиги, на которые опирается план: `DataCluster.StartupPanel.Core`
-  (`StartupOrchestrator`, `ContourCleanup`, `ContourHealth`,
-  `AdminPanelSpecBuilder`, `SeedSpecBuilder`, `StartupZipCodec`, `TlsGenerator`,
-  `StartupParameters(Store)`, `StepIds`, `PanelSelfStop`), `StartupPanel.Api`
-  `Program.cs`, `DataCluster.AdminPanel.Api` (`Program.cs`, `Auth/AuthModule.cs`,
-  `Inspection/*`, `Operations/*`, `Certs/CertificateCheckService.cs`),
-  `AdminPanel.Core/Alerting/Rules/*`, `AdminPanel.Etcd/Workers/*`,
-  `EtcdNode.App` (`Options.cs`, `Api/ApiModule.cs`,
-  `Api/Operations/EffectiveConfig.cs`, `Api/Operations/RestartHandler.cs`),
-  `EtcdNode.Core` (`EtcdNodeDriver`, `ManagedServiceProcess`,
-  `EtcdNodeSpecBuilder`, `ApiTlsProcess`, `ApiTlsCertificateFactory`,
-  `SettingsKeys`), `docker/adminpanel/Dockerfile`,
-  `docker/startup-panel/Dockerfile`, `docker/etcdnode/Dockerfile` +
-  `supervisord.conf`, `deploy/startup-panel/docker-compose.yml`,
-  `frontend/package.json`, `frontend/src/App.tsx`;
-- тесты/фикстуры: `EtcdContainerFixture`, `EtcdNodeEnvironment`,
-  `EtcdMembershipEnvironment`, `EtcdNodeLiveLeaderEnvironment`,
-  `SettingsFromEtcdTests`, `EtcdNodeServicesEnvironment`;
-- документы: `README.md`, `AGENTS.md`, `arch/roadmap/infrastructure.md`;
-- фактический формат вывода `dotnet test` проверен read-only по сохранённому
-  логу `/tmp/datacluster-stage3-n3final-tests-startuppanel.log:4`
-  (`Passed!  - Failed:     0, Passed:   110, Skipped:     0, Total:   110`).
-
-Сборка, тесты, docker-прогоны и приёмка не запускались. Фактическое поведение
-рантайма (тайминги старта/рестарта/ремонта, состояние алертов без S3,
-победитель гонки ремонта, занятость портов на текущем хосте) чтением не
-установлено. Вне объёма: `pg/**`, неизменённый код вне связей с планом.
+- Правила: `AGENTS.base.md`, `REVIEW.md` §1–§4.7, `TASKS.md` §5–§6,
+  `TESTS.md`.
+- План: T19 (`plan.md:1631-1755`), порядок исполнения
+  (`plan.md:1822-1831`), объём (`plan.md:1798-1819`), T1
+  (`plan.md:207-235`), T5 (`plan.md:325-355`), T6 (`plan.md:366-385`),
+  T18 (`plan.md:1516-1629`).
+- Спека: §7.3, §7.4, §8 этап 5; канон: `arch/etcdnode/01-agent.md` §3–§4,
+  `arch/etcdnode/00-etcd-contract.md` §5,
+  `arch/etcdnode/processes/e-services.md` §1–§2.
+- Код: `Options.cs:94-181` (`Load`), `Options.cs:292-321`
+  (`LoadAsync`), `EtcdStartupChecks.cs:54-67`, `SettingsFromEtcdTests.cs:75-102`,
+  `FakeEtcdGateway.cs:27-36`, `EtcdNodeEnvironment.cs:430-435`.
+- Сборка, тесты, docker-прогоны и приёмка не запускались. Рантайм-поведение
+  (фактический red/green, работа с etcd и docker) чтением не установлено.
 
 ## 2. Вердикт
 
 **Принимается.**
 
 Счётчики: Критично — 0, Высокая — 0, Средняя — 0, Низкая — 0, NIT — 0.
-Открытых пунктов — 0.
+Открытых пунктов — 0. N27–N30 закрыты; новых дефектов в объёме T19 не
+выявлено.
 
-N1–N26 закрыты; новых дефектов не выявлено. Правки N19 (формат `dotnet test`)
-и N24 (положительные проверки «Стоп — только панель» только при `Completed`)
-выполнены в точности и подтверждены фактическим кодом и логом. Успешный путь
-приёмки исполним; выполнимость пути отказа подтверждена кодом оркестратора
-(`ContourCleanup` в `catch`), а его положительные проверки теперь не
-исполняются при `Failed`.
+## 3. Проверка пунктов предыдущего ревью (N1–N30)
 
-## 3. Проверка пунктов предыдущего ревью (N1–N26)
+N1–N26 закрыты предыдущими отчётами; T19 вставлена перед T1 и не меняет
+их шагов, поэтому в этом заходе они не пересматривались. N27–N30
+перепроверены по текущему плану и фактическому коду.
 
-| Пункт | Важность | Статус | Доказательство |
-|---|---|---|---|
-| N1 | Критично | исправлено | T16 — импорт ZIP в новый запуск панели, старт нового контура на том же свободном `$NET`, 12/12 `Ok`, docker-факты и own-only зачистка (`plan.md:1204-1385`); T14 прямо разрешает старт после импорта (`plan.md:1061-1066`). |
-| N2 | Критично | исправлено | T7 fail-fast по контейнерам и томам с префиксами `etcd-node-`/`etcd-seed` (`plan.md:431-441`); ожидание включает `etcd-node-8`/`etcd-seed-*` (`plan.md:470-472`). |
-| N3 | Высокая | исправлено | T11 читает `/settings/mode` через `etcdctl` и требует `docker` (`plan.md:818-823`), effective-config — `docker.mode=Plain` (`plan.md:814-820`, `plan.md:877-879`); код: `Options.cs:58` (Plain-дефолт), `Options.cs:356` (mode читается, не применяется), `EffectiveConfig.cs:43`. |
-| N4 | Высокая | исправлено | T11 и T13 поллят `20 × 5` с = 100 с (`nodeBootSec`) с явным Failed по истечении (`plan.md:859`, `plan.md:971`; assert после цикла). |
-| N5 | Высокая | исправлено | 40 исполняемых bash-блоков начинаются с `set -euo pipefail`; 41-й — README-пример, приёмкой не исполняется (`plan.md:1428-1433`); T15/T16 объявлены выполняемыми при любом исходе (`plan.md:111-116`). |
-| N6 | Высокая | исправлено | T15 снимает `contour-after-stop.txt` до `compose down` (`plan.md:1120-1124`), проверяет `adminpanel` Running+healthy и три узла (`plan.md:1166-1168`); T16 — то же (`plan.md:1330-1334`, `plan.md:1366-1368`). |
-| N7 | Средняя | исправлено | T6 проверяет контейнеры `dcadm-` и сети `etcdn-`/`etcds-`/`etcdm-`/`etcdl-`/`datacluster-test-dcadm-` после AdminPanel и после EtcdNode (`plan.md:365-386`); имена фикстур подтверждены (`EtcdContainerFixture.cs:28-51`, `EtcdNodeEnvironment.cs:27`, `EtcdMembershipEnvironment.cs:23`, `EtcdNodeLiveLeaderEnvironment.cs:21`, `SettingsFromEtcdTests.cs:26`). |
-| N8 | Средняя | исправлено | T10 запрашивает `/`, `/etcd`, `/workers`, `/alerts`, `/login` и требует пять `200` (`plan.md:685-690`); маршруты есть в `frontend/src/App.tsx:10-19`. |
-| N9 | Средняя | исправлено | T15/T16 grep-ят docker-логи на пароль и приватные ключи без печати значений (`plan.md:1096-1097`, `plan.md:1312-1313`). |
-| N10 | Средняя | исправлено | T17.2 оставляет только операционные правила и ссылку на `arch/adminpanel/README.md` (`plan.md:1437-1448`). |
-| N11 | Средняя | исправлено | `[PHASE]` каждые 60 с и снятие docker-логов в T8 (`plan.md:538-539`), T11 (`plan.md:854`), T13 (`plan.md:951`, `plan.md:966`, `plan.md:998`), T16 (`plan.md:1256-1257`). |
-| N12 | Низкая | исправлено | T4/T5 фиксируют статус `wwwroot` и восстанавливают `index.html` (`plan.md:290-302`, `plan.md:318-322`); T18.2 ассертит пустой `scope-wwwroot` (`plan.md:1563-1565`); `wwwroot/index.html` отслеживается git. |
-| N13 | Низкая | исправлено | Каталог `/tmp/datacluster-stage5-<guid>/` и журнал `commands.log` (`plan.md:122`, `plan.md:135`, `plan.md:1442-1443`). |
-| N14 | Низкая | исправлено | T13: `docker rm -f adminpanel` и `POST /api/start` одной командной строкой (`plan.md:942-944`). |
-| N15 | Низкая | исправлено | T15: fallback `ss -ltn` при отсутствии `lsof` (`plan.md:459`, `plan.md:1188-1190`). |
-| N16 | Низкая | исправлено | T7: `HOST_NAME` непуст и не `localhost` (`plan.md:463-465`). |
-| N17 | Высокая | исправлено | T14 сравнивает `connectionType` через `ascii_downcase` (`plan.md:1040`); код сериализует `Unix` (`DockerSettings.cs:10-18`). |
-| N18 | Высокая | исправлено | T15/T16 снимают health только у `adminpanel`; у `etcd-node-*` — `Name/Status` без `.State.Health` (`plan.md:1085-1090`, `plan.md:1120-1124`, `plan.md:1330-1334`). |
-| N19 | Высокая | исправлено | T3/T18: `grep -E 'Failed:[[:space:]]+0'` и `Skipped:[[:space:]]+0` (`plan.md:252-255`, `plan.md:1580-1581`); фактический вывод — `Passed!  - Failed:     0, ...` (`/tmp/datacluster-stage3-n3final-tests-startuppanel.log:4`), regex совпадает. |
-| N20 | Высокая | исправлено | Отчёт создаётся до гейта (`plan.md:1520-1521`); объём — по рабочему дереву: `git diff` без `..HEAD`, `git ls-files --others`, `git status -uall` (`plan.md:1523-1571`); повторный гейт (`plan.md:1591-1596`). |
-| N21 | Средняя | исправлено | T6 проверяет чистоту после AdminPanel-серии (до EtcdNode) и после EtcdNode-серии (`plan.md:365-386`). |
-| N22 | Средняя | исправлено | README: выделенный хост и предупреждение о префиксной зачистке `cleanup-repeat` (`plan.md:1413-1417`). |
-| N23 | Низкая | исправлено | T17.1 перечисляет реальные каталоги `src/DataCluster.AdminPanel.{Api,Core,Etcd}` (`plan.md:1396-1398`); каталоги существуют. |
-| N24 | Высокая | исправлено | T15/T16: положительные проверки «Стоп — только панель» под `run_completed`/`second_run_completed` (`plan.md:1099-1102`, `plan.md:1163-1170`, `plan.md:1314-1317`, `plan.md:1363-1370`); телеметрия, self-stop, own-only зачистка и clean-assert остаются безусловными; статус берётся из `state-final.json`/`second-state-final.json`. |
-| N25 | Средняя | исправлено | README: `POST /api/stop` — только панель, `compose down` — панель и её сеть, контур — own-only зачистка (`plan.md:1413-1419`); совпадает с каноном (`arch/startup-panel/README.md:73`) и кодом (`StartupPanel.Api/Program.cs:72-80`). |
-| N26 | Низкая | исправлено | Из содержимого README/AGENTS убраны `T7` и «показать diff лиду»; проверка чужих объектов описана операционно (`plan.md:1413-1416`), показ diff вынесен в исполнительский шаг вне документа (`plan.md:1450-1452`). |
+| Пункт | Статус | Доказательство |
+|---|---|---|
+| N1 | закрыт; вне объёма T19 | `plan.md:35`; правка T16 не затронута |
+| N2 | закрыт; вне объёма T19 | `plan.md:36`; правка T7 не затронута |
+| N3 | закрыт; вне объёма T19 | `plan.md:37`; правка T11 не затронута |
+| N4 | закрыт; вне объёма T19 | `plan.md:38`; правка T11/T13 не затронута |
+| N5 | закрыт; вне объёма T19 | `plan.md:39`; исполняемые блоки T1–T18 не менялись |
+| N6 | закрыт; вне объёма T19 | `plan.md:40`; правка T15 не затронута |
+| N7 | закрыт; вне объёма T19 | `plan.md:41`; правка T6 не затронута |
+| N8 | закрыт; вне объёма T19 | `plan.md:42`; правка T10 не затронута |
+| N9 | закрыт; вне объёма T19 | `plan.md:43`; правка T15/T16 не затронута |
+| N10 | закрыт; вне объёма T19 | `plan.md:44`; правка T17.2 не затронута |
+| N11 | закрыт; вне объёма T19 | `plan.md:45`; правка T8/T11/T13/T16 не затронута |
+| N12 | закрыт; вне объёма T19 | `plan.md:46`; правка T4/T5 не затронута |
+| N13 | закрыт; вне объёма T19 | `plan.md:47`; правка T17.2 не затронута |
+| N14 | закрыт; вне объёма T19 | `plan.md:48`; правка T13 не затронута |
+| N15 | закрыт; вне объёма T19 | `plan.md:49`; правка T15 не затронута |
+| N16 | закрыт; вне объёма T19 | `plan.md:50`; правка T7 не затронута |
+| N17 | закрыт; вне объёма T19 | `plan.md:51`; правка T14 не затронута |
+| N18 | закрыт; вне объёма T19 | `plan.md:52`; правка T15/T16 не затронута |
+| N19 | закрыт; вне объёма T19 | `plan.md:53`; правка T3/T18 не затронута |
+| N20 | закрыт; вне объёма T19 | `plan.md:54`; правка T18 не затронута |
+| N21 | закрыт; вне объёма T19 | `plan.md:55`; правка T6 не затронута |
+| N22 | закрыт; вне объёма T19 | `plan.md:56`; правка T17.1 не затронута |
+| N23 | закрыт; вне объёма T19 | `plan.md:57`; правка T17.1 не затронута |
+| N24 | закрыт; вне объёма T19 | `plan.md:58`; правка T15/T16 не затронута |
+| N25 | закрыт; вне объёма T19 | `plan.md:59`; правка T17.1 не затронута |
+| N26 | закрыт; вне объёма T19 | `plan.md:60`; правка T17.1/T17.2 не затронута |
+| N27 | закрыт: `RangeCalls` добавляется до red-сборки | `plan.md:1661-1665`; тесты — `plan.md:1666-1679`; red-сборка — `plan.md:1683-1695` |
+| N28 | закрыт: retry/`delay`/тест ожидания сняты | `plan.md:1661-1664`, `plan.md:1704-1714` |
+| N29 | закрыт: prepare восстанавливает `wwwroot/index.html` | `plan.md:1738-1742`; тот же приём в T5 — `plan.md:337-341` |
+| N30 | закрыт: `owns3:dev` проверяется до prepare | `plan.md:1734-1735`; использование образа — `EtcdNodeEnvironment.cs:435` |
 
 ## 4. Открытые пункты
 
-Нет. Новых дефектов не выявлено.
+Нет. Новых пунктов N1…Nn в этом заходе не выявлено.
 
-## 5. Проверка приёмки по существу
+## 5. Проверка T19 по существу
 
-- **Fail-fast и чужие объекты.** T7 останавливает приёмку при чужих
-  контейнерах `startup-panel`/`adminpanel`/`etcd-node-*`/`etcd-seed*`, их
-  томах, занятых 5080/7080, пустом или `localhost` `HOST_NAME`
-  (`plan.md:431-465`); чужие объекты не удаляются.
-- **100 с.** Рестарт и ремонт ограничены 20 × 5 с = 100 с с явным Failed
-  (`plan.md:859`, `plan.md:971`); бюджеты продукта не меняются.
-- **Импорт ZIP → повторный старт.** T14 проверяет архив (7 записей:
-  `settings.json` + 6 `tls/`, открытый пароль, `tlsMode=Import`) и импорт без
-  старта (`plan.md:1018-1068`); T16 импортирует архив в новый запуск панели и
-  поднимает новый контур на свободном `$NET` до `Completed` с 12/12 `Ok`
-  (`plan.md:1204-1385`).
-- **«Стоп — только панель».** T15 при `Completed` требует `stop=200`,
-  остановленный контейнер панели и живой контур (adminpanel healthy + три
-  узла running) (`plan.md:1163-1168`); при `Failed` этот блок не исполняется.
-- **HTTPS/curl -k, cookie, страницы/API.** T10: HTTPS `/api/healthz` — 200,
-  HTTP — не 200; неверный пароль — 401, верный — 204 и cookie
-  `datacluster_adminpanel_session` (`plan.md:641-671`); 4 API (`overview`,
-  `etcd`, `workers`, `alerts`) — 200 (`plan.md:676-682`); SPA-маршруты `/`,
-  `/etcd`, `/workers`, `/alerts`, `/login` — 200 (`plan.md:685-690`).
-- **Member list/alarms, 9 алертов.** T10 требует `.members|length==3`,
-  `.alarms|length==0`, `.nodes|length==3`, одного лидера
-  (`plan.md:713-714`), каталог ровно 9 `KindName` и их наличие в каноне и коде
-  (`plan.md:742-751`), массивы алертов и фильтры severity/kind
-  (`plan.md:726-737`).
-- **N/рестарт/effective-config.** T11: `PUT /api/etcd/config {"nodes":3}` —
-  200; effective-config — 200 с `docker.mode=Plain`, `nodeBootSec=100`,
-  `scanIntervalSec=5`; `/settings/mode=docker` через `etcdctl`; рестарт
-  лидера — 202, тот же ID с выросшим `RestartCount`, member list 3, один
-  лидер, все узлы `RUNNING`, три healthy-инстанса (`plan.md:800-884`).
-- **Ремонт.** T13 удаляет `adminpanel` при живых узлах, повторный «Старт»
-  даёт 202 и `Completed` (`already-running` с «уже запущен»), панель
-  Running+healthy, ID панели новый, ID узлов не изменились, повторный вход
-  работает (`plan.md:930-1016`).
-- **Зачистка и ассерт.** T15/T16 снимают docker-факты и логи до удаления,
-  делают self-stop, own-only удаление контейнеров/томов/сети и проверяют
-  пустой `clean-assert.txt` и свободные порты (`plan.md:1071-1201`,
-  `plan.md:1304-1378`); после каждой интеграционной серии — проверка чистоты
-  (`plan.md:365-386`).
-- **Положительные проверки только при `Completed`.** T15/T16 исполняют блок
-  «Стоп — только панель» только при `run_completed`/`second_run_completed`
-  (`plan.md:1099-1102`, `plan.md:1163-1170`, `plan.md:1314-1317`,
-  `plan.md:1363-1370`).
-- **Документация.** T17 обновляет только `README.md`, `AGENTS.md` и
-  `arch/roadmap/infrastructure.md` (`plan.md:1387-1462`); README получает
-  AdminPanel, 12 шагов, три образа, корректное описание self-stop/зачистки;
-  AGENTS — операционные правила без пересказа канона; из roadmap удаляется
-  реализованный `t03`, `t04` остаётся; grep-гейты истории/5050/t03 достижимы
-  на текущем содержимом (`plan.md:1470-1495`).
-- **Формальные требования.** `TBD`/«разобраться по месту»/«при необходимости»
-  в плане нет; задачи T1–T18 упорядочены; объём ограничен тремя документами и
-  артефактами `docs/superpowers` (`plan.md:1649-1668`); у необратимых шагов
-  (удаление контура) есть fail-fast/guard и идемпотентная зачистка; риски
-  описаны с обнаружением (`plan.md:1629-1648`).
+### 5.1. Причина дефекта подтверждена
+
+`LoadAsync` вызывает env-only `Load` (`Options.cs:306`), а `Load` выполняет
+`EnsureValid` до чтения etcd (`Options.cs:179`). Managed-env по канону —
+только роль (`Options.cs:187-188`; `arch/etcdnode/01-agent.md:87-92`), поэтому
+`EnsureValid` падает на пустой топологии. Старый тест подставляет богатый
+env (`SettingsFromEtcdTests.cs:85-86`) и дефект не ловит.
+
+### 5.2. N27 — красная фаза компилируется и падает по поведению
+
+- План сначала добавляет в `FakeEtcdGateway` `public int RangeCalls` и
+  инкремент в `RangeAsync`, затем тесты (`plan.md:1661-1679`); это снимает
+  прежнюю ошибку компиляции. Сейчас фейк таких полей не содержит
+  (`FakeEtcdGateway.cs:27-36`), то есть правка действительно нужна.
+- Тест 1 использует минимальный managed-env (только `ETCDNODE_ROLE=managed`)
+  и валидную топологию в `/settings/docker/**`; на текущем коде `Load`
+  бросает `invalid topology` до `RangeAsync`, поэтому `RangeCalls==0` и
+  ожидаемое успешное чтение не достигается (`plan.md:1666-1670`).
+- Тест 2 использует тот же минимальный env, валидную топологию и невалидные
+  порог/retention в снапшоте; на текущем коде снова `invalid topology` до
+  Range, а после фикса — `invalid thresholds`/`invalid intervals` уже после
+  `RangeCalls==1` (`plan.md:1671-1675`). Это проверяет именно порядок
+  merge → `EnsureValid`.
+- Тест 3 (seed с полным env) проходит и в red-фазе, потому что seed
+  возвращается до Range (`plan.md:1676-1679`).
+- Red-сборка и запуск отделены от зелёной фазы
+  (`plan.md:1683-1695`); ожидание red-фазы — успешная сборка и падение
+  managed-тестов по поведению, а не по компиляции.
+
+### 5.3. N28 — минимальный фикс порядка, без ожидания etcd
+
+Managed-путь описан как `LoadRaw` (без `EnsureValid`) → ОДИН `RangeAsync` →
+merge `/settings/**` → `WatchdogGuard` → `EnsureValid(merged)`
+(`plan.md:1707-1714`). Seed и insecure остаются на `Load`, external — на
+прежнем `Load` → range/merge (`plan.md:1704-1706`). Retry, ожидание,
+параметр `delay` и `FailRangeRemaining` удалены (`plan.md:1661-1664`,
+`plan.md:1711-1712`). Отказ Range по-прежнему fail-fast с сообщением
+`local etcd must be up...`, что соответствует канону
+(`arch/etcdnode/01-agent.md:157-162`) и текущему контракту
+(`Options.cs:310-313`); supervisord перезапускает агента.
+
+### 5.4. Seed/external/stand и канон не ломаются
+
+- Seed по-прежнему конфигурируется только env и возвращается до Range
+  (`plan.md:1704`, `plan.md:1676-1679`); это соответствует
+  `arch/etcdnode/01-agent.md:93-98`.
+- External по-прежнему получает env-валидацию и merge `/settings/**`
+  (`plan.md:1705-1706`); стендовый external-путь не меняется.
+- Managed получает ровно то, что требует канон: эффективный набор
+  etcd + env-фоллбек валидируется после merge
+  (`arch/etcdnode/01-agent.md:148-153`).
+
+### 5.5. N29 — подготовка не оставляет изменённый `wwwroot`
+
+После prepare T19 сохраняет статус каталога и восстанавливает
+`wwwroot/index.html`, если prepare его изменил (`plan.md:1738-1742`).
+Это тот же приём, что в T5 (`plan.md:337-341`). `index.html` отслеживается
+git, а `wwwroot/assets` — ignored (`.gitignore:11`), поэтому других
+отслеживаемых изменений SPA-сборка не даёт. Восстановление выполняется до
+T1, который требует отсутствия правок `src/`, `docker/`, `deploy/`,
+`frontend/` (`plan.md:227-230`).
+
+### 5.6. N30 — предусловие `owns3:dev` проверяется до интеграции
+
+Гейт T19 начинается с `docker image inspect owns3:dev` и падает с подсказкой
+`../OwnS3` (`plan.md:1734-1735`). Это тот же образ, который поднимает
+EtcdNode-интеграция (`EtcdNodeEnvironment.cs:435`) и который T6 проверяет
+позже (`plan.md:375-376`); теперь T19 не зависит от ещё не выполненного T6.
+
+### 5.7. Гейты, порядок, объём, отсутствие TBD
+
+- Порядок: T19 (фикс + коммит) → T1 → … → T18 (`plan.md:1824-1828`);
+  провал T19 останавливает приёмку (`plan.md:1829-1831`).
+- Коммит T19 назван и содержит три файла кода/тестов плюс `plan.md`
+  (`plan.md:1752-1755`); объём этапа перечисляет ровно эти три файла и
+  документы (`plan.md:1802-1809`), `src/**` кроме них не трогается
+  (`plan.md:1814-1815`).
+- T18 берёт базу из `$ART/commit.txt`, то есть из HEAD после T19
+  (`plan.md:1547`); правки T19 уже в базе и не считаются нарушением объёма.
+- В T19 нет `TBD`, «разобраться по месту» или «при необходимости»;
+  проверено по тексту плана.
 
 ## 6. Что не проверено
 
-- Фактические тайминги старта, рестарта и ремонта на живом docker-хосте
-  (T8/T11/T13/T16) — только бюджеты плана, не измерение.
-- Docker-факты хоста: свободны ли 5080/7080 и нет ли чужих `etcd-node-*`/
-  `etcd-seed*`/`adminpanel`/`startup-panel` — T7.
-- Фактическое состояние алертов без S3 (`etcd-snapshot-export-failed`/`-stale`)
-  — ожидаемое поведение по спеке, проверяется T10.
-- Какая ветвь выиграет гонку ремонта (старт-панель или лидер EtcdNode) —
-  T13; критерий не зависит от победителя.
-- Доступ с другой физической машины: проверяется non-loopback адрес на
-  docker-хосте; отдельный внешний клиент в план не входит.
-- Возможный риск `adminpanel` healthcheck (интервал 30 с, 3 retry) уложиться
-  в `nodeBootSec`=100 с — вынесен в §5 плана как риск с фиксацией таймингов
-  `panel-ready`, код/бюджеты на этапе 5 не меняются.
+- Фактическое исполнение red/green-фаз, сборка и тесты — только чтение;
+  сборка и `dotnet test` не запускались.
+- Реальное наличие `owns3:dev`, работа prepare и EtcdNode-интеграции на
+  текущем docker-хосте — гейты T19/T6.
+- Влияние prepare на `wwwroot/index.html` на текущем коммите — проверяется
+  самим гейтом T19 (`t19-wwwroot-status.txt`).
 
 ## 7. Итог
 
-Правки N19 и N24–N26 выполнены; N1–N23 по-прежнему закрыты. Открытых пунктов
-нет, блокеров нет. План принимается к исполнению: успешный путь §7.3 покрыт
-исполнимыми шагами, зачистка и ассерт чистоты own-only, положительные
-проверки «Стоп — только панель» не исполняются на упавшем прогоне.
+T19 после правок N27–N30 исполнима буквально: красная фаза компилируется
+и падает по поведению, managed-путь меняет только порядок
+`LoadRaw` → Range → merge → `EnsureValid`, seed/external/stand и fail-fast
+не затронуты, prepare восстанавливает `wwwroot/index.html`, а `owns3:dev`
+проверяется до интеграции. Открытых пунктов нет — **принимается**.
