@@ -39,9 +39,9 @@
 - **N10 (NIT).** Дубль `StartupRunState.cs` в списке объёма удалён; осталась
   одна строка с уточнением комментария 11 → 12.
 
-### Правки по повторному ревью (`N8`, `N11–N22`)
+### Правки по повторному ревью (`N8`, `N11–N25`)
 
-Повторный отчёт — 13 пунктов: 2 критичных, 5 высоких, 4 средних, 2 низких.
+Повторный отчёт — 16 пунктов: 2 критичных, 6 высоких, 6 средних, 2 низких.
 
 - **N8 (средняя).** В T5 пять заявленных тестовых единиц; таблица §4
   синхронизирована. Итог пересчитан: 65.
@@ -78,6 +78,15 @@
 - **N22 (высокая).** `ImageCheckTests.cs` явно входит в T5; старые
   `ContainSingle`-ожидания обновляются на ровно два образа с фактическим
   `present`.
+- **N23 (высокая).** Поведение «панель отсутствует при живых managed-узлах»
+  переведено в ремонт-тест T9. В T8 остаётся только чистый предикат
+  «панель отсутствует → ложен», без ассерта шага `already-running`.
+- **N24 (средняя).** Нездоровая панель не переводит совпадающий живой
+  контур в обычный прогон; обычный прогон — только нет/несовпадение
+  managed-узлов или лишний seed.
+- **N25 (средняя).** `FakeStartupDocker.DockerHostName` имеет дефолт
+  `"docker-host"`; фикстуры T7 явно используют его для unix
+  `GetHostInfoAsync`.
 
 ## 0. Цель, границы, критерий
 
@@ -221,7 +230,8 @@
    `ContourDocker` держит ссылки на два новых интерфейса движка (cast при
    конструировании, `ApplicationException` при отсутствии реализации) и
    пробрасывает вызовы. `FakeStartupDocker` добавляет свойство
-   `DockerHostName` и реализует оба факта; `ContainerRecord` получает
+   `public string DockerHostName { get; set; } = "docker-host";` и
+   реализует оба факта; `ContainerRecord` получает
    `string? HealthStatus = null`, инспект возвращает его.
 
 **Проверка.**
@@ -556,7 +566,10 @@ healthy `adminpanel` после `managed-nodes`.
 
 1. Написать юниты — 7 единиц. Существующая фикстура `Valid()` в
    `StartupOrchestratorTests` обновляется ненулевым `Password`; допустимый
-   пустой пароль остаётся отдельным тестовым кейсом. Красная фаза:
+   пустой пароль остаётся отдельным тестовым кейсом. `FakeStartupDocker`
+   в T7 использует дефолт `DockerHostName = "docker-host"` (T1), поэтому
+   unix-подключение `GetHostInfoAsync` детерминированно возвращает это
+   имя. Красная фаза:
    - `StepIds_All_MatchesTwelveStepCanon` — список из 11 элементов и нет
      `panel-ready`;
    - `HappyPath_CompletesWithAllTwelveStepsOk` — доска из 11 шагов и падение
@@ -646,15 +659,15 @@ Running + healthy.
    - `MissingNetwork_IsFalse`;
    - `WrongManagedCount_IsFalse`;
    - `SeedPresent_IsFalse`;
-   - `PanelNotRunningOrUnhealthy_IsFalse`;
+   - `PanelNotRunningOrUnhealthy_IsFalse` — в том числе панель
+     отсутствует (`inspect` 404), но тест проверяет только чистый факт
+     предиката;
    - `InspectAdminpanel_404_IsPanelHealthyFalse` — 404 inspect не
      выбрасывает исключение;
    - `Verify_FailsOnPanelFact`;
    - обновление существующего `AlreadyRunning_CompletesWithoutActions`:
      полный здоровый контур — сеть, N managed-узлов, seed отсутствует,
      adminpanel Running + healthy; шаги 3–12 остаются Pending;
-   - `AlreadyRunning_WithoutPanel_IsNotAlreadyRunning` — все прочие факты
-     healthy, панели нет/inspect 404, полный предикат ложен;
    - `AlreadyRunning_NodeCountMismatch_IsNotAlreadyRunning`;
    - `AlreadyRunning_SeedPresent_IsNotAlreadyRunning`.
 2. Реализовать чистый фасад:
@@ -679,10 +692,9 @@ Running + healthy.
    шаг в `Failed` штатно.
 3. `AlreadyRunningAsync` сначала вычисляет предикат. При полном `true` —
    `CompleteAlreadyRunning("Контур уже запущен — действий не требуется")`.
-   Обычная неполная ветвь явно делает
-   `MarkOk(StepIds.AlreadyRunning, "не запущен")` и передаёт управление
-   далее; тесты ассертят состояние `Ok` и этот detail. Разделение полных
-   неполных состояний на ремонт и обычный прогон фиксируется в T9.
+   Для кейса отсутствия панели тесты ассертят только
+   `CheckAsync(...).PanelHealthy == false` и не ассертят состояние/detail
+   шага `already-running`: введение ремонт-ветви закрепляется в T9.
    `VerifyAsync` использует тот же предикат и при отказе пишет, какой
    docker-факт не выполнен: сеть/число узлов/seed/панель. Текущий вызов
    `RunningManagedAsync` остаётся только внутри предиката.
@@ -695,8 +707,8 @@ Running + healthy.
 DOTNET_CLI_UI_LANGUAGE=en dotnet test src/tests/DataCluster.StartupPanel.UnitTests -c Release --nologo --filter "FullyQualifiedName~ContourHealthTests|FullyQualifiedName~StartupOrchestratorTests"
 ```
 
-Ожидается все тесты классов passed, 0 failed, 0 skipped; фейк уже
-   поддерживает 404 inspect `adminpanel`.
+Ожидается 10 заявленных тестовых единиц passed, 0 failed, 0 skipped;
+фейк уже поддерживает 404 inspect `adminpanel`.
 
 ---
 
@@ -712,6 +724,8 @@ DOTNET_CLI_UI_LANGUAGE=en dotnet test src/tests/DataCluster.StartupPanel.UnitTes
 - изменить `src/DataCluster.StartupPanel.Core/Docker/StartupOrchestrator.cs`;
 - создать
   `src/tests/DataCluster.StartupPanel.UnitTests/AdminPanelRepairTests.cs`;
+- изменить
+  `src/tests/DataCluster.StartupPanel.UnitTests/StartupOrchestratorTests.cs`;
 - изменить `src/tests/DataCluster.StartupPanel.UnitTests/FakeStartupDocker.cs`.
 
 **Точные шаги.**
@@ -719,6 +733,10 @@ DOTNET_CLI_UI_LANGUAGE=en dotnet test src/tests/DataCluster.StartupPanel.UnitTes
 1. Написать юниты. Красная фаза:
    - `PanelMissing_IsCreatedWithCanonicalSpec_AndRunCompletes`;
    - `PanelStopped_IsStarted_AndRunCompletes`;
+   - `AlreadyRunning_WithoutPanel_StartsPanelAndWaitsHealthy` — все
+     прочие факты healthy, панель отсутствует; оркестратор выполняет
+     ensure/start и ждёт healthy; при недоступном здоровье — Failed без
+     зачистки;
    - `PanelStart_Idempotent304_IsSuccess`;
    - `PanelCreateConflict409_IsSuccess`;
    - `PanelRepair_Success_DetailAlreadyRunning`;
@@ -749,9 +767,10 @@ DOTNET_CLI_UI_LANGUAGE=en dotnet test src/tests/DataCluster.StartupPanel.UnitTes
      `CompleteAlreadyRunning("уже запущено — adminpanel восстановлена")`;
      неудача — `PanelRepairFailedException`, `MarkFailed` и `return` без
      зачистки;
-   - обычный прогон во всех остальных случаях: managed-узлов нет или их
-     число не равно N, либо `SeedAbsent == false`; в том числе при лишнем
-     `etcd-seed` и при нездоровой панели. Метод делает
+   - обычный прогон — только если managed-узлов нет или их число не
+     равно N, либо `SeedAbsent == false` (в том числе при лишнем
+     `etcd-seed`); нездоровая панель сама не переводит совпадающий живой
+     контур в обычный прогон. Метод делает
      `MarkOk(StepIds.AlreadyRunning, "не запущен")`; управление передаётся
      шагу `cleanup-repeat`; тест ассертит `Ok` и detail;
    - inspect по имени `adminpanel`; 404
@@ -779,7 +798,7 @@ DOTNET_CLI_UI_LANGUAGE=en dotnet test src/tests/DataCluster.StartupPanel.UnitTes
 DOTNET_CLI_UI_LANGUAGE=en dotnet test src/tests/DataCluster.StartupPanel.UnitTests -c Release --nologo --filter "FullyQualifiedName~AdminPanelRepairTests|FullyQualifiedName~StartupOrchestratorTests"
 ```
 
-Ожидается все тесты классов passed, 0 failed, 0 skipped.
+Ожидается 9 заявленных тестовых единиц passed, 0 failed, 0 skipped.
 
 ---
 
@@ -913,12 +932,12 @@ DOTNET_CLI_UI_LANGUAGE=en dotnet test src/tests/DataCluster.StartupPanel.UnitTes
 | Образы | `DockerCheckTests`, `ImageCheckTests`, `StartupOrchestratorTests` | 5 | все passed; `ImageCheckTests` — переработка |
 | Seed env | `SeedEnvTests` | 3 | все passed |
 | Шаги/panel-ready | `StepIdsTests`, `StartupOrchestratorTests` | 7 | все passed |
-| Предикат | `ContourHealthTests`, `StartupOrchestratorTests` | 11 | все passed |
-| Ремонт | `AdminPanelRepairTests`, `StartupOrchestratorTests` | 8 | все passed |
+| Предикат | `ContourHealthTests`, `StartupOrchestratorTests` | 10 | все passed |
+| Ремонт | `AdminPanelRepairTests`, `StartupOrchestratorTests` | 9 | все passed |
 | Зачистка | `ContourCleanupTests`, `StartupOrchestratorTests` | 5 | все passed |
 
 Сумма заявленных новых/переработанных тестовых единиц:
-`7 + 4 + 9 + 6 + 5 + 3 + 7 + 11 + 8 + 5 = 65`. Итоговый фильтр
+`7 + 4 + 9 + 6 + 5 + 3 + 7 + 10 + 9 + 5 = 65`. Итоговый фильтр
 StartupPanel должен вернуть только Passed/Failed (0 skipped); обновлённые
 существующие тесты входят в счётчик как переработка. Дополнительные тесты во
 время реализации допускаются только как покрытие уже заявленного поведения,
