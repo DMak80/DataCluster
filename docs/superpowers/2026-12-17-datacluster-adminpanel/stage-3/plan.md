@@ -10,8 +10,8 @@
 
 ## 0.1. Правки по ревью
 
-По отчёту `stage-3/review.md` — 10 пунктов: 3 критичных, 2 высоких, 3
-средних, 1 низкая, 1 NIT.
+Первый отчёт (`stage-3/review.md`) — 10 пунктов: 3 критичных, 2 высоких,
+3 средних, 1 низкая, 1 NIT.
 
 - **N1 (критично).** `TimeProvider? timeProvider = null`, внутри
   `_timeProvider ?? TimeProvider.System`.
@@ -32,12 +32,46 @@
   заголовком».
 - **N7 (средняя).** Сводка T3 исправлена: `TlsGeneratorTests — 5`,
   `DockerHostResolverTests — 4`.
-- **N8 (средняя).** Итоговый счётчик новых тестов пересчитан в 60 и
-  синхронизирован с перечнями T1–T10.
+- **N8 (средняя).** Счётчик синхронизирован; после повторного ревью T5=5 и
+  итог=65.
 - **N9 (низкая).** Красная фаза теста пустого пароля описана как
   компиляционная; после заглушки `Validate() == null` проходит.
 - **N10 (NIT).** Дубль `StartupRunState.cs` в списке объёма удалён; осталась
   одна строка с уточнением комментария 11 → 12.
+
+### Правки по повторному ревью (`N8`, `N11–N20`)
+
+Повторный отчёт — 11 пунктов: 2 критичных, 3 высоких, 4 средних, 2 низких.
+
+- **N8 (средняя).** В T5 пять заявленных тестовых единиц; таблица §4
+  синхронизирована. Итог пересчитан: 65.
+- **N11 (критично).** Этап 3 не требует реального наличия
+  `datacluster/adminpanel:dev`: образ собирается на этапе 4/5. В T11 нет
+  `docker image inspect adminpanel`; в T5 образы покрыты юнит-фактом на
+  fake docker (оба имени в списке).
+- **N12 (критично).** T11 добавляет обязательную интеграционную серию
+  `DataCluster.EtcdNode.IntegrationTests` на свежем Release с `--no-build`;
+  ожидание 0 failed, 0 skipped.
+- **N13 (высокая).** Существующие фикстуры обновляются явно: fake docker
+  с двумя образами (T5), `SeedEnvTests.Tls` с тремя новыми PEM-полями
+  (T6), `Valid()` с ненулевым `Password` при отдельном empty-password
+  кейсе (T7).
+- **N14 (высокая).** `AlreadyRunning_CompletesWithoutActions` обновлён
+  до полного здорового контура; добавлен кейс «без панели предикат ложен».
+- **N15 (высокая).** Inspect `adminpanel` 404 в T8 даёт
+  `PanelHealthy=false`, а не исключение; другой отказ — Failed. В T9 404
+  в ensure-ветви остаётся `ABSENT`.
+- **N16 (средняя).** Fake получит `CreateHook(ContainerSpec spec,
+  string name)` и список `CreateAttempts`; попытка фиксируется до возврата
+  ошибки, чтобы тест видел env seed'а.
+- **N17 (средняя).** Обычная ветвь `already-running` — явно
+  `MarkOk(StepIds.AlreadyRunning, "не запущен")`; тест ассертит состояние
+  `Ok` и detail.
+- **N18 (средняя).** Добавлен юнит-ассерт: detail `tls-settings` не
+  содержит `parameters.Password`; риск закрыт настоящим юнитом, а не grep.
+- **N19 (низкая).** Фактический тест `MissingImage_FailsBeforeCreatingAnything`
+  явно переименован/дополнен под `DockerCheck_MissingEtcdnode_...`.
+- **N20 (низкая).** `StepIdsTests.cs` в T7 описан как создаваемый файл.
 
 ## 0. Цель, границы, критерий
 
@@ -67,19 +101,21 @@
 
 **Не входит:**
 
-- `src/DataCluster.EtcdNode.*` и его тесты;
+- правки `src/DataCluster.EtcdNode.*`; его интеграционные тесты только
+  запускаются гейтом T11;
 - перенос AdminPanel, авторизация, mTLS-клиент AdminPanel, SPA-сборка;
 - приёмка §7.3 и интеграционные/docker-E2E тесты StartupPanel;
 - `docker/**`, `deploy/**`, `dev-stand/**`, `src/tests/DataCluster.E2ePrepare/**`;
-- сборка образа `datacluster/adminpanel:dev` — только проверка наличия;
+- сборка и реальная проверка наличия образа
+  `datacluster/adminpanel:dev` — этап 4/5; этап 3 проверяет только оба
+  имени на fake docker;
 - `arch/**` и другие документы; правка численных бюджетов.
 
 **Критерий достижения.** T1–T11 выполнены. Release-сборка решения зелёная;
 юнит-серии `DataCluster.StartupPanel.UnitTests` и
 `DataCluster.Shared.Docker.UnitTests` зелёные; `DataCluster.E2ePrepare`
-зелёный; `datacluster/adminpanel:dev` присутствует на docker-хосте; файлы
-диффа не выходят за §6; `git status` чистый после коммитов; скипов в юнитах
-нет; `StartupDefaults` и численные бюджеты не изменены.
+зелёный; интеграционная серия `DataCluster.EtcdNode.IntegrationTests`
+зелёная; файлы диффа не выходят за §6; `git status` чистый после коммитов; skipped=0 в юнитах и интеграции EtcdNode; `StartupDefaults` и численные бюджеты не изменены.
 
 ## 1. Таблица «пункт спеки/канона → задача»
 
@@ -89,7 +125,7 @@
 | Спека §5.1; `00-etcd-contract.md` §7 | хэш `$sha256$` от UTF-8 конкатенации пароля и сети; создание — в `tls-settings` | T2, T7 |
 | Спека §5.2; `04-tls-zip.md` §1 | `CaKeyPem`, генерация самоподписанного серта панели, CN/SAN/O/EKU/RSA/срок, хост unix/tcp/ssh | T1, T3 |
 | Спека §5.3; `00-etcd-contract.md` §7 | четыре новых env seed'а; сборка — в `tls-settings` | T6, T7 |
-| Спека §5.4; `02-api.md` §2.2; `05-deployment.md` §3 | оба образа в списке, `docker-check`, `/api/check`, наличие adminpanel в гейте | T5, T11 |
+| Спека §5.4; `02-api.md` §2.2; `05-deployment.md` §3 | оба образа в списке и юнит-факт `docker-check`/`/api/check` на fake docker | T5, T11 |
 | Спека §5.4; `03-startup-process.md` §3 | 12 шагов, `panel-ready` после `managed-nodes`, дедлайн `nodeBootSec`, опрос `scanIntervalSec` | T7 |
 | Спека §5.5; `03-startup-process.md` §1–§3 | docker-факт health, предикат, ветви `already-running` и `verify` | T1, T8 |
 | Спека §5.5; `00-etcd-contract.md` §6.1; `03-startup-process.md` §3 ветвь (б) | каноническая спека `adminpanel`, ensure/start/create/409, ожидание healthy, отказ без зачистки | T9 |
@@ -97,7 +133,7 @@
 | Спека §5.7; `04-tls-zip.md` §2 | `password` в settings.json, `tls/ca.key`, импорт ровно шести TLS-файлов, отсутствие серта панели в ZIP | T4 |
 | Спека §5.8 | канон уже обновлён этапом 1; документация не правится | не требуется |
 | Спека §7.1 (панельные юниты); §7.4 | пароль, хэш, хост, SAN, ZIP, шаги, предикат, ремонт, зачистка; fake docker, без скипов | T1–T10 |
-| Спека §8 этап 3 | Release-гейт, юниты, E2ePrepare, проверка adminpanel | T11 |
+| Спека §8 этап 3 | Release-гейт, юниты, E2ePrepare, интеграция EtcdNode | T11 |
 | UI `02-api.md` §4; `README.md` §2 | поле пароля, 12 шагов, два образа, сообщение ремонта | T7, T11 |
 
 ## 2. Фактическая точка старта и правила исполнения
@@ -387,7 +423,10 @@ DOTNET_CLI_UI_LANGUAGE=en dotnet test src/tests/DataCluster.StartupPanel.UnitTes
 
 **Точные шаги.**
 
-1. Написать юниты. Красная фаза:
+1. Написать юниты — 5 единиц. Обновить существующую фикстуру fake docker
+   (`Build()` и `FakeStartupDocker`) так, чтобы базовые сценарии содержали
+   оба образа; каждый негативный тест явно удаляет из `Images` только
+   целевой образ. Красная фаза:
    - `List_ContainsEtcdNodeAndAdminpanel` — красная: текущий список содержит
      только etcdnode; зелёная — оба образа в каноническом порядке;
    - `Check_ReportsBothImages` — fake содержит только etcdnode, второй
@@ -399,8 +438,11 @@ DOTNET_CLI_UI_LANGUAGE=en dotnet test src/tests/DataCluster.StartupPanel.UnitTes
    - `DockerCheck_MissingAdminpanel_FailsBeforeCreatingAnything` — красная:
      прогон не падает и начинает создавать сеть; зелёная: `docker-check`
      Failed до сети/контейнеров;
-   - `DockerCheck_MissingEtcdnode_FailsBeforeCreatingAnything` — уже есть,
-     дополняется ассертом, что не создано ни сети, ни контейнеров.
+   - фактический существующий тест
+     `MissingImage_FailsBeforeCreatingAnything` в
+     `StartupOrchestratorTests` переименовать/дополнить в
+     `DockerCheck_MissingEtcdnode_FailsBeforeCreatingAnything`; добавить
+     ассерты, что не создано ни сети, ни контейнеров.
 2. Добавить в `SystemImageList` второй элемент
    `new("datacluster/adminpanel:dev", ImageOrigins.Local)` (порядок: etcdnode,
    adminpanel).
@@ -418,7 +460,7 @@ DOTNET_CLI_UI_LANGUAGE=en dotnet test src/tests/DataCluster.StartupPanel.UnitTes
 DOTNET_CLI_UI_LANGUAGE=en dotnet test src/tests/DataCluster.StartupPanel.UnitTests -c Release --nologo --filter "FullyQualifiedName~DockerCheckTests|FullyQualifiedName~ImageCheckTests|FullyQualifiedName~StartupOrchestratorTests"
 ```
 
-Ожидается все тесты классов passed, 0 failed, 0 skipped.
+Ожидается 5 заявленных тестовых единиц passed, 0 failed, 0 skipped.
 
 ---
 
@@ -433,7 +475,9 @@ DOTNET_CLI_UI_LANGUAGE=en dotnet test src/tests/DataCluster.StartupPanel.UnitTes
 
 **Точные шаги.**
 
-1. Обновить тесты. Красная фаза:
+1. Обновить тесты. Существующая фикстура `SeedEnvTests.Tls` получает
+   ненулевые `CaKeyPem`, `PanelCertPem`, `PanelKeyPem`; без них тесты
+   runtime-обязательств не имеют смысла. Красная фаза:
    - `Env_ContainsPasswordHash` — ожидается
      `ETCDNODE_ADMINPANEL__AUTH__PASSWORD_HASH` от `PasswordHasher`;
    - `Env_DoesNotContainPlainPassword`;
@@ -491,25 +535,30 @@ healthy `adminpanel` после `managed-nodes`.
   (только комментарий 11 → 12);
 - изменить `src/DataCluster.StartupPanel.Core/Docker/SeedSpecBuilder.cs`;
 - изменить `src/DataCluster.StartupPanel.Core/Docker/StartupOrchestrator.cs`;
-- изменить `src/tests/DataCluster.StartupPanel.UnitTests/StepIdsTests.cs`
-  (новый файл);
+- создать
+  `src/tests/DataCluster.StartupPanel.UnitTests/StepIdsTests.cs`;
 - изменить
   `src/tests/DataCluster.StartupPanel.UnitTests/StartupOrchestratorTests.cs`;
 - изменить `src/tests/DataCluster.StartupPanel.UnitTests/FakeStartupDocker.cs`.
 
 **Точные шаги.**
 
-1. Написать юниты. Красная фаза:
+1. Написать юниты — 7 единиц. Существующая фикстура `Valid()` в
+   `StartupOrchestratorTests` обновляется ненулевым `Password`; допустимый
+   пустой пароль остаётся отдельным тестовым кейсом. Красная фаза:
    - `StepIds_All_MatchesTwelveStepCanon` — список из 11 элементов и нет
      `panel-ready`;
    - `HappyPath_CompletesWithAllTwelveStepsOk` — доска из 11 шагов и падение
      на отсутствии `panel-ready`;
    - `TlsSettings_EmptyPassword_FailsWithDetailPasswordRequired`;
-   - `TlsSettings_FillsRuntimePackageAndSeedEnv` — `CreateHook` ловит env
-     seed'а на `seed-create` и обрывает прогон. Красная: `tls-settings`
-     не готовит runtime/env. Зелёная: `tls-settings` Ok, `seed-create`
-     Failed по обрыву, сохранённый runtime-пакет полон, пойманный env
-     совпадает с переданным в `BuildSpec` перегрузкой.
+   - `TlsSettings_DetailDoesNotContainPassword` — detail шага не содержит
+     `parameters.Password`;
+   - `TlsSettings_FillsRuntimePackageAndSeedEnv` —
+     `CreateHook(ContainerSpec spec, string name)` ловит env seed'а на
+     `seed-create` и обрывает прогон. Красная: `tls-settings` не готовит
+     runtime/env. Зелёная: `tls-settings` Ok, `seed-create` Failed по
+     обрыву, сохранённый runtime-пакет полон, пойманный env совпадает с
+     переданным в `BuildSpec` перегрузкой;
    - `PanelReady_WaitsForRunningHealthyPanel` — fake поднимает adminpanel
      Running + healthy; текущая машина не опрашивает панель;
    - `PanelReady_Timeout_FailsRun` — fake держит `created`/unhealthy и через
@@ -545,7 +594,11 @@ healthy `adminpanel` после `managed-nodes`.
    - `FakeStartupDocker` в сценарии старта seed'а поднимает managed-узлы и
      добавляет `adminpanel` в сети формы с состоянием `running`,
      `HealthStatus = "healthy"`; тем самым имитируется лидер EtcdNode. Он
-     остаётся фейком docker-фактов, а не логики etcd.
+     остаётся фейком docker-фактов, а не логики etcd. Сигнатура фикстуры —
+     `CreateHook(ContainerSpec spec, string name)`; новый список
+     `CreateAttempts` пополняется парой `(spec, name)` **до** вызова hook и
+     до возврата ошибки, поэтому тест на обрыве `seed-create` видит env
+     спеки. `Created` по-прежнему содержит только успешные создания.
 4. UI-таблица шагов заполняется из API, поэтому её количество обновляется
    автоматически; комментарий панели в HTML меняется в T11.
 
@@ -555,7 +608,7 @@ healthy `adminpanel` после `managed-nodes`.
 DOTNET_CLI_UI_LANGUAGE=en dotnet test src/tests/DataCluster.StartupPanel.UnitTests -c Release --nologo --filter "FullyQualifiedName~StepIdsTests|FullyQualifiedName~StartupOrchestratorTests"
 ```
 
-Ожидается все тесты классов passed, 0 failed, 0 skipped.
+Ожидается 7 заявленных тестовых единиц passed, 0 failed, 0 skipped.
 
 ---
 
@@ -582,7 +635,14 @@ Running + healthy.
    - `WrongManagedCount_IsFalse`;
    - `SeedPresent_IsFalse`;
    - `PanelNotRunningOrUnhealthy_IsFalse`;
+   - `InspectAdminpanel_404_IsPanelHealthyFalse` — 404 inspect не
+     выбрасывает исключение;
    - `Verify_FailsOnPanelFact`;
+   - обновление существующего `AlreadyRunning_CompletesWithoutActions`:
+     полный здоровый контур — сеть, N managed-узлов, seed отсутствует,
+     adminpanel Running + healthy; шаги 3–12 остаются Pending;
+   - `AlreadyRunning_WithoutPanel_IsNotAlreadyRunning` — все прочие факты
+     healthy, панели нет/inspect 404, полный предикат ложен;
    - `AlreadyRunning_NodeCountMismatch_IsNotAlreadyRunning`;
    - `AlreadyRunning_SeedPresent_IsNotAlreadyRunning`.
 2. Реализовать чистый фасад:
@@ -598,12 +658,17 @@ Running + healthy.
    }
    ```
 
-   Отказ docker-вызова — исключение с `network=<имя>`, `nodes`, `seed` или
-   `panel` в тексте; это переводит шаг в `Failed` штатно.
+   Inspect `adminpanel`: 404 — штатный docker-факт
+   `PanelHealthy=false`, а не исключение. Любой другой отказ вызова —
+   исключение с `network=<имя>`, `nodes`, `seed` или `panel` в тексте;
+   это переводит шаг в `Failed` штатно.
 3. `AlreadyRunningAsync` сначала вычисляет предикат. При полном `true` —
    `CompleteAlreadyRunning("Контур уже запущен — действий не требуется")`.
-   Разделение неполных состояний на ремонт и обычный прогон фиксируется в
-   T9. `VerifyAsync` использует тот же предикат и при отказе пишет, какой
+   Обычная неполная ветвь явно делает
+   `MarkOk(StepIds.AlreadyRunning, "не запущен")` и передаёт управление
+   далее; тесты ассертят состояние `Ok` и этот detail. Разделение полных
+   неполных состояний на ремонт и обычный прогон фиксируется в T9.
+   `VerifyAsync` использует тот же предикат и при отказе пишет, какой
    docker-факт не выполнен: сеть/число узлов/seed/панель. Текущий вызов
    `RunningManagedAsync` остаётся только внутри предиката.
 4. `HappyPath_CompletesWithAllTwelveStepsOk` обновляется: после `panel-ready`
@@ -670,11 +735,12 @@ DOTNET_CLI_UI_LANGUAGE=en dotnet test src/tests/DataCluster.StartupPanel.UnitTes
      зачистки;
    - обычный прогон во всех остальных случаях: managed-узлов нет или их
      число не равно N, либо `SeedAbsent == false`; в том числе при лишнем
-     `etcd-seed` и при нездоровой панели. Управление передаётся шагу
-     `cleanup-repeat`;
+     `etcd-seed` и при нездоровой панели. Метод делает
+     `MarkOk(StepIds.AlreadyRunning, "не запущен")`; управление передаётся
+     шагу `cleanup-repeat`; тест ассертит `Ok` и detail;
    - inspect по имени `adminpanel`; 404
-     (`DockerHttpException.StatusCode == 404`) — `ABSENT`; другой отказ —
-     ремонт Failed;
+     (`DockerHttpException.StatusCode == 404`) — `ABSENT` в ensure-ветви;
+     другой отказ — ремонт Failed;
    - `ABSENT` → `CreateContainerAsync`; 409 «already exists» — успех;
    - затем `StartContainerAsync` (304 — успех) и `WaitUntilAsync` health;
    - удалять/пересоздавать контейнер при дрифте запрещено: ветвь ремонта
@@ -684,8 +750,10 @@ DOTNET_CLI_UI_LANGUAGE=en dotnet test src/tests/DataCluster.StartupPanel.UnitTes
    до общего catch: `MarkFailed(StepIds.AlreadyRunning, detail)`, возврат без
    `ContourCleanup`; общий catch с зачисткой для этой ветви не вызывается.
 5. `FakeStartupDocker` обновляется: absent-инспект возвращает
-   `DockerHttpException` 404; `CreateHook`/`StartHook` умеют 409/ошибку;
-   `PanelWaitInspectHook` позволяет в юните таймаута сдвинуть
+   `DockerHttpException` 404; сигнатура
+   `CreateHook(ContainerSpec spec, string name)` и список `CreateAttempts`
+   позволяют вызвать 409/ошибку после фиксации попытки; `StartHook` умеет
+   304/ошибку; `PanelWaitInspectHook` позволяет в юните таймаута сдвинуть
    `FakeTimeProvider` за 101 с без реальной задержки.
 
 **Проверка.**
@@ -786,15 +854,16 @@ DOTNET_CLI_UI_LANGUAGE=en dotnet test src/tests/DataCluster.StartupPanel.UnitTes
    ```
 
    Ожидается `[PHASE] e2e-prepare: done` и код 0. Образ `adminpanel` не
-   собирается этим этапом.
-5. Проверка наличия образа adminpanel:
+   собирается и его реальное наличие не проверяется на этапе 3.
+5. Интеграционная серия EtcdNode на свежем Release, только с `--no-build`
+   после Release-сборки и юнитов (правка Shared.Docker):
 
    ```bash
-   docker image inspect datacluster/adminpanel:dev >/tmp/datacluster-stage3-adminpanel-image.json
+   DOTNET_CLI_UI_LANGUAGE=en dotnet test src/tests/DataCluster.EtcdNode.IntegrationTests -c Release --no-build --nologo
    ```
 
-   Ожидается код 0; отсутствие образа — провал гейта, сборка в этапе 3
-   запрещена.
+   Ожидается 0 failed, 0 skipped. Провал — обязательная остановка и разбор:
+   Shared.Docker не должен ломать существующий контур EtcdNode.
 6. Гейты правил:
 
    - скипов нет:
@@ -802,6 +871,8 @@ DOTNET_CLI_UI_LANGUAGE=en dotnet test src/tests/DataCluster.StartupPanel.UnitTes
    - численные бюджеты не тронуты:
      `git diff --name-only "$BaseCommit"..HEAD -- src/DataCluster.StartupPanel.Core/StartupDefaults.cs` — вывод пустой;
      `git diff --exit-code "$BaseCommit"..HEAD -- src/DataCluster.StartupPanel.Core/StartupDefaults.cs` — код 0;
+   - этап 3 не утверждает наличие `datacluster/adminpanel:dev`: нет команды
+     `docker image inspect adminpanel`, а сборка этого образа — этап 4/5;
    - объём кода не выходит за §6:
      `git diff --name-only "$BaseCommit"..HEAD -- src docker deploy arch docs`
      содержит только файлы из §6, кроме служебных
@@ -812,7 +883,7 @@ DOTNET_CLI_UI_LANGUAGE=en dotnet test src/tests/DataCluster.StartupPanel.UnitTes
    не обрезать. При провале — остановка задач и разбор причины; численные
    бюджеты не менять.
 
-**Проверка.** Выполняется командами шагов 2–6; итог фиксируется в логе.
+**Проверка.** Выполняется командами шагов 2–7; итог фиксируется в логе.
 
 ## 4. Тестовый охват и счётчики
 
@@ -822,15 +893,15 @@ DOTNET_CLI_UI_LANGUAGE=en dotnet test src/tests/DataCluster.StartupPanel.UnitTes
 | Пароль/хэш | `PasswordHashTests` | 4 | 4 passed |
 | TLS/хост/SAN | `TlsGeneratorTests` — 5, `DockerHostResolverTests` — 4 | 9 | 9 passed |
 | ZIP | `StartupZipCodecTests` | 6 | 6 passed |
-| Образы | `DockerCheckTests`, `ImageCheckTests`, `StartupOrchestratorTests` | 4 | все passed |
+| Образы | `DockerCheckTests`, `ImageCheckTests`, `StartupOrchestratorTests` | 5 | все passed |
 | Seed env | `SeedEnvTests` | 3 | все passed |
-| Шаги/panel-ready | `StepIdsTests`, `StartupOrchestratorTests` | 6 | все passed |
-| Предикат | `ContourHealthTests`, `StartupOrchestratorTests` | 8 | все passed |
+| Шаги/panel-ready | `StepIdsTests`, `StartupOrchestratorTests` | 7 | все passed |
+| Предикат | `ContourHealthTests`, `StartupOrchestratorTests` | 11 | все passed |
 | Ремонт | `AdminPanelRepairTests`, `StartupOrchestratorTests` | 8 | все passed |
 | Зачистка | `ContourCleanupTests`, `StartupOrchestratorTests` | 5 | все passed |
 
 Сумма заявленных новых/переработанных тестовых единиц:
-`7 + 4 + 9 + 6 + 4 + 3 + 6 + 8 + 8 + 5 = 60`. Итоговый фильтр
+`7 + 4 + 9 + 6 + 5 + 3 + 7 + 11 + 8 + 5 = 65`. Итоговый фильтр
 StartupPanel должен вернуть только Passed/Failed (0 skipped); обновлённые
 существующие тесты входят в счётчик как переработка. Дополнительные тесты во
 время реализации допускаются только как покрытие уже заявленного поведения,
@@ -840,14 +911,14 @@ StartupPanel должен вернуть только Passed/Failed (0 skipped);
 
 | Риск | Последствие | Обнаружение/митигация |
 |---|---|---|
-| Расширение `IDockerEngine` ломает EtcdNode-фейки | Этап затрагивает вне скоупа, сборка падает | T1 добавляет отдельные `IDockerHostInspector`/`IDockerNetworkInspector`; полный Release-гейт T11 и EtcdNode-фейки не требуют правок |
+| Расширение `IDockerEngine` ломает EtcdNode-фейки или интеграционный контур | Этап затрагивает вне скоупа, сборка/интеграция падают | T1 добавляет отдельные `IDockerHostInspector`/`IDockerNetworkInspector`; T11 запускает юниты Shared.Docker и обязательную серию `DataCluster.EtcdNode.IntegrationTests` с `--no-build` |
 | `TlsPackage` меняет конструкторы | Множественные ошибки компиляции, затерянный ключ CA | T3 сначала обновляет тесты и все вызовы; тест `Generate_ContainsCaPrivateKey` блокирует пустой `CaKeyPem` |
 | Старый ZIP без `ca.key` проходит импорт | Выпуск клиентских сертов невозможен после восстановления | T4 — негативный тест `Import_WithoutCaKey_IsRejected`; импорт не применяется |
 | Серт панели попал бы в ZIP | Перенос установки «зафиксировал» SAN чужого хоста | T4 — тест `Export_SixTlsFiles_AndNoPanelCertificate`; ZIP пишет только шесть файлов |
-| Пароль оказался в detail/логах | Секрет раскрывается в UI/логах | T6 — тест отсутствия пароля в env; T2/T6 — `PasswordHasher` без логов; T11 — grep `password` в `detail` не даёт совпадений по коду оркестратора |
+| Пароль оказался в detail/логах | Секрет раскрывается в UI/логах | T6 — тест отсутствия пароля в env; T7 — юнит-ассерт, что detail `tls-settings` не содержит `parameters.Password`; T2/T6 — `PasswordHasher` без логов |
 | `already-running` зачистит живой контур при неудаче ремонта | Потеря работающих узлов | T9/T10 — ассерты `Containers`/`Networks` остаются, `RemovedContainers` не содержит узлов |
 | Таймаут ремонта тестируется реальной задержкой 100 с | Долгий/зависший юнит | `TimeProvider` + сдвиг времени в фейке; план запрещает sleep-поллинг и правку бюджета |
-| Проверка образа adminpanel сработает раньше этапа 4 | Гейт этапа 3 падает, хотя код готов | Это требование границы этапа: только наличие, без сборки; отсутствие — провал гейта и сигнал ждать этап 4 |
+| Образ adminpanel ещё не собран на этапе 3 | Реальный запуск контура невозможен | Этап 3 не проверяет реальное наличие и не собирает образ; T5 покрывает оба имени на fake docker, а сборка/реальная проверка остаются этапом 4/5 |
 | UI не показывает сообщение ремонта | Оператор не понимает исход повторного старта | detail шага `already-running` выводится существующим рендером; T11 — проверка файла и ручной просмотр diff |
 
 ## 6. Объём и файлы
@@ -883,13 +954,13 @@ StartupPanel должен вернуть только Passed/Failed (0 skipped);
   `SeedEnvTests.cs`, `ImageCheckTests.cs`, `TlsGeneratorTests.cs`,
   `PanelSelfStopTests.cs`;
 - `src/tests/DataCluster.Shared.Docker.UnitTests/Engine/DockerEnginePanelFactsTests.cs`;
-- лог `/tmp/datacluster-stage3-gate.log` и
-  `/tmp/datacluster-stage3-adminpanel-image.json` — вне git.
+- лог `/tmp/datacluster-stage3-gate.log` — вне git.
 
 **Не трогать:**
 
 - `arch/**` и все документы, кроме служебной папки этапа;
-- `src/DataCluster.EtcdNode.*`, `src/DataCluster.AdminPanel.*`;
+- `src/DataCluster.EtcdNode.*` — только запускаемая интеграционная серия,
+  правки запрещены; `src/DataCluster.AdminPanel.*`;
 - `docker/**`, `deploy/**`, `dev-stand/**`;
 - `src/tests/DataCluster.E2ePrepare/**`;
 - `src/DataCluster.Shared.Tls/**`;
@@ -918,8 +989,10 @@ StartupPanel должен вернуть только Passed/Failed (0 skipped);
   `--no-build` не запускать на старом бинаре.
 - Провал E2ePrepare: остановить этап, разобрать per-process логи
   `/tmp/datacluster-e2e-static-process-*.log`; сборку/таймауты не расширять.
-- Провал проверки `datacluster/adminpanel:dev`: остановить гейт, доложить,
-  что образ отсутствует; сборка не выполняется, это входит в этап 4.
+- Провал интеграционной серии EtcdNode: остановить гейт, разобрать логи и
+  править точечно в скоупе этапа; скип не разрешён.
+- Реальное наличие `datacluster/adminpanel:dev` вне этапа 3: не проверять;
+  сборка и приемка этого образа — этап 4/5.
 - Отката кода достаточно: этап не мигрирует данные; `git reset --hard
   "$BaseCommit"` допустим только до начала принятой работы и после явного
   решения ревью, иначе править точечно.
