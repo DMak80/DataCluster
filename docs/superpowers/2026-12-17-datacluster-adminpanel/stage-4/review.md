@@ -1,34 +1,32 @@
-# Ревью плана этапа 4 — AdminPanel (седьмое, закрытие N45–N46)
+# Ревью кода этапа 4 — AdminPanel (третье: проверка закрытия N12–N17)
 
-Дата: 2026-12-19. Предмет: `docs/superpowers/2026-12-17-datacluster-adminpanel/stage-4/plan.md`
-на коммите `40da3d6` («Этап 4: план — правки по ревью N45-N46»), ветка
-`feat-datacluster-adminpanel`. Проверка — только чтением; сборка, тесты, npm и
-docker-команды не запускались. По заданию перепроверены только N45–N46 и итог;
-N1–N44 не перечитывались — их статусы и доказательства перенесены из ревью
-`f6dfb40`, поскольку `40da3d6` не меняет содержание этих пунктов (добавлены
-только правки N45–N46 и вставки строк).
+Дата: 2026-12-19. Предмет: фактический рабочий дифф этапа 4 в worktree
+`/Users/demakaev/ZCodeProject/DataCluster/.worktrees/feat-datacluster-adminpanel`
+(коммитов нет: `git status -uall` — 5 изменённых, включая план и этот отчёт,
++ 163 новых файла; база — `84d9eeb` «Этап 4: план принят ревью»). Проверялись
+только закрытие N12–N17 и итог; N1–N11 подтверждены по текущему коду.
 
-## Что сверялось
-
-- N45: `plan.md:1051-1055`, `spec.md:460-461`,
-  `arch/adminpanel/01-architecture.md:65-67`.
-- N46: `plan.md:964-966`, `plan.md:1142-1144`, `spec.md:452-453`,
-  `arch/adminpanel/01-architecture.md:53-55`.
-- N1–N44 — статусы из отчёта `f6dfb40` (не перечитывались по заданию).
-- Вне объёма: приёмочный прогон §7.3 (этап 5).
+Сверялось: спека §6.1–§6.9/§7/§8, `stage-4/plan.md`, канон
+`arch/adminpanel/{README,01-architecture,02-etcd-contract,03-panels}.md`,
+`arch/etcdnode/{00-etcd-contract,07-api}.md`, код, логи
+`/tmp/datacluster-stage4-*`.
 
 ## Метод
 
-Прочитаны: `plan.md` (1436 строк) на `40da3d6`, дифф `40da3d6`, предыдущий
-`review.md` (N1–N46), спека §6.1–§6.9/§7/§8, канон adminpanel и etcdnode.
-Выполнялись только чтение и `git show/log/status`; сборка, тесты, npm и docker
-не запускались.
+Прочитаны изменённые правками N12–N17 файлы: `WorkerEndpointsParser`,
+`WorkerApiGateway`, `WorkerHealthPoller`, `WorkerUnhealthyRule`,
+`SnapshotRefresher`, `WorkerTlsHandler`, `WorkerCertParser`, `WorkerNames`,
+`PanelSettingsStore`, `PanelSettingsRefresher`, `Alert`, `frontend/src/utils/**`,
+`stage-4/plan.md`, соответствующие юнит/интеграционные тесты. Команды: только
+чтение и read-only проверки — `git status/diff --check`, `grep`/`find`/`stat`,
+чтение логов, `docker ps/network ls/images`. Сборка, тесты, npm и docker
+build/run НЕ запускались.
 
 ## Вердикт
 
-**Принимается.** N1–N46 закрыты; открытых пунктов нет.
+**Принимается.**
 
-| Важность | Новых | Всего открыто |
+| Важность | Новых | Открыто |
 |---|---|---|
 | Критично | 0 | 0 |
 | Высокая | 0 | 0 |
@@ -37,108 +35,50 @@ N1–N44 не перечитывались — их статусы и доказ
 | NIT | 0 | 0 |
 | **Всего** | **0** | **0** |
 
-## Проверка N45–N46
+Новых пунктов нет. N12–N17 закрыты.
 
-### N45 — закрыт
+## Проверка пунктов N1–N17
 
-- **Факт:** T13 задаёт `dev-proxy /api` → `https://localhost:7080` —
-  публикуемый host-порт панели; отдельно указано, что внутри контейнера
-  слушается `8080`; `secure: false` разрешён **только** для dev-прокси к
-  самоподписанному серту (`plan.md:1051-1055`).
-- **Сверка:** `spec.md:460-461` — «Слушает `8080` в контейнере; публикация
-  `0.0.0.0:7080`»; `arch/adminpanel/01-architecture.md:65-67` — то же.
-  Контейнерный `8080` наружу не публикуется, поэтому host-прокси на `7080`
-  корректен; `secure: false` ограничен dev-прокси и не меняет production-
-  политику TLS.
-- **Вывод:** дефект устранён.
+| Пункт | Статус | Доказательство |
+|---|---|---|
+| N1. Member list/alarms на etcd-странице | закрыт | `EtcdPage.tsx:56-78` (member list с лидером), `:95-108` (alarms), `:124-136` (DR-снапшоты); `EtcdQuery.cs:9-18` |
+| N2. Блокировка мутаций без серта | закрыт | `EtcdPage.tsx:16-25,139-149`; `WorkersPage.tsx:33-44,56,74,84` — гейт по `targetCert` + `certs[isOwn].valid` |
+| N3. 401 агента → 503 без разлогина | закрыт | `WorkerApiGateway.cs:39-41,69-71,99` (401/403 → 503); `OperationsModule.cs:53-58`; `client.ts:61` |
+| N4. target `etcdnode` | закрыт | `WorkerUnhealthyRule.cs:23`; тест `WorkerUnhealthyRuleTests.cs:21` |
+| N5. Валидация URL `/etcd/api/*` | закрыт | `WorkerEndpointsParser.cs:45-51`; `WorkerHealthPoller.cs:41-43,55-56,72-75`; `WorkerApiGateway.cs:34-35,91-94` |
+| N6. Подтверждение рестарта | закрыт | `WorkersPage.tsx:111-128` — модалка, запрос после подтверждения |
+| N7. Фильтр `kind` | закрыт | `AlertsPage.tsx:11-20,34-41` |
+| N8. Cookie 8 ч без sliding | закрыт | `AuthModule.cs:35` — `SlidingExpiration = false` |
+| N9. `CoreModule.cs` | закрыт | `CoreModule.cs:8-23`; вызов — `Program.cs:73` |
+| N10. mTLS-invoker lifetime | закрыт | `WorkerTlsHandler.cs:15-21,27-49,51-69,97-114` — lease с `InFlight`/`Retired` |
+| N11. HTTPS-only при `ASPNETCORE_URLS` | закрыт | `Program.cs:85-89` — единственный `ListenAnyIP(8080, UseHttps)` |
+| N12. Удалён plan-код; план обновлён | закрыт | `plan.md` diff: убраны `AlertsOptions` (T5), `SendAllAsync` (T8), `HostPortAllocator` (T14), `alertRoutes` (T13); `frontend/src/utils` содержит только `etcdMembers/format/workerApplyStatus`; grep `alertRoute` пуст |
+| N13. Только https в parser/gateway/health-poller | закрыт | `WorkerEndpointsParser.cs:45-47`; `WorkerApiGateway.cs:92-94`; `WorkerHealthPoller.cs:73-75` — `Uri.UriSchemeHttps`; тест `WorkerEndpointsParserTests.cs:42-46` (`http://` → `ParseError`) |
+| N14. Stale health отбрасывается | закрыт | `WorkerUnhealthyRule.cs:12-14` — фильтр по живым `WorkerEndpoints`; `SnapshotRefresher.cs:158,208,326-331` — `LiveHealth`; тесты `WorkerUnhealthyRuleTests.cs:25-36`, `SnapshotRefresherTests.cs:142-153` |
+| N15. Логи юнит-серий | закрыт | `/tmp/datacluster-stage4-AdminPanel.UnitTests.log` — 96/0/0; `...StartupPanel...` — 110/0/0; `...Shared.Docker...` — 82/0/0; `...EtcdNode...` — 321/0/0 |
+| N16. Мёртвый код удалён | закрыт | Нет `CurrentInner` (`WorkerTlsHandler.cs`), `ErrorsOf` (`WorkerCertParser.cs`), `IsKnown/Unknown` (`WorkerNames.cs:4-7`), `ParseErrors` (`PanelSettingsStore.cs:6-13`); grep пуст |
+| N17. Комментарий `Alert.Id` уточнён | закрыт | `Alert.cs:24` — `"kind:target"`, у мультиинстансных — `"kind:target/<instance>"`; `WorkerUnhealthyRule.cs:20` |
 
-### N46 — закрыт
+## Проверки по существу
 
-- **Факт T12:** default-deny `/api/*`, кроме login/healthz; без сессии
-  неизвестный `/api/*` — 401, под валидной cookie — 404 ProblemDetails
-  (`plan.md:964-966`). Guard (`UseApiAuthorization`) по-прежнему стоит до
-  mapping API (`plan.md:963`).
-- **Факт T14:** «без сессии защищённые API — 401»; «unknown `/api/foo` без
-  cookie — 401, под валидной cookie — 404» (`plan.md:1142-1144`). T12 и T14
-  согласованы.
-- **Сверка:** `spec.md:452-453` — без сессии все `/api/*`, кроме
-  `login`/`healthz`, — 401 (default-deny); `arch/adminpanel/01-architecture.md:53-55`
-  — то же; 404 fallback после guard (pg `AdminPanel.Api/Program.cs:101,126-129`).
-- **Вывод:** дефект устранён.
-
-## Таблица N1–N46
-
-> N1–N44 — статусы и ссылки из ревью `f6dfb40` (содержание этих пунктов
-> `40da3d6` не меняет; номера строк относятся к проверенному коммиту).
-> N45–N46 проверены на `40da3d6`.
-
-| Пункт | Важность | Статус | Доказательство |
-|---|---|---|---|
-| N1 | Критично | исправлено | T1 создаёт минимальный `Program.cs` (`f6dfb40 plan.md:303-306`); T7/T12 только изменяют его (`645-646`, `924`). |
-| N2 | Критично | исправлено | T4 оставляет `Alerts = []`, `WorkerHealth = []` (`f6dfb40 plan.md:496-497`); T5/T9 подключают владельцев (`550-554`, `788-790`). |
-| N3 | Критично | исправлено | T16 публикует с RID и `--self-contained` (`f6dfb40 plan.md:1247-1249`). |
-| N4 | Высокая | исправлено | T15: `WORKDIR /src/frontend`, outDir `/src/src/DataCluster.AdminPanel.Api/wwwroot` (`f6dfb40 plan.md:1174-1181`), runtime копирует оттуда (`1192`). |
-| N5 | Высокая | исправлено | T1 создаёт `.dockerignore` (`f6dfb40 plan.md:310-312`); T15 полагается на него (`1200-1202`). |
-| N6 | Высокая | исправлено | `Dockerfile.e2e` получает `WORKDIR /opt/adminpanel` (`f6dfb40 plan.md:1236`). |
-| N7 | Высокая | исправлено | T16: `npm --prefix`, абсолютный publish-путь, `NoMsBuildReuseEnv` (`f6dfb40 plan.md:1245-1249`). |
-| N8 | Средняя | исправлено | `PanelSettingsSnapshot` — auth/HTTPS/own mTLS (`f6dfb40 plan.md:418-423`); `EtcdSnapshot.WorkerCerts`/`ServerClientCaPem` — проверка сертов (`492-495`). |
-| N9 | Средняя | исправлено | T13 проверяет `frontend/src` (`f6dfb40 plan.md:1055-1058`). |
-| N10 | Средняя | исправлено | T14: отдельный etcd-контейнер, GUID, `WrittenKeys` (`f6dfb40 plan.md:1088-1108`). |
-| N11 | Средняя | исправлено | T17 ищет `PutAsync`/`DeleteAsync`/`TxnAsync`/`KeyOf(` (`f6dfb40 plan.md:1294-1299`). |
-| N12 | Средняя | исправлено | Решения по `WorkJournalParser`/`WorkerCertService`/`EtcdSnapshotKey` зафиксированы в §0.1 (`f6dfb40 plan.md:194-210`). |
-| N13 | Средняя | исправлено | T2/T5/T6–T13 называют первый красный тест (`f6dfb40 plan.md:360-363`, `545-547`, `602-604`, `653-655`, `700-702`, `767-769`, `827-829`, `879-881`, `932-935`, `1035-1041`). |
-| N14 | Средняя | исправлено | `.gitignore` дополнен `node_modules`/`dist`/`wwwroot/assets` (`f6dfb40 plan.md:307-309`). |
-| N15 | Низкая | исправлено | Формулировок «при необходимости» в шагах нет; единственная строка — историческая запись правок (`f6dfb40 plan.md:48`). |
-| N16 | Высокая | исправлено | T15: `WORKDIR /app` до `COPY --from=publish /app ./` (`f6dfb40 plan.md:1190-1191`). |
-| N17 | Средняя | исправлено | T5 создаёт `IAlertEngine.cs` и `CoreModule` (`f6dfb40 plan.md:522-525`), объявляет `IAlertRule`/`AlertContext` (`550-554`); `KeyParseError` — в `EtcdSnapshot.cs` (`368`). |
-| N18 | Средняя | исправлено | T9 явно меняет `SnapshotRefresher.cs` и `SnapshotRefresherTests.cs` (`f6dfb40 plan.md:760-763`, `788-790`). |
-| N19 | Средняя | исправлено | Первые красные тесты названы в T2 (`f6dfb40 plan.md:360-363`), T5 (`545-547`), T13 (`1035-1041`). |
-| N20 | Средняя | исправлено | T14: каталог `/tmp/datacluster-adminpanel-it-<RunTag>/`, `[PHASE]`, `MarkFailed()` (`f6dfb40 plan.md:1093-1098`, `1109-1111`). |
-| N21 | Средняя | исправлено | T10 отдаёт `applyStatus` (`f6dfb40 plan.md:836-841`), T13 показывает бейдж (`1029-1031`). |
-| N22 | Низкая | исправлено | §0 фиксирует: `Directory.Packages.props` не меняется (`f6dfb40 plan.md:171-172`). |
-| N23 | Низкая | исправлено | `.gitignore` игнорирует `wwwroot/assets`; `index.html` — tracked (`f6dfb40 plan.md:307-309`, `167-169`). |
-| N24 | NIT | исправлено | Отдельного тавтологичного теста T2 нет (`f6dfb40 plan.md:383-384`); PEM/ключи проверяются сериализацией DTO в T10 (`843-846`). |
-| N25 | Высокая | исправлено | §2 и успешный teardown T14: own-only, предсуществующие сети/тома не трогаются (`f6dfb40 plan.md:261-264`, `1104-1108`); остаток N36 закрыт. |
-| N26 | Высокая | исправлено | Grep-аудиты ограничены исходниками и исключают `bin`/`obj`/`node_modules` (`f6dfb40 plan.md:1286-1299`). |
-| N27 | Средняя | исправлено | Diff использует `BaseCommit` и исключает `plan.md`/`review.md` (`f6dfb40 plan.md:1347-1351`). |
-| N28 | Средняя | исправлено | T1 добавляет `Microsoft.NET.Test.Sdk` и `xunit.runner.visualstudio` в оба csproj (`f6dfb40 plan.md:313-317`). |
-| N29 | Средняя | исправлено | T8 создаёт `IWorkerApiGateway.cs` (`f6dfb40 plan.md:690`); T12 регистрирует интерфейс (`953`); целевой метод — N41. |
-| N30 | Средняя | исправлено | Канонический `/workers/api_tls/clients/adminpanel` (`f6dfb40 plan.md:428-429`, `704-705`, `1123`). |
-| N31 | Средняя | исправлено | Фильтры T4/T5/T9 включают `ServicesParserTests`/`SnapshotRefresherTests` (`f6dfb40 plan.md:509`, `580`, `804`). |
-| N32 | Средняя | исправлено | T13: login только с паролем, grep отсутствия `username` (`f6dfb40 plan.md:1022-1025`); T6 — username не существует (`611`). |
-| N33 | Низкая | исправлено | `PollingContext.tsx` и `pollingOptions.ts` разделены (`f6dfb40 plan.md:991-992`). |
-| N34 | Низкая | исправлено | Строка §6.2 таблицы §1 связывает страницы с T13 (`f6dfb40 plan.md:228`); сами страницы — `1005-1010`. |
-| N35 | Критично | исправлено | T1 добавляет Core ссылку на `DataCluster.Shared.Etcd` (`f6dfb40 plan.md:294-296`); типы `EtcdMember`/`EtcdAlarm` существуют в `src/DataCluster.Shared.Etcd/Client/EtcdModels.cs:16,24`. |
-| N36 | Высокая | исправлено | T14 удаляет/ассертит только `OwnedObjects`; предсуществующие сети/тома не удаляются и не ассертятся (`f6dfb40 plan.md:1104-1108`); range по etcd — до удаления (`1101-1103`). |
-| N37 | Средняя | исправлено | T12 регистрирует `Configure<EtcdOptions>`, `IEtcdGateway`/HttpClient и `TimeProvider.System` (`f6dfb40 plan.md:945-954`). |
-| N38 | Средняя | исправлено | Канонический ключ `clients/adminpanel` в T3/T8/T14 (`f6dfb40 plan.md:428-429`, `704-705`, `1123`). |
-| N39 | Средняя | исправлено | `ApiGuardIntegrationTests` перенесён в IntegrationTests (`f6dfb40 plan.md:963-965`, `1076`); `Mvc.Testing` — в T1 (`315-317`). |
-| N40 | Низкая | исправлено | T17 сам определяет и проверяет `BaseCommit` (`f6dfb40 plan.md:1347-1348`). |
-| N41 | Критично | исправлено | T8 объявляет `SendToAsync(instanceId, ...)` и поведение без failover (`f6dfb40 plan.md:713-719`); T11 вызывает его для restart (`887-892`); T8 тестирует выбор/503 (`728-729`). |
-| N42 | Высокая | исправлено | T14: тестовая фабрика использует `CookieSecurePolicy.Never`, production остаётся `Always` (`f6dfb40 plan.md:1133-1135`); T6 задаёт production `Secure` (`614-616`). |
-| N43 | Высокая | исправлено | T12 регистрирует `WorkerApiOptions`, `WorkerTlsMaterial` и named `HttpClient` с `WorkerTlsHandler` (`f6dfb40 plan.md:945-954`); T9 использует named-клиент (`773-775`). |
-| N44 | Средняя | исправлено | Seed пишет ключ `/settings/services/adminpanel/api-client` со значением `true`; `WrittenKeys` — без `=true` (`f6dfb40 plan.md:1126-1127`); T4 формулирует ключи со значением `true` (`493-495`); канон `arch/etcdnode/00-etcd-contract.md:201`. |
-| N45 | Средняя | исправлено | T13: dev-proxy `https://localhost:7080` (публикуемый host-порт; контейнер — 8080), `secure: false` только для dev-прокси к самоподписанному серту (`40da3d6 plan.md:1051-1055`); spec §6.5 (`spec.md:460-461`); canon 01 §5 (`arch/adminpanel/01-architecture.md:65-67`). |
-| N46 | Низкая | исправлено | T12: без сессии unknown `/api/*` — 401, под валидной cookie — 404 (`40da3d6 plan.md:964-966`); T14 — то же (`1142-1144`); spec §6.4 (`spec.md:452-453`); canon 01 §4 (`arch/adminpanel/01-architecture.md:53-55`). |
-
-## Непроверенное
-
-- Сборка, тесты, `npm`, docker-сборки и прогоны не запускались (условие
-  ревью); выводы о компиляции/командах — по тексту плана и существующему коду.
-- Фактическое наличие зеркал `node:22-alpine`, `dotnet/sdk:10.0`,
-  `dotnet/aspnet:10.0` в `192.168.0.1:5000` не проверялось (план §7).
-- N1–N44 не перечитывались по заданию; статусы и доказательства перенесены из
-  ревью `f6dfb40`.
-- Поведение Testcontainers/Ryuk при сохранении окружения после падения и
-  изоляция окна rate-limiter в T14 чтением не подтверждены; это проверяется
-  фактическим прогоном, а не этим закрытием N45–N46.
+| Проверка | Результат | Доказательство |
+|---|---|---|
+| Release-сборка | 0 Warning(s), 0 Error(s) | `/tmp/datacluster-stage4-review2-build-final2.log` |
+| AdminPanel юниты | 96 passed / 0 failed / 0 skipped | `/tmp/datacluster-stage4-AdminPanel.UnitTests.log`; 92 `[Fact]` + `[Theory]` с 4 `InlineData` |
+| AdminPanel интеграция | 7 passed / 0 failed / 0 skipped | `/tmp/datacluster-stage4-review2-it-final2.log` |
+| SPA tests/typecheck/build | 9 passed (4 файла), typecheck/build зелёные | `/tmp/datacluster-stage4-review2-frontend.log` |
+| E2ePrepare | три образа, `[PHASE]`, artifact-only | `/tmp/datacluster-stage4-review2-e2eprepare-final2.log` |
+| Production Dockerfile | образ `datacluster/adminpanel:dev-prod-build` собран | `/tmp/datacluster-stage4-review2-prod-docker-final2.log` |
+| Docker после серий | 0 контейнеров; сети только `bridge/host/none`; образы `datacluster/*:dev` — артефакты E2ePrepare | `docker ps -a`, `docker network ls`, `docker images` |
+| `git diff --check` | exit 0 | — |
+| P/Invoke | отсутствует | grep `DllImport|LibraryImport|NativeLibrary` — пусто |
+| Запись панелью в etcd/серты | отсутствует | grep `PutAsync|DeleteAsync|TxnAsync|KeyOf(` по трём проектам — пусто |
+| Скипы/ретраи в тестах | отсутствуют | skipped=0; нет `Skip`/`Ignore` |
+| Исторические пассажи в коде | отсутствуют | grep «этап/tNN/инцидент/бисект» по коду/frontend — пусто |
 
 ## Итог
 
-N45 закрыт: dev-proxy целится в публикуемый `https://localhost:7080`,
-`secure: false` ограничен dev-прокси к самоподписанному серту. N46 закрыт:
-T12 и T14 согласованно задают 401 без сессии и 404 под валидной cookie.
-N1–N46 закрыты, открытых пунктов нет.
-
-**Итоговый вердикт: принимается.** Счётчики: Критично — 0, Высокая — 0,
-Средняя — 0, Низкая — 0, NIT — 0; всего открыто — 0.
+Все 17 пунктов закрыты: N12 — план и код приведены в соответствие; N13–N17
+исправлены и покрыты тестами. Открытых пунктов 0, блокеров нет. Непроверенное
+чтением: рантайм смены mTLS-материала под нагрузкой (N10 — вывод из кода) и
+приёмочный прогон §7.3 (этап 5, вне объёма); ревьюер сборку/тесты не запускал.

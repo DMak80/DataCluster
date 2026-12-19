@@ -1,0 +1,18 @@
+# E2E-образ AdminPanel: сборка SPA и publish выполнены НА ХОСТЕ
+# (DataCluster.E2ePrepare); в образ кладутся только артефакты.
+# Образ ЛОКАЛЬНЫЙ (datacluster/adminpanel:dev) — в registry не кладётся.
+
+FROM 192.168.0.1:5000/mcr.microsoft.com/dotnet/aspnet:10.0
+
+ARG ADMINPANEL_PUBLISH_DIR=artifacts/e2e/adminpanel
+COPY ${ADMINPANEL_PUBLISH_DIR} /opt/adminpanel/
+RUN chmod +x /opt/adminpanel/DataCluster.AdminPanel.Api \
+    && apt-get update \
+    && apt-get install -y --no-install-recommends curl \
+    && rm -rf /var/lib/apt/lists/*
+
+WORKDIR /opt/adminpanel
+ENV ASPNETCORE_URLS=https://0.0.0.0:8080
+EXPOSE 8080
+HEALTHCHECK CMD curl -fk https://127.0.0.1:8080/api/healthz || exit 1
+ENTRYPOINT ["./DataCluster.AdminPanel.Api"]

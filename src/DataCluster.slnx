@@ -16,6 +16,11 @@
         <Project Path="DataCluster.EtcdNode.Core/DataCluster.EtcdNode.Core.csproj" />
         <Project Path="DataCluster.EtcdNode.App/DataCluster.EtcdNode.App.csproj" />
     </Folder>
+    <Folder Name="/admin/">
+        <Project Path="DataCluster.AdminPanel.Core/DataCluster.AdminPanel.Core.csproj" />
+        <Project Path="DataCluster.AdminPanel.Etcd/DataCluster.AdminPanel.Etcd.csproj" />
+        <Project Path="DataCluster.AdminPanel.Api/DataCluster.AdminPanel.Api.csproj" />
+    </Folder>
     <Folder Name="/tests/">
         <Project Path="tests/DataCluster.E2ePrepare/DataCluster.E2ePrepare.csproj" />
         <Project Path="tests/DataCluster.StartupPanel.UnitTests/DataCluster.StartupPanel.UnitTests.csproj" />
@@ -25,5 +30,7 @@
         <Project Path="tests/DataCluster.Shared.Docker.UnitTests/DataCluster.Shared.Docker.UnitTests.csproj" />
         <Project Path="tests/DataCluster.Shared.Etcd.UnitTests/DataCluster.Shared.Etcd.UnitTests.csproj" />
         <Project Path="tests/DataCluster.Shared.Metrics.UnitTests/DataCluster.Shared.Metrics.UnitTests.csproj" />
+        <Project Path="tests/DataCluster.AdminPanel.UnitTests/DataCluster.AdminPanel.UnitTests.csproj" />
+        <Project Path="tests/DataCluster.AdminPanel.IntegrationTests/DataCluster.AdminPanel.IntegrationTests.csproj" />
     </Folder>
 </Solution>

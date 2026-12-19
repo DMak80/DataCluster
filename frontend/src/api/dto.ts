@@ -1,0 +1,133 @@
+// DTO REST API панели (arch/adminpanel/03-panels.md §2).
+
+export type AlertSeverityName = 'critical' | 'warning' | 'info';
+
+export interface SessionDto {
+  authenticated: boolean;
+}
+
+export interface EtcdSnapshotExportDto {
+  state: string | null;
+  lastUploadedUnix: number | null;
+  lastObject: string | null;
+  lastSha256: string | null;
+  sizeBytes: number | null;
+  intervalMin: number | null;
+  error: string | null;
+}
+
+export interface OverviewDto {
+  alertsCritical: number;
+  alertsWarning: number;
+  etcd: { reachable: boolean; endpointsOk: number; endpointsTotal: number; quorumSuspected: boolean };
+  declaredNodes: number | null;
+  managedNodes: number;
+  leader: string | null;
+  snapshots: EtcdSnapshotExportDto | null;
+  workers: OverviewWorkerDto[];
+  snapshotAgeMs: number;
+  stale: boolean;
+  intervalSeconds: number;
+}
+
+export interface OverviewWorkerDto {
+  instance: string;
+  url: string;
+  health: string;
+}
+
+export interface EtcdDto {
+  endpoints: EtcdEndpointDto[];
+  members: EtcdMemberDto[];
+  alarms: EtcdAlarmDto[];
+  quorumSuspected: boolean;
+  lastRefreshUtc: string;
+  declaredNodes: number | null;
+  createdUnix: number | null;
+  nodes: EtcdManagedNodeDto[];
+  snapshots: EtcdSnapshotExportDto | null;
+}
+
+export interface EtcdEndpointDto {
+  url: string;
+  reachable: boolean;
+  latencyMs: number | null;
+  version: string | null;
+  dbSizeBytes: number | null;
+  leaderMemberId: string | null;
+  raftTerm: number | null;
+  errors: string[];
+  active: boolean;
+}
+
+export interface EtcdMemberDto {
+  id: string;
+  name: string | null;
+  peerUrls: string[];
+  clientUrls: string[];
+  isLeader: boolean;
+}
+
+export interface EtcdAlarmDto {
+  memberId: string;
+  type: string;
+}
+
+export interface EtcdManagedNodeDto {
+  k: number;
+  state: string | null;
+  placedOn: string | null;
+}
+
+export interface WorkersViewDto {
+  workers: WorkerViewDto[];
+}
+
+export interface WorkerViewDto {
+  worker: string;
+  instances: WorkerInstanceDto[];
+  targetCert: WorkerCertDto | null;
+  certs: CertCheckDto[];
+  apiClientServices: string[];
+}
+
+export interface WorkerInstanceDto {
+  instance: string;
+  url: string;
+  sinceUnix: number;
+  health: string | null;
+  certThumbprint: string | null;
+  applyStatus: string;
+}
+
+export interface WorkerCertDto {
+  thumbprint: string;
+  subject: string;
+  issuer: string;
+  san: string[];
+  notBeforeUnix: number;
+  notAfterUnix: number;
+  updatedUnix: number;
+  updatedBy: string | null;
+}
+
+export interface CertCheckDto {
+  name: string;
+  valid: boolean;
+  reason: string | null;
+  isServer: boolean;
+  isOwn: boolean;
+}
+
+export interface AlertDto {
+  id: string;
+  severity: AlertSeverityName;
+  kind: string;
+  target: string;
+  message: string;
+  details: Record<string, string> | null;
+  sinceUnix: number | null;
+  hint: string | null;
+  remedy: string | null;
+  remedyText: string | null;
+}

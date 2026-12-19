@@ -1,0 +1,26 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+    <!-- etcd-слой панели: gateway /v3/*, парсеры, снапшот, настройки панели,
+         mTLS-грань к агентам EtcdNode (arch/adminpanel/01-architecture.md §2). -->
+
+    <ItemGroup>
+        <ProjectReference Include="..\DataCluster.AdminPanel.Core\DataCluster.AdminPanel.Core.csproj"/>
+        <ProjectReference Include="..\DataCluster.Shared.Etcd\DataCluster.Shared.Etcd.csproj"/>
+        <ProjectReference Include="..\DataCluster.Shared.Tls\DataCluster.Shared.Tls.csproj"/>
+    </ItemGroup>
+
+    <ItemGroup>
+        <PackageReference Include="Microsoft.Extensions.Hosting.Abstractions"/>
+        <PackageReference Include="Microsoft.Extensions.Http"/>
+    </ItemGroup>
+
+    <ItemGroup>
+        <AssemblyAttribute Include="System.Runtime.CompilerServices.InternalsVisibleTo">
+            <_Parameter1>DataCluster.AdminPanel.UnitTests</_Parameter1>
+        </AssemblyAttribute>
+        <AssemblyAttribute Include="System.Runtime.CompilerServices.InternalsVisibleTo">
+            <_Parameter1>DataCluster.AdminPanel.IntegrationTests</_Parameter1>
+        </AssemblyAttribute>
+    </ItemGroup>
+
+</Project>

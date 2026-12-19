@@ -133,6 +133,10 @@ feat-datacluster-adminpanel`. Дата: 2026-12-19.
 - **N46.** Unknown `/api/*` без сессии — 401 по default-deny; под валидной
   cookie — 404 ProblemDetails; T12/T14 синхронизированы.
 
+**Код-ревью N12 (остаток).** Плановый перечень приведён к итоговому коду:
+удалены `AlertsOptions`, `SendAllAsync` и `HostPortAllocator`; `alertRoutes`
+выведен из целевого состава T13 как неиспользуемый.
+
 Счётчики плана: задач по-прежнему 17 (T1–T17); объём — около 95–115
 новых/изменённых файлов.
 
@@ -529,7 +533,6 @@ DOTNET_CLI_UI_LANGUAGE=en dotnet test src/tests/DataCluster.AdminPanel.UnitTests
 
 - создать `src/DataCluster.AdminPanel.Core/Alerting/IAlertEngine.cs`;
 - создать `src/DataCluster.AdminPanel.Core/Alerting/AlertEngine.cs`;
-- создать `src/DataCluster.AdminPanel.Core/Alerting/AlertsOptions.cs`;
 - создать `src/DataCluster.AdminPanel.Core/CoreModule.cs`;
 - создать каталог
   `src/DataCluster.AdminPanel.Core/Alerting/Rules/{EtcdUnreachableRule,
@@ -719,13 +722,12 @@ DOTNET_CLI_UI_LANGUAGE=en dotnet test src/tests/DataCluster.AdminPanel.UnitTests
    - при смене `updated_unix` пересоздаёт активный handler; старый disposal
      безопасен после текущих запросов.
 4. `IWorkerApiGateway` объявляет:
-   `SendAsync`/`SendAllAsync` для failover и `SendToAsync(string instanceId,
-   HttpMethod method, string path, object? body, string? requestedBy,
-   CancellationToken ct)` для точного instance. `WorkerApiGateway` реализует
-   интерфейс, принимает только `etcdnode`, берёт endpoints из `ISnapshotStore`;
+   `SendAsync` для failover и `SendToAsync(string instanceId, HttpMethod method,
+   string path, object? body, string? requestedBy, CancellationToken ct)` для
+   точного instance. `WorkerApiGateway` реализует интерфейс, принимает только
+   `etcdnode`, берёт endpoints из `ISnapshotStore`;
    `SendToAsync` выбирает endpoint по `InstanceId`, не делает failover и
-   возвращает 503 при отсутствии instance; `SendAsync`/`SendAllAsync` работают
-   как раньше:
+   возвращает 503 при отсутствии instance; `SendAsync` работает как раньше:
    - любой ответ агента — результат с HTTP-кодом;
    - сеть/таймаут — следующий endpoint;
    - нет живых/все недоступны — `WorkerApiUnavailableException` → 503.
@@ -1001,9 +1003,9 @@ DOTNET_CLI_UI_LANGUAGE=en dotnet test src/tests/DataCluster.AdminPanel.UnitTests
 - создать `frontend/src/polling/pollingOptions.ts`;
 - создать `frontend/src/pages/{OverviewPage,EtcdPage,WorkersPage,AlertsPage}.tsx`;
 - создать `frontend/src/components/{LoadState,AlertSeverityBadge,AlertRemedyBadge}.tsx`;
-- создать `frontend/src/utils/{alertRoutes,etcdMembers,format,workerApplyStatus}.ts`;
+- создать `frontend/src/utils/{etcdMembers,format,workerApplyStatus}.ts`;
 - создать тесты `frontend/src/polling/pollingOptions.test.ts`,
-  `frontend/src/utils/{alertRoutes,etcdMembers,workerApplyStatus}.test.ts`,
+  `frontend/src/utils/{etcdMembers,workerApplyStatus}.test.ts`,
   `frontend/src/api/client.test.ts`.
 
 **Шаги.**
@@ -1011,6 +1013,8 @@ DOTNET_CLI_UI_LANGUAGE=en dotnet test src/tests/DataCluster.AdminPanel.UnitTests
 1. За основу берётся pg `frontend/` (только чтение), затем удаляются все
    pg-домены: clusters, cluster-details, shard, HA, backups, reliability,
    events, Kafka, S3, Valkey, SQL-пробы и кнопки сертов.
+   `alertRoutes.ts`/`alertRoutes.test.ts` в целевой состав не входят: файл не
+   используется страницами и не переносится.
 2. Оставить страницы:
    - `/login`;
    - `/` — Обзор;
@@ -1080,7 +1084,6 @@ cd frontend && npm ci && npm run test && npm run typecheck && npm run build
 - создать `src/tests/DataCluster.AdminPanel.IntegrationTests/EtcdContainerFixture.cs`;
 - создать `src/tests/DataCluster.AdminPanel.IntegrationTests/TestPki.cs`;
 - создать `src/tests/DataCluster.AdminPanel.IntegrationTests/FakeEtcdNodeAgent.cs`;
-- создать `src/tests/DataCluster.AdminPanel.IntegrationTests/HostPortAllocator.cs`;
 - создать тесты:
   - `EtcdSnapshotIntegrationTests.cs`;
   - `AuthIntegrationTests.cs`;
@@ -1093,8 +1096,8 @@ cd frontend && npm ci && npm run test && npm run typecheck && npm run build
 **Шаги.**
 
 1. Красная фаза: `EtcdSnapshotIntegrationTests.Refresher_Reads_SeededEtcd`
-   сначала не компилируется (`EtcdContainerFixture/HostPortAllocator not
-   found`). После заглушек падает: `store.Current is null`, ожидался
+   сначала не компилируется (`EtcdContainerFixture not found`). После
+   заглушек падает: `store.Current is null`, ожидался
    `Domain.DeclaredNodes == 3`.
 2. `EtcdContainerFixture`:
    - образ `192.168.0.1:5000/quay.io/coreos/etcd:v3.5.21`;

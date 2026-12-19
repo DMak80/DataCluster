@@ -1,0 +1,21 @@
+<Project Sdk="Microsoft.NET.Sdk.Web">
+
+    <!-- ASP.NET Core host панели администрирования etcd-контура: auth, HTTPS,
+         REST API, раздача SPA (arch/adminpanel/01-architecture.md §2). -->
+
+    <ItemGroup>
+        <ProjectReference Include="..\DataCluster.AdminPanel.Core\DataCluster.AdminPanel.Core.csproj"/>
+        <ProjectReference Include="..\DataCluster.AdminPanel.Etcd\DataCluster.AdminPanel.Etcd.csproj"/>
+        <ProjectReference Include="..\DataCluster.Shared.Core\DataCluster.Shared.Core.csproj"/>
+    </ItemGroup>
+
+    <ItemGroup>
+        <AssemblyAttribute Include="System.Runtime.CompilerServices.InternalsVisibleTo">
+            <_Parameter1>DataCluster.AdminPanel.UnitTests</_Parameter1>
+        </AssemblyAttribute>
+        <AssemblyAttribute Include="System.Runtime.CompilerServices.InternalsVisibleTo">
+            <_Parameter1>DataCluster.AdminPanel.IntegrationTests</_Parameter1>
+        </AssemblyAttribute>
+    </ItemGroup>
+
+</Project>

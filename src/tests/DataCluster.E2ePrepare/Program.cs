@@ -48,6 +48,7 @@ static async Task PrepareAsync(CancellationToken ct)
 
         await Prepare.EnsureEtcdNodeImageAsync(root, ct);
         await Prepare.EnsureStartupPanelImageAsync(root, ct);
+        await Prepare.EnsureAdminPanelImageAsync(root, ct);
         await Prepare.EnsureServiceProbeImageAsync(ct);
     }
     finally
@@ -120,6 +121,49 @@ internal static class Prepare
         ], ct, timeout: TimeSpan.FromMinutes(10),
             logFile: StaticProcessLogPath("startup-panel-image"));
         StaticPhase($"panel-image datacluster/startup-panel:dev: ready in {sw.Elapsed.TotalSeconds:F0} s");
+    }
+
+    // AdminPanel (arch/adminpanel/01-architecture.md §9): SPA и publish
+    // выполняются НА ХОСТЕ, в образ — только артефакты.
+    public static async Task EnsureAdminPanelImageAsync(string root, CancellationToken ct)
+    {
+        var rid = System.Runtime.InteropServices.RuntimeInformation.ProcessArchitecture
+            == System.Runtime.InteropServices.Architecture.Arm64 ? "linux-arm64" : "linux-x64";
+        var publishDir = Path.Combine(root, "artifacts", "e2e", "adminpanel");
+        var frontend = $"{root}/frontend";
+
+        var sw = Stopwatch.StartNew();
+        StaticPhase("adminpanel-image datacluster/adminpanel:dev: npm ci (host)…");
+        await RunAsync("npm", ["--prefix", frontend, "ci"], ct,
+            timeout: TimeSpan.FromMinutes(10),
+            logFile: StaticProcessLogPath("adminpanel-npm-ci"));
+        StaticPhase($"adminpanel-image datacluster/adminpanel:dev: npm ci ready in {sw.Elapsed.TotalSeconds:F0} s — npm run build (host)…");
+
+        sw.Restart();
+        await RunAsync("npm", ["--prefix", frontend, "run", "build"], ct,
+            timeout: TimeSpan.FromMinutes(10),
+            logFile: StaticProcessLogPath("adminpanel-npm-build"));
+        StaticPhase($"adminpanel-image datacluster/adminpanel:dev: SPA build ready in {sw.Elapsed.TotalSeconds:F0} s — dotnet publish (host)…");
+
+        sw.Restart();
+        await RunAsync("dotnet",
+        [
+            "publish", $"{root}/src/DataCluster.AdminPanel.Api/DataCluster.AdminPanel.Api.csproj",
+            "-c", "Release", "-r", rid, "--self-contained", "-o", publishDir,
+            "--nologo", "/nodeReuse:false",
+        ], ct, timeout: TimeSpan.FromMinutes(10), env: NoMsBuildReuseEnv,
+            logFile: StaticProcessLogPath("adminpanel-publish"));
+        StaticPhase($"adminpanel-image datacluster/adminpanel:dev: publish ready in {sw.Elapsed.TotalSeconds:F0} s — docker build (context root)…");
+
+        sw.Restart();
+        await RunAsync("docker",
+        [
+            "build", "-q", "-f", $"{root}/docker/adminpanel/Dockerfile.e2e",
+            "--build-arg", "ADMINPANEL_PUBLISH_DIR=artifacts/e2e/adminpanel",
+            "-t", "datacluster/adminpanel:dev", root,
+        ], ct, timeout: TimeSpan.FromMinutes(10),
+            logFile: StaticProcessLogPath("adminpanel-image"));
+        StaticPhase($"adminpanel-image datacluster/adminpanel:dev: ready in {sw.Elapsed.TotalSeconds:F0} s");
     }
 
     // Long-running probe-образ сервисных интеграций: локальный registry,

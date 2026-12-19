@@ -6,3 +6,6 @@ TestResults/
 .DS_Store
 deploy/etcd/etcd.env
 deploy/etcd/data/
+frontend/node_modules/
+frontend/dist/
+src/DataCluster.AdminPanel.Api/wwwroot/assets/
