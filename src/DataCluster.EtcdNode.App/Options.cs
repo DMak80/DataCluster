@@ -98,8 +98,10 @@ public static class EtcdNodeEnv
         return o;
     }
 
-    // Разбор env БЕЗ валидации: managed-узел получает по канону только роль,
-    // остальная конфигурация приходит из /settings/** и валидируется после merge.
+    // Разбор env БЕЗ валидации: env агента managed-узла — только
+    // ETCDNODE_ROLE; ETCD_ARGS — флаги etcd-процесса (добавляет
+    // EtcdNodeSpecBuilder); топология и конфигурация агента — /settings/**
+    // и валидируются после merge.
     private static EtcdNodeOptions LoadRaw(Func<string, string?>? getenv = null, string? s3CaPemPath = null)
     {
         getenv ??= Environment.GetEnvironmentVariable;
@@ -188,10 +190,10 @@ public static class EtcdNodeEnv
         return o;
     }
 
-    // Шаблон env managed-узла (arch/etcdnode/01-agent.md §3): РОВНО две
-    // переменные — ETCDNODE_ROLE (добавляет EtcdNodeSpecBuilder вместе с
-    // ETCD_ARGS); имя узла/advertise-URL агент вычисляет из hostname,
-    // остальная конфигурация — /settings/** в etcd.
+    // Шаблон env агента managed-узла (arch/etcdnode/01-agent.md §3): РОВНО
+    // ETCDNODE_ROLE; ETCD_ARGS — флаги etcd-процесса, добавляет
+    // EtcdNodeSpecBuilder; имя узла/advertise-URL агент вычисляет из
+    // hostname, топология и остальная конфигурация агента — /settings/**.
     public static IReadOnlyDictionary<string, string> RenderManagedEnv()
         => new Dictionary<string, string> { ["ETCDNODE_ROLE"] = "managed" };
 
@@ -312,7 +314,8 @@ public static class EtcdNodeEnv
         getenv ??= Environment.GetEnvironmentVariable;
         var insecure = Bool(getenv, "ETCDNODE_API_TLS_ALLOW_INSECURE_HTTP", false);
         var options = LoadRaw(getenv, s3CaPemPath); // env-фоллбек
-        // seed/external/stand — прежний env-only путь: валидация env до etcd.
+        // seed/WAF-stand — env-only: валидация env без чтения etcd.
+        // external — прежний путь: env-валидация, затем merge /settings/**.
         // managed валидируется ПОСЛЕ чтения и merge /settings/** (топология в env пуста).
         if (options.Role != EtcdNodeRole.Managed || insecure)
             EtcdNodeStartupChecks.EnsureValid(options);
@@ -325,9 +328,15 @@ public static class EtcdNodeEnv
                 $"etcd settings range failed: {range.Error?.Message} — local etcd must be up before the agent reads /settings/**");
         var doc = DataCluster.EtcdNode.Core.Etcd.SettingsDocument.From(range.Value);
         var merged = Merge(doc, options);
-        DataCluster.EtcdNode.Core.Etcd.SettingsValidation.WatchdogGuard(
-            merged.Loops.ScanIntervalSec, merged.Loops.KeepaliveSec,
-            merged.Loops.Watchdog.Multiplier, merged.Loops.Watchdog.CheckIntervalSec);
+        // Watchdog-гард — часть fail-fast инвариантов эффективного набора:
+        // при выключенном watchdog стартовая проверка Program.cs не выполняется,
+        // поэтому невалидное из /settings/** не должно доходить до старта.
+        if (!EtcdNodeStartupChecks.WatchdogGuard(merged))
+            throw new InvalidOperationException(
+                "ETCDNODE_LOOPS__*: invalid watchdog (scan/keepalive must be below " +
+                $"watchdog multiplier × check interval; scan={merged.Loops.ScanIntervalSec}, " +
+                $"keepalive={merged.Loops.KeepaliveSec}, multiplier={merged.Loops.Watchdog.Multiplier}, " +
+                $"check={merged.Loops.Watchdog.CheckIntervalSec})");
         EtcdNodeStartupChecks.EnsureValid(merged); // fail-fast инвариантов эффективного набора
         return merged;
     }

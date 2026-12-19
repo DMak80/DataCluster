@@ -46,19 +46,34 @@ public sealed class SnapshotExporterTests(EtcdNodeEnvironment env)
     // Живой лидер контура после сида S3-цели сам снимает и выгружает слепок
     // (и при первом успехе выполняет обслуживание); ждём его OK-статус, чтобы
     // кейс хостового экспортёра не соревновался с ним за статус/compact.
-    private static async Task WaitLiveLeaderSettledAsync(EtcdNodeEnvironment env)
+    // minTakenUnix — нижняя граница метки покрываемого слепка: после
+    // восстановления цели нужен OK от слепка, снятого УЖЕ после восстановления,
+    // а не OK доводки старого слепка.
+    private static async Task WaitLiveLeaderSettledAsync(
+        EtcdNodeEnvironment env, long? minTakenUnix = null)
     {
         var ct = TestContext.Current.CancellationToken;
         var deadline = DateTimeOffset.UtcNow.AddSeconds(30);
+        bool Settled(EtcdSnapshotStatus status)
+        {
+            if (status.State != "OK")
+                return false;
+            if (minTakenUnix is not { } min)
+                return true;
+            return status.LastUploadedUnix is { } uploaded && uploaded >= min;
+        }
         while (DateTimeOffset.UtcNow < deadline)
         {
             var kv = await env.GetAsync(EtcdSnapshotStatusJson.Key);
             if (kv.IsSuccess && kv.Value is { } found
-                && EtcdSnapshotStatusJson.Parse(found.Value) is { State: "OK" })
+                && EtcdSnapshotStatusJson.Parse(found.Value) is { } status
+                && Settled(status))
                 return;
             await Task.Delay(500, ct);
         }
-        throw new TimeoutException("live leader agent did not write /etcd/snapshots=OK within 30 s after S3 target seeding");
+        throw new TimeoutException(minTakenUnix is { } floor
+            ? $"live leader agent did not write /etcd/snapshots=OK covering a snapshot taken at/after {floor} within 30 s after S3 target restore"
+            : "live leader agent did not write /etcd/snapshots=OK within 30 s after S3 target seeding");
     }
 
     // S3-клиент хостовой грани цели (листинг/скачивание в ассертах кейса).
@@ -203,7 +218,10 @@ public sealed class SnapshotExporterTests(EtcdNodeEnvironment env)
             broken.Value.Error.Should().NotBeNullOrEmpty("транспортная ошибка недостижимой цели");
 
         // Act-2: восстановили цель — CatchUp доводит отстающий слепок.
+        // Метка восстановления — нижняя граница для OK живого лидера:
+        // OK от слепка, снятого до/во время поломки, не принимается.
         await env.SeedEtcdBackupClusterAsync();
+        var restoredAtUnix = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
         var caughtUp = await exporter.CatchUpAsync(dir, ct);
 
         // Assert-2: доведено; ключ после доводки РАВЕН ключу неудачной попытки
@@ -218,6 +236,12 @@ public sealed class SnapshotExporterTests(EtcdNodeEnvironment env)
         listed.Value.Should().NotContain(o => o.Key.Contains(".meta.json", StringComparison.Ordinal),
             "пары «слепок + файл сведений» не существует");
         await AssertChecksumMatchesNameAsync(s3, failedKey, ct);
+
+        // Общий статус-ключ пишут и кейс, и живой лидер: после восстановления
+        // цели дожидаемся его OK от слепка, снятого уже ПОСЛЕ восстановления.
+        // Тогда запоздавший FAILED битой фазы уже записан и перекрыт, и
+        // финальный ассерт не гоняется с агентом.
+        await WaitLiveLeaderSettledAsync(env, restoredAtUnix);
 
         // Assert-2 (продолжение): статус OK, last_object — канонический ключ;
         // «ровно мой» не требуется (общий ключ), но при совпадении поля сверяются

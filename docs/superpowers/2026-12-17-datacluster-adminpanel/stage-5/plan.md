@@ -1697,9 +1697,11 @@ fi
 `worker-api-unreachable`. T10–T11 не проходят.
 
 **Причина.** `EtcdNodeEnv.LoadAsync` вызывает env-only `Load` → `EnsureValid`
-ДО чтения/merge `/settings/**`. Managed-env по канону — только
-`ETCDNODE_ROLE=managed` (`RenderManagedEnv`): топология в env пустая, поэтому
-`EnsureValid` падает до etcd. Юнит
+ДО чтения/merge `/settings/**`. Env агента managed-узла — только
+`ETCDNODE_ROLE=managed` (`RenderManagedEnv`); `ETCD_ARGS` — флаги
+etcd-процесса (добавляет `EtcdNodeSpecBuilder`); топология и конфигурация
+агента — `/settings/**`. Топология в env пустая, поэтому `EnsureValid` падает
+до etcd. Юнит
 `LoadAsync_ManagedReadsEtcd_SeedUsesEnvOnly` подсовывает богатый env и дефект
 не ловит.
 
@@ -1760,12 +1762,14 @@ DOTNET_CLI_UI_LANGUAGE=en dotnet test src/tests/DataCluster.EtcdNode.UnitTests \
    - `external` — без изменения поведения: `Load` (env-валидация) →
      range/merge → `EnsureValid(merged)`;
    - `managed` — `LoadRaw` (без `EnsureValid`), ОДИН `RangeAsync`, затем
-     merge `/settings/**` и `EnsureValid(merged)`; при отказе Range —
+     merge `/settings/**`, fail-fast watchdog-гарда и `EnsureValid(merged)`;
+     при отказе Range —
      прежний fail-fast с сообщением `local etcd must be up before the agent
      reads /settings/**` (supervisord перезапустит агента).
 3. Никакого retry/ожидания/`delay` нет: меняется только порядок
    env-разбора и etcd-merge для managed; seed/external/stand не меняются.
-4. После успешного Range — существующий `Merge`, `WatchdogGuard`,
+4. После успешного Range — существующий `Merge`, проверка результата
+   `WatchdogGuard` с fail-fast (сообщение `invalid watchdog`), затем
    `EnsureValid(merged)`; при ошибке merge/валидации — fail-fast.
 
 **Проверка зелёной фазы.**
@@ -1808,6 +1812,153 @@ DOTNET_CLI_UI_LANGUAGE=en dotnet test src/tests/DataCluster.EtcdNode.Integration
 `Options.cs`, `SettingsFromEtcdTests.cs`, `FakeEtcdGateway.cs`, `plan.md`.
 После коммита — T1 (фиксирует новый HEAD как базу приёмки) и полная
 приёмка T1–T18 повторно.
+
+### Правки по код-ревью N32–N38
+
+Основание — `stage-5/review.md` (ревью кода, первое): 7 открытых пунктов.
+Полный повторный приёмочный прогон T1–T18 в этой серии правок не
+выполняется: он идёт после коммита правок и повторного ревью.
+
+**Файлы и правки.**
+
+- N32 — `src/DataCluster.EtcdNode.App/Options.cs`: в managed/external пути
+  после merge проверять результат watchdog-гарда и падать fail-fast с
+  сообщением `invalid watchdog`; `src/tests/DataCluster.EtcdNode.UnitTests/App/SettingsFromEtcdTests.cs`:
+  red/green регрессионный тест
+  `LoadAsync_ManagedMinimalEnv_InvalidWatchdogFailsAfterRange` (минимальный
+  managed-env, валидная топология, невалидный watchdog, `RangeCalls == 1`,
+  исключение).
+- N33/N34/N35 — `stage-5/report.md`: T19 — продуктовый дефект, найденный
+  живой приёмкой и исправленный в `Options.cs`; seed — env-only, external —
+  env-валидация + merge `/settings/**`; результаты прогона относятся к
+  рабочему дереву (`b31bed8` + незакоммиченный T19) и помечены
+  предварительными; финальный прогон на коммите ещё предстоит.
+- N35/N38 — `src/DataCluster.EtcdNode.App/Options.cs`: комментарии о
+  managed-env: env агента — только `ETCDNODE_ROLE`; `ETCD_ARGS` — флаги
+  etcd-процесса (добавляет `EtcdNodeSpecBuilder`); топология и конфигурация
+  агента — `/settings/**`; seed/WAF-stand — env-only, external —
+  env-валидация и merge `/settings/**`.
+- N36 — `AGENTS.md`: нейтральный путь артефактов
+  `/tmp/datacluster-<run>-<guid>/`.
+- N37 — `README.md`: пример зачистки циклом по фактическому N (1..7).
+- N38 — `stage-5/plan.md` (этот раздел и T19) и
+  `src/tests/DataCluster.EtcdNode.UnitTests/App/SettingsFromEtcdTests.cs`:
+  та же формулировка про env агента и `ETCD_ARGS`.
+
+**Гейты.**
+
+```bash
+docker image inspect owns3:dev
+DOTNET_CLI_UI_LANGUAGE=en dotnet build src/DataCluster.slnx -c Release --nologo
+DOTNET_CLI_UI_LANGUAGE=en dotnet test src/tests/DataCluster.EtcdNode.UnitTests -c Release --no-build --nologo
+DOTNET_CLI_UI_LANGUAGE=en dotnet run --project src/tests/DataCluster.E2ePrepare -c Release
+DOTNET_CLI_UI_LANGUAGE=en dotnet test src/tests/DataCluster.EtcdNode.IntegrationTests -c Release --no-build --nologo
+```
+
+Сборка и тесты — отдельными командами, тесты — только `--no-build`; полные
+логи — `/tmp/datacluster-stage5-reviewfix-<guid>/`. Полный приёмочный прогон
+T1–T18 не запускается.
+
+Результаты прогонов и падение вне области правок —
+`docs/superpowers/2026-12-17-datacluster-adminpanel/stage-5/review-fixes.md`.
+
+### Правки по ревью N39: нестабильный интеграционный тест
+
+Основание — TESTS.md §5: нестабильный тест фиксируется в плане отдельным
+пунктом до ревью; правка устраняет причину и не ослабляет проверку продукта.
+Меняется только тест; продуктовый код и бюджеты не меняются.
+
+**N39 [Средняя] — `SnapshotExporterTests.TransientTarget_FailedThenCatchUp`
+нестабилен: гонка общего `/etcd/snapshots` с живым агентом.**
+
+- **Где:** `src/tests/DataCluster.EtcdNode.IntegrationTests/SnapshotExporterTests.cs:179`
+  (кейс), решающий ассерт — `:229` (`value.State.Should().Be("OK")`).
+- **Состояние:** ветка `feat-datacluster-adminpanel`, коммит
+  `4a1a94f209af101fe9508b6ae2434f490a13b483` + незакоммиченные правки
+  N32–N38.
+- **Команда фактического падения** — полная интеграционная серия; сборка и
+  тесты отдельными командами, тесты — только с `--no-build`:
+
+  ```bash
+  DOTNET_CLI_UI_LANGUAGE=en dotnet build src/DataCluster.slnx -c Release --nologo
+  DOTNET_CLI_UI_LANGUAGE=en dotnet test src/tests/DataCluster.EtcdNode.IntegrationTests -c Release --no-build --nologo \
+    > integration-etcdnode.log 2>&1
+  ```
+
+  Целевой повтор — только для локальной отладки и только по согласию лида;
+  решающим гейтом он не является:
+
+  ```bash
+  DOTNET_CLI_UI_LANGUAGE=en dotnet test src/tests/DataCluster.EtcdNode.IntegrationTests -c Release --no-build --nologo \
+    --filter "FullyQualifiedName~SnapshotExporterTests.TransientTarget_FailedThenCatchUp"
+  ```
+
+- **Текст ошибки:**
+
+  ```
+  Expected value.State to be "OK" with a length of 2, but "FAILED" has a length of 6, differs near "FAI" (index 0).
+  ```
+
+  Стек — `SnapshotExporterTests.cs:line 229`; серия —
+  `Failed: 1, Passed: 54, Skipped: 0, Total: 55` (6 m 17 s). Тот же тест в
+  предыдущей приёмке прошёл: `prior-integration-etcdnode-pass.log` —
+  `Failed: 0, Passed: 55, Skipped: 0, Total: 55`. Нестабильность
+  подтверждена.
+- **Причина:** кейс делит статус-ключ `/etcd/snapshots` и bucket с ЖИВЫМ
+  агентом контура (`SnapshotExporterTests.cs:12-17`). После
+  `SeedEtcdBackupClusterBrokenEndpointsAsync()` (`:192`) на битую цель
+  выгружаются оба — хостовой экспортёр кейса и живой агент node1. Живой
+  агент пишет свой `FAILED` в общий ключ вне бюджета попытки
+  (`SnapshotExporter.cs:190-199`, `FailAsync`), и эта запись не упорядочена
+  с записью `OK` от `CatchUpAsync` кейса. После восстановления цели (`:206`)
+  и успешного `CatchUpAsync` (`:207`) запоздавший `FAILED` живого агента
+  может лечь ПОСЛЕ `OK` доводки; немедленное чтение (`:226`) тогда видит
+  `FAILED`, хотя продукт отработал верно.
+- **Доказательства:**
+  - `integration-etcdnode.log` — падение
+    `TransientTarget_FailedThenCatchUp [3 s]`, стек `:229`, итог
+    `Failed: 1, Passed: 54, Skipped: 0`.
+  - `telemetry-7cc8e33e/node1.log:6189-6190` — живой агент снял слепок
+    `2026-12-19T15:45:38`; `:6806-6807` — его выгрузка на битую цель упала:
+    `etcd snapshot export failed: S3 pool exhausted: ... Connection refused
+    (localhost:1)`; `:8532-8533` — следующий слепок агента
+    `2026-12-19T15:45:45`. Финальное чтение кейса попало в окно после
+    `FAILED` агента и до следующего цикла агента, поэтому общий ключ был
+    `FAILED` при успешной доводке кейса.
+- **Ожидаемое поведение:** после восстановления цели и успешного
+  `CatchUpAsync` статус `/etcd/snapshots` в итоге становится `OK` (живой
+  агент выполняет следующий успешный цикл) и остаётся `OK`; финальный
+  ассерт видит `OK`. Продуктовый код менять не требуется.
+- **Точечная правка теста:** после `SeedEtcdBackupClusterAsync()` (`:206`)
+  и до финального чтения статуса (`:226-229`) дождаться стабилизации живого
+  лидера — bounded-поллинг статуса `OK` с
+  `LastUploadedUnix >= unix-времени восстановления цели`, то есть `OK` от
+  слепка, снятого уже ПОСЛЕ восстановления, а не `OK` доводки старого
+  слепка. Бюджет и шаг — существующие, как в `WaitLiveLeaderSettledAsync`
+  (`:49-62`): 30 с, 500 мс; для этого helper получает необязательный
+  параметр `minTakenUnix` (или рядом появляется
+  `WaitLiveLeaderSettledAfterAsync`), вызов до поломки (`:183`) остаётся
+  прежним. После такого `OK` запоздавший `FAILED` битой фазы уже записан
+  (цикл агента последовательный), и финальные ассерты не гоняются с
+  агентом.
+
+  **Запрещено:** фиксированный `Task.Delay`, ослабление или удаление
+  `value.State.Should().Be("OK")`, ретраи вместо ожидания, `skip`/
+  `Ignore`. Строгие проверки `caughtUp.IsSuccess`/`caughtUp.Value`
+  (`:211-212`), ключа в S3 (`:216`), отсутствия `.meta.json` (`:218`) и
+  SHA-256 (`:220`) не меняются.
+- **После исправления — полный повторный прогон интеграционной серии** (не
+  только целевой фильтр), на свежем Release; сборка и тесты — отдельными
+  командами:
+
+  ```bash
+  DOTNET_CLI_UI_LANGUAGE=en dotnet build src/DataCluster.slnx -c Release --nologo
+  DOTNET_CLI_UI_LANGUAGE=en dotnet test src/tests/DataCluster.EtcdNode.IntegrationTests -c Release --no-build --nologo \
+    > integration-etcdnode.log 2>&1
+  ```
+
+  Успех — `Failed: 0`, `Skipped: 0`, own-only чистота контейнеров, сетей и
+  томов после серии; полные логи — в каталоге артефактов прогона.
 
 ## 4. Критерии готовности
 
@@ -1857,6 +2008,7 @@ DOTNET_CLI_UI_LANGUAGE=en dotnet test src/tests/DataCluster.EtcdNode.Integration
 - `src/DataCluster.EtcdNode.App/Options.cs` — T19 (разрешено лидом);
 - `src/tests/DataCluster.EtcdNode.UnitTests/App/SettingsFromEtcdTests.cs` — T19;
 - `src/tests/DataCluster.EtcdNode.UnitTests/Fakes/FakeEtcdGateway.cs` — T19;
+- `src/tests/DataCluster.EtcdNode.IntegrationTests/SnapshotExporterTests.cs` — N39;
 - `README.md`;
 - `AGENTS.md`;
 - `arch/roadmap/infrastructure.md`;
@@ -1866,8 +2018,8 @@ DOTNET_CLI_UI_LANGUAGE=en dotnet test src/tests/DataCluster.EtcdNode.Integration
 
 **Не трогать:**
 
-- `src/**` кроме трёх файлов T19, `docker/**`, `deploy/**`, `frontend/**` —
-  только сборка/запуск;
+- `src/**` кроме трёх файлов T19 и `SnapshotExporterTests.cs` (N39),
+  `docker/**`, `deploy/**`, `frontend/**` — только сборка/запуск;
 - `arch/**` кроме `arch/roadmap/infrastructure.md`;
 - `AGENTS.base.md`, `TASKS.md`, `REVIEW.md`, `TESTS.md`;
 - численные бюджеты, пороги, таймауты, compose/Dockerfile;

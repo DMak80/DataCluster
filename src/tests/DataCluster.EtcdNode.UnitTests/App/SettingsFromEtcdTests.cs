@@ -82,8 +82,9 @@ public class SettingsFromEtcdTests
             [SettingsKeys.DockerHostEndpoint(0)] = "unix:///var/run/docker.sock",
         });
 
-        // Managed-узел по канону получает РОВНО ETCDNODE_ROLE: топология и
-        // остальная конфигурация приходят из /settings/**.
+        // Env агента managed-узла — только ETCDNODE_ROLE; ETCD_ARGS — флаги
+        // etcd-процесса (добавляет EtcdNodeSpecBuilder); топология и
+        // конфигурация агента приходят из /settings/**.
         var managedEnv = new Dictionary<string, string?> { ["ETCDNODE_ROLE"] = "managed" };
         var managed = await EtcdNodeEnv.LoadAsync(
             gateway, Endpoint, k => managedEnv.TryGetValue(k, out var v) ? v : null,
@@ -144,6 +145,33 @@ public class SettingsFromEtcdTests
         var ex = await act.Should().ThrowAsync<InvalidOperationException>();
         ex.Which.Message.Should().Contain("invalid thresholds",
             "validation runs on the merged set after /settings/** is read");
+        gateway.RangeCalls.Should().Be(1);
+    }
+
+    [Fact]
+    public async Task LoadAsync_ManagedMinimalEnv_InvalidWatchdogFailsAfterRange()
+    {
+        // Валидная топология из /settings/**, но невалидный watchdog:
+        // scan(30) >= multiplier(2) × check(15). Managed-путь обязан упасть
+        // fail-fast независимо от того, включён watchdog или нет.
+        var gateway = new FakeEtcdGateway(new Dictionary<string, string>
+        {
+            [SettingsKeys.DockerHostName(0)] = "local",
+            [SettingsKeys.DockerHostEndpoint(0)] = "unix:///var/run/docker.sock",
+            [SettingsKeys.DockerNetwork] = "etcd-contour",
+            [SettingsKeys.LoopsScanIntervalSec] = "30",
+            [SettingsKeys.LoopsWatchdogMultiplier] = "2",
+            [SettingsKeys.LoopsWatchdogCheckIntervalSec] = "15",
+        });
+        var env = new Dictionary<string, string?> { ["ETCDNODE_ROLE"] = "managed" };
+
+        var act = async () => await EtcdNodeEnv.LoadAsync(
+            gateway, Endpoint, k => env.TryGetValue(k, out var v) ? v : null,
+            ct: TestContext.Current.CancellationToken);
+
+        var ex = await act.Should().ThrowAsync<InvalidOperationException>();
+        ex.Which.Message.Should().Contain("invalid watchdog",
+            "watchdog guard is part of the managed effective set");
         gateway.RangeCalls.Should().Be(1);
     }
 

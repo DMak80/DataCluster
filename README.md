@@ -161,9 +161,14 @@ curl http://127.0.0.1:5080/api/state
 сеть; контур удаляется отдельной own-only зачисткой:
 
 ```bash
-docker rm -f adminpanel etcd-node-1 etcd-node-2 etcd-node-3
-docker volume rm etcd-node-1-data etcd-node-1-snapshots \
-  etcd-node-2-data etcd-node-2-snapshots \
-  etcd-node-3-data etcd-node-3-snapshots
+# N — фактическое число managed-узлов контура (форма старта допускает 1..7).
+N=3
+nodes=(); volumes=()
+for i in $(seq 1 "$N"); do
+  nodes+=("etcd-node-$i")
+  volumes+=("etcd-node-$i-data" "etcd-node-$i-snapshots")
+done
+docker rm -f adminpanel "${nodes[@]}"
+docker volume rm "${volumes[@]}"
 docker network rm datacluster-contour-<guid>
 ```

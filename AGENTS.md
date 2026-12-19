@@ -60,7 +60,7 @@ adminpanel) → интеграционные серии → приёмочный
 compose → старт контура → проверки → повторный старт → export → stop →
 зачистка без остатков). `POST /api/check` проверяет docker-соединение и
 образы `datacluster/etcdnode:dev`/`datacluster/adminpanel:dev`; артефакты
-прогона — каталог `/tmp/datacluster-stage5-<guid>/` с журналом
+прогона — каталог `/tmp/datacluster-<run>-<guid>/` с журналом
 `commands.log`.
 
 **Админ-панель** (`adminpanel`) — управляемый сервис EtcdNode, docker-only;
