@@ -111,7 +111,21 @@ feat-datacluster-adminpanel`. Дата: 2026-12-19.
 - **N40.** T17 сам определяет непустой `BaseCommit` и проверяет его перед
   diff.
 
-Счётчики плана: задач по-прежнему 17 (T1–T17); объём — около 93–113
+**Пятое ревью (N36/N25, N41–N44).** Открыто 5 пунктов: 1 критичный (N41),
+3 высоких (N36, N42, N43), 1 средняя (N44), NIT — 0. Все закрыты:
+
+- **N36.** T14 удаляет/ассертит только `OwnedObjects` фикстуры; range по etcd
+  выполняется до удаления; предсуществующие сети/тома не трогаются.
+- **N41.** `IWorkerApiGateway.SendToAsync(instanceId, ...)` адресует рестарт
+  конкретному агенту; T11 использует его, T8 тестирует выбор/503.
+- **N42.** `AuthIntegrationTests` используют тестовую
+  `CookieSecurePolicy.Never`; production остаётся `Always`.
+- **N43.** T12 регистрирует `WorkerApiOptions`, `WorkerTlsMaterial` и
+  named `HttpClient` с `WorkerTlsHandler` для gateway/health poller.
+- **N44.** Seed пишет ключ `/settings/services/adminpanel/api-client` со
+  значением `true`; `WrittenKeys` хранит ключ без `=true`.
+
+Счётчики плана: задач по-прежнему 17 (T1–T17); объём — около 95–115
 новых/изменённых файлов.
 
 ## 0. Цель, границы, критерий
@@ -245,7 +259,9 @@ skipped=0; `git status` после работы исполнителя чист�
   - etcd и любой контейнер стартуют с `assignRandomHostPort: true` или
     динамически выбранным свободным портом;
   - при успехе teardown выполняется в `finally`/`IAsyncDisposable`, чистит
-    только own-only объекты и ассертит их отсутствие;
+    только собственные объекты фикстуры и ассертит их отсутствие; сети/тома,
+    созданные до прогона (default/Testcontainers runner/dev-стенд), не
+    удаляются;
   - при падении тест вызывает `fixture.MarkFailed()`: контейнеры, тома, сеть
     и артефакты сохраняются для разбора; `docker inspect`/`logs` и
     `README-cleanup.txt` снимаются до любого удаления;
@@ -475,7 +491,8 @@ DOTNET_CLI_UI_LANGUAGE=en dotnet test src/tests/DataCluster.AdminPanel.UnitTests
 4. `EtcdHealthCheck` возвращает статус refresher, но не помечается `live`.
 5. `WorkerCerts` содержит публичные метаданные серверного и клиентских сертов;
    `ServerClientCaPem` — внутреннее поле для mTLS; `ApiClientServices` — только
-   имена из `/settings/services/**/api-client=true`, разобранные
+   имена из ключей `/settings/services/**/api-client` со значением `true`,
+   разобранные
    `ServicesParser`. `Alerts = []`,
    `WorkerHealth = []`.
 6. Тесты:
@@ -672,6 +689,7 @@ DOTNET_CLI_UI_LANGUAGE=en dotnet test src/tests/DataCluster.AdminPanel.UnitTests
 - создать `src/DataCluster.AdminPanel.Etcd/Workers/WorkerTlsHandler.cs`;
 - создать `src/DataCluster.AdminPanel.Etcd/Workers/IWorkerApiGateway.cs`;
 - создать `src/DataCluster.AdminPanel.Etcd/Workers/WorkerApiGateway.cs`;
+- создать `src/DataCluster.AdminPanel.Etcd/Workers/WorkerApiOptions.cs`;
 - создать `src/DataCluster.AdminPanel.Etcd/Workers/WorkerNames.cs`;
 - создать тесты
   `src/tests/DataCluster.AdminPanel.UnitTests/Workers/{WorkerTlsHandlerTests,
@@ -692,9 +710,14 @@ DOTNET_CLI_UI_LANGUAGE=en dotnet test src/tests/DataCluster.AdminPanel.UnitTests
      `/workers/api_tls/etcdnode`);
    - при смене `updated_unix` пересоздаёт активный handler; старый disposal
      безопасен после текущих запросов.
-4. `IWorkerApiGateway` объявляет `SendAsync`/`SendAllAsync`;
-   `WorkerApiGateway` реализует интерфейс, принимает только `etcdnode`, берёт endpoints из
-   `ISnapshotStore`, сортирует по `InstanceId` и делает failover:
+4. `IWorkerApiGateway` объявляет:
+   `SendAsync`/`SendAllAsync` для failover и `SendToAsync(string instanceId,
+   HttpMethod method, string path, object? body, string? requestedBy,
+   CancellationToken ct)` для точного instance. `WorkerApiGateway` реализует
+   интерфейс, принимает только `etcdnode`, берёт endpoints из `ISnapshotStore`;
+   `SendToAsync` выбирает endpoint по `InstanceId`, не делает failover и
+   возвращает 503 при отсутствии instance; `SendAsync`/`SendAllAsync` работают
+   как раньше:
    - любой ответ агента — результат с HTTP-кодом;
    - сеть/таймаут — следующий endpoint;
    - нет живых/все недоступны — `WorkerApiUnavailableException` → 503.
@@ -702,6 +725,8 @@ DOTNET_CLI_UI_LANGUAGE=en dotnet test src/tests/DataCluster.AdminPanel.UnitTests
    запросы на `/workers/*` как HTTP-агенту.
 6. Тесты:
    - валидный client cert и CA применяются;
+   - `SendToAsync` вызывает только выбранный instance;
+   - `SendToAsync` с неизвестным instance — 503;
    - обновление `updated_unix` меняет материал;
    - отсутствие материала даёт явно неавторизованный/failed handler, а не
      HTTP-фоллбек;
@@ -745,7 +770,9 @@ DOTNET_CLI_UI_LANGUAGE=en dotnet test src/tests/DataCluster.AdminPanel.UnitTests
 2. `WorkerHealthPoller` — фоновый цикл с интервалом
    `AdminPanel:Workers:HealthIntervalSec` (15 c):
    - берёт живые `/etcd/api/*` из снапшота;
-   - вызывает `GET /healthz` через mTLS-handler;
+   - берёт `IHttpClientFactory`-клиент `WorkerApiGateway.HttpClientName`
+     с `WorkerTlsHandler`;
+   - вызывает `GET /healthz` через этот mTLS-клиент;
    - 200 → healthy, 503 → degraded, сеть/таймаут → unreachable;
    - пишет результат в `EtcdNodeHealthStore`.
 3. `CertificateCheckService` вычисляет публичные проверки ТОЛЬКО по
@@ -858,8 +885,9 @@ DOTNET_CLI_UI_LANGUAGE=en dotnet test src/tests/DataCluster.AdminPanel.UnitTests
    - вызов агента `PUT /api/etcd/config`;
    - коды панели 200/400/409/503.
 3. `POST /api/workers/etcdnode/{id}/restart`:
-   - выбирает endpoint с `InstanceId == id`;
-   - вызывает `POST /api/restart`;
+   - вызывает `IWorkerApiGateway.SendToAsync(id, POST, "/api/restart", ...)`;
+   - gateway выбирает endpoint с `InstanceId == id` и вызывает
+     `POST /api/restart` без failover;
    - 202 при успехе;
    - нет такого endpoint/нет живых — 503.
 4. `GET /api/workers/etcdnode/effective-config`:
@@ -917,7 +945,11 @@ env-маппинг.
 4. DI: `AddAdminPanelCore()` (T5) до регистрации `SnapshotRefresher`; явно
    зарегистрировать `Configure<EtcdOptions>` из `AdminPanel:Etcd`,
    named `HttpClient`/`IEtcdGateway -> EtcdGateway` singleton,
-   `AddSingleton(TimeProvider.System)`, затем settings/snapshot refresher,
+   `AddSingleton(TimeProvider.System)`, `Configure<WorkerApiOptions>` из
+   `AdminPanel:Workers`, `WorkerTlsMaterial` singleton и
+   `AddHttpClient(WorkerApiGateway.HttpClientName)` с primary handler
+   `WorkerTlsHandler` (клиентский серт из `/workers/api_tls/clients/adminpanel`,
+   CA из `EtcdSnapshot.ServerClientCaPem`); затем settings/snapshot refresher,
    health poller, auth, `IWorkerApiGateway -> WorkerApiGateway` singleton,
    cert checker. Background-сервисы запускаются из DI.
 5. Cookie auth и `UseApiAuthorization` до mapping API.
@@ -1069,11 +1101,13 @@ cd frontend && npm ci && npm run test && npm run typecheck && npm run build
    - при успешном исходе teardown ПОКА etcd-контейнер жив делает range по
      `/etcd/`, `/settings/` и `/workers/api_tls/` и ассертит, что множество
      ключей ровно равно `WrittenKeys`;
-   - затем ОДИН раз удаляет все свои объекты: etcd-контейнер, созданные тома и
-     тестовую сеть; после удаления ассертит отсутствие контейнера, томов и
-     сети;
+   - затем ОДИН раз удаляет/освобождает только `OwnedObjects`: свой
+     etcd-контейнер и только те сети/тома, которые создала сама фикстура;
+   - предсуществующие сети/тома (Docker default, Testcontainers runner,
+     dev-стенд) не удаляются и не ассертятся; отсутствие проверяется только для
+     объектов из `OwnedObjects`;
    - при падении тест вызывает `fixture.MarkFailed()`: teardown ОСТАВЛЯЕТ
-     контейнер, тома и сеть, пишет `README-cleanup.txt`; удаление и ассерт
+     свои контейнеры/тома/сеть, пишет `README-cleanup.txt`; удаление и ассерт
      чистоты выполняются только после разбора и не повторяются автоматически.
 3. `TestPki` создаёт CA, серверный и клиентские серты в памяти. Исходник можно
    взять из pg только чтением и переименовать namespace.
@@ -1089,13 +1123,16 @@ cd frontend && npm ci && npm run test && npm run typecheck && npm run build
    - `/workers/api_tls/clients/adminpanel`;
    - `/settings/adminpanel/{auth/tls}`;
    - `/settings/docker/network`;
-   - `/settings/services/adminpanel/api-client=true`.
+   - ключ `/settings/services/adminpanel/api-client` со значением `true`
+     (в `WrittenKeys` попадает именно ключ без `=true`).
 6. Тесты:
    - refresher строит снапшот из живого etcd;
    - `/api/healthz` открыт;
    - без сессии защищённые API — 401;
    - host-level guard: login/healthz исключены, unknown `/api/foo` — 404;
-   - неверный пароль 401, верный 204, `/api/auth/me` 200;
+   - `AuthIntegrationTests` на TestServer: только в тестовой фабрике
+     `CookieSecurePolicy.Never` (production остаётся `Always`); неверный пароль
+     401, верный 204, `/api/auth/me` 200 с той же cookie;
    - шестой логин с одного IP — 429 + `Retry-After`;
    - реальный Kestrel слушает только HTTPS на динамическом порту;
    - панель вызывает fake agent своим клиентским сертом;
@@ -1337,7 +1374,7 @@ git diff --name-only "$BaseCommit"..HEAD -- \
 
 ## 5. Объём и коммиты
 
-**Ожидаемый объём:** около 93–113 новых/изменённых файлов, в том числе:
+**Ожидаемый объём:** около 95–115 новых/изменённых файлов, в том числе:
 
 - 3 проекта AdminPanel;
 - 2 тестовых проекта;
