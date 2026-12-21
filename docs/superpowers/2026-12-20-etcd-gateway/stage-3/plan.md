@@ -33,7 +33,8 @@
    правила приёма — [`arch/etcdnode/09-api-sections.md`](../../../../arch/etcdnode/09-api-sections.md)
    §4, коды — [`arch/etcdnode/10-etcd-auth.md`](../../../../arch/etcdnode/10-etcd-auth.md)
    §5);
-2. включение auth и создание учётки `etcdnode`/роль `root` (`10` §6);
+2. включение auth и создание учётки `root`/роль `root` (`10` §6;
+   имя учётки — решение 8.4);
 3. автомат аутентификации всех ролей и бутстрап seed по
    [`arch/etcdnode/processes/g-etcd-auth.md`](../../../../arch/etcdnode/processes/g-etcd-auth.md):
    проба auth → пароль → member check → auth → bootstrap-записи →
@@ -68,7 +69,7 @@
 - Харнесс в роли seed целиком (харнесс записывает все ключи конфигурации,
   минуя панель и настоящий seed) и интеграционная приёмка по покрытиям §6.2
   — этапы 12–13. На этапе 3 — харнесс с auth (задача 9; ответ 8.1): сам
-  включает auth etcd, заводит учётку `etcdnode`, раздаёт агентам тестовый
+  включает auth etcd, заводит учётку `root`, раздаёт агентам тестовый
   пароль; гейт EtcdNode-кода на этапе 3 ПОЛНЫЙ — интеграционные серии
   исполняются на этапе 3.
 - Новые численные бюджеты, новые ключи etcd, новые метрики/состояния вне
@@ -167,7 +168,7 @@
 
 | # | Где сейчас | Что противоречит канону/спеке | Задача |
 |---|---|---|---|
-| 1 | `Shared.Etcd/Client/EtcdGateway.cs` — нет кредов и auth-операций | `10` §2/§6: все вызовы — с кредами `etcdnode`; auth включается в рантайме | 1 |
+| 1 | `Shared.Etcd/Client/EtcdGateway.cs` — нет кредов и auth-операций | `10` §2/§6: все вызовы — с кредами `root` (имя учётки — решение 8.4); auth включается в рантайме | 1 |
 | 2 | `Program.cs` — auth-автомата нет; циклы стартуют безусловно | `g` §1–§2: процесс auth до циклов; `01` §4: порядок старта | 2, 6 |
 | 3 | `ApiModule.cs` — нет `POST /api/etcd/password` | `07` §2, `10` §5, `09` §4 | 3 |
 | 4 | `Options.cs` — нет `ETCDNODE_BOOTSTRAP_CA_PEM`, `ETCDNODE_API_TLS_CLIENT_CERT/KEY` | `01` §3 (env seed/managed/external) | 4 |
@@ -240,18 +241,21 @@
   `EtcdCredentialStore?` (по умолчанию `null` → поведение прежнее:
   обратная совместимость для AdminPanel, фикстур, `WorkerApiCertReader`).
   При наличии кредов каждый `/v3/*`-запрос несёт аутентификацию.
-  Механика (решение плана, в каноне не зафиксирована): токен из
-  `/v3/auth/authenticate`, кэш токена, обновление при auth-ошибке
-  (invalid token / authentication failed). Фактическое поведение проверить
-  против etcd `v3.5.21` — непроверено, §7 п.1.
+  Механика (факт зондов etcd `v3.5.21` — реализовано в задаче 1; логи
+  `/tmp/datacluster-stage3-checks/`): токен — заголовок
+  `Authorization: <token>` БЕЗ Bearer (Bearer → 401; поле «token» в теле
+  etcd не распознаёт); кэш токена, обновление при auth-ошибке; grant —
+  путь `/v3/auth/user/grant` («grant-role» → 404).
 - Auth-операции (`IEtcdGateway`, стиль `Result<>`): `AuthUserAddAsync`,
   `AuthUserGrantRoleAsync` (роль `root` — предопределена etcd),
   `AuthEnableAsync`, `AuthStatusAsync`. Повторное включение/создание при
   уже существующих — идемпотентный успех (`10` §6).
-- Классификация auth-ошибок: хелпер `EtcdHttpException.IsAuthError`
-  (код/текст тела: `authentication failed`, `invalid auth token`,
-  `user name or password is not matched`, `auth is not enabled`) — для
-  `AUTH_PROBE` и состояний процесса.
+- Классификация auth-ошибок: хелпер `EtcdHttpException.IsAuthError` —
+  по фактическим текстам etcd v3.5.21 (факт зондов, задача 1 п.4):
+  `etcdserver: user name is empty`, `authentication is not enabled`,
+  `user name already exists`, `authentication failed, invalid user ID or
+  password`, `invalid auth token` — для `AUTH_PROBE` и состояний
+  процесса.
 
 ### 3.3. Операция `POST /api/etcd/password` и бутстрап-исключение
 
@@ -297,8 +301,9 @@
 2. Kestrel: mTLS-грань на env-серте; слот доверия — временный CA (seed с
    `ETCDNODE_BOOTSTRAP_CA_PEM`) или CA контура (остальные роли);
 3. `EtcdAuthProcess` (фон, до циклов): проба → пароль (через API) →
-   проверка → (seed) member check → `BOOTSTRAP_AUTH` (создать `etcdnode`/
-   `root`, включить auth, переключить gateway на креды через
+   проверка → (seed) member check → `BOOTSTRAP_AUTH` (создать учётку
+   `root` паролем оператора, grant `root:root`, включить auth — учётка
+   ДО auth, `10` §6, решение 8.4; переключить gateway на креды через
    `EtcdCredentialStore`) → `BOOTSTRAP_WRITE` → переключение слота доверия
    на CA контура;
 4. managed/external: после `ETCD_AUTHENTICATED` — чтение `/settings/**`
@@ -387,7 +392,7 @@
 | Спека | Требование этапа 3 | Задачи |
 |---|---|---|
 | §7 п.3 | приём пароля `POST /api/etcd/password` (временный CA) | 3 |
-| §7 п.3 | включение auth, учётка `etcdnode` | 1, 2, 5 |
+| §7 п.3 | включение auth, учётка `root` | 1, 2, 5 |
 | §7 п.3 | seed: пароль → auth → ключи → узлы → раздача пароля | 2, 5, 8 |
 | §7 п.3 | запись API-входных точек в декларацию | 4 |
 | §3.2 | целевая модель доступа (креды только у агентов) | 1, 6 |
@@ -411,8 +416,10 @@
 
 ## 5. Задачи
 
-Порядок: 0 → 1 → 2 → 3 → 4 → 5 → 6 → 7 → 8 → 9 → 10 (задача 0 — канон,
-обязательна, первой).
+Порядок: 0 → 0b → 1 → 2 → 3 → 4 → 5 → 6 → 7 → 8 → 9 → 10 (задача 0 —
+канон, обязательна, первой; задача 0b — канон-переименование учётки
+`etcdnode` → `root` ПОВЕРХ канона реализованной задачи 0, ПЕРЕД задачами
+2/5/9; задачи 0 и 1 реализованы).
 Зависимости: задача 2 вызывает фазы задачи 5 и переключение доверия
 задачи 3 (допускается временный порядок 2↔5/3, сводит задача 6); задача 7
 использует новые поля `TlsOptions` задачи 4; задача 8 использует
@@ -477,6 +484,94 @@ arch/etcdnode/processes/g-etcd-auth.md` непуст;
 arch/` — только согласованные строки; ссылки/иерархия файлов не нарушены
 (правки внутри строк таблиц).
 
+### Задача 0b — канон-переименование: учётка `etcdnode` → `root` (поверх реализованной задачи 0)
+
+**Цель:** привести канон в соответствие с решением заказчика 2026-12-21
+(§8 вопрос 8.4): единственная учётная запись etcd — `root`. Переименование
+выполняется ПОВЕРХ текущего состояния канона (задача 0 реализована — её
+правки `ETCD_AUTH_DISABLED` остаются в силе и не затрагиваются); факт
+механики etcd фиксируется в `10-etcd-auth.md` §6. Выполнить ПЕРЕД задачами
+2/5/9 (имя учётки в их последовательностях).
+
+**НЕ трогать (идентичность компонента, НЕ учётка etcd):** `arch/etcdnode`
+(путь/каталог), образ `datacluster/etcdnode:dev`, ключ
+`/workers/api_tls/etcdnode`, ключ `/workers/api_tls/clients/etcdnode`,
+CN серверного и клиентских сертификатов `etcdnode` (`09` §2–§3, `00` §1,
+`f-api-tls`, `07` §3, `h-node-stop`), label `etcdnode` (`05`,
+`b-node-supervisor` B3, `06` §…), программа supervisord `etcdnode`
+(`01` §1), метрика `etcdnode_api_operations_total` (`08`), пути настроек
+`/settings/etcdnode/**` (`05`).
+
+**Точный состав изменений (места имени УЧЁТНОЙ ЗАПИСИ — сверено grep'ом
+`'`etcdnode`'` по `arch/` 2026-12-21; строки — до задачи 0b):**
+
+1. `arch/etcdnode/10-etcd-auth.md`:
+   - §2 (строки 21–22): «Единственная учётная запись etcd — `etcdnode`;
+     роль — `root` (полное пространство ключей); других учётных записей
+     нет» → «Единственная учётная запись etcd — `root`; роль — `root`
+     (полное пространство ключей); других учётных записей нет»;
+   - §2 (строка 24, второй буллет): «…client-грани членов контура —
+     используют `etcdnode` + пароль» → «…используют `root` + пароль»;
+   - §4 п.3 (строки 59–60): «seed один: создать `etcdnode`/`root`, включить
+     auth, переключить клиента на креды» → «seed один: создать учётку
+     `root` (пароль оператора), выдать роль `root`, включить auth,
+     переключить клиента на креды»;
+   - §6 (строки 81–83): «Создать пользователя `etcdnode`, выдать роль
+     `root`, включить auth, переключить клиента на креды» → «Создать
+     пользователя `root` (пароль оператора), выдать роль `root`, включить
+     auth, переключить клиента на креды» + зафиксировать механику: «Учётка
+     ДОЛЖНА существовать ДО включения auth: `AuthEnable` отвергает
+     (400 «etcdserver: root user does not exist»), пока не существует
+     пользователь `root` с ролью `root`. Пользователь `root` после
+     включения auth НЕ удаляется (400 «etcdserver: invalid auth
+     management») — учётка вечна и является рабочей (решение 8.4)».
+2. `arch/etcdnode/processes/g-etcd-auth.md`:
+   - §2 `BOOTSTRAP_AUTH` (строка 40): «создать учётку `etcdnode`, роль
+     `root`, включить auth» → «создать учётку `root` (пароль оператора),
+     выдать роль `root`, включить auth»;
+   - §4 п.3 (строки 77–78): «создание учётки `etcdnode`, роли `root`,
+     включение auth» → «создание учётки `root` (пароль оператора), выдача
+     роли `root`, включение auth»;
+   - §5 (строки 90–91): «auth включён, а учётки `etcdnode` нет — создать
+     при наличии пароля; без пароля — ждать» → «auth включён — учётка
+     `root` обязательно существует (`AuthEnable` отвергает, пока
+     пользователя `root` нет — `10` §6): случай «учётки нет» исключён;
+     неверный пароль — `ETCD_AUTH_REJECTED` (§2)».
+3. `arch/etcdnode/processes/enums.md` §6 `BOOTSTRAP_AUTH` (строка 80):
+   «seed создаёт учётку `etcdnode`/роль `root` и включает auth» → «seed
+   создаёт учётку `root`/роль `root` и включает auth».
+4. `arch/etcdnode/00-etcd-contract.md` (строка 88): «с кредами `etcdnode`»
+   → «с кредами `root`».
+5. `arch/etcdnode/02-snapshots.md` (строки 42–43 и 95): «с кредами
+   `etcdnode`» → «с кредами `root`» (в обоих местах).
+6. `arch/etcdnode/03-restore.md` (строки 55 и 57): «учётку `etcdnode`» →
+   «учётку `root`»; «`--user etcdnode:<пароль>`» → «`--user root:<пароль>`».
+7. `arch/etcdnode/06-node-supervision.md` (строка 20): «с кредами
+   `etcdnode`» → «с кредами `root`».
+8. `arch/etcdnode/processes/c-snapshot-export.md` (строки 34 и 84): «с
+   кредами `etcdnode`» → «с кредами `root`» (в обоих местах).
+9. `arch/etcdnode/README.md` (строки 26, 91 и 103–104): «с кредами
+   `etcdnode`» → «с кредами `root`» (строки 26 и 103–104); строка 91
+   (таблица): «auth etcd (`etcdnode`), доставка пароля» → «auth etcd
+   (`root`), доставка пароля».
+10. `arch/README.md` (строка 16): «(аутентификация `etcdnode`)» → «(аутентификация
+    `root`)».
+11. `arch/startup-panel/03-startup-process.md` (строка 51): «учётки
+    `etcdnode`» → «учётки `root`».
+
+Иных правок нет: семантика процессов, состояния, переходы, ключи, CN,
+ссылки — как были.
+
+**Проверка:** `grep -rn '`etcdnode`' arch/` — оставшиеся вхождения только
+идентичность компонента (классификация — выше);
+`grep -rn 'креды .etcdnode.\|учётк. .etcdnode.\|учётную запись .etcdnode.\|аутентификация .etcdnode.\|используют .etcdnode.\|auth etcd (.etcdnode.)' arch/`
+— пусто (паттерн ловит и формулировки «используют `etcdnode`» —
+`10-etcd-auth.md:24, и «auth etcd (`etcdnode`)» — `README.md:91`); `grep -n 'root user does not exist\|invalid auth management'
+arch/etcdnode/10-etcd-auth.md` — непуст (механика зафиксирована);
+`grep -n 'etcdnode' arch/etcdnode/processes/enums.md` — только
+`BOOTSTRAP_AUTH` переименован (строка 80), остальные значения — без имени
+учётки; ссылки/иерархия файлов не нарушены (переименования внутри строк).
+
 ### Задача 1 — `Shared.Etcd`: креды и auth-операции gateway
 
 **Цель:** gateway умеет аутентифицироваться и выполнять auth-операции
@@ -504,14 +599,17 @@ default-члены интерфейса (состав п.3, список — т�
    EtcdCredentialStore? credentials = null)` (дефолт — прежнее поведение).
    При наличии кредов: токен из `/v3/auth/authenticate` (кэш; обновление
    при auth-ошибке ответа — invalid token/authentication failed); токен
-   передаётся в телах `/v3/*`-запросов полем `token` (механику сверить с
-   etcd v3.5.21 — §7 п.1; при расхождении — допустить вариант с
-   заголовком, зафиксировать выбор в комментарии класса).
+   передаётся заголовком `Authorization: <token>` БЕЗ Bearer (факт
+   зондов etcd v3.5.21: Bearer → 401, поле «token» в теле etcd не
+   распознаёт — «user name is empty»; реализовано в коде задачи 1, текст
+   плана приведён в соответствие факту; логи
+   `/tmp/datacluster-stage3-checks/`).
 3. `IEtcdGateway` += `AuthUserAddAsync(endpoint, user, password, ct)`,
    `AuthUserGrantRoleAsync(endpoint, user, role, ct)`,
    `AuthEnableAsync(endpoint, ct)`, `AuthStatusAsync(endpoint, ct)` —
    стиль `Result<>`; пути grpc-gateway: `/v3/auth/user/add`,
-   `/v3/auth/user/grant-role`, `/v3/auth/enable`, `/v3/auth/status`.
+   `/v3/auth/user/grant` (факт зондов: «grant-role» → 404),
+   `/v3/auth/enable`, `/v3/auth/status`.
    Ошибка «user already exists»/«role already exists»/«auth already
    enabled» — идемпотентный успех (`10` §6).
    Форма добавления — DEFAULT-ЧЛЕНЫ интерфейса (прецедент —
@@ -541,9 +639,11 @@ default-члены интерфейса (состав п.3, список — т�
      (`RigGateway`),
      `AdminPanel.UnitTests/Etcd/SnapshotRefresherTests.cs:172`
      (`StubEtcdGateway`).
-4. `EtcdHttpException.IsAuthError` — хелпер (текст/код тела:
-   `authentication failed`, `invalid auth token`, `user name or password
-   is not matched`, `auth is not enabled`).
+4. `EtcdHttpException.IsAuthError` — хелпер (фактические тексты etcd
+   v3.5.21 — факт зондов: `etcdserver: user name is empty`,
+   `authentication is not enabled`, `user name already exists`,
+   `authentication failed, invalid user ID or password`,
+   `invalid auth token`).
 5. Юнит-тесты (fake HttpMessageHandler): токен добавляется в запрос при
    кредах; при отсутствии кредов — запросы без токена (прежнее поведение);
    refresh токена при auth-ошибке; идемпотентность auth-операций;
@@ -607,10 +707,13 @@ src/DataCluster.Shared.Etcd/Client/IEtcdGateway.cs` — непуст.
    `SeedBootstrapProcess`); seed один и auth был выключен →
    `BootstrapAuth`; seed один, auth включён и bootstrap-ключи не записаны
    → `BootstrapWrite`; ключи записаны — завершён.
-8. `BootstrapAuth`: `AuthUserAddAsync(etcdnode, пароль)`,
-   `AuthUserGrantRoleAsync(etcdnode, root)`, `AuthEnableAsync`,
-   `EtcdCredentialStore.Set("etcdnode", пароль)` (gateway переключается
-   на креды) — успех → `BootstrapWrite`; ошибка — ожидание (повтор).
+8. `BootstrapAuth`: `AuthUserAddAsync(root, пароль оператора)`,
+   `AuthUserGrantRoleAsync(root, root)` (путь `/v3/auth/user/grant` —
+   задача 1 п.3), `AuthEnableAsync` (учётка ДО auth: `AuthEnable`
+   отвергает, пока пользователя `root` с ролью `root` нет — `10` §6,
+   решение 8.4), `EtcdCredentialStore.Set("root", пароль)` (gateway
+   переключается на креды) — успех → `BootstrapWrite`; ошибка —
+   ожидание (повтор).
 9. `BootstrapWrite`: вызов `WriteMissingAsync` (задача 5); после записей
    (успешно или частично) — `OnTrustSwitch()` и завершение процесса.
 10. Логи: переходы состояний и ошибки — без секрета (`10` §8).
@@ -1005,9 +1108,9 @@ operation password на живом узле.
    спека §6.1). После старта
    контейнеров и доступности client-грани node1 (существующий бюджет
    ожидания старта — НЕ новый): харнесс сам включает auth
-   (`AuthUserAddAsync(etcdnode, пароль)` + `AuthUserGrantRoleAsync(root)`
-   + `AuthEnableAsync` — харнесс в роли seed, `10` §3 строка
-   «тестовый харнесс»); затем раздаёт пароль агентам каждого узла:
+   (`AuthUserAddAsync(root, пароль)` + `AuthUserGrantRoleAsync(root, root)`
+   + `AuthEnableAsync` — учётка ДО auth, `10` §6, решение 8.4; харнесс
+   в роли seed, `10` §3 строка «тестовый харнесс»); затем раздаёт пароль агентам каждого узла:
    `POST https://<имя узла>:8080/api/etcd/password` через хост-порт
    узла, ОТДЕЛЬНЫЙ харнесс-серт CN `etcdnode`
    (`TestPki.IssueCertificate(ApiCaPem, ApiCaKeyPem, "etcdnode")` — серт
@@ -1047,7 +1150,7 @@ operation password на живом узле.
      другими фикстурами задачи и `PasswordEndpointTests`; назначение
      рига — логика состава (`05` §7.2);
    - auth риг-etcd (паттерн п.1, ответ 8.1): `EtcdMembershipEnvironment`
-     включает auth + учётку `etcdnode` + тестовый пароль; креды
+     включает auth + учётку `root` + тестовый пароль; креды
      передаются `Gateway`/`RigGateway`/`ClaimStore`/`EtcdWorkJournal`
      рига; `ResetSeedAsync` фикстуры учитывает auth;
    - `MemberApiBehaviorTests` (та же коллекция) — НЕ затрагивается:
@@ -1081,6 +1184,7 @@ src/tests/DataCluster.EtcdNode.IntegrationTests/EtcdNodeEnvironment.cs` —
 4. Канон-код: состояния `EtcdAuthState` ↔ `enums` §6 (11 значений);
    переходы ↔ `g` §2 (включая правку задачи 0 — принята);
    коды password ↔ `10` §5; env ↔ `01` §3; декларация ↔ `00` §6.1;
+   имя учётки ↔ `10` §2 (`root` — задача 0b, решение 8.4);
    гейт promote ↔ `a-membership` A2/A5 (задача 8 — `AddAsync` и
    `ResumeAsync`).
 5. Гейты (§6) — полный прогон: сборка Release; юнит-серии
@@ -1140,12 +1244,19 @@ src/tests/DataCluster.EtcdNode.IntegrationTests/EtcdNodeEnvironment.cs` —
 
 ## 7. Риски и непроверенное
 
-1. **Механика auth по HTTP (непроверено):** токен из
-   `/v3/auth/authenticate` в телах `/v3/*` против etcd `v3.5.21` —
-   гипотеза плана; фактическое поведение (в т.ч. заголовки/формат ошибки
-   «auth is not enabled») проверяется юнит-тестами задачи 1 против
-   фейка и интеграционными — против живого etcd; при расхождении —
-   допустить заголовочный вариант, зафиксировать в комментарии класса.
+1. **Механика auth по HTTP — ПРОВЕРЕНО (зонды реализатора, логи
+   `/tmp/datacluster-stage3-checks/`):** токен — заголовок
+   `Authorization: <token>` БЕЗ Bearer (Bearer → 401; поле «token» в
+   теле etcd не распознаёт — «user name is empty»); grant —
+   `/v3/auth/user/grant` («grant-role» → 404); `IsAuthError` —
+   фактические тексты etcd v3.5.21 (`etcdserver: user name is empty`,
+   `authentication is not enabled`, `user name already exists`,
+   `authentication failed, invalid user ID or password`,
+   `invalid auth token`). Код задачи 1 реализован; текст плана приведён
+   в соответствие факту (задача 1 пп.2–4). `AuthEnable`-гейт на
+   существующего пользователя `root` и неудаляемость root-учётки после
+   включения auth — факт канона (`10` §6 — задача 0b, решение 8.4);
+   юнит-тесты задачи 2.
 2. **Гонка «узел стартовал до включения auth»** — ответ 8.2 принят
    (повторная проба, задача 0): путь фикстуры детерминирован (задача 9
    п.2); непроверено: фактическое поведение повторной пробы на живом
@@ -1202,7 +1313,8 @@ src/tests/DataCluster.EtcdNode.IntegrationTests/EtcdNodeEnvironment.cs` —
    требуют аутентифицированный etcd — нынешние фикстуры (etcd без auth)
    сделают серии красными до этапа 12. Прочтение плана: этап 3 включает
    МИНИМАЛЬНУЮ правку фикстур EtcdNode-интеграций (харнесс сам включает
-   auth etcd, создаёт учётку `etcdnode` и раздаёт тестовый пароль агентам
+   auth etcd, создаёт учётку — имя — решение 8.4: `root` — и раздаёт
+   тестовый пароль агентам
    — строка «тестовый харнесс» таблицы `10` §3); полный «харнесс в роли
    seed» (запись всех ключей конфигурации, минующих seed) остаётся
    этапу 12. Альтернатива — отложить интеграционные серии этапа 3 до
@@ -1212,7 +1324,8 @@ src/tests/DataCluster.EtcdNode.IntegrationTests/EtcdNodeEnvironment.cs` —
    проверить что все остальное работает». Смысл: прочтение плана
    подтверждено (вариант 1) — харнесс с auth строится на этапе 3, как
    только auth появляется на etcd: харнесс сам включает auth etcd, заводит
-   учётку `etcdnode` и раздаёт агентам тестовый пароль (строка «тестовый
+   учётку `root` (имя учётки — решение 8.4) и раздаёт агентам тестовый
+   пароль (строка «тестовый
    харнесс» таблицы `10` §3). Гейт EtcdNode-кода на этапе 3 ПОЛНЫЙ —
    интеграционные серии исполняются на этапе 3. Полная «роль seed» (запись
    всех ключей конфигурации в обход панели и seed) — остаётся этапу 12 по
@@ -1264,6 +1377,31 @@ src/tests/DataCluster.EtcdNode.IntegrationTests/EtcdNodeEnvironment.cs` —
    ядро шлюза, 5 — discovery, 6 — операции панели, 7 — политика
    контейнеров/сертификат); раскол одного автомата оставил бы агента без
    пароля после перезапуска без этапа для починки.**
+
+4. **Учётная запись etcd — `root` (решение заказчика 2026-12-21).**
+   Исходное прочтение плана (канон этапа 1): единственная учётная запись
+   `etcdnode`, роль `root`. Решение заказчика (дословно): «значит нужно
+   заменить etcdnode на root» + «пароль у нас все равно нигде не
+   "светится"». Смысл: единственная учётная запись etcd — ТЕПЕРЬ `root`
+   (вместо `etcdnode`); пароль для неё — тот же операторский пароль
+   (задаётся в стартовой панели, живёт только в памяти, в env/на диске/в
+   логах не фигурирует — модель пароля не меняется). Факты etcd v3.5.21
+   (зонды реализатора, логи `/tmp/datacluster-stage3-checks/`),
+   обосновывающие решение: (1) `AuthEnable` ОТКАЗЫВАЕТ (400 «etcdserver:
+   root user does not exist»), пока не существует пользователь с именем
+   `root` С РОЛЬЮ `root`; (2) root-пользователь ПОСЛЕ включения auth НЕ
+   удаляется (`UserDelete root` → 400 «etcdserver: invalid auth
+   management»; исходник etcd release-3.5 `server/auth/store.go`: `if
+   as.enabled && r.Name == rootUser → ErrInvalidAuthMgmt`) — значит
+   отдельная «техническая» учётка root была бы вечной (отпадает); решение
+   «учётка И ЕСТЬ root» — единственный чистый вариант (её нельзя удалить,
+   поэтому она и должна быть рабочей учёткой). Спека уже приведена в
+   соответствие — коммит `438b721`; канон-переименование — задача 0b
+   (ПОВЕРХ канона реализованной задачи 0).
+   **Ответ (2026-12-21): решение заказчика принято; канон-переименование
+   — задача 0b; последовательности задач 2/5/9 — учётка `root`, учётка
+   ДО auth; механика etcd зафиксирована в плане (задача 1 пп.2–4, §3.2,
+   §7 п.1 — факт зондов).**
 
 ## 9. Передача этапу 4
 
