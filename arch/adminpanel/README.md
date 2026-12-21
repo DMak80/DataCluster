@@ -9,9 +9,10 @@ auth, HTTPS, mTLS), [02-etcd-contract.md](02-etcd-contract.md) (ключи,
 
 ## 1. Назначение
 
-**AdminPanel** — панель администрирования etcd-контура установки: читает
-etcd, показывает состояние контура и управляет декларацией состава и
-рестартом узлов через API EtcdNode. Контейнер `adminpanel` — управляемый
+**AdminPanel** — панель администрирования etcd-контура установки: не читает
+etcd напрямую: данные — через API EtcdNode (ключи, кластерные метаданные,
+discovery), декларация состава — через `PUT /api/admin-panel/config`;
+останов узла — операция EtcdNode. Контейнер `adminpanel` — управляемый
 сервис EtcdNode по декларации
 `/settings/services/adminpanel`, а не отдельный compose-стек.
 
@@ -27,13 +28,14 @@ etcd, показывает состояние контура и управляе
 
 - Только etcd-контур и агенты `etcdnode`: страницы Обзор, etcd, Воркеры,
   Алерты.
-- Чтение etcd — по [02-etcd-contract.md](02-etcd-contract.md); мутации —
-  только через API EtcdNode (декларация N и рестарт узла), панель в etcd не
-  пишет.
+- Чтение и запись — через API EtcdNode, контракт —
+  [02-etcd-contract.md](02-etcd-contract.md); мутации —
+  только через API EtcdNode (декларация N, чтение ключей,
+  кластерные метаданные), панель в etcd не пишет.
 - Проверка сертов клиентов — read-only: наличие и валидность серверного и
   клиентских сертов; выпуск, загрузка и удаление сертов в панели нет.
 - Вход только по паролю; HTTPS на публикации `7080` (внутри контейнера
-  `8080`); mTLS к агентам сертом из etcd.
+  `8080`); mTLS к агентам клиентским сертом из env контейнера.
 
 Вне границ: кластеры данных, шарды, HA, резервное копирование, S3, Kafka,
 Valkey, пробы Patroni/SQL; редактирование `/settings/**` из UI; выпуск/
@@ -41,12 +43,13 @@ Valkey, пробы Patroni/SQL; редактирование `/settings/**` из
 
 ## 4. Ключевые решения
 
-- Единственный источник данных — etcd; снапшот в памяти, HTTP JSON gateway
-  `/v3/*` без gRPC ([02-etcd-contract.md](02-etcd-contract.md) §1).
+- Единственный источник данных — API EtcdNode; снапшот в памяти
+  ([02-etcd-contract.md](02-etcd-contract.md) §1).
 - Авторизация — cookie-сессия, вход по паролю, хэш только в etcd
   ([01-architecture.md](01-architecture.md) §4).
 - SPA React/Vite, REST API — [03-panels.md](03-panels.md).
 - Образ `datacluster/adminpanel:dev` — локальный; серт панели создаёт
   старт-панель ([../startup-panel/README.md](../startup-panel/README.md)),
   клиентский серт — EtcdNode
-  ([../etcdnode/README.md](../etcdnode/README.md)).
+  ([../etcdnode/README.md](../etcdnode/README.md)), доставляется панели
+  через env (этап 2/7).

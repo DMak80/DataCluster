@@ -17,6 +17,8 @@ Openssl/CLI и P/Invoke не используются. Конвенции `deplo
 | серверный API-серт | CN `etcdnode`, RSA 2048, 3650 дней, EKU `serverAuth`, keyUsage `digitalSignature,keyEncipherment`; SAN — по [../etcdnode/00-etcd-contract.md](../etcdnode/00-etcd-contract.md) §1 |
 | клиентский API-серт | CN `seed`, RSA 2048, 3650 дней, EKU `clientAuth` (для mTLS `/api`; SAN нет) |
 | серт панели | самоподписанный, CN = хост docker-подключения, SAN = DNS-имя или IP хоста, Organization = имя docker-сети, EKU `serverAuth`, RSA 2048, 3650 дней |
+| временный CA (бутстрап) | параметры — вопрос 8.4; генерируется КАЖДЫМ стартом; только в памяти прогона; в ZIP не входит; правила приёма seed — [../etcdnode/09](../etcdnode/09-api-sections.md) §4 |
+| бутстрап-клиентский серт панели | подписывается временным CA; CN `seed`, EKU `clientAuth` (единственное место — [../etcdnode/09](../etcdnode/09-api-sections.md) §4); только в памяти прогона; в ZIP не входит |
 
 Хост для серта панели:
 
@@ -33,14 +35,17 @@ Openssl/CLI и P/Invoke не используются. Конвенции `deplo
 серверного серта/ключа, клиентского серта/ключа, серта/ключа панели
 (`CaKeyPem`, `PanelCertPem`, `PanelKeyPem`). Приватные ключи — CA,
 серверный, клиентский и панели — и пароль в логи панели не пишутся: ни в
-`detail` шагов, ни в сообщения API.
+`detail` шагов, ни в сообщения API. Временный CA и бутстрап-клиентский
+серт — отдельная пара в памяти прогона (`BootstrapCaKeyPem`,
+`BootstrapClientCertPem`, `BootstrapClientKeyPem`); приватные ключи — в
+логи не пишутся (общее правило §4 [01-module.md](01-module.md)).
 
 ## 2. Формат ZIP
 
 Архив settings+сертификаты (перенос настроек панели между запусками):
 
 ```
-settings.json        // параметры формы: {"network":"…","nodeCount":N,"tlsMode":"…","password":"…","docker":{…}}
+settings.json        // параметры формы: {"network":"…","nodeCount":N,"tlsMode":"…","password":"…","etcdPassword":"…","docker":{…}}
                      // docker — docker-подключение ([02-api.md](02-api.md) §2.1):
                      // {"connectionType":"unix|tcp|ssh","endpoint":"…","tls":{…}|null,"ssh":{…}|null}
 tls/ca.pem           // PEM CA
@@ -52,9 +57,10 @@ tls/client.key       // PEM клиентского ключа
 ```
 
 - `settings.json` — параметры формы (сеть, N, режим TLS, `password` в
-  открытом тексте рядом с сетью, docker-подключение —
+  открытом тексте рядом с сетью, `etcdPassword` — вопрос 8.5,
+  docker-подключение —
   [02-api.md](02-api.md) §2.1) в camelCase
-  (как JSON API): `{"network":"…","nodeCount":N,"tlsMode":"…","password":"…","docker":{…}}`;
+  (как JSON API): `{"network":"…","nodeCount":N,"tlsMode":"…","password":"…","etcdPassword":"…","docker":{…}}`;
   пороги/циклы/слепки в архив не пишутся (всегда дефолты канона).
 - Импорт `settings.json` — РЕГИСТРОНЕЗАВИСИМЫЙ: архив со свойствами в
   любом регистре импортируется в свои значения (регистрозависимый разбор
@@ -64,7 +70,8 @@ tls/client.key       // PEM клиентского ключа
   (только `settings.json`).
 - Import (`POST /api/import`): `settings.json` и все 6 файлов `tls/*`
   (`ca.pem`, `ca.key`, `server.crt`, `server.key`, `client.crt`,
-  `client.key`) ОБЯЗАТЕЛЬНЫ — десериализация/валидация (сеть непустая,
+  `client.key`) ОБЯЗАТЕЛЬНЫ (временный CA в архив не входит и при импорте
+  не требуется: генерируется заново на старте) — десериализация/валидация (сеть непустая,
   N 1..7, docker-подключение — [02-api.md](02-api.md) §2.1) и парсинг всех
   PEM-материалов, fail-fast при ошибке; без `tls/ca.key` — 400, импорт НЕ
   применяется: выпуск клиентских сертов невозможен. Режим становится
@@ -74,6 +81,10 @@ tls/client.key       // PEM клиентского ключа
 - `password` восстанавливается импортом как обычное поле формы; отсутствие
   пароля при старте нового контура делает шаг `tls-settings` неуспешным
   ([03-startup-process.md](03-startup-process.md) §3).
+- `etcdPassword` импортируется как обычное поле формы; при старте НОВОГО
+  контура его отсутствие делает шаг `tls-settings` неуспешным
+  ([03-startup-process.md](03-startup-process.md) §3) — наравне с паролем
+  контура.
 - PEM-файлы: `ca.pem` — сертификат CA; `ca.key` — закрытый ключ CA;
   `server.crt`/`client.crt` — сертификаты; `server.key`/`client.key` —
   закрытые ключи (PEM). Серт и ключ панели в ZIP не входят.

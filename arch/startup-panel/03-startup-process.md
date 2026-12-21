@@ -3,7 +3,7 @@
 Уровень 4-подобный документ компонента (родитель — [README.md](README.md);
 endpoints — [02-api.md](02-api.md); модуль — [01-module.md](01-module.md)).
 Процесс старта контура: состояния прогона, состояния шага, фиксированный
-перечень 12 шагов с docker-фактами завершения, зачистка при ошибке, «Стоп».
+перечень 13 шагов с docker-фактами завершения, зачистка при ошибке, «Стоп».
 
 Исполнитель — `StartupOrchestrator` (Core): фоновый поток, одновременно
 один прогон; дедлайны ожиданий — ТОЛЬКО дефолты канона: `nodeBootSec`
@@ -15,7 +15,7 @@ endpoints — [02-api.md](02-api.md); модуль — [01-module.md](01-module.
 | Состояние | Условие входа | Что показывает UI | Переходы |
 |---|---|---|---|
 | `Idle` | старт панели; после зачистки упавшего/завершённого прогона при новом `POST /api/start` | кнопка «Старт» активна, шаги `Pending` | `POST /api/start` → `Running` |
-| `Running` | прогон принят оркестратором (параметры валидны, второго прогона нет) | шаги обновляются online, «Старт» неактивен (409) | все 12 шагов `Ok` → `Completed`; ошибка шага → `Failed` |
+| `Running` | прогон принят оркестратором (параметры валидны, второго прогона нет) | шаги обновляются online, «Старт» неактивен (409) | все 13 шагов `Ok` → `Completed`; ошибка шага → `Failed` |
 | `Completed` | шаг `verify` закрыт: сеть есть, ровно N работающих `etcd-node-*`, seed отсутствует, `adminpanel` Running и docker-health `healthy` | все шаги зелёные; сообщение шага `already-running` — «—» | новый `POST /api/start` → `Running` (шаг `already-running` сообщит «уже запущено») |
 | `Failed` | любой шаг вернул ошибку (docker-факт недостижим в свой дедлайн или операция failed) | шаг `Failed` с текстом ошибки в `detail`, остальные — как есть | обычная штатная зачистка (§4); исключение — неудача ремонта панели в шаге `already-running`: зачистки нет |
 
@@ -28,7 +28,7 @@ endpoints — [02-api.md](02-api.md); модуль — [01-module.md](01-module.
 | `Ok` | docker-факт завершения шага достигнут (см. таблицу §3) | зелёный |
 | `Failed` | операция вернула ошибку либо дедлайн ожидания истёк; `detail` — причина; прогон → `Failed` + зачистка (§4), кроме неудачи ремонта панели в `already-running` | красный |
 
-## 3. Фиксированные 12 шагов (порядок канона)
+## 3. Фиксированные 13 шагов (порядок канона)
 
 | # | id | Действие | Docker-факт завершения (`Ok`) |
 |---|---|---|---|
@@ -36,27 +36,45 @@ endpoints — [02-api.md](02-api.md); модуль — [01-module.md](01-module.
 | 2 | `already-running` | расчёт предиката здоровья ([03-startup-process.md](03-startup-process.md) §1) и ветви (а)–(в) ниже | ветвь ниже |
 | 3 | `cleanup-repeat` | own-only зачистка остатков прежней неудачи: контейнеры/тома/сеть (§4), идемпотентно | зачистка завершилась без ошибки |
 | 4 | `network` | ensure сети из формы | сеть существует/создана (409 = успех) |
-| 5 | `tls-settings` | проверка пароля нового контура; TLS: генерация пакета ([04-tls-zip.md](04-tls-zip.md)) или уже импортированный; сборка env seed'а (`SeedSpecBuilder`) | пакет в памяти готов, env seed'а собран |
-| 6 | `seed-create` | создание и старт контейнера `etcd-seed` (env `ETCDNODE_*` + TLS PEM, сеть формы, docker.sock, временные тома seed'а, БЕЗ host-портов) | контейнер создан и стартован (start 304 = успех) |
-| 7 | `etcd-init` | ожидание: bootstrap seed'а дошёл до доводки состава | появился первый РАБОТАЮЩИЙ managed-контейнер `etcd-node-*` (bootstrap-запись сделана, лидер доводит состав); дедлайн `nodeBootSec`, опрос `scanIntervalSec` |
-| 8 | `managed-nodes` | ожидание | все N контейнеров `etcd-node-<k>` (k=1..N) Running; дедлайн `nodeBootSec`, опрос `scanIntervalSec` |
-| 9 | `panel-ready` | ожидание управляемой панели | контейнер `adminpanel` Running И docker-health `healthy`; дедлайн `nodeBootSec`, опрос `scanIntervalSec` |
-| 10 | `seed-exit` | ожидание штатного self-stop seed'а (самовывод seed'а — «вывод и удаление seed» в родительском [README.md](README.md) §1) | контейнер `etcd-seed` Exited; дедлайн `nodeBootSec`, опрос `scanIntervalSec` |
-| 11 | `seed-remove` | удаление остановленного контейнера `etcd-seed` и его временных томов | контейнера нет (404 = успех), тома seed'а удалены |
-| 12 | `verify` | финальная проверка | сеть существует, ровно N работающих `etcd-node-*`, `etcd-seed` отсутствует, `adminpanel` Running и docker-health `healthy` |
+| 5 | `tls-settings` | проверка ДВУХ паролей нового контура (пароль контура и пароль etcd); TLS: генерация пакета ([04-tls-zip.md](04-tls-zip.md)) или уже импортированный; временный CA и бутстрап-клиентский серт ([04-tls-zip.md](04-tls-zip.md) §1); сборка env seed'а (`SeedSpecBuilder`) | пакет и временный CA в памяти готовы, env seed'а собран |
+| 6 | `seed-create` | создание и старт контейнера `etcd-seed` (env `ETCDNODE_*` + TLS PEM — состав env, включая `ETCDNODE_BOOTSTRAP_CA_PEM`, — [../etcdnode/01-agent.md](../etcdnode/01-agent.md) §3; сеть формы; docker.sock; временные тома seed'а; ПУБЛИКАЦИЯ API только на host loopback `127.0.0.1:<host-port>:8080`, host-port — динамический свободный; иных host-портов нет) | контейнер создан и стартован (start 304 = успех) |
+| 7 | `etcd-password` | вызов `POST /api/etcd/password` к API seed по host loopback через хост-шлюз ([05-deployment.md](05-deployment.md) §2) с бутстрап-клиентским сертом и временным CA (правила приёма — [../etcdnode/09-api-sections.md](../etcdnode/09-api-sections.md) §4; тело и коды — [../etcdnode/07-api.md](../etcdnode/07-api.md) §2); повторный вызов при том же прогоне не требуется: 200 идемпотентен ([../etcdnode/10-etcd-auth.md](../etcdnode/10-etcd-auth.md) §5); дедлайн `nodeBootSec`, опрос `scanIntervalSec`; 400/409/сеть — `Failed` с `detail` БЕЗ пароля | HTTP 200 на вызов |
+| 8 | `etcd-init` | ожидание: bootstrap seed'а дошёл до доводки состава | появился первый РАБОТАЮЩИЙ managed-контейнер `etcd-node-*` (bootstrap-запись сделана, лидер доводит состав); дедлайн `nodeBootSec`, опрос `scanIntervalSec` |
+| 9 | `managed-nodes` | ожидание | все N контейнеров `etcd-node-<k>` (k=1..N) Running; дедлайн `nodeBootSec`, опрос `scanIntervalSec` |
+| 10 | `panel-ready` | ожидание управляемой панели | контейнер `adminpanel` Running И docker-health `healthy`; дедлайн `nodeBootSec`, опрос `scanIntervalSec` |
+| 11 | `seed-exit` | ожидание штатного self-stop seed'а (самовывод seed'а — «вывод и удаление seed» в родительском [README.md](README.md) §1); после остановки контейнера docker порт бутстрап-публикации не транслирует — публикация снимается вместе с остановкой (§3, абзац о публикации) | контейнер `etcd-seed` Exited; дедлайн `nodeBootSec`, опрос `scanIntervalSec` |
+| 12 | `seed-remove` | удаление остановленного контейнера `etcd-seed` и его временных томов | контейнера нет (404 = успех), тома seed'а удалены |
+| 13 | `verify` | финальная проверка | сеть существует, ровно N работающих `etcd-node-*`, `etcd-seed` отсутствует, `adminpanel` Running и docker-health `healthy` |
+
+Публикация API seed на host loopback вводится при создании контейнера
+(`seed-create`) и активна на время всего сид-процесса — бутстрап auth и
+учётки `etcdnode`, записи ключей, доводка managed-состава, передача
+лидерства, самовывод seed из member list; снимается ВМЕСТЕ С ОСТАНОВКОЙ
+контейнера (`seed-exit`): у остановленного контейнера docker порт не
+транслирует, отдельной операции «снять публикацию» нет; окно публикации —
+только host loopback; правила приёма на стороне seed —
+[../etcdnode/01-agent.md](../etcdnode/01-agent.md) §2.
 
 Детализация шага `tls-settings`: пустой пароль при новом контуре →
-`Failed` с `detail` «пароль обязателен»; пароль превращается в хэш по
+`Failed` с `detail` «пароль обязателен»; пароль etcd (`etcdPassword`) —
+второй обязательный пароль нового контура (пустой — `Failed`, `detail`
+«пароль etcd обязателен»; передача seed'у — шаг `etcd-password`); пароль
+превращается в хэш по
 контракту [../etcdnode/00-etcd-contract.md](../etcdnode/00-etcd-contract.md)
 §7. TLS-пакет включает ключ CA и серт панели; env seed'а содержит
 `ETCDNODE_API_TLS_CLIENT_CA_KEY`,
 `ETCDNODE_ADMINPANEL__AUTH__PASSWORD_HASH`,
-`ETCDNODE_ADMINPANEL__TLS__CERT`, `ETCDNODE_ADMINPANEL__TLS__KEY`.
+`ETCDNODE_ADMINPANEL__TLS__CERT`, `ETCDNODE_ADMINPANEL__TLS__KEY` — и,
+помимо нынешнего списка, `ETCDNODE_BOOTSTRAP_CA_PEM` (публичная часть
+временного CA) и серверный TLS-материал с SAN-каноническим набором
+([../etcdnode/00-etcd-contract.md](../etcdnode/00-etcd-contract.md)
+§1 «Параметры выпуска сертов API»;
+[04-tls-zip.md](04-tls-zip.md) §1). Пароль etcd в env НЕ входит.
 
 Ветви шага `already-running`:
 
 - (а) предикат истинен → `Ok` с `detail` «Контур уже запущен», прогон сразу
-  `Completed`, шаги 3–12 не исполняются;
+  `Completed`, шаги 3–13 не исполняются;
 - (б) managed-узлы работают, но панели нет, она не Running или docker-health
   не `healthy` → ремонт: ensure контейнера `adminpanel` канонической спекой
   сервиса ([../etcdnode/00-etcd-contract.md](../etcdnode/00-etcd-contract.md)
@@ -64,7 +82,9 @@ endpoints — [02-api.md](02-api.md); модуль — [01-module.md](01-module.
   лидером EtcdNode безопасна), затем ожидание docker-health `healthy` в
   бюджете `nodeBootSec` с опросом `scanIntervalSec`. Успех → `Ok`
   «уже запущено» и `Completed`; неудача → `Failed` с причиной БЕЗ зачистки
-  (живой контур не уничтожается);
+  (живой контур не уничтожается); пароль etcd не передаётся и не
+  валидируется: контур уже аутентифицирован в etcd, панель пароль не
+  хранит по итогам прогона;
 - (в) managed-узлы не работают → `Ok` с `detail` «не запущен» и обычный
   прогон с шага `cleanup-repeat`.
 

@@ -10,12 +10,12 @@
 
 - Browser → SPA → REST `DataCluster.AdminPanel.Api` → CQRS-запросы →
   `SnapshotStore` (чтение из памяти).
-- `SnapshotRefresher` (фоновый цикл) → etcd `/v3/*` (HTTP JSON gateway) →
+- `SnapshotRefresher` (фоновый цикл) → EtcdNode API (`keys` + `cluster/*`) →
   парсеры → immutable `EtcdSnapshot` → атомарная замена в store.
-- Мутации → `WorkerApiGateway` → API EtcdNode по живым URL `/etcd/api/*`;
-  результат появляется в снапшоте на следующем тике.
-- API не ходит в etcd на каждый пользовательский запрос: только текущий
-  снапшот; отказ etcd не роняет API.
+- Мутации → `WorkerApiGateway` → та же секция `/api/admin-panel/*` по URL из
+  списка discovery; результат появляется в снапшоте на следующем тике.
+- API не ходит в EtcdNode API на каждый пользовательский запрос: только
+  текущий снапшот; отказ API не роняет UI.
 
 ## 2. Проекты
 
@@ -23,12 +23,12 @@
 |---|---|
 | `src/DataCluster.AdminPanel.Api` | ASP.NET Core host: auth, REST, раздача SPA, `/api/healthz` |
 | `src/DataCluster.AdminPanel.Core` | модель снапшота, `AlertEngine`, команды/запросы |
-| `src/DataCluster.AdminPanel.Etcd` | gateway `/v3/*`, парсеры, `SnapshotRefresher`, `SnapshotStore`, mTLS-грань к агентам |
+| `src/DataCluster.AdminPanel.Etcd` | клиент EtcdNode API (`keys`, `cluster/*`, config), discovery, `SnapshotRefresher`, `SnapshotStore`, mTLS-грань к агентам |
 | `frontend/` | React/Vite/TypeScript, Mantine, TanStack Query; бандл в `wwwroot` |
 
-Зависимости: `Api → Core/Etcd`; `Etcd → Core`, `Shared.Etcd`,
+Зависимости: `Api → Core/Etcd`; `Etcd → Core`,
 `Shared.Tls`. Отдельных live-проб компонента нет; runtime-состояние агентов
-получается `/healthz` и `GET /api/config` API EtcdNode
+получается `/healthz` и `GET /api/admin-panel/config` API EtcdNode
 ([02-etcd-contract.md](02-etcd-contract.md) §6).
 
 ## 3. Снапшот
@@ -48,6 +48,8 @@
 - Хэш — ключ `/settings/adminpanel/auth/passwordHash`, формат и формула —
   [../etcdnode/00-etcd-contract.md](../etcdnode/00-etcd-contract.md) §7;
   сравнение constant-time.
+- Источник хэша пароля и TLS-сертов панели — env контейнера
+  ([../etcdnode/00-etcd-contract.md](../etcdnode/00-etcd-contract.md) §7).
 - Отсутствие/битый хэш или отсутствие имени сети — fail-closed: вход
   невозможен.
 - ASP.NET Core cookie auth: срок 8 ч, `Secure`, `HttpOnly`,
@@ -59,9 +61,9 @@
 
 ## 5. HTTPS и порт
 
-- Серт и ключ панели читаются из `/settings/adminpanel/tls/{cert,key}`
-  при старте и по тику обновления настроек; формат —
-  [../etcdnode/00-etcd-contract.md](../etcdnode/00-etcd-contract.md) §7.
+- Серт и ключ панели читаются из env контейнера при старте (доставка —
+  [../etcdnode/00-etcd-contract.md](../etcdnode/00-etcd-contract.md)
+  §7; имена — вопрос 8.1).
 - Внутри контейнера панель слушает `8080`; публикация `0.0.0.0:7080`
   выполняется EtcdNode по декларации сервиса
   ([../etcdnode/00-etcd-contract.md](../etcdnode/00-etcd-contract.md) §6.1).
@@ -72,16 +74,15 @@
 
 ## 6. mTLS к агентам
 
-- Клиентский серт панели — `/workers/api_tls/clients/adminpanel`; панель
-  читает `cert_pem` + `key_pem` и перечитывает их при изменении
-  `updated_unix`; формат —
-  [../etcdnode/00-etcd-contract.md](../etcdnode/00-etcd-contract.md) §1.
-- Доверие серверному серту агентов — `client_ca_pem` из
-  `/workers/api_tls/etcdnode`; серверный `key_pem` и
-  `client_ca_key_pem` панель не читает.
-- URL агентов — живые lease-ключи `/etcd/api/*` с failover по живым.
-  Нет живых ключей — мутации и on-demand `GET /api/config` возвращают 503 и
-  алерт `worker-api-unreachable` ([03-panels.md](03-panels.md) §4).
+- Клиентский серт панели — env контейнера
+  ([../etcdnode/09-api-sections.md](../etcdnode/09-api-sections.md) §3).
+- Доверие серверным сертам агентов — `client_ca_pem` (источник — вопрос 8.2);
+  `key_pem`/`client_ca_key_pem` панель не получает (redaction —
+  [../etcdnode/09-api-sections.md](../etcdnode/09-api-sections.md) §5).
+- URL агентов — список discovery
+  ([../etcdnode/07-api.md](../etcdnode/07-api.md) §3) с failover;
+  нет живых — 503 и алерт `worker-api-unreachable`
+  ([03-panels.md](03-panels.md) §4).
 - Периодический `/healthz` агентов даёт `worker-unhealthy`
   ([03-panels.md](03-panels.md) §4).
 
@@ -89,23 +90,26 @@
 
 | Отказ | Поведение |
 |---|---|
-| etcd недоступен | снапшот остаётся прежним, алерт `etcd-unreachable`, UI показывает бейдж stale; вход fail-closed |
-| нет клиентского серта панели | etcd-чтение работает, мутации через mTLS недоступны, проверка сертов показывает красный статус |
-| нет ключа CA | выпуск сертов невозможен — зона EtcdNode; панель показывает красный статус, изменения не вносит |
+| EtcdNode API недоступен | снапшот остаётся прежним, алерт `etcd-unreachable`, UI показывает бейдж stale; вход fail-closed |
+| нет клиентского серта панели | вызовы EtcdNode API (чтение и мутации) недоступны: панель показывает «нет данных», вход fail-closed |
+| нет `client_ca_pem` (env) | mTLS-вызовы недоступны, красный статус проверки сертов |
 | битый JSON ключа | ключ не трогается, в снапшоте `ParseError` ([02-etcd-contract.md](02-etcd-contract.md) §7) |
 
 ## 8. Конфигурация
 
 | Секция/ключи | Значение | Назначение |
 |---|---|---|
-| `ADMINPANEL_ETCD__ENDPOINTS__0..N-1` | env из декларации сервиса | endpoints etcd ([../etcdnode/00-etcd-contract.md](../etcdnode/00-etcd-contract.md) §6.1) |
-| `AdminPanel:Etcd:RefreshIntervalSeconds` | 3 c | тик refresher |
+| `ADMINPANEL_API__ENDPOINTS__0..N` | env из декларации seed ([../etcdnode/00-etcd-contract.md](../etcdnode/00-etcd-contract.md) §6.1) | входные точки API EtcdNode |
+| `ADMINPANEL_API__TLS__CLIENT_CERT`, `ADMINPANEL_API__TLS__CLIENT_KEY` (вопрос 8.1) | инжектирует лидер EtcdNode при создании контейнера | mTLS-клиент панели к агентам |
+| `ADMINPANEL_API__TLS__CLIENT_CA_PEM` (вопрос 8.2) | инжектирует лидер EtcdNode при создании контейнера | доверие серверным сертам агентов |
+| значения `/settings/adminpanel/**` (хэш пароля, TLS-серты панели) | env-доставка ([../etcdnode/00-etcd-contract.md](../etcdnode/00-etcd-contract.md) §7 — единственное место) | login fail-closed, HTTPS |
+| `AdminPanel:Etcd:RefreshIntervalSeconds` | 3 c | тик опроса EtcdNode API |
 | `AdminPanel:Etcd:RequestTimeoutSeconds` | 2 c | таймаут gateway |
 | `AdminPanel:Workers:HealthIntervalSec` | 15 c | тик `/healthz` агентов |
 | `AdminPanel:Auth:SessionHours` | 8 | срок cookie |
 
-Пароль и TLS-ключи в конфигурации не хранятся: их источники — etcd
-([02-etcd-contract.md](02-etcd-contract.md) §2).
+Пароль и TLS-ключи в конфигурации не хранятся: их источники — env контейнера
+([../etcdnode/00-etcd-contract.md](../etcdnode/00-etcd-contract.md) §7).
 
 ## 9. Сборка и образ
 

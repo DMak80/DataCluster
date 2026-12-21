@@ -28,8 +28,9 @@
 | `image` | `datacluster/startup-panel:dev` |
 | `ports` | `127.0.0.1:5080:8080` (единственная публикация) |
 | `volumes` | `/var/run/docker.sock:/var/run/docker.sock` |
+| `extra_hosts` | `host.docker.internal:host-gateway` — маршрут из контейнера панели на host loopback хоста: бутстрап-вызов `POST /api/etcd/password` к API seed, который панель сама публикует на `127.0.0.1` при создании seed-контейнера ([03-startup-process.md](03-startup-process.md) §3); публикация seed — `127.0.0.1:<host-port>:8080`, host-port динамический; публикация вводится при `seed-create` и снимается остановкой контейнера seed (`seed-exit`) — жизненный цикл — [03-startup-process.md](03-startup-process.md) §3 |
 | `restart` | НЕТ (self-stop должен удерживаться) |
-| сети | дефолтная сеть compose-проекта; сети ДЦ в compose НЕТ — панель создаёт её сама ([03-startup-process.md](03-startup-process.md)) |
+| сети | дефолтная сеть compose-проекта; сети ДЦ в compose НЕТ — панель создаёт её сама ([03-startup-process.md](03-startup-process.md)); панель в сеть контура НЕ включается — доступ к API seed только через хост-шлюз (исключение бутстрапа — [01-module.md](01-module.md) §4) |
 | logging | `json-file` с ротацией |
 
 ## 3. Сборка образов — `DataCluster.E2ePrepare`

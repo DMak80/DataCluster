@@ -10,13 +10,15 @@
 | Часть | Назначение |
 |---|---|
 | `DataCluster.StartupPanel.Api` (Web) | Kestrel-хост, HTTP endpoints ([02-api.md](02-api.md)), static `wwwroot` |
-| `DataCluster.StartupPanel.Core` | параметры/дефолты (включая `password` и docker-подключение — [02-api.md](02-api.md) §2.1), расчёт хэша пароля, TLS-генератор (включая закрытый ключ CA и самоподписанный серт панели), ZIP-кодек, docker-оркестрация, состояние прогона, self-stop |
-| `wwwroot/index.html` | страница оператора: форма с полем пароля, кнопки «Старт»/«Стоп», Export/Import, таблица 12 шагов с online-статусами |
+| `DataCluster.StartupPanel.Core` | параметры/дефолты (включая `password` и docker-подключение — [02-api.md](02-api.md) §2.1), пароль etcd (`etcdPassword` — [02-api.md](02-api.md) §2), расчёт хэша пароля, TLS-генератор (включая закрытый ключ CA и самоподписанный серт панели), генератор временного CA и бутстрап-клиентского серта ([04-tls-zip.md](04-tls-zip.md) §1), бутстрап-клиент EtcdNode API (вызов `POST /api/etcd/password` шагом `etcd-password` — [03-startup-process.md](03-startup-process.md) §3), ZIP-кодек, docker-оркестрация, состояние прогона, self-stop |
+| `wwwroot/index.html` | страница оператора: форма с полем пароля, кнопки «Старт»/«Стоп», Export/Import, таблица 13 шагов с online-статусами |
 
 Зависимости Core: `DataCluster.Shared.Docker` (типы `ContainerSpec`/
 `DockerContainer`, движок docker API — фасад/адаптер, §3) и
 `DataCluster.Shared.Core` (`Result`). Зависимостей от кода EtcdNode НЕТ:
-панель ничего не читает из etcd и не вызывает API узлов.
+панель ничего не читает из etcd; API узлов не вызывает, с ЕДИНСТВЕННЫМ
+исключением фазы бутстрапа — `POST /api/etcd/password` к seed по host
+loopback (§4).
 
 ## 2. Жизнь в контейнере
 
@@ -52,14 +54,20 @@ API v1.44) остаётся в `Shared.Docker`.
   шага вычисляется из фактов docker API: существование/состояние
   контейнеров, exit seed, список сетей/томов. Обращения к API узлов
   (`https://etcd-node-*:8080`, etcd-порты) из панели ЗАПРЕЩЕНЫ — сетевого
-  пути к контуру у панели нет.
+  пути к контуру у панели нет. ЕДИНСТВЕННОЕ исключение — фаза бутстрапа
+  прогона: шаг `etcd-password`
+  ([03-startup-process.md](03-startup-process.md) §3) вызывает
+  `POST /api/etcd/password` к API seed, опубликованному на host loopback
+  ([05-deployment.md](05-deployment.md) §2); статусы шагов — по-прежнему
+  docker-факты + HTTP-код вызова password; discovery, чтение ключей и
+  прочие вызовы API узлов панели запрещены.
 - **Own-only зачистка.** Панель трогает только объекты своих точных
   префиксов (`etcd-seed`, `etcd-node-*`, `etcd-node-<k>-data`,
   `etcd-node-<k>-snapshots`, тома seed'а, `adminpanel`, сеть из формы) —
   чужое не трогается.
-- **Секреты в логи не пишутся.** Пароль, TLS PEM (в т.ч. env seed'а),
-  закрытый ключ CA и ключ панели не попадают в `detail` шагов и журналы
-  ([04-tls-zip.md](04-tls-zip.md)).
+- **Секреты в логи не пишутся.** Пароль, пароль etcd (`etcdPassword`),
+  TLS PEM (в т.ч. env seed'а), закрытый ключ CA и ключ панели не попадают
+  в `detail` шагов и журналы ([04-tls-zip.md](04-tls-zip.md)).
 - **Здоровье панели — docker-факт.** Старт-панель проверяет состояние
   контейнера `adminpanel` и его docker-health; в сеть ДЦ она не ходит.
 - **Одновременно один прогон старта** ([03-startup-process.md](03-startup-process.md)):

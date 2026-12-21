@@ -1,44 +1,54 @@
-# AdminPanel: контракт etcd
+# AdminPanel: контракт данных через API EtcdNode
 
-Уровень 3. Чтение etcd, модель снапшота, poll и мутации панели. Родитель —
-[README.md](README.md); архитектура — [01-architecture.md](01-architecture.md);
-страницы и DTO — [03-panels.md](03-panels.md). Форматы ключей — только в
-[../etcdnode/00-etcd-contract.md](../etcdnode/00-etcd-contract.md)
-(§1, §5–§7); API агента — [../etcdnode/07-api.md](../etcdnode/07-api.md).
+Уровень 3. Данные через API EtcdNode: читаемые ключи, кластерные метаданные,
+модель снапшота, poll и discovery, мутации и сбои. Родитель —
+[README.md](README.md); соседи — [01-architecture.md](01-architecture.md),
+[03-panels.md](03-panels.md); канон операций —
+[../etcdnode/07-api.md](../etcdnode/07-api.md),
+секции/авторизация/redaction —
+[../etcdnode/09-api-sections.md](../etcdnode/09-api-sections.md).
 
 ## 1. Транспорт
 
-- HTTP JSON gateway `/v3/*` etcd (не gRPC): `POST /v3/kv/range` c
-  base64-ключами и `range_end` для префикса; `POST /v3/cluster/member/list`,
-  `POST /v3/maintenance/status`, `POST /v3/maintenance/alarm`.
-- Watch не используется: обновление снапшота — poll-цикл (§5).
+- Панель к etcd не подключается: не читает ключи, не выполняет кластерные
+  вызовы etcd (список членов, статус, тревоги — операции секции), не
+  использует lease-ключи живости агентов; единственный источник — API
+  EtcdNode, секция `/api/admin-panel/*`, mTLS, CN `adminpanel`
+  ([../etcdnode/09-api-sections.md](../etcdnode/09-api-sections.md) §2).
+- Клиентский серт — из env (§2 «Читаемые ключи», строка
+  `/workers/api_tls/clients/<name>`); доверие серверным сертам —
+  `client_ca_pem` (источник — вопрос 8.2).
+- Watch нет: обновление снапшота — poll-цикл (§5).
 
 ## 2. Читаемые ключи
+
+Чтение — `POST /api/admin-panel/keys` с точными префиксами панели; список
+разрешённых на стороне агента = все ключи (сужение — roadmap `t06`); тело
+операции и ответ — [../etcdnode/07-api.md](../etcdnode/07-api.md) §2 (не
+дублировать). Таблица — маппинг «ключ/префикс → модель → канон»:
 
 | Ключ/префикс | В модель | Назначение | Канон |
 |---|---|---|---|
 | `/etcd/config` | `EtcdDomainInfo` | декларация N managed-узлов; отсутствие = 0 | [../etcdnode/00-etcd-contract.md](../etcdnode/00-etcd-contract.md) §1 |
 | `/etcd/nodes/*/state`, `/etcd/nodes/*/placed_on` | `EtcdDomainInfo` | состояния и размещение managed-узлов | [../etcdnode/00-etcd-contract.md](../etcdnode/00-etcd-contract.md) §1 |
 | `/etcd/snapshots` | `EtcdSnapshotExportInfo` | статус DR-выгрузки | [../etcdnode/00-etcd-contract.md](../etcdnode/00-etcd-contract.md) §1, §3 |
-| `/etcd/api/*` | `WorkerEndpoint[]` | живые URL API агентов для мутаций и health | [../etcdnode/00-etcd-contract.md](../etcdnode/00-etcd-contract.md) §1 |
 | `/workers/api_tls/etcdnode` | `WorkerApiCert` | серверный серт: только метаданные и `client_ca_pem`; `key_pem` и `client_ca_key_pem` панель не читает и не отдаёт | [../etcdnode/00-etcd-contract.md](../etcdnode/00-etcd-contract.md) §1 |
-| `/workers/api_tls/clients/<name>` | `WorkerApiCert` | свой `adminpanel` — `cert_pem`+`key_pem`; чужие клиенты — только `cert_pem` для проверки | [../etcdnode/00-etcd-contract.md](../etcdnode/00-etcd-contract.md) §1 |
+| `/workers/api_tls/clients/<name>` | `WorkerApiCert` | свой `adminpanel` — `cert_pem`+`key_pem` получаются через env при создании контейнера ([../etcdnode/00-etcd-contract.md](../etcdnode/00-etcd-contract.md) §1); чужие клиенты — только `cert_pem` через `keys` с redaction ([../etcdnode/09-api-sections.md](../etcdnode/09-api-sections.md) §5) | [../etcdnode/00-etcd-contract.md](../etcdnode/00-etcd-contract.md) §1 |
 | `/settings/services/**` | проверка сертов | только имена сервисов и `api-client` | [../etcdnode/00-etcd-contract.md](../etcdnode/00-etcd-contract.md) §6 |
 | `/settings/adminpanel/**` | auth/HTTPS | хэш пароля, серт и ключ панели | [../etcdnode/00-etcd-contract.md](../etcdnode/00-etcd-contract.md) §7 |
 | `/settings/docker/network` | auth/сеть | имя сети для проверки пароля и отображения | [../etcdnode/00-etcd-contract.md](../etcdnode/00-etcd-contract.md) §5 |
 
-Панель никогда не пишет `/etcd/**` и `/workers/api_tls/**`. Свой
-клиентский `key_pem` читается из `/workers/api_tls/clients/adminpanel`
-для mTLS, но не отдаётся в API, UI и логи; чужие `cert_pem` используются
-только для проверки.
+Панель не пишет etcd: свой `key_pem` живёт только в env контейнера и в API,
+UI и логи панели не отдаётся; чужие `cert_pem` используются только для
+проверки.
 
-## 3. Кластерные метаданные etcd
+## 3. Кластерные метаданные
 
-| Вызов gateway | В модель |
-|---|---|
-| `POST /v3/maintenance/status` на каждый endpoint | reachable, latency, version, dbSize, leader, raftTerm, errors |
-| `POST /v3/cluster/member/list` на активный endpoint | `EtcdStatus.members`: id, name, peer/client URLs, признак лидера |
-| `POST /v3/maintenance/alarm` на активный endpoint | alarms etcd |
+- Кластерные метаданные — `GET /api/admin-panel/cluster/members|alarms|maintenance`;
+  тела — [../etcdnode/07-api.md](../etcdnode/07-api.md) §2 (не дублировать).
+- Маппинг в `EtcdStatus` (панельный факт): maintenance — reachable, latency,
+  version, dbSize, leader, raftTerm, errors; members — `EtcdStatus.members`:
+  id, name, peer/client URLs, признак лидера; alarms — alarms etcd.
 
 Результат участвует в `EtcdStatus` и алертах
 ([03-panels.md](03-panels.md) §4).
@@ -53,7 +63,7 @@ Immutable records; состав полей:
 | `EtcdDomainInfo` | config N; managed nodes (`state`, `placedOn`); snapshots export; API endpoints |
 | `EtcdSnapshotExportInfo` | state, lastUploadedUnix, lastObject, lastSha256, sizeBytes, intervalMin, error |
 | `WorkerApiCert` | subject, issuer, SAN, notBefore, notAfter, thumbprint, updatedUnix, updatedBy, validity |
-| `WorkerEndpoint` | url, instance, sinceUnix, certThumbprint |
+| `WorkerEndpoint` | url, instance, sinceUnix, certThumbprint; источник — ответ discovery ([../etcdnode/07-api.md](../etcdnode/07-api.md) §3) |
 | `WorkerHealth` | instanceId, healthy, error, checkedUnix |
 | `Alert` | kind, severity, target, message, details, sinceUnix, remedy |
 | `EtcdSnapshot` | builtAt, etcdStatus, domain, workerCerts, workerEndpoints, workerHealth, alerts |
@@ -62,27 +72,31 @@ Immutable records; состав полей:
 панельного контракта
 ([../etcdnode/00-etcd-contract.md](../etcdnode/00-etcd-contract.md) §1).
 
-## 5. Стратегия poll
+## 5. Poll и discovery
 
-- Тик `SnapshotRefresher` — каждые `AdminPanel:Etcd:RefreshIntervalSeconds`
-  (3 c).
-- Тик читает наблюдаемые префиксы и метаданные; при изменении любого KV,
-  member list, alarm или факта endpoint — пересборка снапшота, парсеры и
-  `AlertEngine`; при полном совпадении — только штампы свежести.
-- Замена снапшота в `SnapshotStore` — атомарная; сбойный опрос ничего не
-  меняет, следующий тик и есть ретрай; при недоступности etcd остаётся
-  прежний снапшот и появляется stale-алерт.
+- Тик refresher (`AdminPanel:Etcd:RefreshIntervalSeconds`, 3 c) вызывает
+  `keys` + `cluster/*`.
+- Входные точки — env `ADMINPANEL_API__ENDPOINTS__0..N`
+  ([../etcdnode/00-etcd-contract.md](../etcdnode/00-etcd-contract.md) §6.1 —
+  единственное место).
+- Порядок: входные точки опрашиваются, пока одна не ответит; далее discovery
+  `GET /api/discovery/nodes` раз в 5 с; последний полученный список хранится
+  и используется при сбое опроса; все входные точки мертвы — повтор опроса
+  входных точек. Механика ключа и формат массива —
+  [../etcdnode/07-api.md](../etcdnode/07-api.md) §3.
+- Замена снапшота в `SnapshotStore` атомарна; сбойный тик ничего не меняет,
+  следующий тик и есть ретрай.
 
 ## 6. Мутации
 
 Панель в etcd не пишет; все изменения идут через живой API EtcdNode.
 
-| Действие | Реализация |
-|---|---|
-| «Поддерживать N узлов» | `PUT /api/etcd/config` панели → `PUT /api/etcd/config` живого агента; валидация 0..7 и гвард кворума на агенте, панель дублирует для UX; коды 200/400/409/503 |
-| Рестарт узла | `POST /api/workers/etcdnode/{id}/restart` панели → `POST /api/restart` агента |
-| Эффективный конфиг | `GET /api/workers/etcdnode/effective-config` → `GET /api/config` живого агента, read-only |
-| Проверка сертов | часть ответа `GET /api/workers`: серверный серт и все сервисы `api-client=true`; read-only, отдельного эндпоинта нет |
+| Действие панели | Путь | Прокси на агент (секция `admin-panel`) |
+|---|---|---|
+| «Поддерживать N узлов» | UI `PUT /api/etcd/config` (путь панели не меняется; проксируется на живой агент, валидация и коды — на агенте, [../etcdnode/07-api.md](../etcdnode/07-api.md) §2) | `PUT /api/admin-panel/config` (тело и коды — [../etcdnode/07-api.md](../etcdnode/07-api.md) §2) |
+| Эффективный конфиг | UI `GET /api/workers/etcdnode/effective-config` | `GET /api/admin-panel/config` |
+| Проверка сертов | поле `certs` ответа `GET /api/workers` (отдельного эндпоинта нет) | данные — из `POST /api/admin-panel/keys` с redaction ([../etcdnode/09-api-sections.md](../etcdnode/09-api-sections.md) §5) |
+| Останов/рестарт узла | НЕТ: операция EtcdNode, панель её не вызывает ([../etcdnode/07-api.md](../etcdnode/07-api.md) §2) | — |
 
 Выпуска, загрузки и удаления сертов в панели нет: выпуск — зона EtcdNode
 ([../etcdnode/00-etcd-contract.md](../etcdnode/00-etcd-contract.md) §1).
@@ -91,8 +105,9 @@ Immutable records; состав полей:
 
 | Случай | Поведение |
 |---|---|
-| нет живых `/etcd/api/*` | мутации и on-demand конфиг — 503; critical-алерт `worker-api-unreachable` |
-| endpoint умер между тиками | failover на следующий живой endpoint |
+| список discovery пуст (все входные точки не отвечают) | мутации и чтение — 503; critical-алерт `worker-api-unreachable` |
+| API-нода умерла между тиками | failover на следующий живой endpoint из списка discovery |
 | кворума нет | алерт `etcd-no-quorum`; KV может быть stale |
-| битый JSON | `ParseError`-запись, сам ключ не трогается |
+| битый JSON | элемент `{"key","error"}` в ответе `keys` ([../etcdnode/09-api-sections.md](../etcdnode/09-api-sections.md) §5) |
 | все endpoints недоступны | прежний снапшот, `reachable=false`, алерт `etcd-unreachable` |
+| нет клиентского серта | вызовы API недоступны (mTLS); панель в режиме «нет данных» (см. [01-architecture.md](01-architecture.md) §7) |

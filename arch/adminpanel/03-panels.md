@@ -17,9 +17,8 @@
 | `GET /api/etcd` | состояние etcd-контура | 200 |
 | `GET /api/workers` | агенты `etcdnode`, health, серты, проверка сертов | 200 |
 | `GET /api/alerts` | алерты; фильтры severity/kind | 200 |
-| `PUT /api/etcd/config` | прокси декларации N, тело `{"nodes":N}` | 200 / 400 / 409 / 503 |
-| `POST /api/workers/etcdnode/{id}/restart` | прокси рестарта агента | 202 / 503 |
-| `GET /api/workers/etcdnode/effective-config` | read-only прокси конфига агента | 200 / 503 |
+| `PUT /api/etcd/config` | прокси декларации N (агент — `PUT /api/admin-panel/config`, [../etcdnode/07-api.md](../etcdnode/07-api.md) §2) | 200 / 400 / 409 / 503 |
+| `GET /api/workers/etcdnode/effective-config` | read-only прокси: агент — `GET /api/admin-panel/config` | 200 / 503 |
 
 Все эндпоинты, кроме `login` и `healthz`, требуют cookie-сессию и без неё
 возвращают 401. Проверка сертов — поле `certs` ответа `GET /api/workers`,
@@ -47,16 +46,17 @@
 | Login | форма только с полем пароля; 401 — сообщение об ошибке |
 | Обзор | здоровье etcd (reachable/endpoints), N, лидер, состояние DR-выгрузки, алерты, здоровье агентов `etcdnode` |
 | etcd | endpoints, member list и лидер, managed-узлы, снапшоты, alarms; форма «Поддерживать N узлов» |
-| Воркеры | карточки только `etcdnode`: instances/URL/uptime/health; метаданные целевого серта; эффективный конфиг read-only; рестарт; список проверки сертов |
+| Воркеры | карточки только `etcdnode`: instances/URL/uptime/health; метаданные целевого серта; эффективный конфиг read-only; список проверки сертов |
 | Алерты | таблица правил etcd-контура с фильтрами severity/kind |
 
 Карточка «Воркеры»:
 - инстансы — URL, uptime (`since_unix`), health-бейдж;
-- целевой серт — только метаданные и валидность, без PEM; при
-  «требуется перезапуск» — соответствующий бейдж;
+- целевой серт — метаданные через `keys` с redaction
+  ([../etcdnode/09-api-sections.md](../etcdnode/09-api-sections.md) §5);
 - эффективный конфиг — on-demand `GET /api/workers/etcdnode/effective-config`,
   read-only, форм ввода нет;
-- рестарт — подтверждение; после 202 состояние обновляется тиками;
+- останов/подъём узла — операции EtcdNode; в панели нет кнопок
+  останова/подъёма узла;
 - блок «Серты»: серверный `/workers/api_tls/etcdnode` плюс все сервисы
   `api-client=true` из `/settings/services/**`; статус зелёный/красный;
   кнопок «Сгенерировать», «Загрузить», «Убрать сертификат» нет — выпуск
@@ -66,14 +66,14 @@
 
 | kind | severity | Условие |
 |---|---|---|
-| `etcd-unreachable` | critical | `consecutiveFailures ≥ 2` тиков refresher |
+| `etcd-unreachable` | critical | EtcdNode API недоступен ≥ 2 тиков refresher |
 | `etcd-no-quorum` | critical | raft-признаки отсутствия лидера или ошибки статуса |
 | `etcd-endpoint-down` | warning | endpoint из настроек недоступен |
 | `etcd-alarm` | critical | есть alarms etcd |
 | `snapshot-stale` | warning | снапшот старше 3×интервала refresher |
 | `etcd-snapshot-export-failed` | critical | статус DR-выгрузки `FAILED`; текст — `error` |
 | `etcd-snapshot-export-stale` | warning | `last_uploaded_unix` отсутствует или старше одного `interval_min` |
-| `worker-api-unreachable` | critical | нет живых `/etcd/api/*`; target `etcdnode` |
+| `worker-api-unreachable` | critical | список discovery пуст: все входные точки не отвечают; target `etcdnode` |
 | `worker-unhealthy` | warning | живой endpoint, но `/healthz` агента не отвечает 200; target `etcdnode` |
 
 Каждый алерт несёт `remedy`: автоматика/оператор через API/оператор в
