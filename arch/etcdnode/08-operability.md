@@ -73,9 +73,10 @@ DR-слепки и обслуживание контура — вторая гр
 зависший цикл — `Degraded`; чек всегда отдаёт структуру (catch-all). Статус
 DR-выгрузки слепков — ключ `/etcd/snapshots` (панельный алерт), health
 агента не деградирует.
-
-**Единая правда для панели**: опрос `/healthz` живых агентов по URL из
-`/etcd/api/<id>` ([07-api.md](07-api.md) §3).
+**Единая правда для клиентов**: `GET /api/discovery/nodes`
+([07-api.md](07-api.md) §3); клиенты опрашивают discovery раз в 5 с и
+хранят последний список. Панель
+`/etcd/api/*` не читает.
 
 Метрики — Meter `EtcdNode` (порт `:8080`, `/metrics` каждого агента):
 серии общего воркер-паттерна `worker_*` и доменный
@@ -97,17 +98,22 @@ env контейнера — минимальный старт и фоллбек
 - **Чтение**: managed/external агенты читают `/settings/**` на старте и
   поллингом (интервал `ScanIntervalSec`) далее; отсутствующий ключ —
   env-фоллбек. Наблюдение текущих значений — ключи `/settings/**` в etcd и
-  `GET /api/config` живого агента (`source` различает `etcd` /
-  `env-fallback` — [07-api.md](07-api.md) §2).
+  `GET /api/etcd/config` или `GET /api/admin-panel/config` живого агента
+  (одно тело, [07-api.md](07-api.md) §2; `source` различает `etcd` /
+  `env-fallback`).
 - **Live-применение** — атомарно, после полной валидации набора:
   пороги/циклы/слепки — со следующего тика цикла; docker-транспорт/образ/
   сеть — при следующей операции транспортировки; серверный серт API —
-  рестартом (`POST /api/restart`, [07-api.md](07-api.md) §2). Невалидный
+  `POST /api/etcd/stop` и подъём владельцем
+  ([06-node-supervision.md](06-node-supervision.md) §5,
+  [processes/h-node-stop.md](processes/h-node-stop.md) §3). Невалидный
   набор не применяется, прежние значения сохраняются, факт отказа — в лог.
 - **Bootstrap**: seed пишет отсутствующие ключи `/settings/**`,
-  `/workers/api_tls/etcdnode` и `/etcd/config` после member check
-  ([00-etcd-contract.md](00-etcd-contract.md) §5,
-  [processes/d-seed-lifecycle.md](processes/d-seed-lifecycle.md) §0).
+  `/workers/api_tls/etcdnode`, `/workers/api_tls/clients/etcdnode` и
+  `/etcd/config`; member check и записи — после включения auth
+  ([10-etcd-auth.md](10-etcd-auth.md) §4,
+  [processes/g-etcd-auth.md](processes/g-etcd-auth.md) §4,
+  [00-etcd-contract.md](00-etcd-contract.md) §5).
 
 Fail-fast старта: `ETCDNODE_ROLE` — одно из значений `processes/enums.md` §5;
 имя узла (hostname / `ETCDNODE_NODE_NAME`) непусто; `ETCDNODE_API_ADVERTISE_URL`
@@ -147,7 +153,9 @@ Per-install S3-пар НЕТ (цель резолвится из `/s3/`).
   транспорт, API advertise/TLS, пороги/интервалы, параметры слепков, S3 CA).
   Seed — external-член контура (`http://etcd-seed:2380`), API — `:8080`
   внутри сети контура (`https://etcd-seed:8080`), доступен панели по имени
-  `etcd-seed`; хост-публикация API не вводится. Seed — bootstrap-писатель
+  `etcd-seed`; managed/external host-портов не имеют; seed на фазу бутстрапа
+  публикует API на `127.0.0.1`, после бутстрапа хост-публикация снимается
+  (этап 2). Seed — bootstrap-писатель
   конфигурации: member check → запись ОТСУТСТВУЮЩИХ ключей `/settings/**`,
   `/workers/api_tls/etcdnode` и `/etcd/config`
   ([00-etcd-contract.md](00-etcd-contract.md) §5,
@@ -157,9 +165,10 @@ Per-install S3-пар НЕТ (цель резолвится из `/s3/`).
   берёт лидер-клейм `/etcd/leader`, читает `/etcd/config`; при отсутствии
   декларации или `N=0` — только наблюдение; иных ключей
   (реестр хостов) не пишет.
-- **Декларация и доводка**: оператор/панель ставит декларацию
-  `PUT /api/etcd/config {"nodes":N}` (N 0..7, гвард кворума external + N ≥ 3,
-  [07-api.md](07-api.md) §2) любому живому агенту; агент-лидер под единым
+- **Декларация и доводка**: оператор — `PUT /api/etcd/config`; панель —
+  `PUT /api/admin-panel/config` (одна семантика,
+  [07-api.md](07-api.md) §2; тело `{"nodes":N}`, N 0..7, гвард кворума
+  external + N ≥ 3) любому живому агенту; агент-лидер под единым
   клеймом `/etcd/leader` доводит состав до N managed-узлов `etcd-node-<k>`
   (learner → promote, анти-аффинити/least-loaded в Swarm;
   [05-membership.md](05-membership.md), [06-node-supervision.md](06-node-supervision.md)).
@@ -172,7 +181,9 @@ Per-install S3-пар НЕТ (цель резолвится из `/s3/`).
   (неудача — повтор на следующем тике, себя не выводит); после успешной
   передачи (или если seed не лидер etcd) вызывает `member remove` для себя,
   затем останавливает свой контейнер штатным self-stop через docker API
-  (`unless-stopped` не поднимает его); повторы идемпотентны (член уже выведен
+  (docker-политика перезапуска не ставится,
+  [06-node-supervision.md](06-node-supervision.md) §5; контейнер не
+  поднимается); повторы идемпотентны (член уже выведен
   — переход к остановке). До выполнения условия seed остаётся участником;
   при `N=0`/недостижении состава не выводится. После остановки seed
   оставшиеся N managed-узлов продолжают работу под своим агентом-лидером.
@@ -186,12 +197,16 @@ Per-install S3-пар НЕТ (цель резолвится из `/s3/`).
   флаги etcd через `ETCD_ARGS`, полная конфигурация агента); имена узлов
   `etcd1/2/3`, API каждого агента `:8080` внутри сети контура, peer по
   именам сети; декларация `N=0` — режим наблюдения; отдельных
-  сервисов-воркеров нет. Чек etcd-грани — read-only: `/api/workers` —
-  ряд `etcdnode` по агентам узлов, `/api/etcd/domain`, `/api/etcd/status`.
+  сервисов-воркеров нет. Чек etcd-грани — read-only:
+  `GET /api/workers` — ряд `etcdnode`; `GET /api/etcd` — страница etcd
+  (UI-маршруты панели, не API EtcdNode); данные — через
+  `/api/admin-panel/*` (этап 2).
 - **Чеки** (member list
-  3 started → stop узла: запись/healthz/master-ключ живы → start → 3/3):
+  3 started → stop узла: запись/healthz/master-ключ живы → repair лидера
+  пересоздаёт managed-узел → 3/3):
   member list — все peer-URL имена; `endpoint health --cluster`;
-  панель `/api/etcd/status` = N членов/единый leader.
+  панель показывает N членов/единый leader на странице etcd
+  (`GET /api/etcd`); источник — `/api/admin-panel/cluster/*` (этап 2).
 - **Потеря узла/кворума**: 1 узел — не-событие (кворум жив); большинство
   недоступно — контроль-плейн заморожен, датаплейн живёт сам, восстановление
   — [03-restore.md](03-restore.md);

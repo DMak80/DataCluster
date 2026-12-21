@@ -1,7 +1,7 @@
 # EtcdNode — агент etcd-узла и оркестратор etcd-контура установки
 
 Уровень 2. Описание компонента, его обязанностей и перечень функций.
-Уровень 3 — документы функций (`00`–`08`), уровень 4 — процессы и
+Уровень 3 — документы функций (`00`–`10`), уровень 4 — процессы и
 перечисления в `processes/` (ссылки на них — из документов уровня 3).
 
 ## 1. Назначение
@@ -22,7 +22,10 @@ supervisord, модель — [01-agent.md](01-agent.md)). Контейнер `e
   пересоздание, orphan-cleanup ([05-membership.md](05-membership.md),
   [06-node-supervision.md](06-node-supervision.md));
 - HTTP API с mTLS (`/api/*`, `/healthz`, `/metrics` на `:8080`), keepalive/
-  lease, журнал фаз ([07-api.md](07-api.md)).
+  lease, журнал фаз ([07-api.md](07-api.md)). Единственный прямой клиент
+  etcd: все etcd-вызовы — с кредами `etcdnode`
+  ([10-etcd-auth.md](10-etcd-auth.md) §2). API-шлюз клиентов: секции по CN
+  ([09-api-sections.md](09-api-sections.md) §2).
 
 Один лидер на кластер: единый лидер-клейм `/etcd/leader` (lease TTL 15 с)
 исполняет и состав/надзор, и DR-слепки/обслуживание; не-лидер продлевает
@@ -42,10 +45,13 @@ managed-узлы не создаются; внешние узлы автомат
 
 ## 2. Обязанности и границы
 
-- **Единственный писатель** домена `/etcd/*` (контракт —
-  [00-etcd-contract.md](00-etcd-contract.md)); панель ходит только через
-  HTTP API агента ([07-api.md](07-api.md)). Ветку `/workers/api_tls/**` пишут
-  seed (bootstrap) и лидер EtcdNode; панель её не пишет.
+- **Единственный писатель** домена `/etcd/*` и единственный клиент etcd
+  (контракт — [00-etcd-contract.md](00-etcd-contract.md),
+  [10-etcd-auth.md](10-etcd-auth.md) §2); панель и прочие клиенты — только
+  через HTTP API по своей секции
+  ([09-api-sections.md](09-api-sections.md) §2); панель etcd не читает.
+  Ветку `/workers/api_tls/**` пишут seed (bootstrap) и лидер EtcdNode;
+  панель её не пишет.
 - **Единственный**, кто меняет состав кластера etcd (member add/remove/
   promote), создаёт/удаляет managed-контейнеры и их volume: образ узла —
   `datacluster/etcdnode:dev`, конфигурация доставляется env
@@ -79,25 +85,31 @@ managed-узлы не создаются; внешние узлы автомат
 | Модель managed-узла и размещение | контейнер `etcd-node-<k>`, флаги etcd, тома, адресация по именам сети, Plain/Swarm | [04-placement.md](04-placement.md) |
 | Доводка состава и кворум | недобор (learner → promote), rolling-вывод, авто-замена мёртвого члена, external-члены | [05-membership.md](05-membership.md) |
 | Надзор managed-узлов | health-пробы, пересоздание, снос осиротевших объектов | [06-node-supervision.md](06-node-supervision.md) |
-| Внешний HTTP API | декларация состава, restart, `GET /api/config`, mTLS, дискавери | [07-api.md](07-api.md) |
+| Внешний HTTP API | секции `/api/etcd/*`, `/api/admin-panel/*`, `/api/discovery/nodes`; config GET/PUT, stop, password, discovery; mTLS | [07-api.md](07-api.md), [09-api-sections.md](09-api-sections.md) |
 | Эксплуатация | циклы и единое лидерство, надёжность, наблюдаемость, конфигурация, риски, HA-контур и вывод seed, восстановление | [08-operability.md](08-operability.md) |
+| Модель секций и авторизация | секции по CN клиентского серта, клиентские серты, redaction секретов | [09-api-sections.md](09-api-sections.md) |
+| Аутентификация etcd и бутстрап | auth etcd (`etcdnode`), доставка пароля, бутстрап seed; процесс G — `processes/g-etcd-auth.md` | [10-etcd-auth.md](10-etcd-auth.md) |
+| Останов и подъём | политика останова/подъёма по ролям, операция `POST /api/etcd/stop`; процесс H — `processes/h-node-stop.md` | [06-node-supervision.md](06-node-supervision.md) §5 |
 
 Точные автоматы — в процессах уровня 4 (`processes/`), перечисления — в
 `processes/enums.md`.
 
 ## 4. Взаимодействие
 
-- **Потребители API (панель администрирования) → EtcdNode**: только HTTP
-  API (`/api`, mTLS) — [07-api.md](07-api.md).
+- **Клиенты API**: панель — `/api/admin-panel/*`; EtcdNode-сосед —
+  `/api/etcd/*`; discovery — открыт
+  ([09-api-sections.md](09-api-sections.md) §2).
 - **EtcdNode → etcd**: свой узел `http://localhost:2379` (координация,
-  member-API `/v3/cluster/*`, слепок `/v3/snapshot/save`); статус/экспорт/
+  member-API `/v3/cluster/*`, слепок `/v3/snapshot/save`) с кредами
+  `etcdnode` ([10-etcd-auth.md](10-etcd-auth.md) §2); статус/экспорт/
   обслуживание слепков — localhost + client-грани членов из member list
   ([01-agent.md](01-agent.md) §2, [00-etcd-contract.md](00-etcd-contract.md)).
 - **EtcdNode → docker**: managed-контейнеры, self-stop seed, единая сеть
   контура установки и контейнеры объявленных сервисов —
   [04-placement.md](04-placement.md), [00-etcd-contract.md](00-etcd-contract.md) §6.
-- **Панель → EtcdNode**: читает `/workers/api_tls/**` только для проверки
-  и своего mTLS; мутации — только через HTTP API
+- **Панель → EtcdNode**: свой серт и ключ — через env (этап 2); проверка
+  сертов — через API ([09-api-sections.md](09-api-sections.md) §2);
+  мутации — только через HTTP API по своей секции
   ([07-api.md](07-api.md), [00-etcd-contract.md](00-etcd-contract.md) §1).
 - **EtcdNode → S3**: DR-слепки в etcd-backup кластер — [02-snapshots.md](02-snapshots.md) §1.
 - **Prometheus → EtcdNode**: `/metrics` на порту `:8080` каждого агента —
@@ -120,3 +132,6 @@ managed-узлы не создаются; внешние узлы автомат
   ([02-snapshots.md](02-snapshots.md) §2; [08-operability.md](08-operability.md) §3).
 - Смерть агента не роняет узел: supervisord перезапускает процесс, etcd-член
   живёт независимо ([01-agent.md](01-agent.md) §1).
+- Auth etcd и отсутствие docker-политики перезапуска —
+  [10-etcd-auth.md](10-etcd-auth.md) §2 и
+  [06-node-supervision.md](06-node-supervision.md) §5.

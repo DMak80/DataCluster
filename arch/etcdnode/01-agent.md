@@ -33,8 +33,9 @@ supervisord, роли узла, env-конфигурация, API и адрес�
     `--initial-cluster-state=new`, [processes/d-seed-lifecycle.md](processes/d-seed-lifecycle.md));
   - `etcdnode` — объединённый агент `EtcdNode.App` (env `ETCDNODE_*`, §3).
   Смерть любого процесса — перезапуск supervisord; etcd-член живёт
-  независимо от агента и наоборот. Restart-политика контейнера
-  `unless-stopped`.
+  независимо от агента и наоборот. Docker-политика перезапуска контейнера
+  не ставится; остановленный managed-узел поднимает repair лидера,
+  seed/external — владелец ([06-node-supervision.md](06-node-supervision.md) §5).
 - **Тома**: `/etcd-data` (volume `etcd-node-<k>-data` — данные etcd; у seed
   и внешних узлов имена томов — поставки) и `/snapshots` (volume
   `etcd-node-<k>-snapshots` — локальный кэш слепков; переживает пересоздание
@@ -42,9 +43,9 @@ supervisord, роли узла, env-конфигурация, API и адрес�
 - **Все узлы полноценные**: любой агент может стать лидером. Источник правды
   конфигурации агента — ветка `/settings/**` в etcd
   ([00-etcd-contract.md](00-etcd-contract.md) §5); env контейнера — минимальный
-  старт + фоллбек (§3). Лидер создаёт managed-узлы с минимальным env
-  (`ETCD_ARGS` + роль), идентичность узла (имя, advertise-URL) агент
-  вычисляет из hostname.
+  старт + фоллбек (§3). Лидер создаёт managed-узлы с env из §3
+  (`ETCD_ARGS`, роль, TLS-материал API, внутренний клиентский серт),
+  идентичность узла (имя, advertise-URL) агент вычисляет из hostname.
 
 ## 2. API, порты, адресация и наблюдаемость
 
@@ -52,9 +53,13 @@ supervisord, роли узла, env-конфигурация, API и адрес�
   `/api/*`, `/healthz`, `/metrics` (контракт — [07-api.md](07-api.md) §1–§2).
   Серверный серт — ключ `/workers/api_tls/etcdnode` (читается при старте;
   env-фоллбек — `ETCDNODE_API_TLS_{CERT,KEY,CLIENT_CA}`,
-  [07-api.md](07-api.md) §3); агент доверяет `client_ca_pem` этого ключа, а
-  клиентские серты сервисов не читает: свой клиентский серт получает сам
-  сервис из etcd. Клиентский серт обязателен для `/api`.
+  [07-api.md](07-api.md) §3); агент доверяет `client_ca_pem` этого ключа;
+  агент читает свой внутренний клиентский серт
+  `/workers/api_tls/clients/etcdnode` (env-фоллбек
+  `ETCDNODE_API_TLS_CLIENT_CERT/KEY`) и вызывает соседей по секции
+  `/api/etcd/*` ([09-api-sections.md](09-api-sections.md) §3); клиентские
+  серты сервисов агент не читает. Клиентский серт обязателен для закрытых
+  `/api/*` (открытая зона — [09-api-sections.md](09-api-sections.md) §1).
 - **Дискавери API**: каждый агент пишет свой lease-ключ `/etcd/api/<id>`
   (`<id>` — имя узла: `etcd-node-<k>`, `etcd-seed`, `etcd1/2/3`) и свой ключ
   живости `/etcd/instances/<id>` со значением — именем узла
@@ -62,7 +67,9 @@ supervisord, роли узла, env-конфигурация, API и адрес�
   `https://<имя узла>:8080`, в частности `https://etcd-node-<k>:8080` и
   `https://etcd-seed:8080`. Хост-публикация API не вводится: API доступен
   внутри сети контура по имени узла; прежние хост-порты 8087/8088 не
-  используются.
+  используются. Исключение — фаза бутстрапа seed: API seed публикуется на
+  host loopback (`127.0.0.1`), после бутстрапа публикация снимается;
+  managed/external host-портов не имеют (детали — этап 2).
 - **Взаимодействие с etcd**: свой узел — всегда `http://localhost:2379`
   (координация, lease/клеймы, member-API `/v3/cluster/*`, чтение
   `/etcd/config`, снятие слепка `/v3/snapshot/save`). Списка endpoints в
@@ -84,26 +91,38 @@ supervisord, роли узла, env-конфигурация, API и адрес�
 (перечень ключей, форматы и дефолты — [00-etcd-contract.md](00-etcd-contract.md) §5).
 Env контейнера — минимальный старт и фоллбек:
 
-- **managed-узел** — env РОВНО из двух переменных: `ETCD_ARGS` (флаги etcd,
-  [04-placement.md](04-placement.md) §2) и `ETCDNODE_ROLE=managed`. Имя узла —
+- **managed-узел** — env РОВНО из переменных: `ETCD_ARGS` (флаги etcd,
+  [04-placement.md](04-placement.md) §2), `ETCDNODE_ROLE=managed`,
+  `ETCDNODE_API_TLS_CERT`, `ETCDNODE_API_TLS_KEY`, `ETCDNODE_API_TLS_CLIENT_CA`,
+  `ETCDNODE_API_TLS_CLIENT_CERT`, `ETCDNODE_API_TLS_CLIENT_KEY` (TLS-материал API
+  и внутренний клиентский серт CN `etcdnode` — лидер читает из etcd и
+  подставляет в env при создании контейнера,
+  [09-api-sections.md](09-api-sections.md) §3). Имя узла —
   hostname контейнера (`etcd-node-<k>`); `ETCDNODE_API_ADVERTISE_URL`
   вычисляется агентом как `https://<hostname>:8080`; всё остальное (пороги,
   циклы/watchdog, параметры слепков, docker-транспорт, S3 CA) читается из
   `/settings/**`.
 - **seed-контейнер** — исключение: env передаётся полностью (панель старта
-  кладёт все настройки `ETCDNODE_*` + TLS PEM + N узлов; панель старта —
-  отдельный компонент, сводка — [README.md](README.md) §1); seed
-  конфигурируется только
+  кладёт все настройки `ETCDNODE_*` + TLS PEM + N узлов + публичную часть
+  временного CA; панель старта — отдельный компонент, сводка —
+  [README.md](README.md) §1); помимо общего набора (ниже), env seed'а
+  содержат `ETCDNODE_BOOTSTRAP_CA_PEM` (публичная часть временного CA
+  (PEM)) и `ETCDNODE_API_TLS_CLIENT_CERT`/`ETCDNODE_API_TLS_CLIENT_KEY`
+  (внутренний клиентский серт CN `etcdnode` (PEM; при отсутствии ключей
+  seed выпускает их из `client_ca_key_pem`)); seed конфигурируется только
   по env и на бутстрапе пишет свои настройки в `/settings/**`
   ([00-etcd-contract.md](00-etcd-contract.md) §5).
-- **external-узлы** (стенд) — полный env поставки; при отсутствии ключей
+- **external-узлы** (стенд) — полный env поставки; набор
+  `ETCDNODE_API_TLS_*` — тот же, что у seed, но без `ETCDNODE_BOOTSTRAP_CA_PEM`
+  (временный CA нужен только фазе бутстрапа seed); при отсутствии ключей
   `/settings/**` конфигурация берётся из env-фоллбека (секции `EtcdNode:*`,
   значения по умолчанию — как в каноне).
 
 Env-фоллбек действует при ОТСУТСТВИИ ключа в etcd: отсутствующий ключ →
 значение из env (`ETCDNODE_*`), у env — дефолт канона. Источник
-эффективного конфигурации различим (`GET /api/config`, `source` =
-`etcd` | `env-fallback` — [07-api.md](07-api.md) §2).
+эффективного конфигурации различим (`GET /api/etcd/config` или
+`GET /api/admin-panel/config`, одно тело — [07-api.md](07-api.md) §2;
+`source` = `etcd` | `env-fallback`).
 
 ```
 ETCD_ARGS=<флаги etcd: --name, --data-dir, peer/client URLs, ...>
@@ -114,17 +133,23 @@ ETCDNODE_ROLE=managed|seed|external
 Полный env seed/external-контейнеров (панель/поставка) — те же секции
 `ETCDNODE_*`, что и раньше: `ETCDNODE_NODE_NAME`,
 `ETCDNODE_API_ADVERTISE_URL`, `ETCDNODE_API_TLS_{CERT,KEY,CLIENT_CA}`,
+`ETCDNODE_BOOTSTRAP_CA_PEM` (только seed),
+`ETCDNODE_API_TLS_CLIENT_CERT`/`ETCDNODE_API_TLS_CLIENT_KEY` (внутренний
+клиентский серт CN `etcdnode`),
 `ETCDNODE_DOCKER__*` (TLS/SSH/hosts/network/images),
 `ETCDNODE_THRESHOLDS__*`, `ETCDNODE_LOOPS__*` (вкл. watchdog),
 `ETCDNODE_SNAPSHOTS__*`, `ETCDNODE_S3_CA_PEM`, `ETCDNODE_NODES` (seed —
-декларация N для bootstrap-записи `/etcd/config`).
+декларация N для bootstrap-записи `/etcd/config`). Пароль etcd в env ни у
+одной роли не передаётся (переменной пароля в env нет —
+[10-etcd-auth.md](10-etcd-auth.md) §2).
 
 - **`/settings/services/**` и `/settings/adminpanel/**` — не конфигурация
-  агента** и в `GET /api/config` не входят: декларации сервисов читает лидер
-  ([00-etcd-contract.md](00-etcd-contract.md) §6), настройки панели — панель
-  ([00-etcd-contract.md](00-etcd-contract.md) §7).
+  агента** и в эффективный конфиг не входят: декларации сервисов читает
+  лидер ([00-etcd-contract.md](00-etcd-contract.md) §6), настройки панели —
+  панель ([00-etcd-contract.md](00-etcd-contract.md) §7).
 - **Секции `EtcdNode:Etcd` (endpoints etcd) нет** — свой узел всегда
-  `http://localhost:2379`. `GET /api/config` отдаёт группы `thresholds`,
+  `http://localhost:2379`. `GET /api/etcd/config` или
+  `GET /api/admin-panel/config` отдают группы `thresholds`,
   `loops`, `nodeSnapshot`, `docker` ([07-api.md](07-api.md) §2).
 - **Креды/endpoints/bucket S3 в конфигурации НЕТ** — цель слепков агент
   резолвит из `/s3/clusters/` ([02-snapshots.md](02-snapshots.md) §1).
@@ -138,8 +163,9 @@ ETCDNODE_ROLE=managed|seed|external
     ([08-operability.md](08-operability.md) §1);
   - docker-транспорт/образ/сеть — при следующей операции транспортировки
     ([04-placement.md](04-placement.md) §2);
-  - серверный серт API — по канону рестартом (`POST /api/restart`,
-    [07-api.md](07-api.md) §2);
+  - серверный серт API — `POST /api/etcd/stop` и подъём владельцем
+    (managed — repair лидера; seed/external — владелец),
+    [06-node-supervision.md](06-node-supervision.md) §5;
   - невалидный набор не применяется, прежние значения сохраняются, факт
     отказа — в лог агента.
 - **Fail-fast старта** (полный перечень правил — [08-operability.md](08-operability.md) §5):
@@ -154,12 +180,14 @@ ETCDNODE_ROLE=managed|seed|external
 
 ## 4. Жизненный цикл агента
 
-- **Порядок старта**: локальный etcd → процессы агента → (seed) member check →
-  bootstrap-запись `/settings/**` + `/workers/api_tls/etcdnode` + `/etcd/config`
-  ([processes/d-seed-lifecycle.md](processes/d-seed-lifecycle.md) §0) → чтение
-  конфигурации (`/settings/**`, env-фоллбек) → чтение серта API → API → циклы →
-  поллер настроек. Ошибка любого шага — fail-fast (supervisord перезапускает
-  агента, `autorestart=true`).
+- **Порядок старта**: локальный etcd → API на env-серте и временном CA
+  (фаза бутстрапа; host loopback — исключение §2) → проба auth
+  ([processes/g-etcd-auth.md](processes/g-etcd-auth.md)) → (seed) ожидание
+  пароля от стартовой панели → member check → bootstrap auth →
+  bootstrap-записи → переключение доверия API на CA контура → циклы;
+  для managed/external — API на env-серте → проба auth → пароль от лидера
+  ([10-etcd-auth.md](10-etcd-auth.md) §3) → циклы. Ошибка любого шага —
+  fail-fast (supervisord перезапускает агента, `autorestart=true`).
 - **Старт**: ClaimStore ставит и продлевает lease-ключи `/etcd/instances/<id>`
   и `/etcd/api/<id>` (lease TTL 15 с, keepalive-цикл 5 с), пытается
   захватить единый лидер-клейм `/etcd/leader` (txn `version==0`, lease TTL

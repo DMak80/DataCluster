@@ -20,7 +20,8 @@ A0 кворум-гейт: /v3/maintenance/status → LeaderMemberId; лидер�
    http://etcd-node-<k>:2380) и external
 A1 декларация: /etcd/config нет/битая — только наблюдение (N=0), тик успешен
 A2 резюм: managed-член в state=PROVISIONING — доводим (контейнер без
-   host-публикаций, затем promote); иначе — A3
+   host-публикаций, затем promote); перед promote — подтверждение auth и
+   выдача пароля ([10-etcd-auth.md](../10-etcd-auth.md) §3); иначе — A3
 A3 авто-замена: мёртвый managed-член (порог NodeDeadSec, окружение не
    восстановлено, не лидер) → вывод (фаза replacing, том сносится);
    недобор доберёт следующим тиком
@@ -36,11 +37,14 @@ A5 недобор (managed < N): добавление —
    state=PROVISIONING → контейнер (флаги [04-placement.md](../04-placement.md) §2, initial-cluster — полный
    состав + сам узел, единая сеть контура установки, без host-публикаций) →
    health-ожидание
-   (бюджет NodeBootSec); не поднялся — член выводится (том не создан),
+   (бюджет NodeBootSec); после подъёма API лидер выдаёт пароль
+   POST /api/etcd/password ([10-etcd-auth.md](../10-etcd-auth.md) §3,
+   переходы — [g-etcd-auth.md](g-etcd-auth.md) §3) и ждёт подтверждения
+   auth; не поднялся или не подтвердил auth — член выводится (том не создан),
    повтор следующим тиком новым номером;
    фаза promoting: promote learner (etcd отвергает промоут отстающего —
    transient, ретрай тиком; уже-voting — сверка по факту ДО вызова) →
-   state=RUNNING → фаза done
+   state=RUNNING (voting + auth подтверждена) → фаза done
 A6 состав сошёлся: очистка осиротевших КЛЮЧЕЙ — листы /etcd/nodes/<k>/*
    без члена в составе и без docker-объекта (краш-окно
    вывода не оставляет вечных ключей); фаза cleanup-orphans

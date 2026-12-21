@@ -31,7 +31,9 @@ C2 решение снятия (чистая функция расписания
    последняя выгрузка старше MinIntervalSec; изменения только в пульсе —
    снятия нет, тик успешен (ошибка прошлого тика гасится)
 C3 снятие: revision своего etcd (тик, ДО save) → /v3/snapshot/save на
-   http://localhost:2379 → локальный том /snapshots (ретенция
+   http://localhost:2379 — с кредами `etcdnode`
+   ([10-etcd-auth.md](../10-etcd-auth.md) §2; контракт —
+   [../02-snapshots.md](../02-snapshots.md) §2) → локальный том /snapshots (ретенция
    RetentionFiles, файл SnapshotJob; ПЕРЕД созданием нового слепка
    удаляются локальные части прежних выгрузок, если не удалились после
    отправки) → потоковый проход за sha256 по локальному файлу (файл
@@ -78,8 +80,9 @@ C3 снятие: revision своего etcd (тик, ДО save) → /v3/snapshot
      (один плановый интервал, [../02-snapshots.md](../02-snapshots.md) §2);
      цикл — короткий сон RetryIntervalSec
 C4 обслуживание контура: compact + defrag каждого члена последовательно
-   (client-грани из member list), не чаще MaintenanceIntervalMin;
-   отказ — warning, тик не фейлит
+   (client-грани из member list) — по аутентифицированной client-грани с
+   кредами `etcdnode` ([10-etcd-auth.md](../10-etcd-auth.md) §2), не чаще
+   MaintenanceIntervalMin; отказ — warning, тик не фейлит
 C5 повторный расчёт отставания ПОСЛЕ снятия: первый транзиент мог увести
    статус в FAILED уже после расчёта «до» — иначе цикл ушёл бы в длинный
    сон с невыгруженным слепком; отставание → сон RetryIntervalSec, иначе —

@@ -3,15 +3,16 @@
 Уровень 4. Таблицы всех значений ограниченных наборов, которые использует
 агент EtcdNode. Формат ключей и контракт — [00-etcd-contract.md](../00-etcd-contract.md);
 процессы — [A](a-membership.md), [B](b-node-supervisor.md),
-[C](c-snapshot-export.md), [D](d-seed-lifecycle.md).
+[C](c-snapshot-export.md), [D](d-seed-lifecycle.md),
+[G](g-etcd-auth.md), [H](h-node-stop.md).
 
 ## 1. Состояние managed-узла (`/etcd/nodes/<k>/state`)
 
 | Значение | Что означает | Кто пишет | Выходы |
 |---|---|---|---|
 | `NOT_INITIALIZED` | Лист узла создан до member-add; узел ещё не заявлен членом | агент-лидер (подготовка add) | `PROVISIONING` — [A](a-membership.md) |
-| `PROVISIONING` | Член добавлен (learner), контейнер создаётся/пересоздаётся; promote ещё не прошёл | агент-лидер | `RUNNING` — promote + подтверждённый подъём [A](a-membership.md)/[B](b-node-supervisor.md) |
-| `RUNNING` | Член voting, health-проба клиентской грани отвечает | агент-лидер | `UNREACHABLE` — молчание дольше `NodeDeadSec` или член unstarted [B](b-node-supervisor.md); вывод — [A](a-membership.md) |
+| `PROVISIONING` | Член добавлен (learner), контейнер создан/пересоздан, API отвечает; пароль ещё не подтверждён или promote не прошёл | агент-лидер | `RUNNING` — promote + подтверждённый подъём [A](a-membership.md)/[B](b-node-supervisor.md) |
+| `RUNNING` | Член voting, auth etcd подтверждена, health-проба клиентской грани отвечает | агент-лидер | `UNREACHABLE` — молчание дольше `NodeDeadSec` или член unstarted [B](b-node-supervisor.md); вывод — [A](a-membership.md) |
 | `UNREACHABLE` | Узел молчит/unstarted дольше `NodeDeadSec`; деструктива нет | агент-лидер | `RUNNING` — возврат пробы [B](b-node-supervisor.md); вывод при авто-замене — [A](a-membership.md) |
 | `REMOVING` | Идёт вывод узла (перебор/замена) | агент-лидер | листы `nodes/<k>/*` удаляются — [A](a-membership.md) |
 
@@ -58,5 +59,43 @@ takeover продолжает её по фактам (member в списке? le
 | Значение | Что означает | Поведение |
 |---|---|---|
 | `managed` | managed-узел `etcd-node-<k>` (создан/пересоздан агентом-лидером) | полный агент; входит в managed-состав; пересоздаётся надзором, выводится доводкой; автоматический вывод seed к нему не применяется |
-| `seed` | seed-узел `etcd-seed` (external-член, `--initial-cluster-state=new`) | полный агент; после выполнения условия вывода передаёт лидерство etcd (если лидер), вызывает `member remove` для себя и останавливает свой контейнер — [D](d-seed-lifecycle.md); до этого остаётся участником |
+| `seed` | seed-узел `etcd-seed` (external-член, `--initial-cluster-state=new`) | полный агент; после подтверждённой auth etcd ([G](g-etcd-auth.md) §4); после выполнения условия вывода передаёт лидерство etcd (если лидер), вызывает `member remove` для себя и останавливает свой контейнер — [D](d-seed-lifecycle.md); до этого остаётся участником |
 | `external` | внешний узел (стендовые `etcd1/2/3`) | полный агент (API, слепки, участие в выборах лидера агента); автоматически не выводится; при `N=0` — режим наблюдения, managed-узлы не создаются |
+
+Docker-политика перезапуска контейнеров EtcdNode не ставится; подъём —
+[06-node-supervision.md](../06-node-supervision.md) §5.
+
+## 6. Состояния g (аутентификация etcd и бутстрап seed)
+
+| Значение | Что означает | Кто наблюдает/устанавливает | Переходы |
+|---|---|---|---|
+| `ETCD_STARTING` | старт агента, ожидание доступности локального etcd | агент каждого узла | см. [G](g-etcd-auth.md) §2 |
+| `AUTH_PROBE` | проверка auth etcd range-запросом без кредов | агент каждого узла | см. [G](g-etcd-auth.md) §2 |
+| `ETCD_AUTH_DISABLED` | etcd доступен, auth выключен; допустимо только у свежего seed | агент каждого узла | см. [G](g-etcd-auth.md) §2 |
+| `ETCD_AUTH_ENABLED` | etcd доступен, auth включён, пароля в памяти нет | агент каждого узла | см. [G](g-etcd-auth.md) §2 |
+| `ETCD_AUTH_VERIFYING` | пароль получен, идёт проверка аутентифицированным запросом | агент каждого узла | см. [G](g-etcd-auth.md) §2 |
+| `ETCD_AUTHENTICATED` | креды приняты, штатная работа | агент каждого узла | см. [G](g-etcd-auth.md) §2 |
+| `ETCD_AUTH_REJECTED` | etcd отверг пароль; нужен другой пароль/разбор | агент каждого узла | см. [G](g-etcd-auth.md) §2 |
+| `MEMBER_CHECK` | seed читает member list ДО любых записей | seed-агент | см. [G](g-etcd-auth.md) §2 |
+| `BOOTSTRAP_AUTH` | seed создаёт учётку `etcdnode`/роль `root` и включает auth | seed-агент | см. [G](g-etcd-auth.md) §2 |
+| `BOOTSTRAP_WRITE` | seed пишет отсутствующие ключи после включения auth | seed-агент | см. [G](g-etcd-auth.md) §2 |
+| `GRACEFUL_STOP` | seed не первичный: штатная остановка без записей | seed-агент | см. [G](g-etcd-auth.md) §2 |
+
+## 7. Состояния доставки пароля
+
+| Значение | Что означает | Где переходы |
+|---|---|---|
+| `PASSWORD_UNSET` | пароля в памяти нет | [G](g-etcd-auth.md) §3 |
+| `PASSWORD_SENDING` | лидер отправил пароль, подтверждения нет | [G](g-etcd-auth.md) §3 |
+| `PASSWORD_CONFIRMED` | агент подтвердил аутентификацию | [G](g-etcd-auth.md) §3 |
+| `PASSWORD_REJECTED` | агент отверг пароль: 409/ошибка | [G](g-etcd-auth.md) §3 |
+
+## 8. Состояния останова узла
+
+| Значение | Что означает | Где переходы |
+|---|---|---|
+| `RUNNING` | контейнер работает | [H](h-node-stop.md) §2 |
+| `STOP_REQUESTED` | запрос принят, 202 отдан | [H](h-node-stop.md) §2 |
+| `STOPPING` | docker-stop выполняется | [H](h-node-stop.md) §2 |
+| `STOPPED` | контейнер остановлен | [H](h-node-stop.md) §2 |
+| `STOP_FAILED` | docker-stop не удался, повтор на следующем тике | [H](h-node-stop.md) §2 |

@@ -1,15 +1,22 @@
 # EtcdNode: внешний HTTP API
 
-Уровень 3. Функция «внешний интерфейс»: приём декларации состава, управление
-контейнером узла, серверный серт и дискавери. Ключи домена —
+Уровень 3. Функция «внешний интерфейс»: секции API, приём декларации состава,
+останов контейнера узла, серверный серт и дискавери. Ключи домена —
 [00-etcd-contract.md](00-etcd-contract.md); модель агента —
-[01-agent.md](01-agent.md).
+[01-agent.md](01-agent.md); секции и авторизация —
+[09-api-sections.md](09-api-sections.md); аутентификация etcd —
+[10-etcd-auth.md](10-etcd-auth.md); процессы —
+[processes/g-etcd-auth.md](processes/g-etcd-auth.md),
+[processes/h-node-stop.md](processes/h-node-stop.md).
 
 ## 1. Грань и аутентификация
 
 Та же mTLS-грань, что `/healthz` и `/metrics` (порт `:8080`): клиентский
-сертификат на TLS-хендшейке опционален, но для префикса `/api` обязателен — клиенты
-(панель) аутентифицируются клиентским сертом per-install API-CA; запрос
+сертификат на TLS-хендшейке опционален, но для префикса `/api` (кроме
+discovery) обязателен — клиент аутентифицируется клиентским сертом; CN
+определяет секцию ([09-api-sections.md](09-api-sections.md) §2). Открыты:
+`GET /healthz`, `GET /metrics`,
+`GET /api/discovery/nodes`; остальные `/api/*` — закрытые: запрос в
 `/api` без валидного серта — 401. `/healthz` и `/metrics` — открытая грань
 доверенной docker-сети (паттерн Patroni REST; скрейп метрик — `https` +
 `ca_file`).
@@ -21,18 +28,88 @@ seed, external) на `:8080`; URL — `https://<имя узла>:8080`
 
 ## 2. Эндпоинты
 
-| Метод+путь | Назначение | Коды |
+Общие коды: 401/403 применяются до обработчика для всех закрытых строк
+([09-api-sections.md](09-api-sections.md) §6); 503 — etcd недоступен или
+агент не аутентифицирован в etcd.
+
+| Метод+путь | Тело/ответ | Коды |
 |---|---|---|
-| `PUT /api/etcd/config` | декларация состава: тело `{"nodes":N}` → put `/etcd/config` (замещение целиком; 0 — managed-узлов нет, только наблюдение). Валидация `N` — целое 0..7; гвард кворума — итоговое число членов (external + N) ≥ 3; понижение N запускает rolling-вывод managed-узлов (по одному за тик, [05-membership.md](05-membership.md) §3) | 200 / 400 / 409 / 503 |
-| `POST /api/restart` | штатный graceful-stop контейнера `etcdNode` (агент и etcd): 202, затем остановка контейнера; docker-политика `unless-stopped` поднимает контейнер заново; серт и конфиг применяются при следующем старте; lease гаснут ≤ 15 с, если узел был лидером — лидерство уходит другому агенту | 202 |
-| `GET /api/config` | эффективный конфиг агента (read-only, mTLS-зона `/api`): тело-объект с полем `source` — `etcd` (значения из `/settings/**`) либо `env-fallback` (ключей нет — env контейнера; контракт — [00-etcd-contract.md](00-etcd-contract.md) §5) + группы camelCase — `thresholds{nodeBootSec,nodeDeadSec,healthIntervalSec}`, `loops{scanIntervalSec,keepaliveSec,watchdog{...}}`, `nodeSnapshot{intervalMin,minIntervalSec,maintenanceIntervalMin,retentionFiles,retentionObjects,retryIntervalSec,timeoutSec}` (параметры агента EtcdNode из `/settings/**` — [01-agent.md](01-agent.md) §3), `docker{mode,network,images{etcdNode}}`. Наружу НЕ выходят: `Api`/TLS, `Docker.Tls`/`Ssh`, S3 CA-бандл. Пороги/циклы/слепки применяются на лету (поллинг `/settings/**`, [01-agent.md](01-agent.md) §3); рестарт — только для серта API | 200 |
+| `GET /healthz` | health-секции агента | 200 |
+| `GET /metrics` | Prometheus | 200 |
+| `GET /api/discovery/nodes` | массив живых EtcdNode | 200, 503 |
+| `GET /api/etcd/config` | эффективный конфиг (подраздел «Эффективный конфиг») | 200, 503 |
+| `PUT /api/etcd/config` | `{"nodes":N}` (подраздел «Декларация состава») | 200, 400, 409, 503 |
+| `POST /api/etcd/stop` | пусто; 202 до останова | 202, 503 |
+| `POST /api/etcd/password` | `{"password":"<строка>"}` | 200, 400, 409, 503 |
+| `GET /api/admin-panel/config` | эффективный конфиг (подраздел «Эффективный конфиг») | 200, 503 |
+| `PUT /api/admin-panel/config` | `{"nodes":N}` (подраздел «Декларация состава») | 200, 400, 409, 503 |
+| `POST /api/admin-panel/keys` | `{"prefixes":[...]}` → `{"items":[...]}` | 200, 400, 503 |
+| `GET /api/admin-panel/cluster/members` | члены etcd | 200, 503 |
+| `GET /api/admin-panel/cluster/alarms` | тревоги etcd | 200, 503 |
+| `GET /api/admin-panel/cluster/maintenance` | статус обслуживания | 200, 503 |
+| `/api/s3worker/*` | зарезервировано; операций нет | 404 |
 
-Протокол записи декларации: RMW по `mod_revision` (ключа нет — txn
-`version==0`), `created_unix` исходной декларации сохраняется; проигранная
-гонка — 503, клиент повторяет ([00-etcd-contract.md](00-etcd-contract.md) §2).
-Запись декларации выполняет API-обработчик любого живого агента.
+Прежние маршруты операции рестарта и публичного чтения конфига удалены без
+замены: обращения к ним получают 404. Замена операции рестарта —
+`POST /api/etcd/stop` плюс подъём владельцем
+([06-node-supervision.md](06-node-supervision.md) §5,
+[processes/h-node-stop.md](processes/h-node-stop.md)).
 
-## 3. Серверный серт и дискавери
+### Эффективный конфиг
+
+Тело ответа `GET /api/etcd/config` и `GET /api/admin-panel/config` — одно
+и то же: объект с полем `source` — `etcd` (значения из `/settings/**`) либо
+`env-fallback` (ключей нет — env контейнера; контракт —
+[00-etcd-contract.md](00-etcd-contract.md) §5) + группы camelCase —
+`thresholds{nodeBootSec,nodeDeadSec,healthIntervalSec}`,
+`loops{scanIntervalSec,keepaliveSec,watchdog{...}}`,
+`nodeSnapshot{intervalMin,minIntervalSec,maintenanceIntervalMin,retentionFiles,retentionObjects,retryIntervalSec,timeoutSec}`
+(параметры агента EtcdNode из `/settings/**` —
+[01-agent.md](01-agent.md) §3), `docker{mode,network,images{etcdNode}}`.
+Наружу НЕ выходят: `Api`/TLS, `Docker.Tls`/`Ssh`, S3 CA-бандл.
+Пороги/циклы/слепки применяются на лету (поллинг `/settings/**`,
+[01-agent.md](01-agent.md) §3); применение нового серверного серта —
+`POST /api/etcd/stop` и подъём владельцем (§3).
+
+### Декларация состава
+
+Тело `PUT /api/etcd/config` и `PUT /api/admin-panel/config` —
+`{"nodes":N}`: put `/etcd/config` (замещение целиком; 0 — managed-узлов нет,
+только наблюдение). Валидация `N` — целое 0..7; гвард кворума — итоговое
+число членов (external + N) ≥ 3; понижение N запускает rolling-вывод
+managed-узлов (по одному за тик, [05-membership.md](05-membership.md) §3).
+Протокол записи: RMW по `mod_revision` (ключа нет — txn `version==0`),
+`created_unix` исходной декларации сохраняется; проигранная гонка — 503,
+клиент повторяет ([00-etcd-contract.md](00-etcd-contract.md) §2). Запись
+декларации выполняет API-обработчик любого живого агента. Панель ходит
+только в свою секцию `/api/admin-panel/*`; `/api/etcd/*` — секция EtcdNode
+([09-api-sections.md](09-api-sections.md) §2).
+
+### Тела операций
+
+- `POST /api/etcd/password`: пароль не логируется, не возвращается и не
+  пишется на диск; повтор с тем же паролем — 200; другой пароль при уже
+  установленном — 409 без изменения; пустая строка — 400 (контракт —
+  [10-etcd-auth.md](10-etcd-auth.md) §5).
+- `POST /api/etcd/stop`: тело не читается; 202 отдаётся до останова;
+  повторный вызов на останавливаемом/остановленном контейнере — 202
+  (идемпотентно); 409 не используется: операция разрешена всем ролям
+  ([processes/h-node-stop.md](processes/h-node-stop.md) §4).
+- `POST /api/admin-panel/keys`: тело —
+  `{"prefixes":["/etcd/config","/etcd/nodes/","/etcd/snapshots","/settings/services/","/settings/adminpanel/","/settings/docker/network","/workers/api_tls/"]}`;
+  пустой список или префикс без ведущего `/` — 400; ответ —
+  `{"items":[…]}`, элемент — `{"key":"<ключ>","value_b64":"<base64>","mod_revision":<int>,"version":<int>}`
+  либо `{"key":"<ключ>","error":"<причина>"}` (непарсящееся редактируемое
+  значение — [09-api-sections.md](09-api-sections.md) §5); ключи при
+  пересечении префиксов не дублируются; порядок — по ключу.
+- `GET /api/admin-panel/cluster/members`:
+  `{"members":[{"id":"<hex>","name":"<имя>","peer_urls":["..."],"client_urls":["..."],"is_learner":<bool>}]}`.
+- `GET /api/admin-panel/cluster/alarms`:
+  `{"alarms":[{"member_id":"<hex>","alarm":"NONE|NOSPACE|CORRUPT"}]}`.
+- `GET /api/admin-panel/cluster/maintenance`:
+  `{"members":[{"id":"<hex>","endpoint":"http://<имя>:2379","reachable":<bool>,"version":"<версия>","db_size":<int>,"leader":<bool>,"raft_term":<int>,"errors":["..."]}]}`.
+
+## 3. Серверный серт, клиентские серты и дискавери
 
 **Серверный серт API** — ключ `/workers/api_tls/etcdnode` (канон ключа —
 [00-etcd-contract.md](00-etcd-contract.md) §1; пишут seed на бутстрапе и
@@ -42,32 +119,49 @@ seed, external) на `:8080`; URL — `https://<имя узла>:8080`
 обратная совместимость); env-секреты
 `ETCDNODE_API_TLS_{CERT,KEY,CLIENT_CA}` — бутстрап-фолбэк при отсутствии
 ключа/поля. Серт — материал входящей грани: исходящие коммуникации агента
-(etcd, docker, S3) его не используют. Обновление серта — по канону рестартом
-(`POST /api/restart`). Панель читает только метаданные серта и
-`client_ca_pem`; его `key_pem` и `client_ca_key_pem` панель не читает и не
-отдаёт.
+(etcd, docker, S3) его не используют. Применение нового серверного серта —
+`POST /api/etcd/stop` и подъём владельцем: managed — repair лидера,
+seed/external — владелец
+([06-node-supervision.md](06-node-supervision.md) §5,
+[processes/h-node-stop.md](processes/h-node-stop.md)). Метаданные серта и
+`client_ca_pem` панель видит только через API с redaction
+([09-api-sections.md](09-api-sections.md) §5); `key_pem` и
+`client_ca_key_pem` не отдаются.
 
 **Клиентские серты** — ключи `/workers/api_tls/clients/<name>`
-([00-etcd-contract.md](00-etcd-contract.md) §1): пишет только лидер EtcdNode
-по декларации сервиса (`api-client=true`); внешней инициации выпуска нет.
-Читает сам сервис свой `cert_pem`+`key_pem` из etcd; панель читает свой
-`/workers/api_tls/clients/adminpanel` для mTLS и чужие клиентские серты —
-только `cert_pem` для проверки.
+([00-etcd-contract.md](00-etcd-contract.md) §1): пишет только лидер EtcdNode;
+внешней инициации выпуска нет. Свой `cert_pem`+`key_pem` каждый сервис
+получает через env контейнера при создании (лидер читает из etcd и
+подставляет в env); панель получает свой серт и ключ через env контейнера
+(этап 2/7); API-обработчик `admin-panel` отдаёт redacted-значения
+([09-api-sections.md](09-api-sections.md) §5). Внутренний клиент
+`clients/etcdnode` (CN `etcdnode`) читает каждый агент — для вызовов
+соседей-EtcdNode ([09-api-sections.md](09-api-sections.md) §3).
 
-**Дискавери API** — lease-ключ `/etcd/api/<id>` (TTL 15 с;
-[00-etcd-contract.md](00-etcd-contract.md) §1): каждый агент ставит его сам
-при старте; `<id>` — имя узла (`etcd-node-<k>`, `etcd-seed`, `etcd1/2/3`);
+**Дискавери** — `GET /api/discovery/nodes` (открытая зона,
+[09-api-sections.md](09-api-sections.md) §1): агрегирует lease-ключи
+`/etcd/api/<id>` (TTL 15 с;
+[00-etcd-contract.md](00-etcd-contract.md) §1; каждый агент ставит свой ключ
+при старте; `<id>` — имя узла (`etcd-node-<k>`, `etcd-seed`, `etcd1/2/3`)) и
+отдаёт массив
+`[{"url":"https://etcd-node-1:8080","instance":"etcd-node-1","since_unix":0,"cert_thumbprint":"…"}]`;
 URL — из `EtcdNode:Api:AdvertiseUrl` (env `ETCDNODE_API_ADVERTISE_URL`,
-достижим панелью, `https`). Панель зовёт любой живой ключ (failover на
-следующий; все умерли — 503 + critical-алерт `worker-api-unreachable`,
-target `etcdnode`).
+`https`). Etcd недоступен / агент не аутентифицирован — 503. Мёртвые агенты
+выпадают вместе с истечением lease (TTL 15 с). Клиенты (панель, будущие
+воркеры) опрашивают discovery раз в 5 с и хранят последний полученный
+список; панель больше не читает
+`/etcd/api/*` напрямую из etcd — источник —
+discovery. Конкретика клиента — его контракт (панель — этап 2).
 
 ## 4. Потребители
 
-- **AdminPanel** — клиент мутаций состава и restart и читатель
-  `GET /api/config`; наблюдает `/healthz`, `/metrics`, `/etcd/api/*` и
-  проекцию домена. Серты API панель не генерирует, не загружает и не
-  удаляет: проверка — read-only, материал mTLS — из etcd
-  ([00-etcd-contract.md](00-etcd-contract.md) §1, §7).
-- **Приложения** в API не ходят: потребители контура подключаются к etcd по
-  env endpoints поставки (их адресация — вне домена задачи).
+- **AdminPanel** — клиент только секции `/api/admin-panel/*`: декларация
+  состава, чтение конфига, чтение ключей, кластерные метаданные
+  ([09-api-sections.md](09-api-sections.md) §2). Панель etcd не читает и
+  рестарт не вызывает; источник живых узлов — discovery
+  (`GET /api/discovery/nodes`, §3).
+- **EtcdNode-сосед** — клиент секции `/api/etcd/*`: config, stop, password
+  ([09-api-sections.md](09-api-sections.md) §2).
+- **S3Worker** (будущее) — задел секции `/api/s3worker/*`; операций нет
+  ([09-api-sections.md](09-api-sections.md) §2).
+- **Приложения** в API не ходят.
