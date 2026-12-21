@@ -156,11 +156,13 @@ Per-install S3-пар НЕТ (цель резолвится из `/s3/`).
   `etcd-seed`; managed/external host-портов не имеют; seed на фазу бутстрапа
   публикует API на `127.0.0.1`, после бутстрапа хост-публикация снимается
   (этап 2). Seed — bootstrap-писатель
-  конфигурации: member check → запись ОТСУТСТВУЮЩИХ ключей `/settings/**`,
-  `/workers/api_tls/etcdnode` и `/etcd/config`
-  ([00-etcd-contract.md](00-etcd-contract.md) §5,
-  [processes/d-seed-lifecycle.md](processes/d-seed-lifecycle.md) §0);
-  существующие ключи не перезаписываются. Агент при старте поднимает
+  конфигурации: member check ДО любых записей, auth включается ДО
+  bootstrap-записей — запись ТОЛЬКО отсутствующих ключей `/settings/**`,
+  `/workers/api_tls/etcdnode`, `/workers/api_tls/clients/etcdnode`,
+  `/etcd/config` ([10-etcd-auth.md](10-etcd-auth.md) §4,
+  [processes/g-etcd-auth.md](processes/g-etcd-auth.md) §4,
+  [00-etcd-contract.md](00-etcd-contract.md) §5); существующие ключи не
+  перезаписываются. Агент при старте поднимает
   mTLS API, пишет свои `/etcd/instances/etcd-seed` и `/etcd/api/etcd-seed`,
   берёт лидер-клейм `/etcd/leader`, читает `/etcd/config`; при отсутствии
   декларации или `N=0` — только наблюдение; иных ключей
