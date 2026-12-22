@@ -179,6 +179,11 @@
    `EtcdNodeApiFactory.cs` (`EtcdNode.IntegrationTests/Api/` —
    `LocalhostRewritingGateway` рерайтит client URL лидера
    `http://etcd-seed:2379` на endpoint фикстуры).
+   Ускорение интеграционных тестов — коммит `00d47e0` (только тестовые
+   файлы; продуктовый код и бюджеты/дедлайны не менялись):
+   `EtcdNodeEnvironment.cs`, `SnapshotAgentTests.cs`,
+   `MembershipProcessTests.cs`, `SettingsFromEtcdTests.cs`
+   (`src/tests/DataCluster.EtcdNode.IntegrationTests/`).
    `src/DataCluster.Shared.Tls/**` (middleware 401-политики —
    НЕ меняется, новая EtcdNode-политика живёт в `EtcdNode.App`), панели
    (`AdminPanel.*`, `StartupPanel.*`), `deploy/`, `docker/` не менялись.
@@ -2038,22 +2043,65 @@ promote и member-мутации идут на client URL etcd-лидера (з�
    `http://localhost:2379`); остальные endpoint'ы — без изменений,
    сценарии `EtcdApiTests` не менялись. Канон — `07-api.md` §2
    «Эндпоинты», подраздел «Декларация состава», задача 6 п.10.
+8. Ускорение интеграционных тестов (коммит `00d47e0`, одобрено
+   пользователем; изменены ТОЛЬКО тестовые файлы, продуктовый код и
+   бюджеты/дедлайны не менялись):
+   - `SettingsFromEtcdTests.InvalidLiveUpdate_IsRejectedByAgent`: убран
+     пустой цикл ожидания `/healthz` до конца deadline; после
+     применённого изменения — одна проверка health;
+   - `SnapshotAgentTests`: окно тишины `AwaitQuietPhaseAsync` 10→2 с
+     (2× тик скана `ScanIntervalSec=1`); Pulse-тест: запись пульсов
+     15→5 с (≥4 тиков), контрольное окно 10→4 с; бюджеты ожиданий
+     (30 с и т.п.) не менялись;
+   - `EtcdNodeEnvironment`: `SeedEtcdBackupClusterAsync`/
+     `SeedEtcdBackupClusterBrokenEndpointsAsync` пишут только отличающееся
+     значение (`PutIfChangedAsync`) — повторный сид не меняет
+     `mod_revision` и не вызывает лишний «важный» слепок;
+     `EnsureSnapshotBucketAsync` — один раз на окружение
+     (`_snapshotBucketEnsured`);
+   - `MembershipProcessTests`: `RunUntilAsync` polling 1500→300 мс;
+     cleanup-пауза после remove 2000→500 мс; Orphan-ретрай remove
+     2000→500 мс; проверка стабильного лидера 1000→300 мс; в
+     `AutoReplace_DeadNode_NewMember` убран фиксированный `Task.Delay(8 с)`
+     — dead-факт фиксируется с первого тика `RunUntilAsync`, замена ждётся
+     в том же цикле; порог `NodeDeadSec=6` и бюджеты не менялись.
+   Метрики TRX до/после (`timings/timings.trx` → `timings-speed/speed.trx`):
+   общее время серии 6,77→4,77 мин (−2,0 мин, −30%);
+   сумма тестов 385,2→255,7 с; `SnapshotAgentTests` 134,1→43,4 с
+   (Pulse 48,5→12,2; LeaderDown 41,2→22,9; ImportantChange 22,2→4,1;
+   Leader_Elected 22,2→4,2); `MembershipProcessTests` 143,9→116,2 с
+   (AutoReplace 44,2→27,7; ScaleUp 21,8→17,4; ScaleDown 27,9→25,3;
+   Resume 11,3→9,0; Orphan 18,8→16,8; SeedLifecycle 11,4→11,4;
+   AddAsync-откат 8,5→8,5); `SettingsFromEtcdTests` 28,9→15,8 с
+   (InvalidLiveUpdate 19,7→7,8; MinimalEnv 4,5→3,4; CertKey 4,5→3,4).
+   Остаток 4,77 мин — реальный подъём ~13 docker-контейнеров в
+   `MembershipProcessTests` (116 с), TTL лидера 15 с в `LeaderDown`,
+   реальные сервисные сценарии; дальнейшее сокращение — только изменение
+   продуктовых TTL/бюджетов или перестройка сценариев (отдельное
+   согласование; не делалось). Побочное наблюдение (не про время, не
+   дефект этапа 3, не чинилось): в `EtcdNodeEnvironment` логи узлов шумят
+   `membership tick failed ... (Cannot assign requested address
+   (localhost:80)) (server API TLS key is missing)` раз в тик;
+   `docker logs --tail 20000` обрезает начало логов node2/node3 (1,8 МБ) —
+   кандидат на будущее (§7).
 
 **Проверка:** `grep -rn "пароль\|password"
 src/tests/DataCluster.EtcdNode.IntegrationTests/EtcdNodeEnvironment.cs` —
 только константа тестового пароля и вызовы (значение не логируется);
 интеграционные серии — зелёные (§6.8); скипов нет. Итоговые счётчики
-юнит-серий (после перевода txn `PUT /api/etcd/config` на лидера etcd, логи
-`/tmp/datacluster-stage3-impl6-checks/gate9-unit-*.log`): `Shared.Etcd` 126,
-`EtcdNode` 425 (+5 `PutEtcdConfigHandlerTests`), `Shared.Core` 70,
-`Shared.Docker` 82, `Shared.Metrics` 28,
-`AdminPanel` 96, `StartupPanel` 110 — все 0 failed / 0 skipped;
-Release-сборка — 0 предупреждений / 0 ошибок (`gate9-build-sln2.log`);
-`DataCluster.E2ePrepare` — три образа, 46 с (`gate9-e2eprepare.log`);
-интеграция EtcdNode `--no-build` — 62 passed / 0 failed / 0 skipped,
-6 м 43 с (`gate9-integration-etcdnode.log`, копия `.saved.log`; старт
-21:31:49 → итог 21:38:37); живое подтверждение — смена etcd-лидера
-node2→node1 и переход агент-лидерства (§7 п.16).
+юнит-серий (финальный прогон после ускорения, коммит `00d47e0`, логи
+`/tmp/datacluster-stage3-impl6-checks/speed-unit-*.log`): `Shared.Etcd`
+126, `EtcdNode` 425 (+5 `PutEtcdConfigHandlerTests`), `Shared.Core` 70,
+`Shared.Docker` 82, `Shared.Metrics` 28, `AdminPanel` 96,
+`StartupPanel` 110 — все 0 failed / 0 skipped, EXIT=0; Release-сборка —
+0 предупреждений / 0 ошибок, EXIT=0 (`speed-build-sln.log`);
+`DataCluster.E2ePrepare` — три образа, 38 с, EXIT=0
+(`speed-e2eprepare.log`); интеграция EtcdNode `--no-build` — 62 passed /
+0 failed / 0 skipped, 4,77 мин (286 с), EXIT=0
+(`speed-integration-etcdnode.log`, TRX
+`/tmp/datacluster-stage3-impl6-checks/timings-speed/speed.trx`,
+`speed-integration.done` 22:08:40); живое подтверждение — смена
+etcd-лидера node2→node1 и переход агент-лидерства (§7 п.16).
 
 ### Задача 10 — сквозная сверка и гейты
 
@@ -2114,11 +2162,16 @@ node2→node1 и переход агент-лидерства (§7 п.16).
    (`Shared.Etcd`, `EtcdNode`, остальные — на предмет регрессии
    `Shared.Etcd`); `DataCluster.E2ePrepare`; интеграционные серии
    EtcdNode. Вывод — в файлы логов; таймауты ожиданий ≤ 30 с на шаг.
-   Факт после перевода txn `PUT /api/etcd/config` на лидера etcd
-   (2026-12-22, логи `/tmp/datacluster-stage3-impl6-checks/gate9-*`):
-   Release 0/0 (`gate9-build-sln2.log`); юнит-серии 126/425/70/82/28/96/110;
-   E2ePrepare 46 с; интеграция 62/0/0, 6 м 43 с
-   (`gate9-integration-etcdnode.saved.log`; done 21:38:37).
+   Факт финального прогона после ускорения интеграционных тестов (коммит
+   `00d47e0`, 2026-12-22; логи `/tmp/datacluster-stage3-impl6-checks/speed-*`,
+   TRX `/tmp/datacluster-stage3-impl6-checks/timings-speed/speed.trx`):
+   Release 0/0, EXIT=0
+   (`speed-build-sln.log`); юнит-серии 126/425/70/82/28/96/110 — все
+   0 failed / 0 skipped, EXIT=0 (`speed-unit-*.log`); E2ePrepare — три
+   образа, 38 с, EXIT=0 (`speed-e2eprepare.log`); интеграция EtcdNode
+   `--no-build` — 62 passed / 0 failed / 0 skipped, 4,77 мин (286 с),
+   EXIT=0 (`speed-integration-etcdnode.log`; `speed-integration.done`
+   22:08:40). До ускорения — 6 м 43 с (`gate9-*`).
 6. `git status --short` — границы §1.3 п.6.
 7. Точечные проверки исправлений ревью: `grep -n "etcdnode"
    src/DataCluster.Shared.Etcd/Client/EtcdCredentialStore.cs` — пусто
@@ -2188,23 +2241,29 @@ node2→node1 и переход агент-лидерства (§7 п.16).
    фикстуры — в существующем лимите ≤ 100 с (AGENTS.md); `NodeBootSec`,
    `ScanIntervalSec` — значения канона не менялись
    (`grep -rn "NodeBootSec = " src/DataCluster.EtcdNode.App/Options.cs`
-   — 100).
+   — 100). Ускорение `00d47e0` сократило только тестовые окна/паузы/
+   polling (задача 9 п.8), бюджеты ожиданий и дедлайны не менялись.
 10. **Канон-код:** значения/переходы `EtcdAuthState` ↔ `enums` §6 и
     `g` §2 (сверка чтением, задача 10 п.4).
 11. **Ревью:** план принят до правок; после правок — ревью diff; любая
     правка после апрува аннулирует его.
 
-**Факт прогона после перевода txn `PUT /api/etcd/config` на лидера etcd
-(2026-12-22; логи `/tmp/datacluster-stage3-impl6-checks/gate9-*`):**
-Release-сборка — 0 предупреждений / 0 ошибок (`gate9-build-sln2.log`);
+**Факт финального прогона после ускорения интеграционных тестов (коммит
+`00d47e0`, 2026-12-22; логи `/tmp/datacluster-stage3-impl6-checks/speed-*`,
+TRX `/tmp/datacluster-stage3-impl6-checks/timings-speed/speed.trx`):**
+Release-сборка — 0 предупреждений / 0 ошибок, EXIT=0 (`speed-build-sln.log`);
 юнит-серии — `Shared.Etcd` 126, `EtcdNode` 425 (+5
 `PutEtcdConfigHandlerTests`), `Shared.Core` 70, `Shared.Docker` 82,
 `Shared.Metrics` 28, `AdminPanel` 96, `StartupPanel` 110 (все 0 failed /
-0 skipped); `DataCluster.E2ePrepare` — три образа, 46 с; интеграция
-EtcdNode `--no-build` — 62 passed / 0 failed / 0 skipped, 6 м 43 с
-(`gate9-integration-etcdnode.log`, копия `.saved.log`; старт 21:31:49 →
-итог 21:38:37); зачистка чистая; живое подтверждение — смена etcd-лидера
-node2→node1 (term 5) и переход агент-лидерства к node1 (§7 п.16).
+0 skipped, EXIT=0, `speed-unit-*.log`); `DataCluster.E2ePrepare` — три
+образа, 38 с, EXIT=0 (`speed-e2eprepare.log`); интеграция EtcdNode
+`--no-build` — 62 passed / 0 failed / 0 skipped, 4,77 мин (286 с), EXIT=0
+(`speed-integration-etcdnode.log`,
+`/tmp/datacluster-stage3-impl6-checks/timings-speed/speed.trx`,
+`speed-integration.done` 22:08:40); зачистка чистая; живое подтверждение —
+смена etcd-лидера node2→node1 (term 5) и переход агент-лидерства к node1
+(§7 п.16). До ускорения — 6 м 43 с (`gate9-integration-etcdnode.saved.log`;
+старт 21:31:49 → итог 21:38:37).
 
 ## 7. Риски и непроверенное
 
@@ -2462,8 +2521,10 @@ node2→node1 (term 5) и переход агент-лидерства к node1 
     Эмпирическое подтверждение: юнит-тесты `EtcdLeaderGateTests` (+7) и
     `ClaimStore_ReleaseLeader_DeletesKeyRevokesLeaseAndCancelsGuard` (+1);
     гейты §6 (Release 0/0; юнит-серии 126/425/70/82/28/96/110; E2ePrepare
-    46 с; интеграция 62/0/0, 6 м 43 с; логи
-    `/tmp/datacluster-stage3-impl6-checks/gate9-*`); живое подтверждение — в
+    38 с; интеграция 62/0/0, 4,77 мин; логи
+    `/tmp/datacluster-stage3-impl6-checks/speed-*`, TRX
+    `/tmp/datacluster-stage3-impl6-checks/timings-speed/speed.trx`);
+    живое подтверждение — в
     etcdn-сценарии при смене etcd-лидера node2→node1 (term 5)
     агент-лидерство перешло к node1; в `SingleLeaderTests` агент-лидер
     node3 — он же etcd-лидер term 2 (телеметрия
@@ -2499,15 +2560,19 @@ node2→node1 (term 5) и переход агент-лидерства к node1 
     (etcd-seed/etcd2, не localhost), чтения только localhost, нет лидера/
     пустой client URL → Failed без txn, отказ txn на лидере → одна попытка
     на URL лидера без localhost. Эмпирическое подтверждение — гейты §6
-    после правки (журнал `/tmp/datacluster-stage3-impl6.log`, логи
-    `/tmp/datacluster-stage3-impl6-checks/gate9-*`): Release 0/0
-    (`gate9-build-sln2.log`); юнит-серии Shared.Etcd 126, EtcdNode 425,
-    Shared.Core 70, Shared.Docker 82, Shared.Metrics 28, AdminPanel 96,
-    StartupPanel 110 — все 0 failed/0 skipped; E2ePrepare — три образа,
-    46 с; интеграция EtcdNode `--no-build` — 62 passed / 0 failed /
-    0 skipped, 6 м 43 с (`gate9-integration-etcdnode.saved.log`; старт
-    21:31:49 → итог 21:38:37); зачистка чистая; телеметрия
-    `/tmp/datacluster-etcdl-it-da06cbdb`, `/tmp/datacluster-etcdn-it-2d349b4a`,
+    (журнал `/tmp/datacluster-stage3-impl6.log`, финальный прогон после
+    ускорения `00d47e0`, телеметрия/логи
+    `/tmp/datacluster-stage3-impl6-checks/speed-*`, TRX
+    `/tmp/datacluster-stage3-impl6-checks/timings-speed/speed.trx`):
+    Release 0/0 (`speed-build-sln.log`);
+    юнит-серии Shared.Etcd 126, EtcdNode 425, Shared.Core 70,
+    Shared.Docker 82, Shared.Metrics 28, AdminPanel 96, StartupPanel 110 —
+    все 0 failed/0 skipped, EXIT=0; E2ePrepare — три образа, 38 с, EXIT=0;
+    интеграция EtcdNode `--no-build` — 62 passed / 0 failed / 0 skipped,
+    4,77 мин (286 с), EXIT=0 (`speed-integration-etcdnode.log`;
+    `speed-integration.done` 22:08:40); зачистка чистая. В прогоне gate9
+    до ускорения телеметрия — `/tmp/datacluster-etcdl-it-da06cbdb`,
+    `/tmp/datacluster-etcdn-it-2d349b4a`,
     `/tmp/datacluster-etcds-it-a7ebcbc6`,
     `/tmp/datacluster-etcdn-services-3e9cdb68` (каталог
     `/tmp/datacluster-etcdm-it-e80e33a9` из журнала на диске не найден —
@@ -2523,6 +2588,13 @@ node2→node1 (term 5) и переход агент-лидерства к node1 
     N20 — перечень канона этапа 3 приведён к факту (§1.3 п.6, §6 п.1:
     19 файлов этапа + `arch/startup-panel/05-deployment.md` — отдельный
     док-коммит `aa5f7f1`, вне этапа 3).
+18. **Наблюдение по логам интеграционных фикстур (не про время, не
+    дефект этапа 3, не блокирует; не чинилось):** в `EtcdNodeEnvironment`
+    логи узлов шумят `membership tick failed ... (Cannot assign requested
+    address (localhost:80)) (server API TLS key is missing)` раз в тик;
+    `docker logs --tail 20000` обрезает начало логов node2/node3
+    (1,8 МБ). На длительность серии не влияет, но забивает телеметрию;
+    кандидат на будущее — отдельная задача вне этапа 3.
 
 ## 8. Вопросы
 
