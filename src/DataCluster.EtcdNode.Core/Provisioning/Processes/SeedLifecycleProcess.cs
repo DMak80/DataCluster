@@ -155,7 +155,7 @@ public sealed class SeedLifecycleProcess(
                 // etcd (05-membership.md §6), не на localhost. Лидер не определён
                 // (нет LeaderMemberId / члена нет в списке / пустой client URL) —
                 // transient: остаёмся в REMOVING_SELF, повтор следующим тиком.
-                var leaderEndpoint = LeaderClientUrl(members, etcdLeaderId);
+                var leaderEndpoint = EtcdLeaderEndpoint.FromMembers(members, etcdLeaderId);
                 if (leaderEndpoint is null) return State;
                 var removed = await MarkedAsync(() => gateway.MemberRemoveAsync(leaderEndpoint, seedMember.Id, ct));
                 if (!removed.IsSuccess)
@@ -179,15 +179,6 @@ public sealed class SeedLifecycleProcess(
 
     private static bool IsSeedEtcdLeader(EtcdMember seed, ulong? etcdLeaderId)
         => etcdLeaderId is { } id && id == seed.Id;
-
-    // Клиентский URL лидера etcd из фактов тика: LeaderMemberId → член member
-    // list → его ClientUrls[0] (непустой); null — лидер не определён (transient).
-    private static string? LeaderClientUrl(IReadOnlyList<EtcdMember> members, ulong? etcdLeaderId)
-    {
-        if (etcdLeaderId is not { } leaderId) return null;
-        var leader = members.FirstOrDefault(m => m.Id == leaderId);
-        return leader?.ClientUrls.FirstOrDefault(url => !string.IsNullOrWhiteSpace(url));
-    }
 
     // Здоровый managed-кандидат: voting, /etcd/nodes/<k>/state=RUNNING, отвечает
     // /v3/maintenance/status; детерминированно — с наименьшим k.

@@ -108,25 +108,41 @@
    `/etcd/leader` берёт и удерживает только агент, чей локальный etcd —
    лидер etcd-кластера; статус/экспорт/бэкап — только к локальной ноде
    `http://localhost:2379`), `01-agent` §1/§2/§4, `processes/c-snapshot-export` F)
-   внесены ПЕРВЫМИ (до кода), ссылки/значения согласованы с кодом.
+   внесены ПЕРВЫМИ (до кода), ссылки/значения согласованы с кодом;
+   клиентские API-мутации — `07-api` §1 «Декларация состава»: txn записи
+   `/etcd/config` адресуется клиентскому URL лидера etcd напрямую, чтения —
+   к локальному etcd, лидер не определён/недоступен — 503; уточнения по
+   замечаниям N13–N16 — `processes/c-snapshot-export` F, `README`
+   (лидерство; статус/экспорт/бэкап localhost), `08-operability` §1
+   (таблица циклов).
 6. `git status --short` показывает только: `src/DataCluster.EtcdNode.*`,
    `src/DataCluster.Shared.Etcd/**`, `src/tests/DataCluster.EtcdNode.*`,
    `src/tests/DataCluster.Shared.Etcd.UnitTests/` (тесты задачи 1),
-   файлы канона задачи 0 (`arch/etcdnode/processes/g-etcd-auth.md`,
-   `arch/etcdnode/processes/enums.md`, `arch/etcdnode/10-etcd-auth.md`),
-   файлы уточнения канона этапа 3 (`arch/etcdnode/processes/g-etcd-auth.md`,
-   `arch/etcdnode/05-membership.md`, `arch/etcdnode/processes/a-membership.md`,
-   `arch/etcdnode/01-agent.md`, `arch/etcdnode/processes/d-seed-lifecycle.md`,
-   `arch/etcdnode/10-etcd-auth.md`, `arch/etcdnode/06-node-supervision.md`,
-   `arch/etcdnode/08-operability.md`, `arch/etcdnode/processes/c-snapshot-export.md`
-   — при необходимости; `arch/etcdnode/01-agent.md` — §3 и новые правки
-   §1/§2/§4 — гейт лидерства)
+   файлы канона этапа 3 — полный список (сверено с `git diff --name-status
+   9c0cc5b..` и `git status`): `arch/etcdnode/00-etcd-contract.md`,
+   `arch/etcdnode/01-agent.md`, `arch/etcdnode/02-snapshots.md`,
+   `arch/etcdnode/03-restore.md`, `arch/etcdnode/05-membership.md`,
+   `arch/etcdnode/06-node-supervision.md`, `arch/etcdnode/07-api.md`,
+   `arch/etcdnode/08-operability.md`, `arch/etcdnode/09-api-sections.md`,
+   `arch/etcdnode/10-etcd-auth.md`, `arch/etcdnode/README.md`,
+   `arch/etcdnode/processes/a-membership.md`,
+   `arch/etcdnode/processes/b-node-supervisor.md`,
+   `arch/etcdnode/processes/c-snapshot-export.md`,
+   `arch/etcdnode/processes/d-seed-lifecycle.md`,
+   `arch/etcdnode/processes/enums.md`,
+   `arch/etcdnode/processes/g-etcd-auth.md`
    и файлы этого этапа `plan.md`, `review.md`. Фактические файлы правки
    этапа (сверено с реализацией): `MembershipProcess.cs`,
    `SeedLifecycleProcess.cs` (`EtcdNode.Core/Provisioning/Processes/`),
-   `EtcdGateway.cs` (`Shared.Etcd/Client/`), `ClaimStore.cs`
-   (`Shared.Etcd/Coordination/` — `ReleaseLeaderAsync`), `EtcdLeaderGate.cs`
-   (`EtcdNode.Core/Etcd/`), `ReconcileLoop.cs`/`SnapshotLoop.cs`
+   `EtcdLeaderEndpoint.cs` (`EtcdNode.Core/Etcd/` — новый общий резолвер
+   лидера etcd для мутаций: `FromMembers`/`ResolveAsync`; на него
+   переведены `MembershipProcess` и `SeedLifecycleProcess`),
+   `EtcdLeaderGate.cs` (`EtcdNode.Core/Etcd/`), `EtcdGateway.cs`
+   (`Shared.Etcd/Client/`), `ClaimStore.cs`
+   (`Shared.Etcd/Coordination/` — `ReleaseLeaderAsync`),
+   `PutEtcdConfigHandler.cs` (`EtcdNode.App/Api/Operations/` — txn
+   `/etcd/config` на client URL лидера etcd напрямую, чтения — локальные
+   endpoints), `ReconcileLoop.cs`/`SnapshotLoop.cs`
    (`EtcdNode.App/Loops/` — гейт лидерства, `SnapshotLoop` — `[Localhost]`
    для статуса/экспорта/бэкапа и C4 по членам), `Program.cs` (DI
    `EtcdLeaderGate`), `ApiTrustSlot.cs` и
@@ -134,13 +150,19 @@
    `MembershipProcessLeaderEndpointTests.cs`,
    `MembershipProcessProgressTests.cs`, `PasswordDeliveryProcessTests.cs`,
    `SeedLifecycleProcessTests.cs` (`EtcdNode.UnitTests/Provisioning/`),
-   `EtcdLeaderGateTests.cs` (`EtcdNode.UnitTests/Core/` — +7),
+   `PutEtcdConfigHandlerTests.cs` (`EtcdNode.UnitTests/App/` — +5:
+   txn на `ClientUrls[0]` лидера, чтения только localhost, нет лидера/
+   пустой client URL → Failed без txn, отказ txn на лидере → одна попытка
+   на URL лидера без localhost), `EtcdLeaderGateTests.cs`
+   (`EtcdNode.UnitTests/Core/` — +7),
    `CoordinationTests.cs` (`Shared.Etcd.UnitTests/Coordination/` — +1
    `ReleaseLeaderAsync`), `EtcdGatewayAuthTests.cs`
    (`Shared.Etcd.UnitTests/Client/`),
-   `MembershipProcessTests.cs` (`EtcdNode.IntegrationTests/Membership/`);
-   отдельного `EtcdLeaderEndpoint.cs` НЕТ — резолв лидера/мутаций живёт в
-   `MembershipProcess` и `SeedLifecycleProcess`. `src/DataCluster.Shared.Tls/**` (middleware 401-политики —
+   `MembershipProcessTests.cs` (`EtcdNode.IntegrationTests/Membership/`),
+   `EtcdNodeApiFactory.cs` (`EtcdNode.IntegrationTests/Api/` —
+   `LocalhostRewritingGateway` рерайтит client URL лидера
+   `http://etcd-seed:2379` на endpoint фикстуры).
+   `src/DataCluster.Shared.Tls/**` (middleware 401-политики —
    НЕ меняется, новая EtcdNode-политика живёт в `EtcdNode.App`), панели
    (`AdminPanel.*`, `StartupPanel.*`), `deploy/`, `docker/` не менялись.
 7. Ревью плана принято до правок; после правок — ревью diff; любая правка
@@ -310,16 +332,39 @@
   к локальной ноде (`http://localhost:2379`). `01-agent.md` §1/§2/§4 — лидер
   только на ноде etcd-лидера; статус/экспорт/бэкап (status/revision,
   статус-ключ, снятие слепка) — только localhost; обслуживание контура
-  (compact+defrag каждого члена) — по client-граням членов из member list;
-  потеря лидерства локальным etcd — клейм освобождается. `processes/
-  c-snapshot-export.md` F — отказ localhost: статус не пишется, лидерство НЕ
-  релизится (координация localhost-only, lease гаснет по TTL ≤ 15 с, работу и
-  статус пишет новый лидер); экспортёр несёт `[Localhost]` для статуса/
-  экспорта, список членов — для C4 обслуживания. Остальные клиентские
-  операции (KV, `PUT /api/etcd/config`, lease/клеймы, `/etcd/instances`,
-  `/etcd/api`) — через локальный etcd `localhost:2379` (`01-agent.md` §2);
-  C4 — по членам (`02-snapshots.md` §5). Решения лида по трём открытым
-  пунктам `stage3-impl-6` — §8.
+   (compact+defrag каждого члена) — по client-граням членов из member list;
+   потеря лидерства локальным etcd — клейм освобождается. `processes/
+   c-snapshot-export.md` F — отказ localhost: тик работу не исполняет и
+   статус не пишет; гейт лидерства освобождает удерживаемый клейм (снимает
+   локальный lease/гвард, пытается удалить ключ `/etcd/leader` и отозвать
+   lease через локальный etcd; при недоступном etcd — ключ/lease гаснут по
+   TTL ≤ 15 с); работу и статус пишет новый лидер (N13); экспортёр несёт
+   `[Localhost]` для статуса/экспорта, список членов — для C4 обслуживания.
+   Обычные KV-операции внутренних циклов/lease/клеймов/`/etcd/instances`/
+   `/etcd/api` — через локальный etcd `localhost:2379` (`01-agent.md` §2);
+   клиентские API-мутации (например `PUT /api/etcd/config`, также
+   `/api/admin-panel/config`) — на клиентский URL лидера etcd напрямую
+   (решение пользователя 2026-12-22, 21:3x): лидер не определён/недоступен —
+   503, без fallback на localhost; чтения — локальные endpoints; C4 — по
+   членам (`02-snapshots.md` §5). Решения лида по трём открытым пунктам
+   `stage3-impl-6` — §8.
+- Канон уточнён (клиентские API-мутации → лидер etcd; spec-first, до кода;
+  решение пользователя 2026-12-22, 21:3x): `07-api.md` §1 «Декларация
+  состава» — мутация (txn записи `/etcd/config`) адресуется клиентскому
+  URL лидера etcd напрямую, чтения (member list, `/etcd/config`) — к
+  локальному etcd; лидер не определён/недоступен — 503 (без fallback на
+  localhost). Реализация: `EtcdLeaderEndpoint` (`Core/Etcd/
+  EtcdLeaderEndpoint.cs`) — общий резолвер лидера etcd для мутаций:
+  `FromMembers(members, LeaderMemberId)` (по уже прочитанным фактам) и
+  `ResolveAsync(gateway, endpoints, ct)` (status localhost без auth →
+  `LeaderMemberId` → member list → непустой `ClientUrls[0]`;
+  неопределённость/ошибка → transient Failed без fallback на localhost);
+  на него переведены `MembershipProcess` и `SeedLifecycleProcess`.
+  `PutEtcdConfigHandler` — txn `/etcd/config` (создание по `version==0` или
+  RMW по `mod_revision`, `created_unix` сохраняется) только на client URL
+  лидера etcd напрямую; чтения (member list, `/etcd/config`) — локальные
+  endpoints; лидер не определён/недоступен, отказ txn на лидере или
+  проигранная гонка — 503.
 - `EtcdGateway`: необязательный параметр конструктора —
   `EtcdCredentialStore?` (по умолчанию `null` → поведение прежнее:
   обратная совместимость для AdminPanel, фикстур, `WorkerApiCertReader`).
@@ -377,9 +422,10 @@
   отвергается; `add`/`remove` идут через Raft-предложение и через follower
   работоспособны. По решению проекта все три (`add`/`remove`/`promote`)
   адресуются клиентскому URL лидера etcd единообразно, без fallback на
-  localhost. Выбор endpoint — в `MembershipProcess` (`LeaderEndpointAsync`/
-  `MemberMutationAsync`) и `SeedLifecycleProcess` (`LeaderClientUrl`)
-  (задача 8 п.6), gateway лишь несёт токен своего endpoint для
+  localhost. Выбор endpoint — общий резолвер `EtcdLeaderEndpoint`
+  (`FromMembers`/`ResolveAsync`; задача 8 п.6), на него переведены
+  `MembershipProcess` (`LeaderEndpointAsync`/`MemberMutationAsync`) и
+  `SeedLifecycleProcess`; gateway лишь несёт токен своего endpoint для
   аутентифицируемых вызовов (status — без токена).
 
 ### 3.3. Операция `POST /api/etcd/password` и бутстрап-исключение
@@ -1180,6 +1226,16 @@ learner-503 в `AuthenticateAsync` больше не обрабатываетс�
   членам;
 - `src/DataCluster.EtcdNode.Core/Etcd/EtcdLeaderGate.cs` (новый — гейт
   лидерства, п.9);
+- `src/DataCluster.EtcdNode.Core/Etcd/EtcdLeaderEndpoint.cs` (новый —
+  общий резолвер клиентского URL лидера etcd для мутаций:
+  `FromMembers`/`ResolveAsync`; на него переведены `MembershipProcess` и
+  `SeedLifecycleProcess`, п.10);
+- `src/DataCluster.EtcdNode.App/Api/Operations/PutEtcdConfigHandler.cs` —
+  txn `/etcd/config` на client URL лидера etcd напрямую, чтения —
+  локальные endpoints; лидер не определён/недоступен, отказ txn или
+  проигранная гонка — 503 (п.10);
+- `src/tests/DataCluster.EtcdNode.UnitTests/App/PutEtcdConfigHandlerTests.cs`
+  (новый — +5 тестов, п.10);
 - `src/DataCluster.Shared.Etcd/Coordination/ClaimStore.cs` —
   `ReleaseLeaderAsync` (п.9);
 - `src/DataCluster.EtcdNode.App/SettingsPollerHost.cs` — ожидание гейта;
@@ -1342,6 +1398,42 @@ learner-503 в `AuthenticateAsync` больше не обрабатываетс�
      `MemberListUnavailable_ReleasesLeaderClaim`;
      `CoordinationTests` (+1, `Shared.Etcd.UnitTests/Coordination/`):
      `ClaimStore_ReleaseLeader_DeletesKeyRevokesLeaseAndCancelsGuard`.
+10. Клиентские API-мутации — на клиентский URL лидера etcd напрямую
+    (решение пользователя 2026-12-22, 21:3x; канон — блок «Канон уточнён
+    (клиентские API-мутации → лидер etcd)» §3.2; `07-api.md` §1
+    «Декларация состава»):
+    - `EtcdLeaderEndpoint` (`Core/Etcd/EtcdLeaderEndpoint.cs`, новый):
+      `FromMembers(members, leaderMemberId)` — клиентский URL лидера из
+      фактов member list + `LeaderMemberId` (член с этим Id → первый
+      непустой `ClientUrls`); `ResolveAsync(gateway, endpoints, ct)` —
+      свежие факты с локальных endpoints: status localhost (без auth,
+      `10` §2) → `LeaderMemberId` → member list localhost → непустой
+      `ClientUrls[0]`; нет лидера/member list/члена/URL или ошибка чтения —
+      transient `Result.Failed`, без fallback на localhost. Общий резолвер
+      для мутаций: на него переведены `MembershipProcess`
+      (`LeaderEndpointAsync` → `EtcdLeaderEndpoint.ResolveAsync`) и
+      `SeedLifecycleProcess` (`RemovingSelf` → `EtcdLeaderEndpoint.
+      FromMembers`), отдельного `LeaderClientUrl`/приватного резолва в
+      процессах больше нет.
+    - `PutEtcdConfigHandler` (`PUT /api/etcd/config`): валидация 0..7 →
+      гвард кворума (external + N ≥ 3) → чтения member list и
+      `/etcd/config` — по локальным endpoints → txn записи `/etcd/config`
+      (ключа нет — `version==0`; есть — RMW по `mod_revision`,
+      `created_unix` исходной декларации сохраняется) — ТОЛЬКО на
+      client URL лидера etcd напрямую (`EtcdLeaderEndpoint.ResolveAsync`
+      → `gateway.TxnAsync(leader, ...)`), без failover-обхода localhost;
+      лидер не определён/недоступен, отказ txn на лидере или проигранная
+      гонка (`Succeeded=false`) — `Result.Failed` (API отдаёт 503), клиент
+      повторяет.
+    - Юнит-тесты `PutEtcdConfigHandlerTests` (+5, `EtcdNode.UnitTests/App/`):
+      `PutConfig_TxnGoesToLeaderClientUrl_NotLocalhost` (Theory×2: лидер
+      etcd-seed/etcd2 → txn на `ClientUrls[0]` лидера, не localhost;
+      остальные вызовы — только localhost), `PutConfig_LeaderUndefined_
+      TransientFailed_NoTxnOnLocalhost`, `PutConfig_LeaderWithoutClientUrl_
+      TransientFailed_NoTxnOnLocalhost` (лидер не определён/пустой client
+      URL → Failed без txn), `PutConfig_LeaderTxnFails_NoLocalhostFallback`
+      (отказ txn на лидере → одна попытка только на URL лидера, без
+      localhost).
 
 **Проверка:** `grep -n "ExecuteAsync" src/DataCluster.EtcdNode.App/Program.cs` —
 пусто (синхронный вызов бутстрапа переехал в автомат; имя типа
@@ -1359,6 +1451,11 @@ src/DataCluster.EtcdNode.App/Loops/SnapshotLoop.cs` непуст;
 `grep -n "ReleaseLeaderAsync"
 src/DataCluster.Shared.Etcd/Coordination/ClaimStore.cs
 src/DataCluster.EtcdNode.Core/Etcd/EtcdLeaderGate.cs` непуст;
+`grep -n "EtcdLeaderEndpoint" src/DataCluster.EtcdNode.App/Api/Operations/PutEtcdConfigHandler.cs
+src/DataCluster.EtcdNode.Core/Provisioning/Processes/MembershipProcess.cs
+src/DataCluster.EtcdNode.Core/Provisioning/Processes/SeedLifecycleProcess.cs`
+непуст; `grep -n "TxnWithFailoverAsync"
+src/DataCluster.EtcdNode.App/Api/Operations/PutEtcdConfigHandler.cs` — пусто;
 сборка Release зелёная (§6.5). Поведение (тесты, вариант A):
 - managed/external при включённом auth etcd и без кредов на старте
   стартует (не crash-loop), API поднят и отвечает (`/healthz`,
@@ -1406,6 +1503,10 @@ src/DataCluster.EtcdNode.Core/Etcd/EtcdLeaderGate.cs` непуст;
   только к `[Localhost]`, C4 (compact+defrag) — по client-граням членов из
   member list; юнит-тесты `EtcdLeaderGateTests` (+7) и
   `ClaimStore_ReleaseLeader_...` (+1) — зелёные.
+  Клиентские API-мутации (задача 6 п.10): txn записи `/etcd/config` идёт на
+  `ClientUrls[0]` лидера etcd, не на localhost; чтения — локальные
+  endpoints; лидер не определён/недоступен, отказ txn или проигранная
+  гонка — 503 без fallback на localhost (`PutEtcdConfigHandlerTests` +5).
 
 ### Задача 7 — env managed-узла и TLS-материал лидера
 
@@ -1508,8 +1609,11 @@ etcd единообразно, без fallback на localhost. `a-membership.md`
 `EtcdLeaderGate.ReconcileLeadershipAsync` (задача 6 п.9); при потере
 локальным etcd лидерства клейм освобождается и фаза `password` не
 исполняется. `SnapshotLoop`: статус/экспорт/бэкап — только `[Localhost]`,
-C4 — по членам (задача 6 п.9). Остальные клиентские операции — через
-локальный etcd `localhost:2379`; C4 — по членам (§8, решения лида).
+C4 — по членам (задача 6 п.9). Обычные KV-операции внутренних циклов/
+lease/клеймов/`instances`/`api` — через локальный etcd `localhost:2379`;
+клиентские API-мутации (например `PUT /api/etcd/config`) — на клиентский
+URL лидера etcd напрямую (решение пользователя 21:3x; `07-api.md` §1,
+задача 6 п.10); C4 — по членам (§8).
 
 **Файлы:**
 - `src/DataCluster.EtcdNode.Core/Provisioning/IEtcdNodePasswordDelivery.cs`
@@ -1520,18 +1624,22 @@ C4 — по членам (задача 6 п.9). Остальные клиент�
 - `src/DataCluster.EtcdNode.Core/Provisioning/Processes/PasswordDeliveryProcess.cs`
   (новый — реализация интерфейса; `ILoopProgress? progress` — через
   конструктор, `TickAsync(members, ct)` отмечает итерации по членам);
+- `src/DataCluster.EtcdNode.Core/Etcd/EtcdLeaderEndpoint.cs` (новый —
+  общий резолвер клиентского URL лидера etcd для мутаций: `FromMembers`/
+  `ResolveAsync`; на него переведены `MembershipProcess` и
+  `SeedLifecycleProcess`, п.6);
 - `src/DataCluster.EtcdNode.Core/Provisioning/Processes/MembershipProcess.cs`
   — `ILoopProgress? progress` в конструкторе (дефолт `null`; передаётся в
   оба вызова `DeliverAndConfirmAsync(..., progress, ct)`); member-мутации
   (`MemberAddAsync`, `MemberRemoveAsync`, `MemberPromoteAsync`, включая
-  откаты) — через собственные `MemberMutationAsync`/`LeaderEndpointAsync`
-  на client URL лидера etcd (п.6); отдельного файла `EtcdLeaderEndpoint.cs`
-  НЕТ (резолв лидера — приватные методы `MembershipProcess`);
+  откаты) — через `MemberMutationAsync` → `LeaderEndpointAsync` →
+  `EtcdLeaderEndpoint.ResolveAsync(gateway, endpoints, ct)` на client URL
+  лидера etcd (п.6);
 - `src/DataCluster.EtcdNode.Core/Provisioning/Processes/SeedLifecycleProcess.cs`
-  — `RemovingSelf`: `MemberRemoveAsync` на URL лидера etcd (свой
-  `LeaderClientUrl` по фактам тика: `LeaderMemberId` → член member list →
-  непустой `ClientUrls[0]`); чтения/member list/status/move-leader —
-  localhost (п.6);
+  — `RemovingSelf`: `MemberRemoveAsync` на URL лидера etcd
+  (`EtcdLeaderEndpoint.FromMembers(members, etcdLeaderId)` по фактам тика:
+  `LeaderMemberId` → член member list → непустой `ClientUrls[0]`); чтения/
+  member list/status/move-leader — localhost (п.6);
 - `src/DataCluster.EtcdNode.App/Loops/LeaderTick.cs`,
   `ReconcileLoop.cs` — фаза `password`; `TickAsync(members, ct)` (прогресс —
   из конструктора `PasswordDeliveryProcess`); `ReconcileLoop` — также
@@ -1651,21 +1759,25 @@ C4 — по членам (задача 6 п.9). Остальные клиент�
 6. Транспорт member-мутаций при включённом auth (решение лида, §7 п.14;
    канон — блок «Канон — транспорт member-API...» выше, `05-membership`
    §6 — до кода):
-   - Отдельного файла `EtcdLeaderEndpoint.cs` и метода `ResolveAsync` НЕТ
-     (отклонение декомпозиции принято повторным ревью — план приведён к
-     факту): резолв лидера реализован приватными методами
-     `MembershipProcess.LeaderEndpointAsync` (`MembershipProcess.cs:425-446`)
-     и `MemberMutationAsync` (`:397-419`): `StatusFailoverAsync` (по
-     `endpoints` — localhost своего узла; status — без аутентификации,
-     `10` §2) → `LeaderMemberId` →
-     `MemberListFailoverAsync` → член с `Id == LeaderMemberId` → первый
-     непустой `ClientUrls[0]`. Любой отказ (status/member list failed,
-     `LeaderMemberId` null, член не найден, `ClientUrls` пуст) →
-     `Result.Failed` (transient); фолбэка на localhost или другие
-     endpoint'ы для мутации НЕТ. В `SeedLifecycleProcess` — свой
-     `LeaderClientUrl(members, etcdLeaderId)` (`:185-190`) по фактам тика.
+   - Общий резолвер `EtcdLeaderEndpoint` (`Core/Etcd/EtcdLeaderEndpoint.cs`):
+     `FromMembers(members, leaderMemberId)` — клиентский URL лидера из
+     фактов (член с `Id == LeaderMemberId` → первый непустой `ClientUrls`);
+     `ResolveAsync(gateway, endpoints, ct)` — свежие факты с локальных
+     endpoints: status (без аутентификации, `10` §2) → `LeaderMemberId` →
+     member list → член с этим Id → первый непустой `ClientUrls[0]`.
+     Любой отказ (status/member list failed, `LeaderMemberId` null, член не
+     найден, `ClientUrls` пуст) → `Result.Failed` (transient); фолбэка на
+     localhost или другие endpoint'ы для мутации НЕТ. На него переведены:
+     `MembershipProcess.LeaderEndpointAsync` → `EtcdLeaderEndpoint.
+     ResolveAsync(gateway, endpoints, ct)` (`MembershipProcess.cs:429-430`;
+     вызывается из `MemberMutationAsync`, `:401-416`);
+     `SeedLifecycleProcess.RemovingSelf` →
+     `EtcdLeaderEndpoint.FromMembers(members, etcdLeaderId)`
+     (`SeedLifecycleProcess.cs:158`); приватного `LeaderClientUrl` больше
+     нет. `MembershipProcess.LeaderEndpointAsync` и `MemberMutationAsync`
+     сохранены как обёртки вызова.
    - `MembershipProcess`: все member-мутации идут через
-     `MemberMutationAsync` (`:397-419`): `MemberAddAsync` в `AddAsync`
+     `MemberMutationAsync` (`:401-416`): `MemberAddAsync` в `AddAsync`
      (`:137-139`), `MemberRemoveAsync` в `RemoveAsync` (`:282`; включая
      откаты `AddAsync` — `:172`, `:187` — и вывод при переборе/замене —
      `:75`, `:84`), `MemberPromoteAsync` в `PromoteAsync` (`:267`); перед
@@ -1688,9 +1800,9 @@ C4 — по членам (задача 6 п.9). Остальные клиент�
      бюджета → `RemoveAsync`-откат) сохраняются, откатный remove тоже идёт
      на leader-endpoint.
    - `SeedLifecycleProcess.RemovingSelf`: `MemberRemoveAsync` — на URL
-     лидера etcd: `LeaderClientUrl(members, etcdLeaderId)`
-     (`SeedLifecycleProcess.cs:158-160,185-190`: `LeaderMemberId` → член
-     member list → первый непустой `ClientUrls[0]`); лидер не определён
+     лидера etcd: `EtcdLeaderEndpoint.FromMembers(members, etcdLeaderId)`
+     (`SeedLifecycleProcess.cs:158`: `LeaderMemberId` → член member list →
+     первый непустой `ClientUrls[0]`); лидер не определён
      (`null`) → transient: состояние остаётся `REMOVING_SELF`, self-stop
      не вызывается, повтор следующим тиком, localhost-fallback нет;
      `GetAsync`/`MemberListAsync`/`StatusAsync`/`RangeAsync` и
@@ -1743,14 +1855,15 @@ src/DataCluster.EtcdNode.Core/Provisioning/Processes/PasswordDeliveryProcess.cs`
 непуст; `grep -rn "PostPasswordAsync\|/api/etcd/password"
 src/DataCluster.EtcdNode.Core` — только neighbor/delivery; юнит-тесты —
 зелёные; `grep -n "LeaderEndpointAsync\|MemberMutationAsync"
-src/DataCluster.EtcdNode.Core/Provisioning/Processes/MembershipProcess.cs
+src/DataCluster.EtcdNode.Core/Provisioning/Processes/MembershipProcess.cs` —
+непуст; `grep -n "EtcdLeaderEndpoint.ResolveAsync"
+src/DataCluster.EtcdNode.Core/Provisioning/Processes/MembershipProcess.cs` —
+непуст; `grep -n "EtcdLeaderEndpoint.FromMembers"
+src/DataCluster.EtcdNode.Core/Provisioning/Processes/SeedLifecycleProcess.cs` —
 непуст; `grep -n "LeaderClientUrl"
-src/DataCluster.EtcdNode.Core/Provisioning/Processes/SeedLifecycleProcess.cs`
-непуст; `grep -rn "EtcdLeaderEndpoint\|ResolveAsync"
-src/DataCluster.EtcdNode.Core/Provisioning/Processes/MembershipProcess.cs
-src/DataCluster.EtcdNode.Core/Provisioning/Processes/SeedLifecycleProcess.cs`
-— пусто; файла `src/DataCluster.EtcdNode.Core/Etcd/EtcdLeaderEndpoint.cs`
-нет; точечная правка `NewRig` выполнена
+src/DataCluster.EtcdNode.Core/Provisioning/Processes/SeedLifecycleProcess.cs` —
+пусто; файл `src/DataCluster.EtcdNode.Core/Etcd/EtcdLeaderEndpoint.cs`
+существует; точечная правка `NewRig` выполнена
 (`MembershipProcessTests.cs:73` — новый аргумент `MembershipProcess`),
 решение собирается.
 
@@ -1772,6 +1885,10 @@ operation password на живом узле.
   `SettingsFromEtcdTests`);
 - `src/tests/DataCluster.EtcdNode.IntegrationTests/Api/` — новый тест
   `PasswordEndpointTests.cs`;
+- `src/tests/DataCluster.EtcdNode.IntegrationTests/Api/EtcdNodeApiFactory.cs`
+  — WAF-риг `LocalhostRewritingGateway.Rewrite` рерайтит client URL лидера
+  etcd `http://etcd-seed:2379` на endpoint фикстуры (хост-процесс WAF вне
+  docker-сети; сценарии `EtcdApiTests` не меняются);
 - `src/tests/DataCluster.EtcdNode.IntegrationTests/Membership/MembershipProcessTests.cs`
   — ПЯТЫЙ затрагиваемый интеграционный тест (фикстура
   `EtcdMembershipEnvironment` — голый etcd + owns3, агенты создаёт
@@ -1875,20 +1992,30 @@ promote и member-мутации идут на client URL etcd-лидера (з�
    агент-лидерство перешло к `node1` («etcdnode leadership acquired:
    node1») — освобождение/перехват клейма по локальному etcd-лидерству
    работает. Фикстуры этапа 3 изменений не требуют.
+7. WAF-риг `EtcdNodeApiFactory.LocalhostRewritingGateway` (`Rewrite`):
+   для `PUT /api/etcd/config` txn идёт на клиентский URL лидера etcd из
+   member list (`http://etcd-seed:2379`); хост-процесс WAF вне docker-сети
+   не резолвит это имя, поэтому `Rewrite` рерайтит и
+   `http://etcd-seed:2379` на `etcdEndpoint()` фикстуры (наряду с
+   `http://localhost:2379`); остальные endpoint'ы — без изменений,
+   сценарии `EtcdApiTests` не менялись. Канон — `07-api.md` §1, задача 6
+   п.10.
 
 **Проверка:** `grep -rn "пароль\|password"
 src/tests/DataCluster.EtcdNode.IntegrationTests/EtcdNodeEnvironment.cs` —
 только константа тестового пароля и вызовы (значение не логируется);
 интеграционные серии — зелёные (§6.8); скипов нет. Итоговые счётчики
-юнит-серий (после гейта лидерства, логи
+юнит-серий (после перевода txn `PUT /api/etcd/config` на лидера etcd, логи
 `/tmp/datacluster-stage3-impl6-checks/gate9-unit-*.log`): `Shared.Etcd` 126,
-`EtcdNode` 420, `Shared.Core` 70, `Shared.Docker` 82, `Shared.Metrics` 28,
+`EtcdNode` 425 (+5 `PutEtcdConfigHandlerTests`), `Shared.Core` 70,
+`Shared.Docker` 82, `Shared.Metrics` 28,
 `AdminPanel` 96, `StartupPanel` 110 — все 0 failed / 0 skipped;
-Release-сборка — 0 предупреждений / 0 ошибок (`gate9-build-sln.log`);
-`DataCluster.E2ePrepare` — три образа, 45 с (`gate9-e2eprepare.log`);
+Release-сборка — 0 предупреждений / 0 ошибок (`gate9-build-sln2.log`);
+`DataCluster.E2ePrepare` — три образа, 46 с (`gate9-e2eprepare.log`);
 интеграция EtcdNode `--no-build` — 62 passed / 0 failed / 0 skipped,
-6 м 44 с (`gate9-integration-etcdnode.log`); живое подтверждение — смена
-etcd-лидера node2→node1 и переход агент-лидерства (§7 п.16).
+6 м 43 с (`gate9-integration-etcdnode.log`, копия `.saved.log`; старт
+21:31:49 → итог 21:38:37); живое подтверждение — смена etcd-лидера
+node2→node1 и переход агент-лидерства (§7 п.16).
 
 ### Задача 10 — сквозная сверка и гейты
 
@@ -1923,14 +2050,27 @@ etcd-лидера node2→node1 и переход агент-лидерства 
    уже включённом auth — немедленное (N1); гейт лидерства ↔ `08` §1,
    `01-agent` §1/§2/§4, `c-snapshot-export` F (задача 6 п.9: клейм
    `/etcd/leader` только на ноде etcd-лидера, освобождение
-   `ReleaseLeaderAsync`, статус/экспорт/бэкап `[Localhost]`, C4 по членам).
+   `ReleaseLeaderAsync`, статус/экспорт/бэкап `[Localhost]`, C4 по членам);
+   `07-api` §1 «Декларация состава» ↔ `PutEtcdConfigHandler`/
+   `EtcdLeaderEndpoint` (txn `/etcd/config` на client URL лидера etcd,
+   чтения — локальные endpoints, лидер не определён/недоступен, отказ txn
+   или проигранная гонка — 503); `c-snapshot-export` F ↔
+   `SnapshotLoop`/`EtcdLeaderGate` (при недоступном локальном etcd тик
+   работу/статус не пишет, гейт освобождает клейм; TTL ≤ 15 с при
+   недоступном etcd) — N13; `README` (лидер только на ноде etcd-лидера;
+   статус/экспорт/бэкап localhost, C4 по членам) — N14/N15;
+   `08-operability` §1 таблица (захват/удержание `/etcd/leader` —
+   `ReconcileLoop`/`SnapshotLoop` через `EtcdLeaderGate`; `KeepaliveLoop`
+   только продлевает удерживаемые lease) — N16.
 5. Гейты (§6) — полный прогон: сборка Release; юнит-серии
    (`Shared.Etcd`, `EtcdNode`, остальные — на предмет регрессии
    `Shared.Etcd`); `DataCluster.E2ePrepare`; интеграционные серии
    EtcdNode. Вывод — в файлы логов; таймауты ожиданий ≤ 30 с на шаг.
-   Факт после гейта лидерства (2026-12-22, логи
-   `/tmp/datacluster-stage3-impl6-checks/gate9-*`): Release 0/0; юнит-серии
-   126/420/70/82/28/96/110; E2ePrepare 45 с; интеграция 62/0/0, 6 м 44 с.
+   Факт после перевода txn `PUT /api/etcd/config` на лидера etcd
+   (2026-12-22, логи `/tmp/datacluster-stage3-impl6-checks/gate9-*`):
+   Release 0/0 (`gate9-build-sln2.log`); юнит-серии 126/425/70/82/28/96/110;
+   E2ePrepare 46 с; интеграция 62/0/0, 6 м 43 с
+   (`gate9-integration-etcdnode.saved.log`; done 21:38:37).
 6. `git status --short` — границы §1.3 п.6.
 7. Точечные проверки исправлений ревью: `grep -n "etcdnode"
    src/DataCluster.Shared.Etcd/Client/EtcdCredentialStore.cs` — пусто
@@ -1951,15 +2091,20 @@ etcd-лидера node2→node1 и переход агент-лидерства 
 1. **Границы:** `git status --short` — только пути §1.3 п.6; `deploy/`,
    `docker/`, `src/DataCluster.AdminPanel.*`, `src/DataCluster.StartupPanel.*`,
    `src/tests/DataCluster.AdminPanel.*`, `src/tests/DataCluster.StartupPanel.*`
-   не менялись (правками канона задачи 0 разрешены: `arch/etcdnode/processes/g-etcd-auth.md`,
-   `arch/etcdnode/processes/enums.md`, `arch/etcdnode/10-etcd-auth.md`;
-   уточнением канона этапа 3: `arch/etcdnode/processes/g-etcd-auth.md`,
-   `arch/etcdnode/05-membership.md`, `arch/etcdnode/processes/a-membership.md`,
-   `arch/etcdnode/01-agent.md`, `arch/etcdnode/processes/d-seed-lifecycle.md`,
-   `arch/etcdnode/10-etcd-auth.md`, `arch/etcdnode/06-node-supervision.md`,
-   `arch/etcdnode/08-operability.md`, `arch/etcdnode/processes/c-snapshot-export.md`
-   — при необходимости; `arch/etcdnode/01-agent.md` — §3 и новые правки
-   §1/§2/§4 (гейт лидерства); пути §1.3 п.6).
+   не менялись; правки канона этапа 3 — полный список (сверено с
+   `git diff --name-status 9c0cc5b..` и `git status`):
+   `arch/etcdnode/00-etcd-contract.md`, `arch/etcdnode/01-agent.md`,
+   `arch/etcdnode/02-snapshots.md`, `arch/etcdnode/03-restore.md`,
+   `arch/etcdnode/05-membership.md`, `arch/etcdnode/06-node-supervision.md`,
+   `arch/etcdnode/07-api.md`, `arch/etcdnode/08-operability.md`,
+   `arch/etcdnode/09-api-sections.md`, `arch/etcdnode/10-etcd-auth.md`,
+   `arch/etcdnode/README.md`, `arch/etcdnode/processes/a-membership.md`,
+   `arch/etcdnode/processes/b-node-supervisor.md`,
+   `arch/etcdnode/processes/c-snapshot-export.md`,
+   `arch/etcdnode/processes/d-seed-lifecycle.md`,
+   `arch/etcdnode/processes/enums.md`,
+   `arch/etcdnode/processes/g-etcd-auth.md`; фактические файлы правки —
+   пути §1.3 п.6.
 2. **Секрет:** `grep -rn "ETCDNODE_ETCD_PASSWORD" src/` — пусто;
    пароль не пишется в логи/ответы/etcd/env (проверка чтением задач
    3/8 + юнит-тесты); `grep -rn "etcdPassword" src/DataCluster.EtcdNode.*`
@@ -1993,14 +2138,17 @@ etcd-лидера node2→node1 и переход агент-лидерства 
 11. **Ревью:** план принят до правок; после правок — ревью diff; любая
     правка после апрува аннулирует его.
 
-**Факт прогона после правки гейта лидерства (2026-12-22; логи
-`/tmp/datacluster-stage3-impl6-checks/gate9-*`):** Release-сборка — 0
-предупреждений / 0 ошибок; юнит-серии — `Shared.Etcd` 126, `EtcdNode` 420,
-`Shared.Core` 70, `Shared.Docker` 82, `Shared.Metrics` 28, `AdminPanel` 96,
-`StartupPanel` 110 (все 0 failed / 0 skipped); `DataCluster.E2ePrepare` —
-три образа, 45 с; интеграция EtcdNode `--no-build` — 62 passed / 0 failed /
-0 skipped, 6 м 44 с; живое подтверждение — смена etcd-лидера node2→node1
-(term 5) и переход агент-лидерства к node1 (§7 п.16).
+**Факт прогона после перевода txn `PUT /api/etcd/config` на лидера etcd
+(2026-12-22; логи `/tmp/datacluster-stage3-impl6-checks/gate9-*`):**
+Release-сборка — 0 предупреждений / 0 ошибок (`gate9-build-sln2.log`);
+юнит-серии — `Shared.Etcd` 126, `EtcdNode` 425 (+5
+`PutEtcdConfigHandlerTests`), `Shared.Core` 70, `Shared.Docker` 82,
+`Shared.Metrics` 28, `AdminPanel` 96, `StartupPanel` 110 (все 0 failed /
+0 skipped); `DataCluster.E2ePrepare` — три образа, 46 с; интеграция
+EtcdNode `--no-build` — 62 passed / 0 failed / 0 skipped, 6 м 43 с
+(`gate9-integration-etcdnode.log`, копия `.saved.log`; старт 21:31:49 →
+итог 21:38:37); зачистка чистая; живое подтверждение — смена etcd-лидера
+node2→node1 (term 5) и переход агент-лидерства к node1 (§7 п.16).
 
 ## 7. Риски и непроверенное
 
@@ -2167,18 +2315,19 @@ etcd-лидера node2→node1 и переход агент-лидерства 
     отвергается); `add`/`remove` идут через Raft-предложение и через
     follower работоспособны. По решению проекта все три (`add`/`remove`/
     `promote`) адресуются клиентскому URL лидера etcd единообразно, без
-    fallback на localhost. Фактическая декомпозиция (отклонение принято
-    повторным ревью — план приведён к ней): резолв лидера/мутаций — в
-    `MembershipProcess` (`LeaderEndpointAsync`/`MemberMutationAsync` через
-    `StatusFailoverAsync` → `LeaderMemberId` → `MemberListFailoverAsync` →
-    непустой `ClientUrls[0]`), отдельного `EtcdLeaderEndpoint.cs`/
-    `ResolveAsync` нет; `ILoopProgress? progress` — через конструктор
+    fallback на localhost. Фактическая декомпозиция: общий резолвер
+    `EtcdLeaderEndpoint` (`FromMembers`/`ResolveAsync`: status/member list
+    локально → `LeaderMemberId` → член member list → непустой
+    `ClientUrls[0]`), на него переведены `MembershipProcess`
+    (`LeaderEndpointAsync`/`MemberMutationAsync`) и `SeedLifecycleProcess`
+    (`RemovingSelf` → `EtcdLeaderEndpoint.FromMembers`);
+    `ILoopProgress? progress` — через конструктор
     `MembershipProcess` (дефолт `null`), оба вызова
     `DeliverAndConfirmAsync(..., progress, ct)`;
     `PasswordDeliveryProcess.TickAsync(members, ct)` отмечает итерации по
     членам (`ILoopProgress` из конструктора);
     `SeedLifecycleProcess.RemovingSelf` — `MemberRemoveAsync`
-    на URL лидера (`LeaderClientUrl`). Задача 8 п.6 (транспорт
+    на URL лидера (`EtcdLeaderEndpoint.FromMembers`). Задача 8 п.6 (транспорт
     member-мутаций, `SeedLifecycleProcess`), задача 1 п.2/п.5
     (per-endpoint токены). Эмпирическое подтверждение — интеграционные
     серии задачи 9 (`SingleLeaderTests` при расхождении лидеров агента и
@@ -2232,25 +2381,78 @@ etcd-лидера node2→node1 и переход агент-лидерства 
     отмена leader-гварда), лидерские тики `ReconcileLoop`/`SnapshotLoop`
     идут через `EtcdLeaderGate.ReconcileLeadershipAsync`; `SnapshotLoop` —
     статус/экспорт/бэкап только `[Localhost]`, C4 (compact+defrag) — по
-    client-граням членов из member list (`TickEndpointsAsync`); остальные
-    клиентские операции — через локальный etcd `localhost:2379` (канон
-    `01-agent` §2), C4 — по членам (канон `02-snapshots` §5). Немедленное
-    освобождение клейма при недоступности/неподтверждении локального etcd
-    (не ждать TTL) — принято, соответствует `08-operability` §1; отказ
-    самого `snapshot save` клейм не освобождает (локальный etcd доступен,
-    лидерство etcd не потеряно) — warning тика. Канон: `08-operability` §1,
-    `01-agent` §1/§2/§4, `c-snapshot-export` F. Эмпирическое подтверждение:
-    юнит-тесты `EtcdLeaderGateTests` (+7) и
+    client-граням членов из member list (`TickEndpointsAsync`); обычные
+    KV-операции внутренних циклов/lease/клеймов/`instances`/`api` — через
+    локальный etcd `localhost:2379` (канон `01-agent` §2), C4 — по членам
+    (канон `02-snapshots` §5); клиентские API-мутации — на лидера etcd
+    напрямую (риск 17). Немедленное освобождение клейма при
+    недоступности/неподтверждении локального etcd (не ждать TTL) — принято,
+    соответствует `08-operability` §1; отказ самого `snapshot save` клейм
+    не освобождает (локальный etcd доступен, лидерство etcd не потеряно) —
+    warning тика. Канон: `08-operability` §1 (таблица циклов: захват/
+    удержание `/etcd/leader` — `ReconcileLoop`/`SnapshotLoop` через
+    `EtcdLeaderGate`, `KeepaliveLoop` только продлевает удерживаемые
+    lease), `01-agent` §1/§2/§4, `c-snapshot-export` F (N13: при
+    недоступном локальном etcd тик работу/статус не пишет; гейт
+    освобождает клейм — снимает локальный lease/гвард, пытается
+    del/revoke через локальный etcd; при недоступном etcd — TTL ≤ 15 с),
+    `README` (N14: лидер только на ноде etcd-лидера; N15:
+    статус/экспорт/бэкап localhost, обслуживание по членам).
+    **Замечания четвёртого прохода N13–N16 закрыты** правками
+    документации/комментариев (`stage3-impl-9`, журнал
+    `/tmp/datacluster-stage3-impl9.log`): `c-snapshot-export.md` F и
+    комментарии `SnapshotLoop`, `README.md:33-34,104-110`, таблица
+    `08-operability.md` §1; поведение не менялось, гейты §6 остаются в силе.
+    Эмпирическое подтверждение: юнит-тесты `EtcdLeaderGateTests` (+7) и
     `ClaimStore_ReleaseLeader_DeletesKeyRevokesLeaseAndCancelsGuard` (+1);
-    гейты §6 (Release 0/0, юнит-серии 126/420/70/82/28/96/110, E2ePrepare
-    45 с, интеграция 62/0/0, 6 м 44 с); живое подтверждение — в
+    гейты §6 (Release 0/0; юнит-серии 126/425/70/82/28/96/110; E2ePrepare
+    46 с; интеграция 62/0/0, 6 м 43 с; логи
+    `/tmp/datacluster-stage3-impl6-checks/gate9-*`); живое подтверждение — в
     etcdn-сценарии при смене etcd-лидера node2→node1 (term 5)
     агент-лидерство перешло к node1; в `SingleLeaderTests` агент-лидер
-    node3 — он же etcd-лидер term 2 (логи
-    `/tmp/datacluster-stage3-impl6-checks/gate9-*`, телеметрия
+    node3 — он же etcd-лидер term 2 (телеметрия
     `/tmp/datacluster-etcdl-it-eeb15f8b`, `/tmp/datacluster-etcdn-it-40a4f4f1`).
     Расхождение лидеров агента и etcd (риск 14) после гейта не возникает:
     клейм берёт только нода etcd-лидера.
+17. **Решение «клиентские API-мутации — на клиентский URL лидера etcd
+    напрямую» — реализовано и подтверждено (решение пользователя,
+    2026-12-22, 21:3x):** причина — мутации нельзя выполнять не на лидере
+    etcd; клиент не знает, кто лидер, и обращается к любому etcdNode,
+    поэтому клиентские API-мутации (например `PUT /api/etcd/config`, также
+    `/api/admin-panel/config`) любой etcdNode адресует клиентскому URL
+    лидера etcd напрямую; обычные KV-операции внутренних циклов/lease/
+    клеймов/`/etcd/instances`/`/etcd/api` остаются через локальный etcd
+    (`01-agent` §2). Как закрыто: `EtcdLeaderEndpoint`
+    (`Core/Etcd/EtcdLeaderEndpoint.cs`) — общий резолвер лидера etcd для
+    мутаций (`FromMembers`/`ResolveAsync`: status/member list локально →
+    `LeaderMemberId` → член member list → непустой `ClientUrls[0]`;
+    неопределённость/ошибка — transient Failed без fallback на localhost),
+    на него переведены `MembershipProcess` и `SeedLifecycleProcess`;
+    `PutEtcdConfigHandler` — txn записи `/etcd/config` (создание по
+    `version==0` или RMW по `mod_revision`, `created_unix` сохраняется)
+    только на client URL лидера etcd напрямую, чтения — локальные
+    endpoints; лидер не определён/недоступен, отказ txn или проигранная
+    гонка — 503 (без fallback на localhost); канон `07-api.md` §1
+    «Декларация состава»; WAF-риг
+    `EtcdNodeApiFactory.LocalhostRewritingGateway` рерайтит client URL
+    лидера (`http://etcd-seed:2379`) на endpoint фикстуры. Тесты
+    `PutEtcdConfigHandlerTests` (+5): txn на `ClientUrls[0]` лидера
+    (etcd-seed/etcd2, не localhost), чтения только localhost, нет лидера/
+    пустой client URL → Failed без txn, отказ txn на лидере → одна попытка
+    на URL лидера без localhost. Эмпирическое подтверждение — гейты §6
+    после правки (журнал `/tmp/datacluster-stage3-impl6.log`, логи
+    `/tmp/datacluster-stage3-impl6-checks/gate9-*`): Release 0/0
+    (`gate9-build-sln2.log`); юнит-серии Shared.Etcd 126, EtcdNode 425,
+    Shared.Core 70, Shared.Docker 82, Shared.Metrics 28, AdminPanel 96,
+    StartupPanel 110 — все 0 failed/0 skipped; E2ePrepare — три образа,
+    46 с; интеграция EtcdNode `--no-build` — 62 passed / 0 failed /
+    0 skipped, 6 м 43 с (`gate9-integration-etcdnode.saved.log`; старт
+    21:31:49 → итог 21:38:37); зачистка чистая; телеметрия
+    `/tmp/datacluster-etcdl-it-da06cbdb`, `/tmp/datacluster-etcdn-it-2d349b4a`,
+    `/tmp/datacluster-etcds-it-a7ebcbc6`,
+    `/tmp/datacluster-etcdn-services-3e9cdb68` (каталог
+    `/tmp/datacluster-etcdm-it-e80e33a9` из журнала на диске не найден —
+    историческое наблюдение, не регрессия).
 
 ## 8. Вопросы
 
@@ -2377,12 +2579,19 @@ etcd-лидера node2→node1 и переход агент-лидерства 
 
 **Решения лида по трём открытым пунктам `stage3-impl-6` (2026-12-22):**
 
-1. Остальные клиентские операции (KV-чтение/запись, `PUT /api/etcd/config`,
-   lease/клеймы, `/etcd/instances`, `/etcd/api` и т.п.) остаются через
-   локальный etcd `localhost:2379` (канон `01-agent.md` §2): обычные
-   KV-вызовы follower'а etcd обслуживает штатно (внутренний raft); особый
-   случай — только мутирующие member-RPC (`05-membership.md` §6). Ничего не
-   менять.
+1. Обычные KV-операции внутренних циклов/lease/клеймов/`/etcd/instances`/
+   `/etcd/api` остаются через локальный etcd `localhost:2379` (канон
+   `01-agent.md` §2): обычные KV-вызовы follower'а etcd обслуживает штатно
+   (внутренний raft). Особые случаи — мутирующие member-RPC
+   (`05-membership.md` §6) и клиентские API-мутации. **Решение пользователя
+   (2026-12-22, 21:3x; заменяет прежнее решение лида в части API-мутаций):**
+   клиентские API-мутации (например `PUT /api/etcd/config`, также
+   `/api/admin-panel/config`) любой etcdNode адресует клиентскому URL
+   лидера etcd напрямую — мутации нельзя делать не на лидере etcd; лидер не
+   определён/недоступен — 503 (без fallback на localhost), чтения —
+   локальные endpoints; канон `07-api.md` §1, реализация —
+   `EtcdLeaderEndpoint`/`PutEtcdConfigHandler` (§3.2, задача 6 п.10, §7
+   п.17).
 2. C4 обслуживание (compact+defrag по членам) остаётся по client-граням
    членов из member list; правило «только к локальной ноде» относится к
    статусу/экспорту/бэкапу.
@@ -2413,11 +2622,25 @@ etcd-лидера node2→node1 и переход агент-лидерства 
   - DI: `EtcdCredentialStore`, `EtcdAuthGate`, `ApiTrustSlot`,
     `PasswordDeliveryProcess`, `EtcdLeaderGate` — зарегистрированы в
     `Program.cs`.
+  - `EtcdLeaderEndpoint` (задача 8 п.6, `Core/Etcd/EtcdLeaderEndpoint.cs`) —
+    общий резолвер клиентского URL лидера etcd для мутаций
+    (`FromMembers`/`ResolveAsync`: status/member list локально →
+    `LeaderMemberId` → member list → непустой `ClientUrls[0]`;
+    неопределённость/ошибка — transient Failed без fallback на localhost);
+    на него переведены `MembershipProcess`/`SeedLifecycleProcess`; этап 4
+    использует его для клиентских API-мутаций (`PUT /api/etcd/config`,
+    `/api/admin-panel/config` и др.): мутация (txn) адресуется лидеру etcd
+    напрямую, чтения — локально, лидер не определён/недоступен, отказ txn
+    или проигранная гонка — 503 (`07-api.md` §1; `PutEtcdConfigHandler` —
+    образец).
   - Гейт лидерства (задача 6 п.9): `EtcdLeaderGate.ReconcileLeadershipAsync`
     — etcdNode-лидер только на ноде etcd-лидера; `ClaimStore.ReleaseLeaderAsync`
     — немедленное освобождение `/etcd/leader` при неподтверждённом локальном
     лидерстве/недоступности локального etcd; статус/экспорт/бэкап —
-    `[Localhost]`, C4 — по членам.
+    `[Localhost]`, C4 — по членам. Maintenance Status — всегда без
+    аутентификации (`10` §2): status-пробы не запрашивают токен и не шлют
+    `Authorization`; статус/бэкап (status/revision, статус-ключ, снятие
+    слепка) — только к локальной ноде `http://localhost:2379`.
 - Порядок старта этапа 3 (задача 6, вариант A): managed/external —
   начальные опции env-фоллбек, API на env-серте → проба auth → пароль
   от лидера (подтверждение доставки — HTTP 200, `PASSWORD_CONFIRMED`) →

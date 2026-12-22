@@ -30,8 +30,10 @@ supervisord, модель — [01-agent.md](01-agent.md)). Контейнер `e
 Один лидер на кластер: единый лидер-клейм `/etcd/leader` (lease TTL 15 с)
 исполняет и состав/надзор, и DR-слепки/обслуживание; не-лидер продлевает
 lease, держит API и пытается перехватить лидерство (takeover ≤ TTL + тик).
-Любой агент может стать лидером. Все обращения агента к etcd — к своему узлу
-`http://localhost:2379` (списка endpoints в конфиге агента нет).
+Лидером может стать агент только той ноды, где локальный etcd — лидер
+etcd-кластера ([08-operability.md](08-operability.md) §1). Все обращения
+агента к etcd — к своему узлу `http://localhost:2379` (списка endpoints в
+конфиге агента нет).
 
 **Граница бутстрапа**: контур поднимается с ОДНОГО seed-контейнера
 `etcdNode` в режиме seed (имя `etcd-seed`, `ETCDNODE_ROLE=seed`,
@@ -101,9 +103,11 @@ managed-узлы не создаются; внешние узлы автомат
   ([09-api-sections.md](09-api-sections.md) §2).
 - **EtcdNode → etcd**: свой узел `http://localhost:2379` (координация,
   member-API `/v3/cluster/*`, слепок `/v3/snapshot/save`) с кредами
-  `root` ([10-etcd-auth.md](10-etcd-auth.md) §2); статус/экспорт/
-  обслуживание слепков — localhost + client-грани членов из member list
-  ([01-agent.md](01-agent.md) §2, [00-etcd-contract.md](00-etcd-contract.md)).
+  `root` ([10-etcd-auth.md](10-etcd-auth.md) §2); статус/экспорт/бэкап
+  (status/revision, статус-ключ, снятие слепка) — только localhost;
+  обслуживание контура (compact + defrag каждого члена) — по client-граням
+  членов из member list ([01-agent.md](01-agent.md) §2,
+  [08-operability.md](08-operability.md) §1).
 - **EtcdNode → docker**: managed-контейнеры, self-stop seed, единая сеть
   контура установки и контейнеры объявленных сервисов —
   [04-placement.md](04-placement.md), [00-etcd-contract.md](00-etcd-contract.md) §6.

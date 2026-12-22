@@ -13,9 +13,12 @@ namespace DataCluster.EtcdNode.App.Loops;
 // arch/etcdnode/01-agent.md §2/§4): лидер ClaimStore исполняет тик C1–C5
 // (доводка → решение с фильтром важности → снятие со СВОЕГО localhost →
 // выгрузка → обслуживание контура → повторный расчёт отставания); не-лидер —
-// попытка захвата и сон скана. Координация localhost-only: отказ своего etcd
-// у лидера — тик работу не исполняет, статус НЕ пишется и лидерство НЕ
-// релизится (ветка F) — lease гаснет по TTL ≤ 15 с, работу пишет новый лидер.
+// попытка захвата через гейт лидерства и сон скана. Координация
+// localhost-only: отказ своего etcd у лидера — тик работу не исполняет,
+// статус НЕ пишется (ветка F); гейт лидерства (arch/etcdnode/08-operability.md
+// §1) освобождает удерживаемый клейм — снимает локальный lease/гвард, пытается
+// удалить ключ/отозвать lease через локальный etcd; если etcd недоступен —
+// ключ/lease гаснут по TTL ≤ 15 с; работу и статус пишет новый лидер.
 // Старт/диспоуз ClaimStore — у KeepaliveLoop (единственный владелец в процессе).
 internal sealed class SnapshotLoop(
     EtcdNodeOptionsProvider options,
@@ -222,10 +225,12 @@ internal sealed class SnapshotLoop(
                 snapshotOpts.RetentionFiles, snapshotOpts.MaintenanceIntervalMin).TakeAsync(ct);
             if (!shot.IsSuccess)
             {
-                // Ветка F (arch/etcdnode/01-agent.md §2): свой etcd недоступен —
-                // работу НЕ исполняем, статус НЕ пишется и лидерство НЕ
-                // релизится: координация localhost-only, lease гаснет по
-                // TTL ≤ 15 с — работу и статус пишет новый лидер.
+                // Ветка F (arch/etcdnode/01-agent.md §2, 08-operability.md §1):
+                // свой etcd недоступен — работу НЕ исполняем, статус НЕ пишется;
+                // удерживаемый клейм освобождает гейт лидерства (снимает
+                // локальный lease/гвард, пытается удалить ключ/отозвать lease
+                // через локальный etcd; если etcd недоступен — ключ/lease
+                // гаснут по TTL ≤ 15 с) — работу и статус пишет новый лидер.
                 logger.LogWarning(shot.Error, "etcd snapshot failed (own etcd): {Message}",
                     shot.Error!.Message);
                 metrics.LoopTick("snapshot", ok: false);

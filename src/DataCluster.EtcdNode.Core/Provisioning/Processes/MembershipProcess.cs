@@ -424,30 +424,10 @@ public sealed class MembershipProcess(
 
     // Клиентский URL лидера etcd: LeaderMemberId из /v3/maintenance/status → член
     // member list → его ClientUrls[0] (непустой). Лидер не определён/недоступен
-    // (нет LeaderMemberId, члена нет в списке, пустой client URL) — transient-
-    // ошибка (повтор тиком), без fallback на localhost (05-membership.md §6).
-    private async Task<Result<string>> LeaderEndpointAsync(CancellationToken ct)
-    {
-        var status = await StatusFailoverAsync(ct);
-        if (!status.IsSuccess)
-            return Result<string>.Failed(status.Error!);
-        if (status.Value.LeaderMemberId is not { } leaderId)
-            return Result<string>.Failed(new ApplicationException(
-                "etcd has no leader — member mutation deferred to next tick"));
-
-        var members = await MemberListFailoverAsync(ct);
-        if (!members.IsSuccess)
-            return Result<string>.Failed(members.Error!);
-        var leader = members.Value.FirstOrDefault(m => m.Id == leaderId);
-        if (leader is null)
-            return Result<string>.Failed(new ApplicationException(
-                $"etcd leader member {leaderId} is absent from member list — member mutation deferred to next tick"));
-        var endpoint = leader.ClientUrls.FirstOrDefault(url => !string.IsNullOrWhiteSpace(url));
-        if (endpoint is null)
-            return Result<string>.Failed(new ApplicationException(
-                $"etcd leader member {leaderId} has no client URL — member mutation deferred to next tick"));
-        return Result<string>.Success(endpoint);
-    }
+    // — transient-ошибка (повтор тиком), без fallback на localhost
+    // (05-membership.md §6; общий резолвер EtcdLeaderEndpoint).
+    private Task<Result<string>> LeaderEndpointAsync(CancellationToken ct)
+        => EtcdLeaderEndpoint.ResolveAsync(gateway, endpoints, ct);
 
     private async Task<Result<Kv?>> GetFailoverAsync(string key, CancellationToken ct)
     {

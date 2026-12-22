@@ -63,7 +63,15 @@ public sealed class PutEtcdConfigHandler(
                 [new TxnOp.Put(EtcdDomainKeys.ConfigKey, EtcdConfigJson.Serialize(request.Nodes, now), null)]);
         }
 
-        var written = await TxnWithFailoverAsync(txn, ct);
+        // Мутация (txn) — только на клиентский URL лидера etcd напрямую
+        // (07-api.md §1 «Декларация состава»; 08-operability.md §1): клиент не
+        // знает, кто лидер, и обращается к любому etcdNode; etcdNode адресует
+        // запись лидеру. Чтения (member list, config) — по локальным endpoints.
+        // Лидер не определён/недоступен — Failed (503), без fallback на localhost.
+        var leader = await EtcdLeaderEndpoint.ResolveAsync(gateway, endpoints, ct);
+        if (!leader.IsSuccess)
+            return Result.Failed(leader.Error!);
+        var written = await gateway.TxnAsync(leader.Value, txn, ct);
         if (!written.IsSuccess)
             return Result.Failed(written.Error!);
         return written.Value.Succeeded
@@ -99,16 +107,4 @@ public sealed class PutEtcdConfigHandler(
         return Result<Kv?>.Failed(last.Error ?? new EtcdUnreachableException("etcd endpoints are not set"));
     }
 
-    private async Task<Result<TxnResult>> TxnWithFailoverAsync(TxnRequest req, CancellationToken ct)
-    {
-        Result<TxnResult> last = default;
-        foreach (var endpoint in endpoints)
-        {
-            var txn = await gateway.TxnAsync(endpoint, req, ct);
-            if (txn.IsSuccess)
-                return txn;
-            last = txn;
-        }
-        return Result<TxnResult>.Failed(last.Error ?? new EtcdUnreachableException("etcd endpoints are not set"));
-    }
 }
