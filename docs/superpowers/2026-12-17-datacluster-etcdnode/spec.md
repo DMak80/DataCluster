@@ -152,7 +152,7 @@ DataCluster/
 
 **Артефакты развёртывания**
 
-- `docker/etcdnode/Dockerfile` — базовые образы из локального registry `192.168.0.1:5000` (etcd `v3.5.21`, `dotnet/runtime:10.0`), supervisor, копирование publish-вывода агента (`/opt/etcdnode/DataCluster.EtcdNode.App`); образ `datacluster/etcdnode:dev`, локальный (в registry не кладётся).
+- `docker/etcdnode/Dockerfile` — базовые образы из локального registry `192.168.0.1:5000` (etcd `v3.5.21`, `dotnet/runtime:11.0`), supervisor, копирование publish-вывода агента (`/opt/etcdnode/DataCluster.EtcdNode.App`); образ `datacluster/etcdnode:dev`, локальный (в registry не кладётся).
 - `deploy/etcd/docker-compose.yml` — сервис seed-узла `etcd-seed`: образ `datacluster/etcdnode:dev`, `env_file: etcd.env`, внешняя сеть контура `${DC_CONTOUR_NETWORK}`, `DATA_DIR` → `/etcd-data`, том `etcd-seed-snapshots`, `docker.sock`, `TLS_DIR` → `/tls:ro`, `host.docker.internal:host-gateway`, healthcheck `etcdctl endpoint health`.
 - `deploy/etcd/etcd.env.example` — seed identity, `ETCD_ARGS` с `--initial-cluster-token=datacluster-controlplane-2026`, mTLS-переменные, docker-транспорт Plain, образ `datacluster/etcdnode:dev`; диапазон портов managed-узлов выбирается на рантайме свободным окном (вне 30100–30999 тестов и 18100–18199 pg-стенда) и записывается в `etcd.env`, `DATA_DIR=./data/etcd-seed-<guid>`, `TLS_DIR=./tls`.
 - **Динамические артефакты прогона:** имя сети контура `datacluster-contour-<guid>`, каталог данных `DATA_DIR`, имя compose-проекта (`docker compose -p datacluster-<guid>`) и диапазон портов managed-узлов привязаны к идентификатору прогона и генерируются при развёртывании; сеть создаётся до подъёма seed и удаляется при гашении.

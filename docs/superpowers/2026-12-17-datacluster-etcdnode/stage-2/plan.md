@@ -153,7 +153,7 @@
 Копировать из pg `docker/etcdnode/{Dockerfile,entrypoint.sh,supervisord.conf}`
 → `docker/etcdnode/` в DataCluster, правки:
 
-- `Dockerfile`: `chmod +x /opt/etcdnode/EtcdNode.App` → `/opt/etcdnode/DataCluster.EtcdNode.App`; комментарий «образ pgworker/etcdnode:dev» и рецепт publish-команды — на `DataCluster.EtcdNode.App` / `datacluster/etcdnode:dev`; базовые образы (registry `192.168.0.1:5000/quay.io/coreos/etcd:v3.5.21`, `…/mcr.microsoft.com/dotnet/runtime:10.0`) и `ARG ETCDNODE_PUBLISH_DIR` — без изменений;
+- `Dockerfile`: `chmod +x /opt/etcdnode/EtcdNode.App` → `/opt/etcdnode/DataCluster.EtcdNode.App`; комментарий «образ pgworker/etcdnode:dev» и рецепт publish-команды — на `DataCluster.EtcdNode.App` / `datacluster/etcdnode:dev`; базовые образы (registry `192.168.0.1:5000/quay.io/coreos/etcd:v3.5.21`, `…/mcr.microsoft.com/dotnet/runtime:11.0`) и `ARG ETCDNODE_PUBLISH_DIR` — без изменений;
 - `supervisord.conf`: `command=/opt/etcdnode/EtcdNode.App` → `/opt/etcdnode/DataCluster.EtcdNode.App`;
 - `entrypoint.sh`: без правок, кроме текста комментариев (`EtcdNode`-терминология сохраняется; `pgworker` → `datacluster`, если встречается).
 

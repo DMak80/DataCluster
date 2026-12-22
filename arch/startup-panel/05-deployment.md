@@ -8,7 +8,7 @@
 `docker/startup-panel/Dockerfile`:
 
 - база — внешний образ локального registry
-  `192.168.0.1:5000/mcr.microsoft.com/dotnet/runtime:10.0` (aspnet-образ не
+  `192.168.0.1:5000/mcr.microsoft.com/dotnet/runtime:11.0` (aspnet-образ не
   нужен: publish панели — self-contained и включает ASP.NET Core runtime);
 - сборка publish — НА ХОСТЕ, в образ — ТОЛЬКО артефакты:
   `ARG STARTUP_PANEL_PUBLISH_DIR` → `COPY` publish-вывода в

@@ -294,7 +294,7 @@ Dockerfile (publish на хосте, в образ только артефакт
 
 ### C1. `docker/startup-panel/Dockerfile`
 
-- База — `192.168.0.1:5000/mcr.microsoft.com/dotnet/runtime:10.0` (как у
+- База — `192.168.0.1:5000/mcr.microsoft.com/dotnet/runtime:11.0` (как у
   `docker/etcdnode/Dockerfile`); aspnet-образ не нужен: publish панели —
   self-contained и включает ASP.NET Core runtime.
 - `ARG STARTUP_PANEL_PUBLISH_DIR` → `COPY` publish-вывода в `/opt/startup-panel/`.
