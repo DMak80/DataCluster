@@ -74,8 +74,11 @@ supervisord, роли узла, env-конфигурация, API и адрес�
   managed/external host-портов не имеют (детали — этап 2).
 - **Взаимодействие с etcd**: свой узел — всегда `http://localhost:2379`
   (координация, lease/клеймы, member list, чтение
-  `/etcd/config`, снятие слепка `/v3/snapshot/save`; мутирующие member-RPC —
-  на клиентский URL лидера etcd, [05-membership.md](05-membership.md) §6). Списка endpoints в
+  `/etcd/config`, снятие слепка `/v3/snapshot/save`). Исключение — мутации:
+  member-RPC — на клиентский URL лидера etcd
+  ([05-membership.md](05-membership.md) §6); клиентские API-мутации (txn
+  записи `/etcd/config`, например PUT `/api/etcd/config`) — туда же напрямую
+  ([07-api.md](07-api.md) §2 «Декларация состава»). Списка endpoints в
   конфиге агента НЕТ. Статус/экспорт/бэкап (status/revision, статус-ключ,
   снятие слепка) — только к локальной ноде (`http://localhost:2379`);
   обслуживание контура (compact + defrag каждого члена) — по client-граням

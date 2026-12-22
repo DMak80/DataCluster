@@ -3,14 +3,15 @@ using DataCluster.Shared.Etcd.Client;
 
 namespace DataCluster.EtcdNode.Core.Etcd;
 
-/// <summary>Клиентский URL лидера etcd для мутаций (arch/etcdnode/05-membership.md
-/// §6, 08-operability.md §1): LeaderMemberId из /v3/maintenance/status
-/// (чтение локально, без аутентификации) → член member list → его
-/// ClientUrls[0] (непустой). Клиент не знает, кто лидер, и обращается к
-/// любому etcdNode — etcdNode адресует мутацию лидеру напрямую. Лидер не
-/// определён/недоступен (нет LeaderMemberId, member list не читается, член
-/// не найден, пустой client URL) — transient Failed, без fallback на
-/// localhost.</summary>
+/// <summary>Клиентский URL лидера etcd для мутаций: member-RPC —
+/// arch/etcdnode/05-membership.md §6, клиентские API-мутации —
+/// arch/etcdnode/07-api.md §2 «Декларация состава»: LeaderMemberId из
+/// /v3/maintenance/status (чтение локально, без аутентификации) → член
+/// member list → его ClientUrls[0] (непустой). Клиент не знает, кто лидер,
+/// и обращается к любому etcdNode — etcdNode адресует мутацию лидеру
+/// напрямую. Лидер не определён/недоступен (нет LeaderMemberId, member list
+/// не читается, член не найден, пустой client URL) — transient Failed, без
+/// fallback на localhost.</summary>
 public static class EtcdLeaderEndpoint
 {
     /// <summary>Клиентский URL лидера из уже прочитанных фактов (member list +

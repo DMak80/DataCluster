@@ -31,9 +31,14 @@ supervisord, модель — [01-agent.md](01-agent.md)). Контейнер `e
 исполняет и состав/надзор, и DR-слепки/обслуживание; не-лидер продлевает
 lease, держит API и пытается перехватить лидерство (takeover ≤ TTL + тик).
 Лидером может стать агент только той ноды, где локальный etcd — лидер
-etcd-кластера ([08-operability.md](08-operability.md) §1). Все обращения
-агента к etcd — к своему узлу `http://localhost:2379` (списка endpoints в
-конфиге агента нет).
+etcd-кластера ([08-operability.md](08-operability.md) §1). Координация,
+lease/клеймы, чтения, слепок/статус/бэкап — к своему узлу
+`http://localhost:2379`; member-мутации — на клиентский URL лидера etcd
+напрямую ([05-membership.md](05-membership.md) §6), клиентские
+API-мутации (txn записи `/etcd/config`) — туда же
+([07-api.md](07-api.md) §2 «Декларация состава»); при
+неопределённости/недоступности лидера — без fallback на localhost
+(transient/503 по своей операции). Списка endpoints в конфиге агента нет.
 
 **Граница бутстрапа**: контур поднимается с ОДНОГО seed-контейнера
 `etcdNode` в режиме seed (имя `etcd-seed`, `ETCDNODE_ROLE=seed`,
@@ -101,12 +106,17 @@ managed-узлы не создаются; внешние узлы автомат
 - **Клиенты API**: панель — `/api/admin-panel/*`; EtcdNode-сосед —
   `/api/etcd/*`; discovery — открыт
   ([09-api-sections.md](09-api-sections.md) §2).
-- **EtcdNode → etcd**: свой узел `http://localhost:2379` (координация,
-  member-API `/v3/cluster/*`, слепок `/v3/snapshot/save`) с кредами
-  `root` ([10-etcd-auth.md](10-etcd-auth.md) §2); статус/экспорт/бэкап
-  (status/revision, статус-ключ, снятие слепка) — только localhost;
-  обслуживание контура (compact + defrag каждого члена) — по client-граням
-  членов из member list ([01-agent.md](01-agent.md) §2,
+- **EtcdNode → etcd**: к своему узлу `http://localhost:2379` (с кредами
+  `root`, [10-etcd-auth.md](10-etcd-auth.md) §2) — координация, чтения
+  (member list, status, KV), слепок `/v3/snapshot/save`; member-мутации
+  (member add/remove/promote) — на клиентский URL лидера etcd напрямую
+  ([05-membership.md](05-membership.md) §6), клиентские API-мутации (txn
+  записи `/etcd/config`) — туда же ([07-api.md](07-api.md) §2
+  «Декларация состава»); при неопределённости/недоступности лидера — без
+  fallback на localhost (transient/503 по своей операции).
+  Статус/экспорт/бэкап (status/revision, статус-ключ, снятие слепка) —
+  только localhost; обслуживание контура (compact + defrag каждого члена) —
+  по client-граням членов из member list ([01-agent.md](01-agent.md) §2,
   [08-operability.md](08-operability.md) §1).
 - **EtcdNode → docker**: managed-контейнеры, self-stop seed, единая сеть
   контура установки и контейнеры объявленных сервисов —

@@ -6,7 +6,8 @@ using DataCluster.Shared.Etcd.Client;
 
 namespace DataCluster.EtcdNode.App.Api.Operations;
 
-// Тело PUT /api/etcd/config (arch/etcdnode/07-api.md §1): {"nodes":N} — замещение декларации.
+// Тело PUT /api/etcd/config (arch/etcdnode/07-api.md §2 «Декларация состава»):
+// {"nodes":N} — замещение декларации.
 public sealed record PutEtcdConfigRequest([property: JsonPropertyName("nodes")] int Nodes);
 
 // 409: итоговый состав ниже безопасного (external + N < 3).
@@ -16,12 +17,13 @@ public sealed class EtcdQuorumGuardException(int nodes, int external)
 // 400: N вне 0..7.
 public sealed class EtcdConfigValidationException(string message) : Exception(message);
 
-/// <summary>PUT /api/etcd/config (arch/etcdnode/07-api.md §1/§5): валидация 0..7 → гвард
-/// кворума (external + N ≥ 3) → RMW /etcd/config по mod_revision (нет ключа →
-/// txn version==0; проигрыш гонки → Failed-транзиент, вызывающий отдаёт 503).
-/// created_unix — исходная метка появления декларации (сохраняется при замене).
-/// Формат/ключи домена — EtcdDomainKeys (DataCluster.EtcdNode.Core.Etcd); managed/external —
-/// EtcdContourMembers (единый peer-URL-детект, DataCluster.EtcdNode.Core.Membership).</summary>
+/// <summary>PUT /api/etcd/config (arch/etcdnode/07-api.md §2 «Декларация состава»):
+/// валидация 0..7 → гвард кворума (external + N ≥ 3) → RMW /etcd/config по
+/// mod_revision (нет ключа → txn version==0; проигрыш гонки → Failed-транзиент,
+/// вызывающий отдаёт 503). created_unix — исходная метка появления декларации
+/// (сохраняется при замене). Формат/ключи домена — EtcdDomainKeys
+/// (DataCluster.EtcdNode.Core.Etcd); managed/external — EtcdContourMembers
+/// (единый peer-URL-детект, DataCluster.EtcdNode.Core.Membership).</summary>
 public sealed class PutEtcdConfigHandler(
     IEtcdGateway gateway,
     string[] endpoints,
@@ -64,10 +66,10 @@ public sealed class PutEtcdConfigHandler(
         }
 
         // Мутация (txn) — только на клиентский URL лидера etcd напрямую
-        // (07-api.md §1 «Декларация состава»; 08-operability.md §1): клиент не
-        // знает, кто лидер, и обращается к любому etcdNode; etcdNode адресует
-        // запись лидеру. Чтения (member list, config) — по локальным endpoints.
-        // Лидер не определён/недоступен — Failed (503), без fallback на localhost.
+        // (07-api.md §2 «Декларация состава»): клиент не знает, кто лидер, и
+        // обращается к любому etcdNode; etcdNode адресует запись лидеру.
+        // Чтения (member list, config) — по локальным endpoints. Лидер не
+        // определён/недоступен — Failed (503), без fallback на localhost.
         var leader = await EtcdLeaderEndpoint.ResolveAsync(gateway, endpoints, ct);
         if (!leader.IsSuccess)
             return Result.Failed(leader.Error!);

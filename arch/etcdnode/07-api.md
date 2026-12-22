@@ -82,11 +82,10 @@ managed-узлов (по одному за тик, [05-membership.md](05-members
 `created_unix` исходной декларации сохраняется; проигранная гонка — 503,
 клиент повторяет ([00-etcd-contract.md](00-etcd-contract.md) §2). Запись
 декларации выполняет API-обработчик любого живого агента; сама мутация
-(txn) адресуется клиентскому URL лидера etcd напрямую
-([08-operability.md](08-operability.md) §1), чтения — к локальному etcd;
-лидер не определён/недоступен — 503 (без fallback на localhost). Панель ходит
-только в свою секцию `/api/admin-panel/*`; `/api/etcd/*` — секция EtcdNode
-([09-api-sections.md](09-api-sections.md) §2).
+(txn) адресуется клиентскому URL лидера etcd напрямую, чтения — к
+локальному etcd; лидер не определён/недоступен — 503 (без fallback на
+localhost). Панель ходит только в свою секцию `/api/admin-panel/*`;
+`/api/etcd/*` — секция EtcdNode ([09-api-sections.md](09-api-sections.md) §2).
 
 ### Тела операций
 

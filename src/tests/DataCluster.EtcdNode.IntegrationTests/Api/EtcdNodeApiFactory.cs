@@ -49,10 +49,10 @@ internal sealed class NoopContainerShutdown : IContainerShutdown
 // динамический порт фикстуры), остальные endpoint'ы — без изменений.
 internal sealed class LocalhostRewritingGateway(IEtcdGateway inner, Func<string> etcdEndpoint) : IEtcdGateway
 {
-    // Мутации (напр., txn PUT /api/etcd/config) идут на клиентский URL лидера
-    // etcd из member list (07-api.md §1, 08-operability.md §1): в WAF-хосте
-    // (вне docker-сети) и localhost, и client URL etcd-seed рерайтятся на
-    // endpoint фикстуры.
+    // Мутации (напр., txn PUT /api/etcd/config — 07-api.md §2 «Декларация
+    // состава»; member-RPC — 05-membership.md §6) идут на клиентский URL
+    // лидера etcd из member list: в WAF-хосте (вне docker-сети) и localhost, и
+    // client URL etcd-seed рерайтятся на endpoint фикстуры.
     private string Rewrite(string endpoint)
         => endpoint.StartsWith("http://localhost:2379", StringComparison.Ordinal)
            || endpoint == "http://etcd-seed:2379"

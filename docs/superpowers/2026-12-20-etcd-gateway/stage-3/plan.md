@@ -109,17 +109,30 @@
    лидер etcd-кластера; статус/экспорт/бэкап — только к локальной ноде
    `http://localhost:2379`), `01-agent` §1/§2/§4, `processes/c-snapshot-export` F)
    внесены ПЕРВЫМИ (до кода), ссылки/значения согласованы с кодом;
-   клиентские API-мутации — `07-api` §1 «Декларация состава»: txn записи
+   клиентские API-мутации — единственный источник правила адресации:
+   `07-api` §2 «Эндпоинты», подраздел «Декларация состава» (txn записи
    `/etcd/config` адресуется клиентскому URL лидера etcd напрямую, чтения —
-   к локальному etcd, лидер не определён/недоступен — 503; уточнения по
+   к локальному etcd, лидер не определён/недоступен — 503); в
+   `08-operability` §1 это правило НЕ добавляется; ссылки на `08` §1 как на
+   источник правила API-мутаций убраны из `07-api.md` и комментариев
+   (`EtcdLeaderEndpoint.cs`, `PutEtcdConfigHandler.cs`,
+   `EtcdNodeApiFactory.cs`, `PutEtcdConfigHandlerTests.cs`);
+   `01-agent` §2 и `README` дополнены исключением: клиентские API-мутации
+   (txn `/etcd/config`) — на клиентский URL лидера etcd напрямую (ссылка на
+   `07-api` §2 «Декларация состава»), member-мутации — на лидера
+   (`05-membership` §6), координация/чтения/статус/экспорт/бэкап —
+   localhost, обслуживание compact+defrag — по членам; уточнения по
    замечаниям N13–N16 — `processes/c-snapshot-export` F, `README`
    (лидерство; статус/экспорт/бэкап localhost), `08-operability` §1
-   (таблица циклов).
+   (таблица циклов); замечания пятого прохода N17–N20 — правки
+   канона/ссылок/перечня (поведение не менялось).
 6. `git status --short` показывает только: `src/DataCluster.EtcdNode.*`,
    `src/DataCluster.Shared.Etcd/**`, `src/tests/DataCluster.EtcdNode.*`,
    `src/tests/DataCluster.Shared.Etcd.UnitTests/` (тесты задачи 1),
-   файлы канона этапа 3 — полный список (сверено с `git diff --name-status
-   9c0cc5b..` и `git status`): `arch/etcdnode/00-etcd-contract.md`,
+   файлы канона этапа 3 — 19 файлов (сверено с `git diff --name-status
+   9c0cc5b..HEAD -- arch/` — 20 файлов: 17 `arch/etcdnode/**` +
+   `arch/README.md` + `arch/startup-panel/03-startup-process.md` +
+   `arch/startup-panel/05-deployment.md`): `arch/etcdnode/00-etcd-contract.md`,
    `arch/etcdnode/01-agent.md`, `arch/etcdnode/02-snapshots.md`,
    `arch/etcdnode/03-restore.md`, `arch/etcdnode/05-membership.md`,
    `arch/etcdnode/06-node-supervision.md`, `arch/etcdnode/07-api.md`,
@@ -130,7 +143,11 @@
    `arch/etcdnode/processes/c-snapshot-export.md`,
    `arch/etcdnode/processes/d-seed-lifecycle.md`,
    `arch/etcdnode/processes/enums.md`,
-   `arch/etcdnode/processes/g-etcd-auth.md`
+   `arch/etcdnode/processes/g-etcd-auth.md`, `arch/README.md`,
+   `arch/startup-panel/03-startup-process.md` (оба — коммит `4abf0f2`,
+   правки учётки `root`); двадцатый файл
+   `arch/startup-panel/05-deployment.md` — отдельный док-коммит `aa5f7f1`
+   (runtime 10.0 → 11.0), вне этапа 3, в файлы этого этапа не входит;
    и файлы этого этапа `plan.md`, `review.md`. Фактические файлы правки
    этапа (сверено с реализацией): `MembershipProcess.cs`,
    `SeedLifecycleProcess.cs` (`EtcdNode.Core/Provisioning/Processes/`),
@@ -349,11 +366,24 @@
    членам (`02-snapshots.md` §5). Решения лида по трём открытым пунктам
    `stage3-impl-6` — §8.
 - Канон уточнён (клиентские API-мутации → лидер etcd; spec-first, до кода;
-  решение пользователя 2026-12-22, 21:3x): `07-api.md` §1 «Декларация
-  состава» — мутация (txn записи `/etcd/config`) адресуется клиентскому
-  URL лидера etcd напрямую, чтения (member list, `/etcd/config`) — к
-  локальному etcd; лидер не определён/недоступен — 503 (без fallback на
-  localhost). Реализация: `EtcdLeaderEndpoint` (`Core/Etcd/
+  решение пользователя 2026-12-22, 21:3x; замечания пятого прохода
+  N17–N19): единственный источник правила адресации клиентских API-мутаций
+  — `07-api.md` §2 «Эндпоинты», подраздел «Декларация состава» — мутация
+  (txn записи `/etcd/config`) адресуется клиентскому URL лидера etcd
+  напрямую, чтения (member list, `/etcd/config`) — к локальному etcd;
+  лидер не определён/недоступен — 503 (без fallback на localhost). В
+  `08-operability.md` §1 это правило НЕ добавляется; ссылки на `08` §1 как
+  на источник правила API-мутаций убраны из `07-api.md` и комментариев
+  (`EtcdLeaderEndpoint.cs`, `PutEtcdConfigHandler.cs`,
+  `EtcdNodeApiFactory.cs`, `PutEtcdConfigHandlerTests.cs`); в
+  `EtcdLeaderEndpoint.cs` ссылки — по назначению на `07-api.md` §2
+  «Декларация состава» / `05-membership.md` §6. `01-agent.md` §2 и
+  `README.md` (строки ~34–36, ~104–105) дополнены исключением:
+  клиентские API-мутации (txn `/etcd/config`) — на клиентский URL лидера
+  etcd напрямую (ссылка на `07-api.md` §2 «Декларация состава»);
+  member-мутации — на лидера (`05-membership.md` §6); координация/чтения/
+  статус/экспорт/бэкап — localhost; обслуживание compact+defrag — по
+  членам. Реализация: `EtcdLeaderEndpoint` (`Core/Etcd/
   EtcdLeaderEndpoint.cs`) — общий резолвер лидера etcd для мутаций:
   `FromMembers(members, LeaderMemberId)` (по уже прочитанным фактам) и
   `ResolveAsync(gateway, endpoints, ct)` (status localhost без auth →
@@ -1400,8 +1430,8 @@ learner-503 в `AuthenticateAsync` больше не обрабатываетс�
      `ClaimStore_ReleaseLeader_DeletesKeyRevokesLeaseAndCancelsGuard`.
 10. Клиентские API-мутации — на клиентский URL лидера etcd напрямую
     (решение пользователя 2026-12-22, 21:3x; канон — блок «Канон уточнён
-    (клиентские API-мутации → лидер etcd)» §3.2; `07-api.md` §1
-    «Декларация состава»):
+    (клиентские API-мутации → лидер etcd)» §3.2; `07-api.md` §2
+    «Эндпоинты», подраздел «Декларация состава»):
     - `EtcdLeaderEndpoint` (`Core/Etcd/EtcdLeaderEndpoint.cs`, новый):
       `FromMembers(members, leaderMemberId)` — клиентский URL лидера из
       фактов member list + `LeaderMemberId` (член с этим Id → первый
@@ -1612,8 +1642,16 @@ etcd единообразно, без fallback на localhost. `a-membership.md`
 C4 — по членам (задача 6 п.9). Обычные KV-операции внутренних циклов/
 lease/клеймов/`instances`/`api` — через локальный etcd `localhost:2379`;
 клиентские API-мутации (например `PUT /api/etcd/config`) — на клиентский
-URL лидера etcd напрямую (решение пользователя 21:3x; `07-api.md` §1,
-задача 6 п.10); C4 — по членам (§8).
+URL лидера etcd напрямую (решение пользователя 21:3x; `07-api.md` §2
+«Эндпоинты», подраздел «Декларация состава», задача 6 п.10); C4 — по
+членам (§8). `01-agent.md` §2 и `README.md` дополнены исключением:
+клиентские API-мутации (txn `/etcd/config`) — на клиентский URL лидера etcd
+напрямую (ссылка на `07-api.md` §2 «Декларация состава»); member-мутации —
+на лидера (`05-membership.md` §6); координация/чтения/статус/экспорт/бэкап
+— localhost; обслуживание compact+defrag — по членам (N17). Ссылки на `08`
+§1 как на источник правила API-мутаций в `07-api.md` и комментариях
+(`EtcdLeaderEndpoint.cs`, `PutEtcdConfigHandler.cs`, `EtcdNodeApiFactory.cs`,
+`PutEtcdConfigHandlerTests.cs`) убраны (N18).
 
 **Файлы:**
 - `src/DataCluster.EtcdNode.Core/Provisioning/IEtcdNodePasswordDelivery.cs`
@@ -1998,8 +2036,8 @@ promote и member-мутации идут на client URL etcd-лидера (з�
    не резолвит это имя, поэтому `Rewrite` рерайтит и
    `http://etcd-seed:2379` на `etcdEndpoint()` фикстуры (наряду с
    `http://localhost:2379`); остальные endpoint'ы — без изменений,
-   сценарии `EtcdApiTests` не менялись. Канон — `07-api.md` §1, задача 6
-   п.10.
+   сценарии `EtcdApiTests` не менялись. Канон — `07-api.md` §2
+   «Эндпоинты», подраздел «Декларация состава», задача 6 п.10.
 
 **Проверка:** `grep -rn "пароль\|password"
 src/tests/DataCluster.EtcdNode.IntegrationTests/EtcdNodeEnvironment.cs` —
@@ -2051,7 +2089,7 @@ node2→node1 и переход агент-лидерства (§7 п.16).
    `01-agent` §1/§2/§4, `c-snapshot-export` F (задача 6 п.9: клейм
    `/etcd/leader` только на ноде etcd-лидера, освобождение
    `ReleaseLeaderAsync`, статус/экспорт/бэкап `[Localhost]`, C4 по членам);
-   `07-api` §1 «Декларация состава» ↔ `PutEtcdConfigHandler`/
+   `07-api` §2 «Эндпоинты», подраздел «Декларация состава» ↔ `PutEtcdConfigHandler`/
    `EtcdLeaderEndpoint` (txn `/etcd/config` на client URL лидера etcd,
    чтения — локальные endpoints, лидер не определён/недоступен, отказ txn
    или проигранная гонка — 503); `c-snapshot-export` F ↔
@@ -2061,7 +2099,17 @@ node2→node1 и переход агент-лидерства (§7 п.16).
    статус/экспорт/бэкап localhost, C4 по членам) — N14/N15;
    `08-operability` §1 таблица (захват/удержание `/etcd/leader` —
    `ReconcileLoop`/`SnapshotLoop` через `EtcdLeaderGate`; `KeepaliveLoop`
-   только продлевает удерживаемые lease) — N16.
+   только продлевает удерживаемые lease) — N16; `01-agent` §2 и `README`
+   (исключение: клиентские API-мутации на клиентский URL лидера etcd
+   напрямую, member-мутации — на лидера, координация/чтения/статус/экспорт/
+   бэкап — localhost, обслуживание compact+defrag — по членам) ↔
+   `07-api` §2 «Декларация состава» — N17; `08-operability` §1 правило
+   адресации клиентских API-мутаций не содержит; ссылки на `08` §1 как на
+   источник этого правила убраны из `07-api.md` и комментариев
+   (`EtcdLeaderEndpoint.cs`, `PutEtcdConfigHandler.cs`,
+   `EtcdNodeApiFactory.cs`, `PutEtcdConfigHandlerTests.cs`) — N18;
+   `grep -rn 'Декларация состава' arch/ src/ plan.md` — только ссылки на
+   `§2` (без `§1`) — N19.
 5. Гейты (§6) — полный прогон: сборка Release; юнит-серии
    (`Shared.Etcd`, `EtcdNode`, остальные — на предмет регрессии
    `Shared.Etcd`); `DataCluster.E2ePrepare`; интеграционные серии
@@ -2076,7 +2124,10 @@ node2→node1 и переход агент-лидерства (§7 п.16).
    src/DataCluster.Shared.Etcd/Client/EtcdCredentialStore.cs` — пусто
    (комментарий `root`, N7); `grep -rn
    "SeedBootstrapOutcome\|SeedBootstrapResult" src/` — пусто (N8);
-   `grep -rn "RunPollInterval" src/DataCluster.EtcdNode.Core` — пусто (N6).
+   `grep -rn "RunPollInterval" src/DataCluster.EtcdNode.Core` — пусто (N6);
+   `git diff --name-status 9c0cc5b..HEAD -- arch/` — 20 файлов (19 файлов
+   канона этапа 3 + `arch/startup-panel/05-deployment.md` — отдельный
+   док-коммит `aa5f7f1` вне этапа 3) — N20.
 
 **Проверка:** все grep — указанный результат; гейты §6 — зелёные;
 `git status --short` — только разрешённые пути.
@@ -2091,8 +2142,12 @@ node2→node1 и переход агент-лидерства (§7 п.16).
 1. **Границы:** `git status --short` — только пути §1.3 п.6; `deploy/`,
    `docker/`, `src/DataCluster.AdminPanel.*`, `src/DataCluster.StartupPanel.*`,
    `src/tests/DataCluster.AdminPanel.*`, `src/tests/DataCluster.StartupPanel.*`
-   не менялись; правки канона этапа 3 — полный список (сверено с
-   `git diff --name-status 9c0cc5b..` и `git status`):
+   не менялись; правки канона этапа 3 — 19 файлов (17 `arch/etcdnode/**` +
+   `arch/README.md` + `arch/startup-panel/03-startup-process.md`, оба из
+   коммита `4abf0f2` — правки учётки `root`; сверено с `git diff
+   --name-status 9c0cc5b..HEAD -- arch/` — 20 файлов, двадцатый
+   `arch/startup-panel/05-deployment.md` — отдельный док-коммит `aa5f7f1`,
+   runtime 10.0 → 11.0, вне этапа 3):
    `arch/etcdnode/00-etcd-contract.md`, `arch/etcdnode/01-agent.md`,
    `arch/etcdnode/02-snapshots.md`, `arch/etcdnode/03-restore.md`,
    `arch/etcdnode/05-membership.md`, `arch/etcdnode/06-node-supervision.md`,
@@ -2103,7 +2158,8 @@ node2→node1 и переход агент-лидерства (§7 п.16).
    `arch/etcdnode/processes/c-snapshot-export.md`,
    `arch/etcdnode/processes/d-seed-lifecycle.md`,
    `arch/etcdnode/processes/enums.md`,
-   `arch/etcdnode/processes/g-etcd-auth.md`; фактические файлы правки —
+   `arch/etcdnode/processes/g-etcd-auth.md`, `arch/README.md`,
+   `arch/startup-panel/03-startup-process.md`; фактические файлы правки —
    пути §1.3 п.6.
 2. **Секрет:** `grep -rn "ETCDNODE_ETCD_PASSWORD" src/` — пусто;
    пароль не пишется в логи/ответы/etcd/env (проверка чтением задач
@@ -2432,8 +2488,11 @@ node2→node1 (term 5) и переход агент-лидерства к node1 
     `version==0` или RMW по `mod_revision`, `created_unix` сохраняется)
     только на client URL лидера etcd напрямую, чтения — локальные
     endpoints; лидер не определён/недоступен, отказ txn или проигранная
-    гонка — 503 (без fallback на localhost); канон `07-api.md` §1
-    «Декларация состава»; WAF-риг
+    гонка — 503 (без fallback на localhost); канон `07-api.md` §2
+    «Эндпоинты», подраздел «Декларация состава» (единственный источник
+    правила; `01-agent.md` §2 и `README.md` — исключение, N17; ссылки на
+    `08` §1 как на источник правила API-мутаций убраны из `07-api.md` и
+    комментариев, N18); WAF-риг
     `EtcdNodeApiFactory.LocalhostRewritingGateway` рерайтит client URL
     лидера (`http://etcd-seed:2379`) на endpoint фикстуры. Тесты
     `PutEtcdConfigHandlerTests` (+5): txn на `ClientUrls[0]` лидера
@@ -2453,6 +2512,17 @@ node2→node1 (term 5) и переход агент-лидерства к node1 
     `/tmp/datacluster-etcdn-services-3e9cdb68` (каталог
     `/tmp/datacluster-etcdm-it-e80e33a9` из журнала на диске не найден —
     историческое наблюдение, не регрессия).
+    **Замечания пятого прохода N17–N20 закрыты** правками
+    канона/комментариев/плана (`stage3-impl-10`), поведение не менялось:
+    N17 — `01-agent.md` §2 и `README.md` (строки ~34–36, ~104–105) —
+    исключение API-мутаций на лидера etcd; N18 — ссылки на `08` §1 как на
+    источник правила убраны из `07-api.md` и комментариев
+    (`EtcdLeaderEndpoint.cs`, `PutEtcdConfigHandler.cs`,
+    `EtcdNodeApiFactory.cs`, `PutEtcdConfigHandlerTests.cs`); N19 — ссылки
+    на `07-api.md` §2 «Эндпоинты», подраздел «Декларация состава»;
+    N20 — перечень канона этапа 3 приведён к факту (§1.3 п.6, §6 п.1:
+    19 файлов этапа + `arch/startup-panel/05-deployment.md` — отдельный
+    док-коммит `aa5f7f1`, вне этапа 3).
 
 ## 8. Вопросы
 
@@ -2589,7 +2659,10 @@ node2→node1 (term 5) и переход агент-лидерства к node1 
    `/api/admin-panel/config`) любой etcdNode адресует клиентскому URL
    лидера etcd напрямую — мутации нельзя делать не на лидере etcd; лидер не
    определён/недоступен — 503 (без fallback на localhost), чтения —
-   локальные endpoints; канон `07-api.md` §1, реализация —
+   локальные endpoints; канон — `07-api.md` §2 «Эндпоинты», подраздел
+   «Декларация состава» (единственный источник правила; `01-agent.md` §2 и
+   `README.md` — исключение, N17; `08-operability.md` §1 правило не
+   содержит и не дополняется, N18), реализация —
    `EtcdLeaderEndpoint`/`PutEtcdConfigHandler` (§3.2, задача 6 п.10, §7
    п.17).
 2. C4 обслуживание (compact+defrag по членам) остаётся по client-граням
@@ -2631,8 +2704,8 @@ node2→node1 (term 5) и переход агент-лидерства к node1 
     использует его для клиентских API-мутаций (`PUT /api/etcd/config`,
     `/api/admin-panel/config` и др.): мутация (txn) адресуется лидеру etcd
     напрямую, чтения — локально, лидер не определён/недоступен, отказ txn
-    или проигранная гонка — 503 (`07-api.md` §1; `PutEtcdConfigHandler` —
-    образец).
+    или проигранная гонка — 503 (`07-api.md` §2 «Эндпоинты», подраздел
+    «Декларация состава»; `PutEtcdConfigHandler` — образец).
   - Гейт лидерства (задача 6 п.9): `EtcdLeaderGate.ReconcileLeadershipAsync`
     — etcdNode-лидер только на ноде etcd-лидера; `ClaimStore.ReleaseLeaderAsync`
     — немедленное освобождение `/etcd/leader` при неподтверждённом локальном

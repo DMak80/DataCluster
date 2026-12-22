@@ -4,13 +4,12 @@ using DataCluster.Shared.Etcd.Client;
 
 namespace DataCluster.EtcdNode.UnitTests.App;
 
-// PUT /api/etcd/config (arch/etcdnode/07-api.md §1 «Декларация состава»,
-// 08-operability.md §1): клиент не знает, кто лидер etcd, и обращается к
-// любому etcdNode; etcdNode адресует мутацию (txn записи /etcd/config)
-// клиентскому URL лидера etcd напрямую (LeaderMemberId из локального
-// /v3/maintenance/status → член member list → ClientUrls[0]), чтения —
-// к локальному etcd. Лидер не определён/недоступен — transient Failed (503),
-// без fallback на localhost.
+// PUT /api/etcd/config (arch/etcdnode/07-api.md §2 «Декларация состава»):
+// клиент не знает, кто лидер etcd, и обращается к любому etcdNode; etcdNode
+// адресует мутацию (txn записи /etcd/config) клиентскому URL лидера etcd
+// напрямую (LeaderMemberId из локального /v3/maintenance/status → член member
+// list → ClientUrls[0]), чтения — к локальному etcd. Лидер не
+// определён/недоступен — transient Failed (503), без fallback на localhost.
 public class PutEtcdConfigHandlerTests
 {
     private const string Localhost = "http://localhost:2379";
