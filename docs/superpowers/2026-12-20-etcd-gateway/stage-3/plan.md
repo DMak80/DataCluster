@@ -100,7 +100,11 @@
    `01-agent` §4 при необходимости; `05-membership` §6 — транспорт
    member-API при auth: мутации — client URL лидера etcd, чтения/status/
    member list — localhost, `a-membership` A0/A5 — ссылкой,
-   `d-seed-lifecycle` §3 — ссылкой при изменении транспорта remove seed)
+   `d-seed-lifecycle` §3 — ссылкой при изменении транспорта remove seed;
+   уточнение `10` §2/`06` §1 — maintenance Status не требует
+   аутентификации: status-пробы без auth, member list — с кредами `root`,
+   снимок — с токеном к localhost своего узла; факт — единственный источник
+   `10` §2)
    внесены ПЕРВЫМИ (до кода), ссылки/значения согласованы с кодом.
 6. `git status --short` показывает только: `src/DataCluster.EtcdNode.*`,
    `src/DataCluster.Shared.Etcd/**`, `src/tests/DataCluster.EtcdNode.*`,
@@ -109,7 +113,8 @@
    `arch/etcdnode/processes/enums.md`, `arch/etcdnode/10-etcd-auth.md`),
    файлы уточнения канона этапа 3 (`arch/etcdnode/processes/g-etcd-auth.md`,
    `arch/etcdnode/05-membership.md`, `arch/etcdnode/processes/a-membership.md`,
-   `arch/etcdnode/01-agent.md`, `arch/etcdnode/processes/d-seed-lifecycle.md`
+   `arch/etcdnode/01-agent.md`, `arch/etcdnode/processes/d-seed-lifecycle.md`,
+   `arch/etcdnode/10-etcd-auth.md`, `arch/etcdnode/06-node-supervision.md`
    — при необходимости)
    и файлы этого этапа `plan.md`, `review.md`. Фактические файлы правки
    этапа (сверено с реализацией): `MembershipProcess.cs`,
@@ -192,7 +197,7 @@
 
 | # | Где сейчас | Что противоречит канону/спеке | Задача |
 |---|---|---|---|
-| 1 | `Shared.Etcd/Client/EtcdGateway.cs` — нет кредов и auth-операций | `10` §2/§6: все вызовы — с кредами `root` (имя учётки — решение 8.4); auth включается в рантайме | 1 |
+| 1 | `Shared.Etcd/Client/EtcdGateway.cs` — нет кредов и auth-операций | `10` §2/§6: аутентифицируемые вызовы — с кредами `root` (имя учётки — решение 8.4); maintenance Status — без аутентификации (`10` §2); auth включается в рантайме | 1 |
 | 2 | `Program.cs` — auth-автомата нет; циклы стартуют безусловно | `g` §1–§2: процесс auth до циклов; `01` §4: порядок старта | 2, 6 |
 | 3 | `ApiModule.cs` — нет `POST /api/etcd/password` | `07` §2, `10` §5, `09` §4 | 3 |
 | 4 | `Options.cs` — нет `ETCDNODE_BOOTSTRAP_CA_PEM`, `ETCDNODE_API_TLS_CLIENT_CERT/KEY` | `01` §3 (env seed/managed/external) | 4 |
@@ -273,10 +278,34 @@
   `(user, password)`; `Set` идемпотентен при том же значении, при другом —
   отказ (409-семантику решает обработчик); `TryGet`; пароль не попадает в
   `ToString`/логи/исключения.
+- Канон уточнён (spec-first, до кода): `10-etcd-auth.md` §2 — maintenance
+  Status не требует аутентификации (идёт без токена и без `authenticate`),
+  остальные вызовы — с кредами/токеном, снимок — с токеном только к
+  localhost своего узла; `06-node-supervision.md` §1 — health-проба
+  (maintenance Status) без аутентификации, member list — с кредами `root`.
+  Единственный источник факта — `10` §2 (здесь и в задачах — ссылка).
 - `EtcdGateway`: необязательный параметр конструктора —
   `EtcdCredentialStore?` (по умолчанию `null` → поведение прежнее:
   обратная совместимость для AdminPanel, фикстур, `WorkerApiCertReader`).
-  При наличии кредов каждый `/v3/*`-запрос несёт аутентификацию.
+  При наличии кредов аутентифицируются все `/v3/*`-вызовы, КРОМЕ
+  maintenance Status: `StatusAsync` (`/v3/maintenance/status`) ВСЕГДА идёт
+  без аутентификации — ни токена, ни вызова `/v3/auth/authenticate`, —
+  независимо от кредов (etcd v3.5.21: `authMaintenanceServer.Status`
+  пропускает запрос без проверки; факт — `10` §2). Это все status-пробы:
+  `EtcdNodeProvisioner.EnsureNodeAsync` (health-ожидание learner'а по
+  `http://etcd-node-<k>:2379`), `NodeSupervisor.ObserveAsync`,
+  `MembershipProcess.StatusFailoverAsync`, `ReconcileLoop`,
+  `SnapshotLoop`/`Maintenance` — идут без токена и работают для learner'а;
+  `EnsureNodeAsync` и его health-ожидание не меняются. `SnapshotSaveAsync`/
+  `SnapshotAsync` (`/v3/maintenance/snapshot` требует auth) — с токеном
+  своего endpoint, только к localhost своего узла (как и сейчас:
+  `SnapshotLoop` C3 передаёт `[Localhost]`; `MaintainAsync` — compact/defrag
+  с аутентификацией по endpoints, status — без аутентификации); stale-token
+  retry — по своему endpoint (токен другого endpoint не используется и не
+  сбрасывается). Обход learner-503 в `AuthenticateAsync` убран: там
+  `IsLearnerUnsupported` не перехватывается; свойство
+  `EtcdHttpException.IsLearnerUnsupported` остаётся для толерантности
+  `EtcdNodeEnv.LoadAsync` (learner-503 стартового range своего узла).
   Механика (факт зондов etcd `v3.5.21` — реализовано в задаче 1; логи
   `/tmp/datacluster-stage3-checks/`): токен — заголовок
   `Authorization: <token>` БЕЗ Bearer (Bearer → 401; поле «token» в теле
@@ -302,8 +331,9 @@
   `MemberRemoveAsync`, `MemberPromoteAsync`, включая откаты) адресуются
   клиентскому URL лидера etcd (`LeaderMemberId` из
   `/v3/maintenance/status` → член member list → его `ClientUrls[0]`) с
-  кредами; member list/status/чтения — по-прежнему
-  `http://localhost:2379` своего узла; лидер не определён/недоступен —
+  кредами; member list/чтения — по-прежнему `http://localhost:2379` своего
+  узла с кредами, status — `http://localhost:2379` без аутентификации
+  (`10` §2); лидер не определён/недоступен —
   transient-отказ тика, повтор следующим тиком, без фолбэка на localhost.
   Причина (N11): при включённом auth peer-переадресация с follower'а на
   лидера etcd по peer-каналу теряет контекст аутентификации ТОЛЬКО у
@@ -313,7 +343,8 @@
   адресуются клиентскому URL лидера etcd единообразно, без fallback на
   localhost. Выбор endpoint — в `MembershipProcess` (`LeaderEndpointAsync`/
   `MemberMutationAsync`) и `SeedLifecycleProcess` (`LeaderClientUrl`)
-  (задача 8 п.6), gateway лишь несёт токен своего endpoint.
+  (задача 8 п.6), gateway лишь несёт токен своего endpoint для
+  аутентифицируемых вызовов (status — без токена).
 
 ### 3.3. Операция `POST /api/etcd/password` и бутстрап-исключение
 
@@ -492,6 +523,10 @@
 - `/healthz` секция `etcd-reachable`: проба `ServiceProbes.EtcdReachableAsync`
   идёт через DI-gateway — после cred-переключения автоматом
   аутентифицированная (задача 6 проверяет; новых секций нет).
+- Status-пробы (`StatusAsync`: health-проба managed-узлов
+  `NodeSupervisor.ObserveAsync`, кворум-гейт `ReconcileLoop`,
+  `MembershipProcess.StatusFailoverAsync`, ревизия/обслуживание
+  `SnapshotLoop`) идут без аутентификации (`10` §2).
 - Состояние auth в логах без секрета (переходы состояний, ошибки — текст
   без пароля).
 - Метрика `etcdnode_api_operations_total{operation,code}`: += `password`.
@@ -708,19 +743,31 @@ default-члены интерфейса (состав п.3, список — т�
    класса — учётка `root` (`10` §2, решение 8.4), не `etcdnode` (N7).
 2. `EtcdGateway`: конструктор `EtcdGateway(HttpClient httpClient,
    EtcdCredentialStore? credentials = null)` (дефолт — прежнее поведение).
-   При наличии кредов: токен из `/v3/auth/authenticate` — кэш НА КАЖДЫЙ
-   endpoint (словарь endpoint→token; не один общий `_token` на все
-   endpoint'ы); каждый запрос несёт токен своего endpoint; обновление при
-   auth-ошибке ответа (invalid token/authentication failed) — инвалидация
-   и повторная аутентификация только по endpoint запроса (stale-token-retry
-   по своему endpoint); `SnapshotSaveAsync`/`SnapshotAsync` —
-   аутентификация, токен и stale-token-retry по своему endpoint (токен
-   другого endpoint не используется и не сбрасывается). Токен передаётся
-   заголовком `Authorization: <token>` БЕЗ Bearer (факт
-   зондов etcd v3.5.21: Bearer → 401, поле «token» в теле etcd не
-   распознаёт — «user name is empty»; реализовано в коде задачи 1, текст
-   плана приведён в соответствие факту; логи
-   `/tmp/datacluster-stage3-checks/`).
+   При наличии кредов токен из `/v3/auth/authenticate` получают
+   аутентифицируемые вызовы (все `/v3/*`, кроме maintenance Status): кэш
+   НА КАЖДЫЙ endpoint (словарь endpoint→token; не один общий `_token` на
+   все endpoint'ы); каждый аутентифицируемый запрос несёт токен своего
+   endpoint; обновление при auth-ошибке ответа (invalid
+   token/authentication failed) — инвалидация и повторная аутентификация
+   только по endpoint запроса (stale-token-retry по своему endpoint).
+   `StatusAsync` (`/v3/maintenance/status`) — ВСЕГДА без аутентификации:
+   ни токена в заголовке, ни вызова `/v3/auth/authenticate`, независимо от
+   кредов (`10` §2: etcd v3.5.21 `authMaintenanceServer.Status` пропускает
+   запрос без проверки; health-проба status learner'а работает без auth).
+   `SnapshotSaveAsync`/`SnapshotAsync` (`/v3/maintenance/snapshot` требует
+   auth) — с токеном своего endpoint, только к localhost своего узла (как
+   и сейчас: `SnapshotLoop` C3 передаёт `[Localhost]`; `MaintainAsync` —
+   compact/defrag с аутентификацией по endpoints, status — без
+   аутентификации); stale-token-retry по своему endpoint (токен другого
+   endpoint не используется и не сбрасывается). Обход learner-503 в
+   `AuthenticateAsync` убран: `IsLearnerUnsupported` там не
+   перехватывается; свойство `EtcdHttpException.IsLearnerUnsupported`
+   остаётся для толерантности `EtcdNodeEnv.LoadAsync` (learner-503
+   стартового range своего узла). Токен передаётся заголовком
+   `Authorization: <token>` БЕЗ Bearer (факт зондов etcd v3.5.21: Bearer →
+   401, поле «token» в теле etcd не распознаёт — «user name is empty»;
+   реализовано в коде задачи 1, текст плана приведён в соответствие факту;
+   логи `/tmp/datacluster-stage3-checks/`).
 3. `IEtcdGateway` += `AuthUserAddAsync(endpoint, user, password, ct)`,
    `AuthUserGrantRoleAsync(endpoint, user, role, ct)`,
    `AuthEnableAsync(endpoint, ct)`, `AuthStatusAsync(endpoint, ct)` —
@@ -770,14 +817,30 @@ default-члены интерфейса (состав п.3, список — т�
    `AuthEnable` на фактическом ответе etcd 200 при повторе; ветка
    `IsAuthAlreadyEnabled` — отдельный defensive-тест/пометка (N10);
    `EtcdCredentialStore.Set` — отказ при другом пароле; пароль отсутствует
-   в строках/исключениях. Два endpoint'а (per-endpoint токены):
-   `authenticate` вызывается отдельно для каждого endpoint; запрос к
-   endpoint A несёт токен A, запрос к endpoint B — токен B (токены не
-   общие/не перепутаны); stale-token на A пересоздаёт токен только A,
-   токен B остаётся кэшированным (повторного `authenticate` на B нет);
-   `SnapshotSaveAsync` на B несёт токен B и при stale-токене B
-   пересоздаёт токен только B. Существующие одно-endpoint'овые тесты
-   остаются зелёными.
+   в строках/исключениях. `StatusAsync` при заданных кредах:
+   `/v3/auth/authenticate` не вызывается, в запросе
+   `/v3/maintenance/status` нет заголовка `Authorization` (в т.ч. на
+   learner-эндпоинте, где `authenticate` вернул бы 503 `rpc not supported
+   for learner`); member list/KV/`SnapshotSaveAsync` — с токеном своего
+   endpoint. Два endpoint'а (per-endpoint токены): `authenticate`
+   вызывается отдельно для каждого endpoint (для аутентифицируемых
+   вызовов; status его не вызывает); запрос к endpoint A несёт токен A,
+   запрос к endpoint B — токен B (токены не общие/не перепутаны);
+   stale-token на A пересоздаёт токен только A, токен B остаётся
+   кэшированным (повторного `authenticate` на B нет); `SnapshotSaveAsync`
+   на B несёт токен B и при stale-токене B пересоздаёт токен только B.
+   Существующий тест `LearnerEndpoint_AuthenticateRejectedAsLearner_
+   RequestProceedsWithoutToken` (`EtcdGatewayAuthTests.cs:468-491`)
+   заменяется проверками нового поведения:
+   `Status_WithCredentials_DoesNotAuthenticate_NoAuthorizationHeader`
+   (`StatusAsync` с кредами не вызывает `authenticate` и идёт без
+   `Authorization`); `MemberList_WithCredentials_AuthenticatesAndSendsTokenHeader`
+   (member list — с токеном, status при закэшированном токене — без
+   `Authorization`); `MemberList_WithCredentials_LearnerAuthenticate503_NotBypassed`
+   (learner-503 в `AuthenticateAsync` не обходится — аутентифицируемый
+   вызов на learner-эндпоинте с кредами возвращает ошибку 503, запроса
+   без токена нет). Существующие одно-endpoint'овые тесты остаются
+   зелёными.
 
 **Проверка:** `grep -rn "ETCDNODE_ETCD_PASSWORD" src/` — пусто;
 `dotnet test src/tests/DataCluster.Shared.Etcd.UnitTests --no-build` —
@@ -822,6 +885,9 @@ src/DataCluster.Shared.Etcd/Client/IEtcdGateway.cs` — непуст.
    состояние etcd); auth-ошибка → `EtcdAuthEnabled`, у seed при этом —
    немедленно `OnTrustSwitch()` (слот доверия на CA контура), не
    дожидаясь `BOOTSTRAP_WRITE` (N1); успех → `EtcdAuthDisabled`.
+   Learner-503 на range (managed до promote) — не auth-ошибка: остаётся в
+   `AUTH_PROBE`, пароль сохраняется до promote (`10` §2: maintenance Status
+   — без аутентификации, но `AUTH_PROBE` — range; §7 п.12).
 3. `EtcdAuthDisabled`: seed + пароль → `EtcdAuthVerifying`; non-seed —
    повторная проба на каждом такте: auth-ошибка → `EtcdAuthEnabled`, иначе
    лог «auth выключен вне свежего seed» (один раз на смену состояния) и
@@ -1061,7 +1127,10 @@ managed/external начальное чтение `/settings/**` НЕ являе�
 лидера → циклы»). Managed-узел до promote — learner: etcd отвечает `503
 rpc not supported for learner` на клиентские KV-RPC, поэтому толерантность
 распространяется и на learner-503 (env-фоллбек, API на env-серте; пп.3–4,
-6).
+6). Health-проба status (`StatusAsync`) идёт без аутентификации и работает
+для learner'а; `EnsureNodeAsync` и его health-ожидание не меняются;
+learner-503 в `AuthenticateAsync` больше не обрабатывается (задача 1,
+`10` §2).
 
 **Файлы:**
 - `src/DataCluster.EtcdNode.App/Program.cs`;
@@ -1078,8 +1147,8 @@ rpc not supported for learner` на клиентские KV-RPC, поэтому 
   CA контура — после `BOOTSTRAP_WRITE` либо немедленно при `AUTH_PROBE`/
   re-probe → `ETCD_AUTH_ENABLED` у seed → `SwapToContourCa`; N1, N12).
 - `src/DataCluster.EtcdNode.Core/Provisioning/Processes/EtcdAuthProcess.cs` —
-  `AUTH_PROBE` переживает learner-503, предложенный пароль не теряется
-  (п.4); такт `RunAsync` — из `ScanIntervalSec` (N6);
+  `AUTH_PROBE` (range без кредов) переживает learner-503, предложенный
+  пароль не теряется (п.4); такт `RunAsync` — из `ScanIntervalSec` (N6);
 - `src/DataCluster.EtcdNode.App/Api/WorkerApiCertReader.cs` — learner-503 →
   `Unreachable` (env-серт), не `Broken` (п.6);
 - `src/tests/DataCluster.EtcdNode.UnitTests/App/SettingsFromEtcdTests.cs`,
@@ -1134,7 +1203,9 @@ rpc not supported for learner` на клиентские KV-RPC, поэтому 
    не хардкод 5 с; `RunPollInterval` убран; N6): по завершении —
    (a) managed/external: `AUTH_PROBE` переживает learner-503 (остаётся в
    `AUTH_PROBE`, повтор тактом; пароль, предложенный через API, лежит в
-   `EtcdCredentialStore` и не теряется); после promote (learner → voter)
+   `EtcdCredentialStore` и не теряется); health-проба status (`StatusAsync`)
+   при этом идёт без аутентификации и работает для learner'а (задача 1,
+   `10` §2); после promote (learner → voter)
    проба получает auth-ошибку → `ETCD_AUTH_ENABLED` → проверка
    аутентифицированным range (`ETCD_AUTH_VERIFYING`) →
    `ETCD_AUTHENTICATED`; затем перечитать конфигурацию
@@ -1161,6 +1232,14 @@ rpc not supported for learner` на клиентские KV-RPC, поэтому 
    (`ServiceProbes.EtcdReachableAsync`) использует DI-gateway с
    кредами (после auth — аутентифицированная проба, `10` §8); новых
    секций нет.
+8. Health-проба status (`StatusAsync`) идёт без аутентификации и работает
+   для learner'а (задача 1, `10` §2): `EnsureNodeAsync` и его
+   health-ожидание не меняются; learner-503 в `AuthenticateAsync` больше не
+   обрабатывается. Толерантность к learner-503 остаётся только у
+   range-вызовов без кредов: `EtcdNodeEnv.LoadAsync` (стартовый range
+   своего узла → env-фоллбек), `WorkerApiCertReader` (range без кредов →
+   `Unreachable`) и `AUTH_PROBE`/re-probe (range без кредов → остаётся в
+   `AUTH_PROBE`, пароль сохраняется).
 
 **Проверка:** `grep -n "ExecuteAsync" src/DataCluster.EtcdNode.App/Program.cs` —
 пусто (синхронный вызов бутстрапа переехал в автомат; имя типа
@@ -1184,6 +1263,9 @@ rpc not supported for learner` на клиентские KV-RPC, поэтому 
   предложенный через API пароль не теряется (лежит в
   `EtcdCredentialStore`); после promote проба получает auth-ошибку →
   `ETCD_AUTH_ENABLED` → `ETCD_AUTH_VERIFYING` → `ETCD_AUTHENTICATED`;
+- health-проба status (`StatusAsync`) learner'а идёт без аутентификации
+  (без вызова `authenticate` и без `Authorization`) и успешна до promote;
+  `EnsureNodeAsync` и его health-ожидание не меняются;
 - после получения пароля, promote (managed) и `ETCD_AUTHENTICATED`
   конфигурация перечитана аутентифицированным gateway: в снапшоте
   `EtcdNodeOptionsProvider` применены значения `/settings/**`
@@ -1270,13 +1352,25 @@ promote) и смысл подтверждения доставки — HTTP 200 
 канона. Формулировка `05` §2 «не подтвердил auth» исправлена на «не
 получил подтверждения доставки пароля (200) в бюджете» (N9).
 
+**Канон уточнён (spec-first, до кода; решение лида):** `10-etcd-auth.md`
+§2 — maintenance Status не требует аутентификации (`EtcdGateway.StatusAsync`
+всегда без токена и без `/v3/auth/authenticate`, даже при заданных
+кредах), остальные вызовы — с кредами/токеном, снимок — с токеном только
+к localhost своего узла; `06-node-supervision.md` §1 — health-проба
+(maintenance Status) без аутентификации, member list — с кредами `root`;
+факт — единственный источник `10` §2. Health-проба status идёт без auth и
+работает для learner'а; `EnsureNodeAsync` и его health-ожидание не
+меняются; learner-503 в `AuthenticateAsync` больше не обрабатывается
+(`IsLearnerUnsupported` остаётся для `EtcdNodeEnv.LoadAsync`).
+
 **Канон — транспорт member-API при включённом auth (spec-first, до кода;
 решение лида, §7 п.14):** `05-membership.md` §6 — единственный источник
 факта: мутирующие member-RPC (`MemberAddAsync`, `MemberRemoveAsync`,
 `MemberPromoteAsync`, включая откаты) адресуются клиентскому URL лидера
 etcd (`LeaderMemberId` из `/v3/maintenance/status` → член member list →
-его `ClientUrls[0]`) с кредами; member list/status/чтения — по-прежнему
-`http://localhost:2379` своего узла; лидер не определён/недоступен —
+его `ClientUrls[0]`) с кредами; member list/чтения — по-прежнему
+`http://localhost:2379` своего узла с кредами, status — без
+аутентификации (`10` §2); лидер не определён/недоступен —
 transient-отказ, повтор тиком, без фолбэка на localhost. Причина (N11):
 при включённом auth peer-переадресация с follower'а на лидера etcd по
 peer-каналу теряет контекст аутентификации ТОЛЬКО у `promote`
@@ -1380,7 +1474,9 @@ etcd единообразно, без fallback на localhost. `a-membership.md`
      k, progress, ct)` (прогресс — `ILoopProgress` из конструктора
      `MembershipProcess`); успех → `PromoteAsync`; исчерпание
      бюджета → ошибка тика (существующая rollback-ветка `AddAsync`
-     откатывает члена). Основание — `05` §2 / `a-membership` A5 (в
+     откатывает члена). `EnsureNodeAsync` и его health-ожидание не
+     меняются: health-проба status идёт без аутентификации и работает для
+     learner'а (задача 1, `10` §2). Основание — `05` §2 / `a-membership` A5 (в
      уточнении канона: подтверждение доставки — 200, см. выше);
    - `ResumeAsync` (takeover-доводка PROVISIONING-члена): ПЕРЕД
      `PromoteAsync` — тот же гейт через `DeliverAndConfirmAsync`
@@ -1428,7 +1524,8 @@ etcd единообразно, без fallback на localhost. `a-membership.md`
      факту): резолв лидера реализован приватными методами
      `MembershipProcess.LeaderEndpointAsync` (`MembershipProcess.cs:425-446`)
      и `MemberMutationAsync` (`:397-419`): `StatusFailoverAsync` (по
-     `endpoints` — localhost своего узла) → `LeaderMemberId` →
+     `endpoints` — localhost своего узла; status — без аутентификации,
+     `10` §2) → `LeaderMemberId` →
      `MemberListFailoverAsync` → член с `Id == LeaderMemberId` → первый
      непустой `ClientUrls[0]`. Любой отказ (status/member list failed,
      `LeaderMemberId` null, член не найден, `ClientUrls` пуст) →
@@ -1446,9 +1543,11 @@ etcd единообразно, без fallback на localhost. `a-membership.md`
      кредами (gateway — с `EtcdCredentialStore`); старые
      `MemberFailoverAsync`/`MemberRemoveFailoverAsync`/
      `MemberPromoteFailoverAsync` для мутаций удалены (перебора
-     endpoint'ов/фолбэка на follower нет). Member list/status/чтения
+     endpoint'ов/фолбэка на follower нет). Member list/чтения
      (`GetAsync`/`RangeAsync`/`PutAsync`/`DeleteAsync`, журнал) —
-     по-прежнему `endpoints` (`http://localhost:2379`). Отказ мутации на
+     по-прежнему `endpoints` (`http://localhost:2379`) с кредами; status
+     (`StatusAsync`) — по-прежнему `endpoints`, без аутентификации
+     (`10` §2, задача 1). Отказ мутации на
      leader-endpoint (503 `request timed out`, сеть, иная transient-ошибка)
      → `Result.Failed`, состояние не меняется (learner остаётся
      PROVISIONING — resume следующим тиком; член при remove остаётся в
@@ -1484,7 +1583,8 @@ etcd единообразно, без fallback на localhost. `a-membership.md`
      * выбор leader-endpoint для мутаций: `MembershipProcess` — member
        add/promote/remove (включая откатный remove) вызываются с
        `ClientUrls[0]` члена-лидера (например, `http://etcd-node-2:2379`),
-       НЕ с localhost; member list/status — с localhost;
+       НЕ с localhost; member list — с localhost (с кредами); status — с
+       localhost без аутентификации (`10` §2);
      * лидер не определён (`LeaderMemberId` null / member list/status
        failed / лидер отсутствует в member list / пустые `ClientUrls`) —
        мутация не отправляется, тик `Failed` (transient), повтор
@@ -1592,7 +1692,12 @@ etcd (в т.ч. лидер агента — etcd-follower): promote и member-м
    автомат агента сам переходит в `ETCD_AUTH_ENABLED` на повторной пробе;
    пароль раздаётся после включения auth харнессом (повтор с тем же
    паролем идемпотентен — 200; гонка «пароль раньше пробы» закрыта stor'ом
-   пароля — задача 2 п.3).
+   пароля — задача 2 п.3). Health-проба status (`StatusAsync`) идёт без
+   аутентификации и работает для learner'а; `EnsureNodeAsync` и его
+   health-ожидание не меняются; learner-503 в `AuthenticateAsync` не
+   обрабатывается (задача 1, `10` §2): прогон подтверждает health-пробу
+   learner'а (`EnsureNodeAsync`, `NodeSupervisor.ObserveAsync`) до выдачи
+   пароля/promote.
 3. `PasswordEndpointTests.cs` (на живом узле фикстуры): тот же пароль —
    200; другой пароль — 409; пустая строка — 400; без клиентского серта —
    401; чужой CN — серт фикстуры CN `panel`
@@ -1695,7 +1800,8 @@ src/tests/DataCluster.EtcdNode.IntegrationTests/EtcdNodeEnvironment.cs` —
    `arch/etcdnode/processes/enums.md`, `arch/etcdnode/10-etcd-auth.md`;
    уточнением канона этапа 3: `arch/etcdnode/processes/g-etcd-auth.md`,
    `arch/etcdnode/05-membership.md`, `arch/etcdnode/processes/a-membership.md`,
-   `arch/etcdnode/01-agent.md`, `arch/etcdnode/processes/d-seed-lifecycle.md`
+   `arch/etcdnode/01-agent.md`, `arch/etcdnode/processes/d-seed-lifecycle.md`,
+   `arch/etcdnode/10-etcd-auth.md`, `arch/etcdnode/06-node-supervision.md`
    — при необходимости; пути §1.3 п.6).
 2. **Секрет:** `grep -rn "ETCDNODE_ETCD_PASSWORD" src/` — пусто;
    пароль не пишется в логи/ответы/etcd/env (проверка чтением задач
@@ -1922,6 +2028,30 @@ src/tests/DataCluster.EtcdNode.IntegrationTests/EtcdNodeEnvironment.cs` —
     `AUTH_PROBE`/re-probe → `ETCD_AUTH_ENABLED` у seed (немедленный
     `SwapToContourCa`, g §2; N1). Правки канона и комментариев — без
     изменения поведения; закрытие подтверждается повторным ревью.
+15. **Maintenance Status в etcd v3.5.21 не требует аутентификации —
+    подтверждено (решение лида):** `POST /v3/maintenance/status`
+    (`authMaintenanceServer.Status`) пропускает запрос без проверки auth;
+    `EtcdGateway.StatusAsync` всегда идёт без токена и без вызова
+    `/v3/auth/authenticate`, даже при заданных кредах. `authenticate` для
+    learner'а отвергается `503 rpc not supported for learner`, поэтому
+    gateway не должен аутентифицировать status (обход learner-503 в
+    `AuthenticateAsync` убран; `EtcdHttpException.IsLearnerUnsupported`
+    остаётся для толерантности `EtcdNodeEnv.LoadAsync` — learner-503
+    стартового range своего узла). Это все status-пробы:
+    `EtcdNodeProvisioner.EnsureNodeAsync` (health-ожидание learner'а по
+    `http://etcd-node-<k>:2379`), `NodeSupervisor.ObserveAsync`,
+    `MembershipProcess.StatusFailoverAsync`, `ReconcileLoop`,
+    `SnapshotLoop`/`Maintenance` — без токена и работают для learner'а;
+    `EnsureNodeAsync` и его health-ожидание не меняются. Канон уточнён:
+    `10` §2 (maintenance Status без аутентификации; остальные вызовы — с
+    кредами/токеном; снимок — с токеном к localhost своего узла), `06` §1
+    (health-проба без аутентификации, member list — с кредами `root`); факт
+    — единственный источник `10` §2. Снимок `/v3/maintenance/snapshot`
+    требует auth — с токеном, только к localhost своего узла (`SnapshotLoop`
+    C3 передаёт `[Localhost]`; `MaintainAsync` — compact/defrag с
+    аутентификацией по endpoints, status — без аутентификации).
+    Эмпирическое подтверждение — интеграционные серии задачи 9 и
+    health-проба learner'а (`EnsureNodeAsync`, `NodeSupervisor.ObserveAsync`).
 
 ## 8. Вопросы
 
