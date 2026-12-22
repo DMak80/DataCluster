@@ -91,13 +91,18 @@
 4. Декларация `adminpanel` пишется с `ADMINPANEL_API__ENDPOINTS__0..N`
    (`00` §6.1); старого имени `ADMINPANEL_ETCD__ENDPOINTS` в коде EtcdNode
    не осталось.
-5. Правки канона (ответы 8.1, 8.2 — задача 0) внесены ПЕРВЫМИ (до кода),
+5. Правки канона (ответы 8.1, 8.2 — задача 0; уточнение по итогам
+   задачи 8/9 — `g` §3, `05-membership` §2, `a-membership` A2/A5,
+   `01-agent` §4 при необходимости) внесены ПЕРВЫМИ (до кода),
    ссылки/значения согласованы с кодом.
 6. `git status --short` показывает только: `src/DataCluster.EtcdNode.*`,
    `src/DataCluster.Shared.Etcd/**`, `src/tests/DataCluster.EtcdNode.*`,
    `src/tests/DataCluster.Shared.Etcd.UnitTests/` (тесты задачи 1),
    файлы канона задачи 0 (`arch/etcdnode/processes/g-etcd-auth.md`,
-   `arch/etcdnode/processes/enums.md`, `arch/etcdnode/10-etcd-auth.md`)
+   `arch/etcdnode/processes/enums.md`, `arch/etcdnode/10-etcd-auth.md`),
+   файлы уточнения канона этапа 3 (`arch/etcdnode/processes/g-etcd-auth.md`,
+   `arch/etcdnode/05-membership.md`, `arch/etcdnode/processes/a-membership.md`,
+   `arch/etcdnode/01-agent.md` — при необходимости)
    и файлы этого этапа `plan.md`, `review.md`. `src/DataCluster.Shared.Tls/**` (middleware 401-политики —
    НЕ меняется, новая EtcdNode-политика живёт в `EtcdNode.App`), панели
    (`AdminPanel.*`, `StartupPanel.*`), `deploy/`, `docker/` не менялись.
@@ -301,19 +306,34 @@
 1. env-конфигурация + fail-fast проверки (как сейчас); для
    managed/external — env-фоллбек начальных опций, без синхронного чтения
    `/settings/**` до поднятия API (вариант A, задача 6; канон `01` §4);
+   начальный `EtcdNodeEnv.LoadAsync` толерантен к отказу чтения
+   `/settings/**` как auth-ошибкой (401/auth-ошибка без кредов), так и
+   ответом learner `503 rpc not supported for learner` (managed-узел до
+   promote — learner, §7 п.12): оба — env-фоллбек
+   (`ConfigSource=env-fallback`), API поднимается на env-серте; прочие
+   ошибки чтения — fail-fast;
 2. Kestrel: mTLS-грань на env-серте; слот доверия — временный CA (seed с
    `ETCDNODE_BOOTSTRAP_CA_PEM`) или CA контура (остальные роли);
+   `WorkerApiCertReader` при learner-503 → `Unreachable` (env-серт), не
+   `Broken`;
 3. `EtcdAuthProcess` (фон, до циклов): проба → пароль (через API) →
    проверка → (seed) member check → `BOOTSTRAP_AUTH` (создать учётку
    `root` паролем оператора, grant `root:root`, включить auth — учётка
    ДО auth, `10` §6, решение 8.4; переключить gateway на креды через
    `EtcdCredentialStore`) → `BOOTSTRAP_WRITE` → переключение слота доверия
-   на CA контура;
-4. managed/external: после получения пароля и `ETCD_AUTHENTICATED` —
-   перечитывание `/settings/**` аутентифицированным gateway (существующий
-   best-effort reload; снапшот `EtcdNodeOptionsProvider` обновляется) и
-   открытие гейта циклов (`EtcdAuthGate.Open()`); до этого начальные
-   опции — env-фоллбек, API уже поднят на env-серте;
+   на CA контура; у managed до promote проба `AUTH_PROBE` переживает
+   learner-503 (не auth-ошибка: остаётся в `AUTH_PROBE`, повтор тактом),
+   предложенный через API пароль лежит в `EtcdCredentialStore` и не
+   теряется; после promote (learner → voter) проба получает auth-ошибку →
+   `ETCD_AUTH_ENABLED` → пароль уже в сторе → `ETCD_AUTH_VERIFYING` →
+   `ETCD_AUTHENTICATED`;
+4. managed/external: после получения пароля и `ETCD_AUTHENTICATED`
+   (managed — после promote: learner → voter, проверка кредов пройдена;
+   external — без promote) — перечитывание `/settings/**`
+   аутентифицированным gateway (существующий best-effort reload; снапшот
+   `EtcdNodeOptionsProvider` обновляется) и открытие гейта циклов
+   (`EtcdAuthGate.Open()`); до этого начальные опции — env-фоллбек, API
+   уже поднят на env-серте;
 5. циклы (`KeepaliveLoop`, `ReconcileLoop`, `SnapshotLoop`,
    `SettingsPollerHost`) ждут гейт (задача 6).
 
@@ -356,14 +376,19 @@
   `etcdnode`, доверие — CA контура; новый файл
   `src/DataCluster.EtcdNode.Core/Api/EtcdNodeNeighborClient.cs`);
   состояния `PASSWORD_UNSET/SENDING/CONFIRMED/REJECTED` — `enums` §7;
-  повтор — каждый тик; пароль в лог не пишется.
+  подтверждение доставки — HTTP 200 (`PASSWORD_CONFIRMED`), а не появление
+  instances-ключа; повтор — каждый тик; пароль в лог не пишется.
 - `MembershipProcess.AddAsync` (создание): после `EnsureNodeAsync` и ДО
-  `PromoteAsync` — выдача пароля и ожидание подтверждения (появление
-  `/etcd/instances/etcd-node-<k>`) в бюджете `NodeBootSec` с
-  `progress.Mark()` на итерациях; исчерпание бюджета — откат члена
-  (существующая rollback-ветка). Основание — `05` §2 / `a-membership` A5:
-  «health-ожидание (бюджет `NodeBootSec`) и подтверждение auth»; promote —
-  после подтверждения.
+  `PromoteAsync` — выдача пароля и подтверждение доставки по HTTP 200
+  (`PASSWORD_CONFIRMED`) в бюджете `NodeBootSec` с `progress.Mark()` на
+  итерациях; 409/ошибка/недоступность — повтор в бюджете; исчерпание
+  бюджета — откат члена (существующая rollback-ветка). Основание — `05`
+  §2 / `a-membership` A5: «health-ожидание (бюджет `NodeBootSec`) и
+  подтверждение auth»; promote — после подтверждения доставки (200).
+  Instances-ключ `/etcd/instances/etcd-node-<k>` до promote не пишется:
+  managed-узел — learner, его etcd отвергает клиентские KV-RPC `503 rpc
+  not supported for learner`; ключ появляется после promote (агент —
+  voter, проверка кредов пройдена, см. §7 п.12).
 - `LeaderTick`/`ReconcileLoop`: новая фаза `password` (после `supervisor`,
   до `api-tls`) — `PasswordDeliveryProcess.TickAsync` по всем
   managed/external-членам (повтор/перезапуски/repair, `g` §3;
@@ -887,7 +912,10 @@ src/DataCluster.EtcdNode.Core/Provisioning/Processes/SeedBootstrapProcess.cs`
 managed/external начальное чтение `/settings/**` НЕ является синхронным
 предусловием до поднятия API (решение заказчика — вариант A; канон `01`
 §4: «для managed/external — API на env-серте → проба auth → пароль от
-лидера → циклы»).
+лидера → циклы»). Managed-узел до promote — learner: etcd отвечает `503
+rpc not supported for learner` на клиентские KV-RPC, поэтому толерантность
+распространяется и на learner-503 (env-фоллбек, API на env-серте; пп.3–4,
+6).
 
 **Файлы:**
 - `src/DataCluster.EtcdNode.App/Program.cs`;
@@ -900,6 +928,15 @@ managed/external начальное чтение `/settings/**` НЕ являе�
   `TaskCompletionSource`-гейт: `WaitAsync(ct)`, `Open()`);
 - `src/DataCluster.EtcdNode.App/Api/TlsEndpoints.cs` — инициализация
   `ApiTrustSlot` (seed с `BootstrapCaPem` — временный CA).
+- `src/DataCluster.EtcdNode.Core/Provisioning/Processes/EtcdAuthProcess.cs` —
+  `AUTH_PROBE` переживает learner-503, предложенный пароль не теряется
+  (п.4);
+- `src/DataCluster.EtcdNode.App/Api/WorkerApiCertReader.cs` — learner-503 →
+  `Unreachable` (env-серт), не `Broken` (п.6);
+- `src/tests/DataCluster.EtcdNode.UnitTests/App/SettingsFromEtcdTests.cs`,
+  `App/WorkerApiCertReaderTests.cs`,
+  `Provisioning/EtcdAuthProcessTests.cs` — тесты толерантности к
+  learner-503 (пп.3–4, 6).
 
 **Точный состав изменений:**
 
@@ -923,23 +960,31 @@ managed/external начальное чтение `/settings/**` НЕ являе�
    managed топология и остальные настройки — из `/settings/**` после
    аутентифицированного перечитывания, до этого циклы закрыты гейтом);
    API поднимается на env-серте (существующий `WorkerApiCertReader` +
-   `TlsEndpoints.ConfigureMtls`, п.6). Толерантность — ТОЛЬКО к
-   auth-ошибке отсутствия кредов до получения пароля: чтение
-   `/settings/**`/ключа API-серта без кредов при включённом auth
-   (401/auth-ошибка) не роняет старт. Настоящие конфигурационные ошибки
-   (невалидный `ETCDNODE_ROLE`, пустые имя/advertise-URL, невалидные
-   env-значения порогов/циклов/слепков, битый PEM) — по-прежнему
-   fail-fast до старта. Seed-путь — без изменения смысла: конфигурация
-   только env, чтения `/settings/**` нет; порядок бутстрапа `g` §4 не
-   меняется.
+   `TlsEndpoints.ConfigureMtls`, п.6). Толерантность `EtcdNodeEnv.LoadAsync`
+   (managed/external) — к двум ответам etcd на чтение `/settings/**` без
+   кредов до получения пароля: auth-ошибке (401/auth-ошибка при
+   включённом auth) и ответу learner `503 rpc not supported for learner`
+   (managed-узел до promote — learner; факт прогона задачи 9, §7 п.12):
+   в обоих случаях — env-фоллбек (`ConfigSource=env-fallback`), старт не
+   роняется, API поднимается на env-серте. Прочие ошибки чтения
+   `/settings/**` (сеть/флейп/иные коды) и настоящие конфигурационные
+   ошибки (невалидный `ETCDNODE_ROLE`, пустые имя/advertise-URL,
+   невалидные env-значения порогов/циклов/слепков, битый PEM) —
+   по-прежнему fail-fast до старта. Seed-путь — без изменения смысла:
+   конфигурация только env, чтения `/settings/**` нет; порядок бутстрапа
+   `g` §4 не меняется.
 4. Запуск: `app.StartAsync()` (Kestrel слушает) → фоном
    `EtcdAuthProcess.RunAsync(ct)`: по завершении —
-   (a) managed/external: после получения пароля и `ETCD_AUTHENTICATED`
-   перечитать конфигурацию `EtcdNodeEnv.LoadAsync(gateway, endpoint)`
-   аутентифицированным gateway (DI-gateway с `EtcdCredentialStore`) —
-   существующий best-effort reload: ошибка чтения/невалидный набор —
-   лог, прежний снапшот жив — и обновить снапшот
-   `EtcdNodeOptionsProvider` (`ConfigSource=etcd`, значения
+   (a) managed/external: `AUTH_PROBE` переживает learner-503 (остаётся в
+   `AUTH_PROBE`, повтор тактом; пароль, предложенный через API, лежит в
+   `EtcdCredentialStore` и не теряется); после promote (learner → voter)
+   проба получает auth-ошибку → `ETCD_AUTH_ENABLED` → проверка
+   аутентифицированным range (`ETCD_AUTH_VERIFYING`) →
+   `ETCD_AUTHENTICATED`; затем перечитать конфигурацию
+   `EtcdNodeEnv.LoadAsync(gateway, endpoint)` аутентифицированным gateway
+   (DI-gateway с `EtcdCredentialStore`) — существующий best-effort reload:
+   ошибка чтения/невалидный набор — лог, прежний снапшот жив — и обновить
+   снапшот `EtcdNodeOptionsProvider` (`ConfigSource=etcd`, значения
    `/settings/**`); (b) seed: ничего не перечитывать (конфигурация
    только env); (c) `EtcdAuthGate.Open()`. Ошибки внутри процесса —
    ретрай тактом (автомат `g`), процесс не роняет хост; фатальные
@@ -949,11 +994,12 @@ managed/external начальное чтение `/settings/**` НЕ являе�
    работают; `/healthz` открыт и во время бутстрапа).
 6. `WorkerApiCertReader.ReadAsync` (чтение ключ
    `/workers/api_tls/etcdnode` до Kestrel): при auth-ошибке etcd
-   (аутентификация включена, кредов ещё нет) — статус `Unreachable`
-   (env-фоллбек + warning), НЕ fail-fast: проверять, что классификация
-   ошибки не ломает startup (ныне `Broken` — fail-fast; auth-ошибка — не
-   Broken). При необходимости — правка `WorkerApiCertReader`
-   (классификация auth-ошибок как `Unreachable`).
+   (аутентификация включена, кредов ещё нет) и при ответе learner
+   `503 rpc not supported for learner` — статус `Unreachable`
+   (env-фоллбек: env-серт + warning), НЕ fail-fast и НЕ `Broken`
+   (`Broken` — только битый JSON/PEM существующего ключа). Проверить
+   классификацию: оба ответа — `Unreachable`; при необходимости — правка
+   `WorkerApiCertReader`.
 7. `/healthz`: проверить, что секция `etcd-reachable`
    (`ServiceProbes.EtcdReachableAsync`) использует DI-gateway с
    кредами (после auth — аутентифицированная проба, `10` §8); новых
@@ -971,20 +1017,29 @@ managed/external начальное чтение `/settings/**` НЕ являе�
 - managed/external при включённом auth etcd и без кредов на старте
   стартует (не crash-loop), API поднят и отвечает (`/healthz`,
   `POST /api/etcd/password` доступен до получения пароля) — начальный
-  `LoadAsync` не является предусловием старта API;
-- после получения пароля и `ETCD_AUTHENTICATED` конфигурация перечитана
-  аутентифицированным gateway: в снапшоте `EtcdNodeOptionsProvider`
-  применены значения `/settings/**` (`ConfigSource=etcd`), затем
-  `EtcdAuthGate.Open()` — циклы стартуют;
+  `LoadAsync` не является предусловием старта API; то же для managed до
+  promote: `LoadAsync` получает learner-503 → env-фоллбек,
+  `WorkerApiCertReader` → `Unreachable` (env-серт), API поднят;
+- managed до promote (learner): `EtcdAuthProcess` в `AUTH_PROBE`
+  переживает learner-503 (остаётся в `AUTH_PROBE`, повтор тактом),
+  предложенный через API пароль не теряется (лежит в
+  `EtcdCredentialStore`); после promote проба получает auth-ошибку →
+  `ETCD_AUTH_ENABLED` → `ETCD_AUTH_VERIFYING` → `ETCD_AUTHENTICATED`;
+- после получения пароля, promote (managed) и `ETCD_AUTHENTICATED`
+  конфигурация перечитана аутентифицированным gateway: в снапшоте
+  `EtcdNodeOptionsProvider` применены значения `/settings/**`
+  (`ConfigSource=etcd`), затем `EtcdAuthGate.Open()` — циклы стартуют;
 - seed не затронут: конфигурация только env, `/settings/**` не читается,
   порядок бутстрапа `g` §4 прежний (`EtcdAuthProcessTests` seed-ветка,
   `SeedBootstrapProcessTests`, `SeedBootstrapIntegrationTests`);
-- толерантность только к auth-ошибке отсутствия кредов: настоящие
-  конфигурационные ошибки env по-прежнему fail-fast (юнит-тесты
+- толерантность — к auth-ошибке отсутствия кредов и learner-503:
+  настоящие конфигурационные ошибки env и прочие ошибки чтения
+  `/settings/**` по-прежнему fail-fast (юнит-тесты
   `EtcdNodeEnvTests`/`EtcdNodeStartupChecksTests`); интеграционные серии
   `SingleLeaderTests` (managed-контейнеры создаются при уже включённом
-  auth), `SnapshotAgentTests` (перезапуск external при включённом auth),
-  `SettingsFromEtcdTests` (external: `source: etcd` после auth) — зелёные.
+  auth; до promote — learner), `SnapshotAgentTests` (перезапуск external
+  при включённом auth), `SettingsFromEtcdTests` (external: `source: etcd`
+  после auth) — зелёные.
 
 ### Задача 7 — env managed-узла и TLS-материал лидера
 
@@ -1040,6 +1095,13 @@ src/DataCluster.EtcdNode.Core/Membership/EtcdNodeSpecBuilder.cs` непуст;
 **Цель:** лидер выдаёт пароль managed/external-членам: при создании — в
 бюджете до promote; далее — каждый тик (перезапуски/repair).
 
+**Канон (spec-first, до кода):** реализатор уточняет `g` §3,
+`05-membership` §2, `a-membership` A2/A5 (при необходимости `01-agent`
+§4): фиксируется факт learner (`503 rpc not supported for learner` до
+promote) и смысл подтверждения доставки — HTTP 200 (`PASSWORD_CONFIRMED`),
+а не появление instances-ключа; правка кода задачи 8 — после уточнения
+канона.
+
 **Файлы:**
 - `src/DataCluster.EtcdNode.Core/Provisioning/IEtcdNodePasswordDelivery.cs`
   (новый — интерфейс: `DeliverAndConfirmAsync(node, progress, ct)` для
@@ -1063,25 +1125,41 @@ src/DataCluster.EtcdNode.Core/Membership/EtcdNodeSpecBuilder.cs` непуст;
    зависимости — gateway (чтение
    `/etcd/instances/<id>`), `EtcdNodeNeighborClient`, стор пароля
    (у лидера пароль есть после auth), `TimeProvider`/прогресс.
+   Подтверждение доставки — HTTP 200 (`PASSWORD_CONFIRMED`, `g` §3), а не
+   появление instances-ключа: managed-узел до promote — learner, его etcd
+   отвергает клиентские KV-RPC `503 rpc not supported for learner`
+   (факт прогона задачи 9, §7 п.12), поэтому `/etcd/instances/<id>` до
+   promote не записать. Ключ появляется после promote: агент становится
+   voter, проходит проверку кредов (`ETCD_AUTH_ENABLED` →
+   `ETCD_AUTH_VERIFYING` → `ETCD_AUTHENTICATED`) и пишет свой ключ
+   (`ClaimStore`/keepalive).
    - `TickAsync(members, ct)`: для каждого managed/external-члена:
      `/etcd/instances/etcd-node-<k>` (или `etcd1/2/3`) отсутствует →
      `PostPasswordAsync(https://<имя>:8080/api/etcd/password, пароль)`;
-     200 — подтверждение получено (дальнейшие тики члена не требуют —
-     ключ instances появится сам); 409/ошибка — лог (без пароля), повтор
-     следующим тиком (`g` §3: `PASSWORD_REJECTED` → повтор).
+     200 — подтверждение получено (`PASSWORD_CONFIRMED`); ожидания
+     instances-ключа нет; до его появления (learner до promote) повтор
+     того же пароля идемпотентен (200) и прекращается, когда ключ
+     появился; 409/ошибка — лог (без пароля), повтор следующим тиком
+     (`g` §3: `PASSWORD_REJECTED` → повтор).
      Состояния доставки — `enums` §7 (внутренний enum процесса).
    - Член с существующим `/etcd/instances/<id>` — пропуск (auth
      подтверждён).
 2. `MembershipProcess` — один гейт в ДВУХ путях, ПЕРЕД `PromoteAsync`:
-   - `AddAsync` (создание): после `EnsureNodeAsync` (успех) и ДО
-     `PromoteAsync`: цикл ожидания —
-     `IEtcdNodePasswordDelivery.DeliverAndConfirmAsync(etcd-node-<k>,
-     progress, ct)` (внутри: `PostPasswordAsync` + проверка
-     `/etcd/instances/etcd-node-<k>` до бюджета `NodeBootSec`, итерации
+   - `DeliverAndConfirmAsync(etcd-node-<k>, progress, ct)` (гейт
+     `AddAsync`/`ResumeAsync`): если `/etcd/instances/etcd-node-<k>` уже
+     есть → успех без вызова `PostPasswordAsync`; иначе
+     `PostPasswordAsync`; HTTP 200 — подтверждение доставки
+     (`PASSWORD_CONFIRMED`) → успех СРАЗУ, без ожидания instances-ключа;
+     409/ошибка/недоступность — повтор в бюджете `NodeBootSec` (итерации
      с `progress.Mark()`, задержка ~1 с — как в `EtcdNodeProvisioner`);
-     успех → `PromoteAsync`; исчерпание бюджета → ошибка тика
-     (существующая rollback-ветка `AddAsync` откатывает члена).
-     Основание — `05` §2 / `a-membership` A5;
+     исчерпание бюджета — ошибка. После promote managed-агент становится
+     voter, проходит проверку кредов и записывает `/etcd/instances/<id>`.
+   - `AddAsync` (создание): после `EnsureNodeAsync` (успех) и ДО
+     `PromoteAsync` — `IEtcdNodePasswordDelivery.DeliverAndConfirmAsync(
+     etcd-node-<k>, progress, ct)`; успех → `PromoteAsync`; исчерпание
+     бюджета → ошибка тика (существующая rollback-ветка `AddAsync`
+     откатывает члена). Основание — `05` §2 / `a-membership` A5 (в
+     уточнении канона: подтверждение доставки — 200, см. выше);
    - `ResumeAsync` (takeover-доводка PROVISIONING-члена): ПЕРЕД
      `PromoteAsync` — тот же гейт через `DeliverAndConfirmAsync`
      (бюджет `NodeBootSec`). Основание — `a-membership` A2 («перед
@@ -1100,9 +1178,14 @@ src/DataCluster.EtcdNode.Core/Membership/EtcdNodeSpecBuilder.cs` непуст;
    managed-агента) из тест-хост-процесса недостижим (`EtcdNodeSpec` —
    без host-портов; хост не резолвит DNS docker-сети — прецедент
    `RigGateway`).
-5. Тесты (fake gateway/neighbor): триггер по отсутствию instances-ключа;
-   пропуск подтверждённого члена; 409 — повтор тиком; пароль в логах нет;
-   `AddAsync` — бюджет и откат; фаза тика вызывается лидером.
+5. Тесты (fake gateway/neighbor): `DeliverAndConfirmAsync` — HTTP 200 →
+   успех сразу, без появления instances-ключа (запрос ровно один,
+   ожидания ключа нет); instances-ключ уже есть → успех без вызова
+   `PostPasswordAsync`; 409/ошибка/недоступность → повтор в бюджете
+   `NodeBootSec`, исчерпание бюджета → ошибка (и откат в `AddAsync`);
+   пароль в логах отсутствует; `TickAsync` — триггер по отсутствию
+   instances-ключа, пропуск подтверждённого члена, 409 — повтор тиком;
+   фаза тика вызывается лидером.
 
 **Проверка:** `grep -n "api/etcd/password"
 src/DataCluster.EtcdNode.Core/Provisioning/Processes/PasswordDeliveryProcess.cs`
@@ -1264,8 +1347,10 @@ src/tests/DataCluster.EtcdNode.IntegrationTests/EtcdNodeEnvironment.cs` —
    `docker/`, `src/DataCluster.AdminPanel.*`, `src/DataCluster.StartupPanel.*`,
    `src/tests/DataCluster.AdminPanel.*`, `src/tests/DataCluster.StartupPanel.*`
    не менялись (правками канона задачи 0 разрешены: `arch/etcdnode/processes/g-etcd-auth.md`,
-   `arch/etcdnode/processes/enums.md`, `arch/etcdnode/10-etcd-auth.md` —
-   пути §1.3 п.6).
+   `arch/etcdnode/processes/enums.md`, `arch/etcdnode/10-etcd-auth.md`;
+   уточнением канона этапа 3: `arch/etcdnode/processes/g-etcd-auth.md`,
+   `arch/etcdnode/05-membership.md`, `arch/etcdnode/processes/a-membership.md`,
+   `arch/etcdnode/01-agent.md` — при необходимости; пути §1.3 п.6).
 2. **Секрет:** `grep -rn "ETCDNODE_ETCD_PASSWORD" src/` — пусто;
    пароль не пишется в логи/ответы/etcd/env (проверка чтением задач
    3/8 + юнит-тесты); `grep -rn "etcdPassword" src/DataCluster.EtcdNode.*`
@@ -1330,8 +1415,9 @@ src/tests/DataCluster.EtcdNode.IntegrationTests/EtcdNodeEnvironment.cs` —
    видно состояние. Не проверено интеграционно (панельная сторона —
    этапы 8–9).
 5. **Гонка доставки пароля и promote:** пароль досылается до promote;
-   окно «член добавлен, пароль не принят» закрыто бюджетом `NodeBootSec`
-   и откатом члена (`3.6`); поведение при медленном promote (catch-up) —
+   подтверждение доставки — HTTP 200 (п.12), не instances-ключ; окно
+   «член добавлен, пароль не принят» закрыто бюджетом `NodeBootSec` и
+   откатом члена (`3.6`); поведение при медленном promote (catch-up) —
    интеграционная проверка этапа 13.
 6. **TLS-материал лидера из env, а не из etcd:** для managed-лидера
    (сменившего лидерство) материал приходит из его env (тождествен ключам
@@ -1364,15 +1450,47 @@ src/tests/DataCluster.EtcdNode.IntegrationTests/EtcdNodeEnvironment.cs` —
     `/settings/**` без кредов получал 401 → throw → crash-loop, API не
     поднимался (managed/external). Решение заказчика — вариант A:
     для managed/external начальные опции — env-фоллбек, API на
-    env-серте → проба auth → пароль от лидера → перечитывание
-    `/settings/**` аутентифицированным gateway (существующий
-    best-effort reload) → `EtcdAuthGate.Open()` → циклы. Канон `01` §4
+    env-серте → проба auth → пароль от лидера → promote → проверка
+    кредов → перечитывание `/settings/**` аутентифицированным gateway
+    (существующий best-effort reload) → `EtcdAuthGate.Open()` → циклы.
+    Канон `01` §4
     уже описывает этот порядок («для managed/external — API на
     env-серте → проба auth → пароль от лидера (`10` §3) → циклы»);
-    код приведён в соответствие (задача 6). Подтверждение — интеграционные
-    серии задачи 9 (SingleLeader — managed-контейнеры при включённом
-    auth; Snapshot — перезапуск external; SettingsFromEtcd — external
-    после auth); до прогона гейта §6.8 не проверено эмпирически.
+    код приведён в соответствие (задача 6). Для managed до promote
+    добавлена толерантность к learner-503 (`LoadAsync` → env-фоллбек,
+    `WorkerApiCertReader` → `Unreachable`, `AUTH_PROBE` переживает
+    learner-503, пароль не теряется). Подтверждение — интеграционные
+    серии задачи 9: прогон №2 — 61 passed / 1 failed (`SingleLeaderTests`
+    — противоречие задачи 8, п.12); external-фикстуры и managed после
+    promote зелёные; до зелёного прогона гейта §6.8 вариант A для managed
+    до promote не проверен эмпирически.
+12. **Противоречие «гейт promote ждал instances-ключ у learner» — ВЫЯВЛЕНО
+    И ЗАКРЫТО по канону `g` §3:** прогон задачи 9 (интеграционная серия
+    EtcdNode, 61 passed / 1 failed) — `SingleLeaderTests`: managed-узел до
+    promote — learner, etcd v3.5.21 отвергает клиентские KV-RPC learner'а
+    `503 rpc not supported for learner` (range/write), поэтому
+    `/etcd/instances/<id>` до promote не записать; код задачи 8
+    (`DeliverAndConfirmAsync`) ждал instances-ключ перед `PromoteAsync` —
+    взаимоблокировка (promote ждёт ключ, ключ не появляется до promote).
+    Канон `g` §3 задаёт подтверждение доставки иначе:
+    `PASSWORD_SENDING → PASSWORD_CONFIRMED (200)` — HTTP 200
+    `POST /api/etcd/password`; instances-ключ пишет сам агент после
+    promote (voter, проходит проверку кредов). Решение лида:
+    подтверждение доставки — HTTP 200 (успех сразу, без ожидания
+    instances-ключа); гейт перед `PromoteAsync` в `AddAsync`/`ResumeAsync`
+    сохраняется и проходит по 200; 409/ошибка/недоступность — повтор в
+    бюджете `NodeBootSec`, исчерпание — ошибка/rollback (задача 8).
+    Вариант A дополнен толерантностью к learner-503: начальный
+    `LoadAsync` managed/external → env-фоллбек, API на env-серте;
+    `WorkerApiCertReader` → `Unreachable` (env-серт); `AUTH_PROBE`
+    переживает learner-503, пароль не теряется; после promote —
+    auth-ошибка → `ETCD_AUTH_ENABLED` → `ETCD_AUTH_VERIFYING` →
+    `ETCD_AUTHENTICATED` → reload (задача 6, §3.4). Канон уточняется
+    реализатором до кода (spec-first): `g` §3, `05-membership` §2,
+    `a-membership` A2/A5 (при необходимости `01-agent` §4). Эмпирическое
+    подтверждение — интеграционные серии задачи 9 (`SingleLeaderTests` и
+    остальные); до зелёного прогона гейта §6.8 закрытие не подтверждено
+    эмпирически.
 
 ## 8. Вопросы
 
@@ -1519,13 +1637,20 @@ src/tests/DataCluster.EtcdNode.IntegrationTests/EtcdNodeEnvironment.cs` —
     `PasswordDeliveryProcess` — зарегистрированы в `Program.cs`.
 - Порядок старта этапа 3 (задача 6, вариант A): managed/external —
   начальные опции env-фоллбек, API на env-серте → проба auth → пароль
-  от лидера → перечитывание `/settings/**` аутентифицированным gateway
-  (best-effort reload, снапшот `EtcdNodeOptionsProvider` обновлён,
-  `ConfigSource=etcd`) → `EtcdAuthGate.Open()` → циклы; seed —
-  конфигурация только env, порядок бутстрапа `g` §4. Этап 4 опирается
-  на этот порядок: операции/секции после гейта работают с эффективным
-  снапшотом; `GET /api/etcd/config`/`GET /api/admin-panel/config` отдают
-  перечитанный `ConfigSource` (`etcd` | `env-fallback`).
+  от лидера (подтверждение доставки — HTTP 200, `PASSWORD_CONFIRMED`) →
+  promote (managed) → проверка кредов → перечитывание `/settings/**`
+  аутентифицированным gateway (best-effort reload, снапшот
+  `EtcdNodeOptionsProvider` обновлён, `ConfigSource=etcd`) →
+  `EtcdAuthGate.Open()` → циклы; seed — конфигурация только env, порядок
+  бутстрапа `g` §4. Для managed до promote (learner) действует
+  толерантность к `503 rpc not supported for learner`: начальный
+  `LoadAsync` → env-фоллбек, `WorkerApiCertReader` → `Unreachable`
+  (env-серт), `AUTH_PROBE` переживает learner-503, пароль не теряется;
+  instances-ключ `/etcd/instances/<id>` появляется после promote (voter,
+  проверка кредов пройдена). Этап 4 опирается на этот порядок:
+  операции/секции после гейта работают с эффективным снапшотом;
+  `GET /api/etcd/config`/`GET /api/admin-panel/config` отдают перечитанный
+  `ConfigSource` (`etcd` | `env-fallback`).
 - Ответы на вопросы §8 закрыты (2026-12-21) и зафиксированы в каноне —
   задача 0 выполнена ДО кода этапа 3 (`g` §2 + `enums` §6 — повторная
   проба `ETCD_AUTH_DISABLED`; `10` §3 — момент появления харнесса);
@@ -1539,6 +1664,13 @@ src/tests/DataCluster.EtcdNode.IntegrationTests/EtcdNodeEnvironment.cs` —
   этап 3, полная роль seed — этап 12). Этап 4 в `arch/etcdnode/**` НЕ
   вносит правок, кроме случаев «канон-расхождение», найденного при
   реализации (тогда — spec-first: канон первым, с пометкой в отчёте).
+- Уточнение канона по итогам этапа 3 (spec-first, до кода): `g` §3,
+  `05-membership` §2, `a-membership` A2/A5 (при необходимости `01-agent`
+  §4) — managed-узел до promote — learner (`503 rpc not supported for
+  learner` на KV-RPC), подтверждение доставки пароля — HTTP 200
+  (`PASSWORD_CONFIRMED`), instances-ключ появляется после promote; гейт
+  promote ждёт 200, не instances-ключ. Этап 4 исходит из этого порядка
+  (promote → проверка кредов → reload → гейт циклов).
 - Интеграционные серии этапа 4 исполняются на фикстуре этапа 3 (харнесс с
   auth — задача 9): этап 4 не перерабатывает фикстуры ради auth; при
   новой потребности фикстуры — отдельный пункт плана этапа 4.
