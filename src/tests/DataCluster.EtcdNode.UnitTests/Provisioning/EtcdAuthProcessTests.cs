@@ -16,6 +16,10 @@ namespace DataCluster.EtcdNode.UnitTests.Provisioning;
 // нет цикла bootstrap-фаз (отметка «исполнены в этом запуске» — в BOOTSTRAP_WRITE).
 public class EtcdAuthProcessTests
 {
+    // Такт автомата — из конфигурации (Loops.ScanIntervalSec); юнит-тестам
+    // TickAsync/RunAsync достаточно положительного интервала.
+    private static readonly Func<TimeSpan> Tick = () => TimeSpan.FromSeconds(1);
+
     private const string Endpoint = "http://localhost:2379";
     private const long CreatedUnix = 1756500000;
     private const string CertJson =
@@ -67,7 +71,7 @@ public class EtcdAuthProcessTests
         var seedBootstrap = new SeedBootstrapProcess(
             gateway, Endpoint, Settings(), CertJson, declaredNodes: 1, CreatedUnix);
         var process = new EtcdAuthProcess(
-            gateway, Endpoint, isSeed: true, store,
+            gateway, Endpoint, isSeed: true, store, tickInterval: Tick,
             checkMembers: seedBootstrap.CheckMembersAsync,
             writeMissing: seedBootstrap.WriteMissingAsync,
             onTrustSwitch: () => trustSwitched = true,
@@ -102,7 +106,7 @@ public class EtcdAuthProcessTests
             RangeOverride = _ => AuthError(),
         };
         var store = new EtcdCredentialStore();
-        var process = new EtcdAuthProcess(gateway, Endpoint, isSeed: false, store, probeGateway: gateway);
+        var process = new EtcdAuthProcess(gateway, Endpoint, isSeed: false, store, tickInterval: Tick, probeGateway: gateway);
 
         await process.TickAsync(ct);
         process.State.Should().Be(EtcdAuthState.EtcdAuthEnabled);
@@ -135,7 +139,7 @@ public class EtcdAuthProcessTests
         var store = new EtcdCredentialStore();
         var logger = new CapturingLogger<EtcdAuthProcess>();
         var process = new EtcdAuthProcess(
-            gateway, Endpoint, isSeed: false, store, probeGateway: probeGateway, logger: logger);
+            gateway, Endpoint, isSeed: false, store, tickInterval: Tick, probeGateway: probeGateway, logger: logger);
 
         await process.TickAsync(ct);
         process.State.Should().Be(EtcdAuthState.AuthProbe, "learner-503 — не auth-ошибка, остаёмся в AUTH_PROBE");
@@ -171,7 +175,7 @@ public class EtcdAuthProcessTests
         var store = new EtcdCredentialStore();
         var logger = new CapturingLogger<EtcdAuthProcess>();
         var process = new EtcdAuthProcess(
-            gateway, Endpoint, isSeed: false, store, probeGateway: gateway, logger: logger);
+            gateway, Endpoint, isSeed: false, store, tickInterval: Tick, probeGateway: gateway, logger: logger);
 
         // Проба: range успешен → ETCD_AUTH_DISABLED; non-seed re-probe → auth ещё
         // выключен → лог (один раз) и остаёмся.
@@ -202,7 +206,7 @@ public class EtcdAuthProcessTests
         var seedBootstrap = new SeedBootstrapProcess(
             gateway, Endpoint, Settings(), CertJson, declaredNodes: 1, CreatedUnix);
         var process = new EtcdAuthProcess(
-            gateway, Endpoint, isSeed: true, store,
+            gateway, Endpoint, isSeed: true, store, tickInterval: Tick,
             checkMembers: seedBootstrap.CheckMembersAsync,
             writeMissing: seedBootstrap.WriteMissingAsync,
             selfStop: selfStop, nodeName: "etcd-seed",
@@ -219,35 +223,114 @@ public class EtcdAuthProcessTests
         gateway.EnableCalls.Should().Be(0);
     }
 
-    // --- Задача 2, п.12: отвергнутый пароль → ожидание нового; новый пароль →
-    // повторная проверка (g §2 ETCD_AUTH_REJECTED). ---
+    // --- Задача 2/ревью N4: отвергнутый пароль → ожидание; пароль задаётся один
+    // раз (10 §5/§7): замена отвергается (Store.Set false → пароль не меняется,
+    // pending не ставится, проверка не запускается), повтор того же пароля
+    // проверяет сохранённое значение (g §2 ETCD_AUTH_REJECTED). ---
     [Fact]
-    public async Task RejectedPassword_Waits_AndRetriesOnNewOffer()
+    public async Task RejectedPassword_Waits_AndRetriesStoredPasswordOnly()
     {
         var ct = TestContext.Current.CancellationToken;
+        var store = new EtcdCredentialStore();
+        string? verifiedPassword = null;
         var gateway = new FakeAuthGateway
         {
             Members = [Managed()],
-            RangeOverride = _ => AuthError(), // проверка отвергает любой пароль
+            // Проверка аутентифицированным gateway идёт с паролем из стора:
+            // фиксируем фактическое значение, уходящее в проверку.
+            RangeOverride = _ =>
+            {
+                store.TryGet(out _, out var stored);
+                verifiedPassword = stored;
+                return stored == "right-password"
+                    ? Result<IReadOnlyList<Kv>>.Success(new List<Kv>())
+                    : AuthError();
+            },
         };
-        var store = new EtcdCredentialStore();
-        var process = new EtcdAuthProcess(gateway, Endpoint, isSeed: false, store, probeGateway: gateway);
+        var process = new EtcdAuthProcess(
+            gateway, Endpoint, isSeed: false, store, tickInterval: Tick, probeGateway: gateway);
 
-        process.OfferPassword("wrong-password");
+        process.OfferPassword("wrong-password").Should().BeTrue();
         await process.TickAsync(ct);
         process.State.Should().Be(EtcdAuthState.EtcdAuthRejected);
+        verifiedPassword.Should().Be("wrong-password", "проверено фактически сохранённое значение");
 
-        // Ожидание: без нового пароля состояние стабильно (не циклится).
+        // Ожидание: без нового предложения состояние стабильно (не циклится).
         var rangeCallsBefore = gateway.RangeCalls;
         await process.TickAsync(ct);
         process.State.Should().Be(EtcdAuthState.EtcdAuthRejected);
         gateway.RangeCalls.Should().Be(rangeCallsBefore); // без нового пароля — без запросов
 
-        // Новый пароль → повторная проверка (range снова вызван).
-        process.OfferPassword("another-password");
+        // Замена пароля отвергается: стор не меняется, pending не ставится,
+        // процесс не выходит на проверку.
+        process.OfferPassword("another-password").Should().BeFalse();
+        store.TryGet(out _, out var storedAfterRefusal).Should().BeTrue();
+        storedAfterRefusal.Should().Be("wrong-password");
+        await process.TickAsync(ct);
+        process.State.Should().Be(EtcdAuthState.EtcdAuthRejected);
+        gateway.RangeCalls.Should().Be(rangeCallsBefore, "отказ замены не ставит _pendingPassword");
+        verifiedPassword.Should().Be("wrong-password");
+
+        // Повтор того же пароля может быть предложен — проверяется сохранённый
+        // (а не «новый»): в проверку уходит прежнее значение.
+        process.OfferPassword("wrong-password").Should().BeTrue();
         await process.TickAsync(ct);
         process.State.Should().Be(EtcdAuthState.EtcdAuthRejected);
         gateway.RangeCalls.Should().BeGreaterThan(rangeCallsBefore);
+        verifiedPassword.Should().Be("wrong-password", "проверяется сохранённый пароль, а не другой");
+    }
+
+    // --- Ревью N1: seed с сохранёнными данными etcd, auth уже включён —
+    // AUTH_PROBE → ETCD_AUTH_ENABLED немедленно переключает доверие API на CA
+    // контура (не дожидаясь BOOTSTRAP_WRITE и пароля). ---
+    [Fact]
+    public async Task Seed_AuthAlreadyEnabled_SwitchesTrustImmediately()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var gateway = new FakeAuthGateway
+        {
+            Members = [Seed()],
+            RangeOverride = _ => AuthError(),
+        };
+        var store = new EtcdCredentialStore();
+        var trustSwitches = 0;
+        var seedBootstrap = new SeedBootstrapProcess(
+            gateway, Endpoint, Settings(), CertJson, declaredNodes: 1, CreatedUnix);
+        var process = new EtcdAuthProcess(
+            gateway, Endpoint, isSeed: true, store, tickInterval: Tick,
+            checkMembers: seedBootstrap.CheckMembersAsync,
+            writeMissing: seedBootstrap.WriteMissingAsync,
+            onTrustSwitch: () => trustSwitches++,
+            probeGateway: gateway);
+
+        await process.TickAsync(ct);
+
+        process.State.Should().Be(EtcdAuthState.EtcdAuthEnabled);
+        trustSwitches.Should().Be(1, "seed с уже включённым auth переключает доверие немедленно");
+        gateway.Store.Should().BeEmpty("до пароля и проверки кредов записей нет");
+        process.IsSatisfied.Should().BeFalse();
+    }
+
+    // --- Ревью N1: non-seed слот доверия не трогает (временного CA у него нет). ---
+    [Fact]
+    public async Task NonSeed_AuthEnabled_DoesNotSwitchTrust()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var gateway = new FakeAuthGateway
+        {
+            Members = [Managed()],
+            RangeOverride = _ => AuthError(),
+        };
+        var store = new EtcdCredentialStore();
+        var trustSwitches = 0;
+        var process = new EtcdAuthProcess(
+            gateway, Endpoint, isSeed: false, store, tickInterval: Tick,
+            onTrustSwitch: () => trustSwitches++, probeGateway: gateway);
+
+        await process.TickAsync(ct);
+
+        process.State.Should().Be(EtcdAuthState.EtcdAuthEnabled);
+        trustSwitches.Should().Be(0);
     }
 
     // --- Задача 2, п.12: идемпотентность повторного BootstrapAuth (первый enable
@@ -276,7 +359,7 @@ public class EtcdAuthProcessTests
         var seedBootstrap = new SeedBootstrapProcess(
             gateway, Endpoint, Settings(), CertJson, declaredNodes: 1, CreatedUnix);
         var process = new EtcdAuthProcess(
-            gateway, Endpoint, isSeed: true, store,
+            gateway, Endpoint, isSeed: true, store, tickInterval: Tick,
             checkMembers: seedBootstrap.CheckMembersAsync,
             writeMissing: seedBootstrap.WriteMissingAsync,
             probeGateway: gateway);
@@ -304,7 +387,7 @@ public class EtcdAuthProcessTests
         var seedBootstrap = new SeedBootstrapProcess(
             gateway, Endpoint, Settings(), CertJson, declaredNodes: 1, CreatedUnix);
         var process = new EtcdAuthProcess(
-            gateway, Endpoint, isSeed: true, store,
+            gateway, Endpoint, isSeed: true, store, tickInterval: Tick,
             checkMembers: seedBootstrap.CheckMembersAsync,
             writeMissing: seedBootstrap.WriteMissingAsync,
             probeGateway: gateway);
@@ -339,7 +422,7 @@ public class EtcdAuthProcessTests
         var store = new EtcdCredentialStore();
         store.Set("root", "operator-password"); // стор ЗАПОЛНЕН
         var process = new EtcdAuthProcess(
-            credentialsGateway, Endpoint, isSeed: true, store, probeGateway: probeGateway);
+            credentialsGateway, Endpoint, isSeed: true, store, tickInterval: Tick, probeGateway: probeGateway);
         // Пароль не предлагается — процесс остановится на ETCD_AUTH_ENABLED.
 
         await process.TickAsync(ct);
@@ -363,7 +446,7 @@ public class EtcdAuthProcessTests
         var seedBootstrap = new SeedBootstrapProcess(
             gateway, Endpoint, Settings(), CertJson, declaredNodes: 1, CreatedUnix);
         var process = new EtcdAuthProcess(
-            gateway, Endpoint, isSeed: true, store,
+            gateway, Endpoint, isSeed: true, store, tickInterval: Tick,
             checkMembers: seedBootstrap.CheckMembersAsync,
             writeMissing: seedBootstrap.WriteMissingAsync,
             probeGateway: gateway, logger: logger);
@@ -387,7 +470,7 @@ public class EtcdAuthProcessTests
             RangeOverride = _ => Result<IReadOnlyList<Kv>>.Failed(new HttpRequestException("connection refused")),
         };
         var store = new EtcdCredentialStore();
-        var process = new EtcdAuthProcess(gateway, Endpoint, isSeed: true, store, probeGateway: gateway);
+        var process = new EtcdAuthProcess(gateway, Endpoint, isSeed: true, store, tickInterval: Tick, probeGateway: gateway);
 
         await process.TickAsync(ct);
         process.State.Should().Be(EtcdAuthState.EtcdStarting);
@@ -416,13 +499,50 @@ public class EtcdAuthProcessTests
             RangeOverride = _ => Result<IReadOnlyList<Kv>>.Failed(new HttpRequestException("timeout")), // проверка: transient
         };
         var store = new EtcdCredentialStore();
-        var process = new EtcdAuthProcess(gateway, Endpoint, isSeed: false, store, probeGateway: probeGateway);
+        var process = new EtcdAuthProcess(gateway, Endpoint, isSeed: false, store, tickInterval: Tick, probeGateway: probeGateway);
 
         process.OfferPassword("password");
         await process.TickAsync(ct);
 
         process.State.Should().Be(EtcdAuthState.EtcdAuthVerifying); // transient — остаёмся
         process.IsSatisfied.Should().BeFalse();
+    }
+
+    // --- Ревью N6: RunAsync ждёт такт из переданного интервала (Loops.ScanIntervalSec),
+    // а не захардкоженные 5 с: при недоступном etcd проба повторяется с заданным тактом. ---
+    [Fact]
+    public async Task RunAsync_UsesConfiguredTickInterval()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var gateway = new FakeAuthGateway
+        {
+            Members = [Managed()],
+            RangeOverride = _ => Result<IReadOnlyList<Kv>>.Failed(new HttpRequestException("connection refused")),
+        };
+        var store = new EtcdCredentialStore();
+        var process = new EtcdAuthProcess(
+            gateway, Endpoint, isSeed: false, store,
+            tickInterval: () => TimeSpan.FromMilliseconds(50),
+            probeGateway: gateway);
+        using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        var run = process.RunAsync(cts.Token);
+
+        var deadline = DateTimeOffset.UtcNow.AddSeconds(3);
+        while (gateway.RangeCalls < 2 && DateTimeOffset.UtcNow < deadline)
+            await Task.Delay(20, ct);
+        cts.Cancel();
+        try
+        {
+            await run;
+        }
+        catch (OperationCanceledException)
+        {
+            // штатная отмена RunAsync
+        }
+
+        gateway.RangeCalls.Should().BeGreaterThanOrEqualTo(2,
+            "повтор пробы идёт по переданному такту (50 мс), а не через захардкоженные 5 с");
+        process.State.Should().Be(EtcdAuthState.EtcdStarting);
     }
 
     // --- MEMBER_CHECK (seed): etcd нечитаем (member list отказ) → остаёмся в
@@ -436,7 +556,7 @@ public class EtcdAuthProcessTests
         var seedBootstrap = new SeedBootstrapProcess(
             gateway, Endpoint, Settings(), CertJson, declaredNodes: 1, CreatedUnix);
         var process = new EtcdAuthProcess(
-            gateway, Endpoint, isSeed: true, store,
+            gateway, Endpoint, isSeed: true, store, tickInterval: Tick,
             checkMembers: seedBootstrap.CheckMembersAsync,
             writeMissing: seedBootstrap.WriteMissingAsync,
             probeGateway: gateway);

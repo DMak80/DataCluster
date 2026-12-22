@@ -27,16 +27,15 @@ public sealed class EtcdAuthProcess
     // кроме повторов по ошибке — они ведут в ожидание, а не в прогресс).
     private const int MaxStepsPerTick = 64;
 
-    // Интервал фонового цикла RunAsync: проба повторяется и без сигнала пароля
-    // (не-seed re-probe, доступность etcd). Внутренний интервал цикла — не бюджет
-    // фикстуры (§7 риска 7: бюджеты бутстрапа фикстур не трогаем).
-    private static readonly TimeSpan RunPollInterval = TimeSpan.FromSeconds(5);
-
     private readonly IEtcdGateway _gateway;          // с кредами (операции после аутентификации)
     private readonly IEtcdGateway _probeGateway;     // БЕЗ кредов — пробы (ответ 8.2: проба всегда без кредов)
     private readonly string _endpoint;
     private readonly bool _isSeed;
     private readonly EtcdCredentialStore _store;
+    // Интервал фонового цикла RunAsync: проба повторяется и без сигнала пароля
+    // (не-seed re-probe, доступность etcd). Такт — Loops.ScanIntervalSec из
+    // конфигурации агента (env / /settings/**; новых таймеров нет).
+    private readonly Func<TimeSpan> _tickInterval;
     private readonly Func<CancellationToken, Task<Result<SeedMemberCheckResult>>>? _checkMembers;
     private readonly Func<CancellationToken, Task<Result<int>>>? _writeMissing;
     private readonly Action? _onTrustSwitch;
@@ -52,12 +51,14 @@ public sealed class EtcdAuthProcess
     private bool _pendingPassword;          // пароль предложен (OfferPassword), ещё не проверен
     private bool _nonSeedAuthDisabledLogged;// лог «auth выключен вне свежего seed» — один раз на смену состояния
     private bool _gracefulStopDone;         // GRACEFUL_STOP принят — процесс завершён (останов контейнера)
+    private bool _trustSwitched;            // доверие API переключено на CA контура (однократно)
 
     public EtcdAuthProcess(
         IEtcdGateway gateway,
         string endpoint,
         bool isSeed,
         EtcdCredentialStore store,
+        Func<TimeSpan> tickInterval,
         Func<CancellationToken, Task<Result<SeedMemberCheckResult>>>? checkMembers = null,
         Func<CancellationToken, Task<Result<int>>>? writeMissing = null,
         Action? onTrustSwitch = null,
@@ -75,6 +76,7 @@ public sealed class EtcdAuthProcess
         _endpoint = endpoint;
         _isSeed = isSeed;
         _store = store;
+        _tickInterval = tickInterval;
         _checkMembers = checkMembers;
         _writeMissing = writeMissing;
         _onTrustSwitch = onTrustSwitch;
@@ -113,15 +115,23 @@ public sealed class EtcdAuthProcess
     }
 
     /// <summary>Приём пароля от обработчика POST /api/etcd/password (задача 3):
-    /// кладёт в стор (gateway переключается на креды) и разбуживающий процесс.
-    /// ЗНАЧЕНИЕ пароля не логируется (10 §8). Пустая строка игнорируется (400 —
-    /// забота обработчика).</summary>
-    public void OfferPassword(string password)
+    /// кладёт в стор (gateway переключается на креды) и будит процесс.
+    /// Возвращает результат <see cref="EtcdCredentialStore.Set"/>: false — уже
+    /// установлен другой пароль (без изменения; пароль задаётся один раз, 10 §5/§7),
+    /// тогда сигнал процессу не подаётся. ЗНАЧЕНИЕ пароля не логируется (10 §8).
+    /// Пустая строка игнорируется (400 — забота обработчика).</summary>
+    public bool OfferPassword(string password)
     {
         if (string.IsNullOrEmpty(password))
-            return;
+            return false;
 
-        _store.Set(AccountUser, password);
+        if (!_store.Set(AccountUser, password))
+        {
+            _logger?.LogInformation(
+                "etcd auth: пароль отклонён — уже установлен другой (без изменения)");
+            return false;
+        }
+
         lock (_sync)
         {
             _pendingPassword = true;
@@ -129,6 +139,7 @@ public sealed class EtcdAuthProcess
 
         _passwordSignal.Release();
         _logger?.LogInformation("etcd auth: пароль предложен (значение не логируется)");
+        return true;
     }
 
     /// <summary>Один проход автомата: переходы состояний до стабильного
@@ -164,10 +175,10 @@ public sealed class EtcdAuthProcess
                     return;
             }
 
-            // Ожидание внешнего события: новый пароль либо интервал пробы (re-probe /
-            // доступность etcd). Таймаут — не бюджет фикстуры, а внутренний интервал цикла.
+            // Ожидание внешнего события: новый пароль либо интервал такта (re-probe /
+            // доступность etcd). Такт — Loops.ScanIntervalSec из конфигурации агента.
             using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
-            timeout.CancelAfter(RunPollInterval);
+            timeout.CancelAfter(_tickInterval());
             try
             {
                 await _passwordSignal.WaitAsync(timeout.Token);
@@ -235,7 +246,7 @@ public sealed class EtcdAuthProcess
         {
             lock (_sync) _authWasDisabledAtProbe = false;
             Log("проба auth: auth-ошибка — auth включён");
-            SetState(EtcdAuthState.EtcdAuthEnabled);
+            EnterAuthEnabled();
             return true;
         }
 
@@ -267,7 +278,7 @@ public sealed class EtcdAuthProcess
         {
             lock (_sync) _authWasDisabledAtProbe = false;
             Log("re-probe: auth включён параллельно — ETCD_AUTH_ENABLED");
-            SetState(EtcdAuthState.EtcdAuthEnabled);
+            EnterAuthEnabled();
             return true;
         }
 
@@ -338,8 +349,10 @@ public sealed class EtcdAuthProcess
         return false; // завершено (IsSatisfied)
     }
 
-    // ETCD_AUTH_REJECTED: ожидание нового пароля; новый пароль →
-    // ETCD_AUTH_VERIFYING; иначе остаёмся.
+    // ETCD_AUTH_REJECTED: ожидание пароля. Пароль задаётся один раз (10 §5/§7):
+    // повторить можно только тот же (сохранённый) пароль — проверяется сохранённый
+    // (другой отвергается стором, OfferPassword возвращает false и не ставит
+    // _pendingPassword); иначе остаёмся.
     private async Task<bool> StepAuthRejectedAsync(CancellationToken ct)
     {
         if (ConsumePendingPassword())
@@ -348,7 +361,7 @@ public sealed class EtcdAuthProcess
             return true;
         }
 
-        return false; // ожидание нового пароля
+        return false; // ожидание пароля
     }
 
     // MEMBER_CHECK (seed): чтение member list ДО любых записей. Другие члены есть
@@ -450,10 +463,37 @@ public sealed class EtcdAuthProcess
         }
 
         lock (_sync) _bootstrapPhasesExecuted = true;
-        _onTrustSwitch?.Invoke();
+        SwitchTrustToContour();
         Log($"BOOTSTRAP_WRITE: записано ключей: {written.Value}; доверие API переключено на CA контура");
         SetState(EtcdAuthState.EtcdAuthenticated);
         return true;
+    }
+
+    // Переход в ETCD_AUTH_ENABLED (auth включён). Seed с сохранёнными данными
+    // etcd: auth уже включён — фаза бутстрапа (временный CA + CN seed) закончилась,
+    // доверие API переключается на CA контура немедленно, не дожидаясь
+    // BOOTSTRAP_WRITE (10 §4 п.5, 09 §4): после переключения принимается только
+    // CA контура + CN etcdnode.
+    private void EnterAuthEnabled()
+    {
+        if (_isSeed)
+            SwitchTrustToContour();
+        SetState(EtcdAuthState.EtcdAuthEnabled);
+    }
+
+    // Однократное переключение доверия API на CA контура (09 §4 «после
+    // бутстрапа временный CA больше не принимается»): по обнаружении уже
+    // включённого auth у seed либо после BOOTSTRAP_WRITE.
+    private void SwitchTrustToContour()
+    {
+        lock (_sync)
+        {
+            if (_trustSwitched)
+                return;
+            _trustSwitched = true;
+        }
+
+        _onTrustSwitch?.Invoke();
     }
 
     // GRACEFUL_STOP (seed не первичный): штатная остановка своего контейнера через

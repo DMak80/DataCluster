@@ -5,6 +5,7 @@ using DataCluster.EtcdNode.Core.Etcd;
 using DataCluster.EtcdNode.Core.Membership;
 using DataCluster.EtcdNode.Core.Provisioning.Processes;
 using DataCluster.EtcdNode.UnitTests.Fakes;
+using DataCluster.Shared.Core.Hosting;
 using DataCluster.Shared.Etcd.Client;
 
 namespace DataCluster.EtcdNode.UnitTests.Provisioning;
@@ -208,6 +209,58 @@ public class PasswordDeliveryProcessTests
         result.IsSuccess.Should().BeFalse();
         result.Error!.Message.Should().NotContain(Password, "пароль не попадает в текст ошибки");
         logger.Messages.Should().NotContain(m => m.Contains(Password), "пароль не пишется в лог");
+    }
+
+    // Ревью N2: DeliverAndConfirmAsync отмечает прогресс (ILoopProgress.Mark) на
+    // КАЖДОЙ итерации ожидания доставки — watchdog reconcile не сносит лидера в
+    // законном бюджете NodeBootSec (05 §2, g §3).
+    [Fact]
+    public async Task DeliverAndConfirm_MarksProgressOnEveryWaitIteration()
+    {
+        var gateway = new FakeSeedGateway(); // instances-ключа нет
+        var handler = new FakeNeighborHandler(HttpStatusCode.Conflict); // не подтверждается
+        using var neighbor = new EtcdNodeNeighborClient(handler);
+        var progress = new CountingProgress();
+        var process = new PasswordDeliveryProcess(
+            gateway, Endpoint, neighbor, StoreWithPassword(), Options(nodeBootSec: 2), TimeProvider.System,
+            progress: progress);
+
+        var result = await process.DeliverAndConfirmAsync(
+            1, progress, TestContext.Current.CancellationToken);
+
+        result.IsSuccess.Should().BeFalse("бюджет NodeBootSec исчерпан — ошибка тика");
+        handler.Calls.Should().NotBeEmpty("итерации ожидания исполнялись");
+        progress.Marks.Should().Be(handler.Calls.Count,
+            "Mark() вызывается на каждой итерации ожидания");
+        progress.Marks.Should().BeGreaterThanOrEqualTo(2);
+    }
+
+    // Ревью N2: TickAsync отмечает прогресс на каждой итерации по члену —
+    // последовательные POST на недоступных членов не превышают порог watchdog.
+    [Fact]
+    public async Task TickAsync_MarksProgressPerMember()
+    {
+        var gateway = new FakeSeedGateway();
+        var handler = new FakeNeighborHandler(HttpStatusCode.OK);
+        using var neighbor = new EtcdNodeNeighborClient(handler);
+        var progress = new CountingProgress();
+        var process = new PasswordDeliveryProcess(
+            gateway, Endpoint, neighbor, StoreWithPassword(), Options(), TimeProvider.System,
+            progress: progress);
+
+        var result = await process.TickAsync(
+            [Member("etcd-node-1"), Member("etcd-node-2")], TestContext.Current.CancellationToken);
+
+        result.IsSuccess.Should().BeTrue();
+        handler.Calls.Should().HaveCount(2);
+        progress.Marks.Should().Be(2, "Mark() вызывается на каждой итерации по члену");
+    }
+
+    private sealed class CountingProgress : ILoopProgress
+    {
+        public int Marks { get; private set; }
+
+        public void Mark() => Marks++;
     }
 
     // Лидер без пароля в сторе (ещё не аутентифицирован) — нечего выдавать, тик Success.

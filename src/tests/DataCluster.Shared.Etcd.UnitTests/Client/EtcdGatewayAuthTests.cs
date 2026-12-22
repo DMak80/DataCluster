@@ -35,7 +35,7 @@ public sealed class EtcdGatewayAuthTests
 
     private const string Endpoint = "http://etcd:2379";
 
-    private static EtcdCredentialStore Store(string user = "etcdnode", string password = "s3cret")
+    private static EtcdCredentialStore Store(string user = "root", string password = "s3cret")
     {
         var store = new EtcdCredentialStore();
         store.Set(user, password);
@@ -64,7 +64,7 @@ public sealed class EtcdGatewayAuthTests
         result.IsSuccess.Should().BeTrue();
         var authenticate = handler.Requests.Should().Contain(r => r.Path == "/v3/auth/authenticate").Subject;
         var authBody = JsonDocument.Parse(authenticate.Body).RootElement;
-        authBody.GetProperty("name").GetString().Should().Be("etcdnode");
+        authBody.GetProperty("name").GetString().Should().Be("root");
         authBody.GetProperty("password").GetString().Should().Be("s3cret");
 
         var range = handler.Requests.Should().Contain(r => r.Path == "/v3/kv/range").Subject;
@@ -209,14 +209,13 @@ public sealed class EtcdGatewayAuthTests
     }
 
     [Fact]
-    public async Task AuthEnable_Success_AndAlreadyEnabled_Idempotent()
+    public async Task AuthEnable_Repeat_Returns200_Idempotent()
     {
-        var enableCalls = 0;
+        // Факт etcd v3.5.21 (зонд probe-etcd-token3.log): повторный
+        // /v3/auth/enable с валидным токеном отвечает 200 — идемпотентный успех.
         var handler = new FakeHandler((req, _) => req.RequestUri!.AbsolutePath switch
         {
-            "/v3/auth/enable" => ++enableCalls == 1
-                ? (200, """{"header":{}}""")
-                : (400, """{"error":"etcdserver: auth already enabled","code":9}"""),
+            "/v3/auth/enable" => (200, """{"header":{}}"""),
             _ => (404, "{}"),
         });
         var gateway = NewGateway(handler);
@@ -225,8 +224,27 @@ public sealed class EtcdGatewayAuthTests
         var second = await gateway.AuthEnableAsync(Endpoint, CancellationToken.None);
 
         first.IsSuccess.Should().BeTrue();
-        second.IsSuccess.Should().BeTrue(); // «auth already enabled» → идемпотентный успех
-        handler.Requests.Should().OnlyContain(r => r.Path == "/v3/auth/enable");
+        second.IsSuccess.Should().BeTrue("повтор /v3/auth/enable — 200, идемпотентный успех");
+        handler.Requests.Should().HaveCount(2).And.OnlyContain(r => r.Path == "/v3/auth/enable");
+    }
+
+    [Fact]
+    public async Task AuthEnable_DefensiveFallback_AuthAlreadyEnabledText_IdempotentSuccess()
+    {
+        // Defensive-ветка: фактический etcd v3.5.21 так не отвечает (повтор → 200),
+        // запасной обработчик нестандартного ответа «auth already enabled».
+        var handler = new FakeHandler((req, _) => req.RequestUri!.AbsolutePath switch
+        {
+            "/v3/auth/enable" => (400, """{"error":"etcdserver: auth already enabled","code":9}"""),
+            _ => (404, "{}"),
+        });
+        var gateway = NewGateway(handler);
+
+        var result = await gateway.AuthEnableAsync(Endpoint, CancellationToken.None);
+
+        result.IsSuccess.Should().BeTrue();
+        new EtcdHttpException(Endpoint, 400, """{"error":"etcdserver: auth already enabled","code":9}""")
+            .IsAuthAlreadyEnabled.Should().BeTrue();
     }
 
     [Fact]

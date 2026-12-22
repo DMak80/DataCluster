@@ -31,15 +31,19 @@ public sealed class PasswordConflictException(string message) : Exception(messag
 /// seed принимает пароль, включает auth, создаёт учётку root и только затем идёт
 /// по алгоритму старта; временный серт панели нужен именно чтобы проверить mTLS
 /// БЕЗ etcd при задании пароля). Поэтому кода 503 здесь нет.
-/// Порядок: тело → 400 пустая строка; серт → 401; CN фазы → 403; стор: нет
-/// значения — Set+сигнал процессу → 200, то же значение — 200 (идемпотентно),
-/// иное — 409 без изменения. Пароль не логируется и не возвращается (10 §5/§8).</summary>
+/// Порядок: тело → 400 пустая строка; серт → 401; CN фазы → 403; стор:
+/// атомарная установка <see cref="EtcdCredentialStore.Set"/> — установлен/совпал
+/// → 200 (повтор того же — идемпотентно, без повторного сигнала), уже
+/// установлен другой → 409 без изменения; сигнал процессу — только после
+/// успешного Set. Пароль не логируется и не возвращается (10 §5/§8).</summary>
 public sealed class PasswordHandler(
     EtcdCredentialStore store,
     ApiTrustSlot trust,
     Action<string> offerPassword,
     ILogger<PasswordHandler>? logger = null)
 {
+    private const string AccountUser = "root";
+
     public async Task<Result> HandleAsync(HttpRequest request, CancellationToken ct)
     {
         // Тело {"password":"<строка>"}: пустая/отсутствующая строка либо
@@ -80,17 +84,12 @@ public sealed class PasswordHandler(
                 $"section /api/etcd/* accepts CN 'etcdnode' only, got '{cn}'"));
         }
 
-        // Стор пароля (in-memory; etcd не затрагивается): нет значения — Set +
-        // сигнал процессу аутентификации (делегат wired на EtcdAuthProcess
-        // .OfferPassword — Program.cs); то же значение — 200 идемпотентно; иное
-        // — 409 без изменения (10 §5/§7).
-        if (!store.HasValue)
-        {
-            offerPassword(password);
-            logger?.LogInformation("etcd password: принят (первая установка)");
-            return Result.Success();
-        }
-
+        // Стор пароля (in-memory; etcd не затрагивается): установка атомарна —
+        // Set под lock возвращает false, если уже установлен другой пароль
+        // (гонка двух разных паролей: 200 получает только фактически сохранённый).
+        // Тот же пароль — 200 идемпотентно без повторного сигнала процессу;
+        // иной — 409 без изменения (10 §5/§7: пароль задаётся один раз, сменить
+        // нельзя; сигнал процессу — только после успешного Set).
         var known = store.TryGet(out _, out var current);
         if (known && current == password)
         {
@@ -98,7 +97,14 @@ public sealed class PasswordHandler(
             return Result.Success();
         }
 
-        return Result.Failed(new PasswordConflictException(
-            "different password is already set — no change (reset without the old password is not supported)"));
+        if (!store.Set(AccountUser, password))
+        {
+            return Result.Failed(new PasswordConflictException(
+                "different password is already set — no change (reset without the old password is not supported)"));
+        }
+
+        offerPassword(password);
+        logger?.LogInformation("etcd password: принят (первая установка)");
+        return Result.Success();
     }
 }

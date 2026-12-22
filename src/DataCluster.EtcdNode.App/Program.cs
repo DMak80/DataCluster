@@ -152,6 +152,10 @@ builder.Services.AddSingleton(sp =>
 
     return new EtcdAuthProcess(
         gateway, EtcdDomainKeys.LocalEndpoint, isSeed, store,
+        // Такт автомата — Loops.ScanIntervalSec (существующий бюджет; новых
+        // таймеров нет): читается из актуального снапшота настроек на каждом
+        // ожидании (env-фоллбек до auth, /settings/** после reload).
+        tickInterval: () => TimeSpan.FromSeconds(Math.Max(1, optionsProvider.Current.Loops.ScanIntervalSec)),
         checkMembers: seedBootstrap is null ? null : seedBootstrap.CheckMembersAsync,
         writeMissing: seedBootstrap is null ? null : seedBootstrap.WriteMissingAsync,
         onTrustSwitch: () =>
@@ -166,10 +170,13 @@ builder.Services.AddSingleton(sp =>
 });
 
 // POST /api/etcd/password → стор + swap доверия + OfferPassword (задачи 3/6).
+// Обработчик сам атомарно устанавливает пароль в стор (Set); делегат лишь
+// будит процесс (OfferPassword возвращает результат Set, сигнал — только после
+// успешной установки).
 builder.Services.AddSingleton(sp => new PasswordHandler(
     sp.GetRequiredService<EtcdCredentialStore>(),
     sp.GetRequiredService<ApiTrustSlot>(),
-    sp.GetRequiredService<EtcdAuthProcess>().OfferPassword,
+    password => sp.GetRequiredService<EtcdAuthProcess>().OfferPassword(password),
     sp.GetRequiredService<ILoggerFactory>().CreateLogger<PasswordHandler>()));
 
 // Единый лидер-клейм и координация: ClaimStore /etcd -> /etcd/leader,
@@ -283,13 +290,15 @@ builder.Services.AddSingleton<IEtcdNodePasswordDelivery>(sp => new PasswordDeliv
     sp.GetRequiredService<EtcdCredentialStore>(),
     sp.GetRequiredService<EtcdProvisioningOptions>(),
     sp.GetRequiredService<TimeProvider>(),
+    sp.GetRequiredService<ILoopProgress>(),
     sp.GetRequiredService<ILoggerFactory>().CreateLogger<PasswordDeliveryProcess>()));
 builder.Services.AddSingleton(sp => new MembershipProcess(
     sp.GetRequiredService<IEtcdGateway>(), localEndpoints,
     sp.GetRequiredService<EtcdWorkJournal>(), sp.GetRequiredService<IEtcdNodeDriver>(),
     sp.GetRequiredService<EtcdNodeProvisioner>(),
     sp.GetRequiredService<ClaimStore>(), sp.GetRequiredService<EtcdProvisioningOptions>(),
-    sp.GetRequiredService<IEtcdNodePasswordDelivery>()));
+    sp.GetRequiredService<IEtcdNodePasswordDelivery>(),
+    sp.GetRequiredService<ILoopProgress>()));
 builder.Services.AddSingleton(sp => new NodeSupervisor(
     sp.GetRequiredService<IEtcdGateway>(), localEndpoints,
     sp.GetRequiredService<EtcdWorkJournal>(), sp.GetRequiredService<IEtcdNodeDriver>(),

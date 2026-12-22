@@ -276,6 +276,75 @@ public class SettingsFromEtcdTests
         gateway.RangeCalls.Should().Be(1);
     }
 
+    // Ревью N3: managed env-фоллбек при auth-ошибке/learner-503 валидирует
+    // применимые к env инварианты (имя, advertise-URL, пороги, циклы,
+    // watchdog-гард, слепки) до возврата options — настоящие ошибки env
+    // fail-fast до старта; пропускается только DockerTopology (из /settings/**).
+    [Theory]
+    [InlineData("auth")]
+    [InlineData("learner")]
+    public async Task LoadAsync_Managed_AuthOrLearnerError_InvalidEnvThreshold_FailsFastBeforeReturn(string errorKind)
+    {
+        var gateway = new FakeEtcdGateway(new Dictionary<string, string>())
+        {
+            RangeError = errorKind == "auth" ? AuthError() : LearnerError(),
+        };
+        var env = new Dictionary<string, string?> { ["ETCDNODE_ROLE"] = "managed" };
+        env["ETCDNODE_THRESHOLDS__NODE_BOOT_SEC"] = "0";
+
+        var act = async () => await EtcdNodeEnv.LoadAsync(
+            gateway, Endpoint, k => env.TryGetValue(k, out var v) ? v : null,
+            ct: TestContext.Current.CancellationToken);
+
+        var ex = await act.Should().ThrowAsync<InvalidOperationException>();
+        ex.Which.Message.Should().Contain("invalid thresholds",
+            "managed env fallback validates env invariants fail-fast before startup");
+        gateway.RangeCalls.Should().Be(1);
+    }
+
+    [Theory]
+    [InlineData("auth")]
+    [InlineData("learner")]
+    public async Task LoadAsync_Managed_AuthOrLearnerError_InvalidEnvLoop_FailsFastBeforeReturn(string errorKind)
+    {
+        var gateway = new FakeEtcdGateway(new Dictionary<string, string>())
+        {
+            RangeError = errorKind == "auth" ? AuthError() : LearnerError(),
+        };
+        var env = new Dictionary<string, string?> { ["ETCDNODE_ROLE"] = "managed" };
+        env["ETCDNODE_LOOPS__SCAN_INTERVAL_SEC"] = "0";
+
+        var act = async () => await EtcdNodeEnv.LoadAsync(
+            gateway, Endpoint, k => env.TryGetValue(k, out var v) ? v : null,
+            ct: TestContext.Current.CancellationToken);
+
+        var ex = await act.Should().ThrowAsync<InvalidOperationException>();
+        ex.Which.Message.Should().Contain("invalid loops",
+            "managed env fallback validates env invariants fail-fast before startup");
+        gateway.RangeCalls.Should().Be(1);
+    }
+
+    [Fact]
+    public async Task LoadAsync_Managed_AuthError_InvalidEnvWatchdog_FailsFastBeforeReturn()
+    {
+        var gateway = new FakeEtcdGateway(new Dictionary<string, string>())
+        {
+            RangeError = AuthError(),
+        };
+        var env = new Dictionary<string, string?> { ["ETCDNODE_ROLE"] = "managed" };
+        // scan(30) >= multiplier(2) × check(15): watchdog-гард не выполнен.
+        env["ETCDNODE_LOOPS__SCAN_INTERVAL_SEC"] = "30";
+
+        var act = async () => await EtcdNodeEnv.LoadAsync(
+            gateway, Endpoint, k => env.TryGetValue(k, out var v) ? v : null,
+            ct: TestContext.Current.CancellationToken);
+
+        var ex = await act.Should().ThrowAsync<InvalidOperationException>();
+        ex.Which.Message.Should().Contain("invalid watchdog",
+            "watchdog guard is part of the managed env fallback invariants");
+        gateway.RangeCalls.Should().Be(1);
+    }
+
     // Толерантность — только к фактическому ответу learner (503 + текст). Иной
     // 503 или тот же текст с другим кодом — по-прежнему fail-fast.
     [Theory]

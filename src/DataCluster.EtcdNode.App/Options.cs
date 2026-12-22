@@ -358,10 +358,18 @@ public static class EtcdNodeEnv
             // ошибка: API обязан подняться на env-серте/фоллбеке, чтобы принять
             // пароль (10-etcd-auth.md §3), а /settings/** перечитается после
             // auth (Program.cs). Валидация env (external) уже выполнена выше;
-            // managed валидируется после merge /settings/**.
+            // managed в ветке фоллбека валидирует применимые к env инварианты
+            // (имя, advertise-URL, пороги, циклы, watchdog-гард, слепки) — fail-fast
+            // настоящих ошибок env до старта; пропускается только DockerTopology
+            // (топология managed приходит из /settings/** и валидируется после
+            // merge/reload).
             if (range.Error is DataCluster.Shared.Etcd.Client.EtcdHttpException http
                 && (http.IsAuthError || http.IsLearnerUnsupported))
+            {
+                if (options.Role == EtcdNodeRole.Managed)
+                    EtcdNodeStartupChecks.EnsureValidEnvFallback(options);
                 return options;
+            }
             throw new InvalidOperationException(
                 $"etcd settings range failed: {range.Error?.Message} — local etcd must be up before the agent reads /settings/**");
         }
@@ -370,12 +378,7 @@ public static class EtcdNodeEnv
         // Watchdog-гард — часть fail-fast инвариантов эффективного набора:
         // при выключенном watchdog стартовая проверка Program.cs не выполняется,
         // поэтому невалидное из /settings/** не должно доходить до старта.
-        if (!EtcdNodeStartupChecks.WatchdogGuard(merged))
-            throw new InvalidOperationException(
-                "ETCDNODE_LOOPS__*: invalid watchdog (scan/keepalive must be below " +
-                $"watchdog multiplier × check interval; scan={merged.Loops.ScanIntervalSec}, " +
-                $"keepalive={merged.Loops.KeepaliveSec}, multiplier={merged.Loops.Watchdog.Multiplier}, " +
-                $"check={merged.Loops.Watchdog.CheckIntervalSec})");
+        EtcdNodeStartupChecks.EnsureWatchdogGuard(merged);
         EtcdNodeStartupChecks.EnsureValid(merged); // fail-fast инвариантов эффективного набора
         return merged;
     }

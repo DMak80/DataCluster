@@ -8,9 +8,11 @@ using System.Text;
 using DataCluster.EtcdNode.App;
 using DataCluster.EtcdNode.App.Api;
 using DataCluster.EtcdNode.App.Api.Operations;
+using DataCluster.EtcdNode.Core.Provisioning.Processes;
 using DataCluster.EtcdNode.UnitTests.Fakes;
 using DataCluster.Shared.Core;
 using DataCluster.Shared.Etcd.Client;
+using DataCluster.Shared.Tls;
 using FluentAssertions;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.Extensions.DependencyInjection;
@@ -43,12 +45,14 @@ public class PasswordHandlerTests
         ConcurrentBag<string> Offered,
         ConcurrentBag<string> LogMessages,
         MeterListener Listener,
-        ConcurrentBag<(string Operation, string Code)> Measurements);
+        ConcurrentBag<(string Operation, string Code)> Measurements,
+        ApiTrustSlot Trust);
 
     // Хост: ConfigureMtls (слот доверия: bootstrapPhase — временный CA, иначе CA
     // контура) + EtcdNodeApiAuthMiddleware + MapWorkerApi (маршрут password).
     // Делегат сигнала процессу повторяет семантику EtcdAuthProcess.OfferPassword:
-    // Set("root", пароль) + запись в Offered (сигнал процесса — забота задачи 6).
+    // Set("root", пароль) (идемпотентно — стор уже установлен обработчиком) +
+    // запись в Offered (сигнал процессу — только после успешного Set).
     private static Host StartHost(bool bootstrapPhase, EtcdCredentialStore? store = null)
     {
         store ??= new EtcdCredentialStore();
@@ -122,10 +126,11 @@ public class PasswordHandlerTests
         // ДО Build — ConfigureKestrel этап хоста (управляемый серт — null: PEM из TlsOptions).
         TlsEndpoints.ConfigureMtls(builder, tls, port, managedCert: null);
         var app = builder.Build();
+        var trust = app.Services.GetRequiredService<ApiTrustSlot>();
         app.UseMiddleware<EtcdNodeApiAuthMiddleware>();
         app.MapWorkerApi();
         app.Start();
-        return new Host(app, port, store, offered, logs, listener, measurements);
+        return new Host(app, port, store, offered, logs, listener, measurements, trust);
     }
 
     // --- 200: фаза бутстрапа, серт панели CN seed (временный CA) — пароль принят,
@@ -326,6 +331,110 @@ public class PasswordHandlerTests
 
         host.Measurements.Should().Contain(m => m.Operation == "password" && m.Code == "200");
         host.Measurements.Should().Contain(m => m.Operation == "password" && m.Code == "409");
+    }
+
+    // --- Ревью N1: seed с BootstrapCaPem + проба «auth уже включён» →
+    // EtcdAuthProcess немедленно переключает слот доверия на CA контура
+    // (BootstrapActive=false, CurrentCa=CA контура); запрос с временным CA
+    // (CN seed) получает 401, с контурным CA и CN etcdnode — 200 (09 §4,
+    // 10 §3/§4, g §2). ---
+    [Fact]
+    public async Task Seed_AlreadyAuthEnabled_SwitchesTrustToContourCa_RejectsBootstrapCert_AcceptsContourCert()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var host = StartHost(bootstrapPhase: true);
+        using var _app = host.App;
+        using var _listener = host.Listener;
+        await WaitReadyAsync(host.Port, ct);
+
+        // Старт: фаза бутстрапа активна, слот доверяет временному CA.
+        host.Trust.BootstrapActive.Should().BeTrue();
+        var bootstrapCa = TlsMaterial.LoadPem(BootstrapCa.CaPem);
+        var contourCa = TlsMaterial.LoadPem(ContourCa.CaPem);
+        host.Trust.CurrentCa!.Thumbprint.Should().Be(bootstrapCa.Thumbprint);
+
+        // Seed стартует с сохранёнными данными etcd, где auth уже включён:
+        // проба без кредов получает auth-ошибку.
+        var probeGateway = new FakeAuthGateway
+        {
+            RangeOverride = _ => Result<IReadOnlyList<Kv>>.Failed(
+                new EtcdHttpException("http://localhost:2379", 401, "etcdserver: user name is empty")),
+        };
+        var credentialsGateway = new FakeAuthGateway();
+        var process = new EtcdAuthProcess(
+            credentialsGateway, "http://localhost:2379", isSeed: true, host.Store,
+            tickInterval: () => TimeSpan.FromSeconds(1),
+            onTrustSwitch: () => host.Trust.SwapToContourCa(contourCa),
+            probeGateway: probeGateway);
+
+        await process.TickAsync(ct);
+
+        process.State.Should().Be(EtcdAuthState.EtcdAuthEnabled);
+        host.Trust.BootstrapActive.Should().BeFalse("уже включённый auth закрывает фазу бутстрапа");
+        host.Trust.CurrentCa!.Thumbprint.Should().Be(contourCa.Thumbprint, "слот доверия — CA контура");
+
+        // Временный CA (CN seed) больше не принимается — 401 (цепочка к CA контура не проходит).
+        var (seedCertPem, seedKeyPem) = IssueCertificate(BootstrapCa.CaPem, BootstrapCa.CaKeyPem, "seed");
+        using var bootstrapClient = Client(host.Port, seedCertPem, seedKeyPem);
+        (await PostPassword(bootstrapClient, """{"password":"operator-pw"}""", ct)).StatusCode
+            .Should().Be(HttpStatusCode.Unauthorized);
+        host.Store.HasValue.Should().BeFalse("запрос с временным CA отклонён до обработчика");
+
+        // Контурный CA + CN etcdnode — 200: пароль принят по правилу 09 §2.
+        var (nodeCertPem, nodeKeyPem) = IssueCertificate(ContourCa.CaPem, ContourCa.CaKeyPem, "etcdnode");
+        using var contourClient = Client(host.Port, nodeCertPem, nodeKeyPem);
+        (await PostPassword(contourClient, """{"password":"operator-pw"}""", ct)).StatusCode
+            .Should().Be(HttpStatusCode.OK);
+        host.Store.HasValue.Should().BeTrue();
+    }
+
+    // --- Ревью N5: гонка параллельных запросов с разными паролями при пустом
+    // сторе — установка атомарна (Set под lock): ровно один получает 200,
+    // остальные 409; в сторе — пароль победителя, сигнал процессу — один раз
+    // (10 §5/§7). ---
+    [Fact]
+    public async Task ConcurrentDifferentPasswords_ExactlyOne200_Rest409_StoreHoldsWinner()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var host = StartHost(bootstrapPhase: false);
+        using var _app = host.App;
+        using var _listener = host.Listener;
+        await WaitReadyAsync(host.Port, ct);
+        var (certPem, keyPem) = IssueCertificate(ContourCa.CaPem, ContourCa.CaKeyPem, "etcdnode");
+
+        const int count = 8;
+        var clients = Enumerable.Range(0, count)
+            .Select(_ => Client(host.Port, certPem, keyPem))
+            .ToArray();
+        try
+        {
+            var gate = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var tasks = Enumerable.Range(0, count).Select(async i =>
+            {
+                await gate.Task;
+                var password = $"race-pw-{i}";
+                var response = await PostPassword(client: clients[i], json: "{\"password\":\"" + password + "\"}", ct);
+                return (Password: password, Response: response);
+            }).ToArray();
+            gate.SetResult(true);
+            var results = await Task.WhenAll(tasks);
+
+            results.Count(r => r.Response.StatusCode == HttpStatusCode.OK).Should().Be(1,
+                "атомарная установка: 200 получает только фактически сохранённый пароль");
+            results.Count(r => r.Response.StatusCode == HttpStatusCode.Conflict).Should().Be(count - 1);
+            host.Store.TryGet(out _, out var stored).Should().BeTrue();
+            var winner = results.Single(r => r.Response.StatusCode == HttpStatusCode.OK).Password;
+            stored.Should().Be(winner);
+            host.Offered.Should().ContainSingle().Which.Should().Be(winner,
+                "сигнал процессу — только после успешного Set");
+            foreach (var result in results)
+                result.Response.Dispose();
+        }
+        finally
+        {
+            foreach (var client in clients)
+                client.Dispose();
+        }
     }
 
     // --- транспорт и PKI (порт MtlsApiTests/TestPki). ---

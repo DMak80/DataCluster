@@ -1,6 +1,7 @@
 using DataCluster.EtcdNode.Core.Membership;
 using DataCluster.EtcdNode.Core.Docker.Drivers;
 using DataCluster.EtcdNode.Core.Etcd;
+using DataCluster.Shared.Core.Hosting;
 using DataCluster.Shared.Etcd.Client;
 
 namespace DataCluster.EtcdNode.Core.Provisioning.Processes;
@@ -20,7 +21,8 @@ public sealed class MembershipProcess(
     EtcdNodeProvisioner provisioner,
     ClaimStore claims,
     EtcdProvisioningOptions options,
-    IEtcdNodePasswordDelivery passwordDelivery)
+    IEtcdNodePasswordDelivery passwordDelivery,
+    ILoopProgress? progress = null)
 {
     private const string Op = "membership";
 
@@ -176,8 +178,9 @@ public sealed class MembershipProcess(
         // (KV-RPC отвергаются 503), поэтому instances-ключ и проверка кредов
         // агентом появятся после promote (voter). Успех → promote; исчерпание
         // бюджета → ошибка тика (откат члена — контейнер без пароля в контур не
-        // вводим).
-        var delivered = await passwordDelivery.DeliverAndConfirmAsync(k, progress: null, ct);
+        // вводим). Прогресс-отметки итераций ожидания (ILoopProgress) — чтобы
+        // watchdog не снёс reconcile лидера в законном бюджете NodeBootSec.
+        var delivered = await passwordDelivery.DeliverAndConfirmAsync(k, progress, ct);
         if (!delivered.IsSuccess)
         {
             await RemoveAsync(k, addedMember.Id, "removing", removeVolume: false, ct);
@@ -222,11 +225,11 @@ public sealed class MembershipProcess(
         }
 
         // Гейт пароля (задача 8, a-membership A2 / enums §1): ПЕРЕД promote —
-        // выдать пароль + подтвердить доставку (HTTP 200; бюджет NodeBootSec);
-        // instances-ключ и проверка кредов агентом — после promote (05 §2). Фаза
-        // password тика этот promote НЕ гейтит (membership в тике исполняется
-        // раньше доставки пароля).
-        var delivered = await passwordDelivery.DeliverAndConfirmAsync(member.K, progress: null, ct);
+        // выдать пароль + подтвердить доставку (HTTP 200; бюджет NodeBootSec;
+        // прогресс-отметки итераций — ILoopProgress); instances-ключ и проверка
+        // кредов агентом — после promote (05 §2). Фаза password тика этот promote
+        // НЕ гейтит (membership в тике исполняется раньше доставки пароля).
+        var delivered = await passwordDelivery.DeliverAndConfirmAsync(member.K, progress, ct);
         if (!delivered.IsSuccess)
             return Result.Failed(delivered.Error!);
 

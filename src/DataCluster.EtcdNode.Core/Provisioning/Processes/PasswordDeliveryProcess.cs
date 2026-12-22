@@ -43,6 +43,7 @@ public sealed class PasswordDeliveryProcess(
     EtcdCredentialStore store,
     EtcdProvisioningOptions options,
     TimeProvider clock,
+    ILoopProgress? progress = null,
     ILogger<PasswordDeliveryProcess>? logger = null) : IEtcdNodePasswordDelivery
 {
     /// <summary>Гейт AddAsync/ResumeAsync — ПЕРЕД PromoteAsync: если instances-ключ
@@ -101,6 +102,11 @@ public sealed class PasswordDeliveryProcess(
             var name = member.Name;
             if (string.IsNullOrEmpty(name))
                 continue;
+
+            // Heartbeat итерации тика по члену (ILoopProgress → HealthState):
+            // последовательные POST с таймаутом на недоступных членов не должны
+            // превышать порог watchdog reconcile без отметок прогресса.
+            progress?.Mark();
 
             var instancesKey = EtcdDomainKeys.InstancesPrefix + name;
             var inst = await gateway.GetAsync(endpoint, instancesKey, ct);

@@ -75,7 +75,7 @@ Docker-политика перезапуска контейнеров EtcdNode �
 | `ETCD_AUTH_ENABLED` | etcd доступен, auth включён, пароля в памяти нет | агент каждого узла | см. [G](g-etcd-auth.md) §2 |
 | `ETCD_AUTH_VERIFYING` | пароль получен, идёт проверка аутентифицированным запросом | агент каждого узла | см. [G](g-etcd-auth.md) §2 |
 | `ETCD_AUTHENTICATED` | креды приняты, штатная работа | агент каждого узла | см. [G](g-etcd-auth.md) §2 |
-| `ETCD_AUTH_REJECTED` | etcd отверг пароль; нужен другой пароль/разбор | агент каждого узла | см. [G](g-etcd-auth.md) §2 |
+| `ETCD_AUTH_REJECTED` | etcd отверг сохранённый пароль; пароль задаётся один раз — смена только перезапуском (пароль в памяти стирается) | агент каждого узла | см. [G](g-etcd-auth.md) §2 |
 | `MEMBER_CHECK` | seed читает member list ДО любых записей | seed-агент | см. [G](g-etcd-auth.md) §2 |
 | `BOOTSTRAP_AUTH` | seed создаёт учётку `root`/роль `root` и включает auth | seed-агент | см. [G](g-etcd-auth.md) §2 |
 | `BOOTSTRAP_WRITE` | seed пишет отсутствующие ключи после включения auth | seed-агент | см. [G](g-etcd-auth.md) §2 |

@@ -50,6 +50,9 @@ public sealed class EtcdHttpException(string endpoint, int statusCode, string bo
     public bool IsRoleAlreadyExists =>
         body.Contains("role already exists", StringComparison.OrdinalIgnoreCase);
 
+    // Defensive: etcd v3.5.21 на повторный /v3/auth/enable с валидным токеном
+    // отвечает 200 (идемпотентный успех, 10 §6); ветка по тексту — запасной
+    // обработчик нестандартного ответа, на практике не достигается.
     public bool IsAuthAlreadyEnabled =>
         body.Contains("auth already enabled", StringComparison.OrdinalIgnoreCase);
 }
@@ -363,7 +366,8 @@ public sealed class EtcdGateway(HttpClient httpClient, EtcdCredentialStore? cred
     }
 
     // POST /v3/auth/enable — включение аутентификации. Повторное включение при
-    // уже включённом auth — идемпотентный успех (10 §6).
+    // уже включённом auth — идемпотентный успех (10 §6): etcd v3.5.21 отвечает
+    // 200; запасная ветка «auth already enabled» — defensive (IsAuthAlreadyEnabled).
     public async Task<Result> AuthEnableAsync(string endpoint, CancellationToken ct)
     {
         return await Result.FromAsync(async () =>

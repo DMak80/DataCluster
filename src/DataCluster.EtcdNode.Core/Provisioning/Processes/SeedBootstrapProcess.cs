@@ -6,19 +6,6 @@ using Microsoft.Extensions.Logging;
 
 namespace DataCluster.EtcdNode.Core.Provisioning.Processes;
 
-/// <summary>Итог bootstrap-процесса seed'а (arch/etcdnode/processes/d-seed-lifecycle.md §0).</summary>
-public enum SeedBootstrapOutcome
-{
-    /// <summary>Seed — единственный член: отсутствующие ключи записаны.</summary>
-    Written,
-
-    /// <summary>В member list есть другие члены: НИЧЕГО не пишется, штатная
-    /// остановка (GRACEFUL_STOP).</summary>
-    OtherMembersPresent,
-}
-
-public sealed record SeedBootstrapResult(SeedBootstrapOutcome Outcome, int WrittenKeys);
-
 /// <summary>Итог фазы member check: в списке есть другие члены (отличный от seed).
 /// Задача автомата аутентификации (g §2 MEMBER_CHECK): другие члены есть →
 /// GRACEFUL_STOP; seed один → BOOTSTRAP_AUTH/BOOTSTRAP_WRITE.</summary>

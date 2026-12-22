@@ -51,12 +51,35 @@ internal static class EtcdNodeStartupChecks
             o.Loops.ScanIntervalSec, o.Loops.KeepaliveSec,
             o.Loops.Watchdog.Multiplier, o.Loops.Watchdog.CheckIntervalSec);
 
-    public static void EnsureValid(EtcdNodeOptions o)
+    public static void EnsureValid(EtcdNodeOptions o) => EnsureCommon(o, includeDockerTopology: true);
+
+    // Валидация env-фоллбека managed-узла при отказе чтения /settings/**
+    // (auth-ошибка/learner-503): применимые к env инварианты (имя,
+    // advertise-URL, пороги, циклы, watchdog-гард, слепки) — fail-fast до
+    // старта. DockerTopology пропускается: топология managed приходит из
+    // /settings/** и валидируется после merge (reload).
+    public static void EnsureValidEnvFallback(EtcdNodeOptions o)
+    {
+        EnsureCommon(o, includeDockerTopology: false);
+        EnsureWatchdogGuard(o);
+    }
+
+    // Watchdog-гард — часть fail-fast инвариантов эффективного набора.
+    public static void EnsureWatchdogGuard(EtcdNodeOptions o)
+    {
+        if (!WatchdogGuard(o)) throw new InvalidOperationException(
+            "ETCDNODE_LOOPS__*: invalid watchdog (scan/keepalive must be below " +
+            $"watchdog multiplier × check interval; scan={o.Loops.ScanIntervalSec}, " +
+            $"keepalive={o.Loops.KeepaliveSec}, multiplier={o.Loops.Watchdog.Multiplier}, " +
+            $"check={o.Loops.Watchdog.CheckIntervalSec})");
+    }
+
+    private static void EnsureCommon(EtcdNodeOptions o, bool includeDockerTopology)
     {
         if (!NodeName(o)) throw new InvalidOperationException("ETCDNODE_NODE_NAME: must be non-empty");
         if (!AdvertiseUrl(o)) throw new InvalidOperationException(
             "ETCDNODE_API_ADVERTISE_URL: must be https:// (or AllowInsecureHttp for WAF tests)");
-        if (!DockerTopology(o)) throw new InvalidOperationException(
+        if (includeDockerTopology && !DockerTopology(o)) throw new InvalidOperationException(
             "ETCDNODE_DOCKER__*: invalid topology (Plain: exactly one host + non-empty Network; Swarm: SwarmManager)");
         if (!Thresholds(o)) throw new InvalidOperationException(
             $"ETCDNODE_THRESHOLDS__NODE_BOOT_SEC={o.Thresholds.NodeBootSec}, ETCDNODE_THRESHOLDS__NODE_DEAD_SEC={o.Thresholds.NodeDeadSec}, ETCDNODE_THRESHOLDS__HEALTH_INTERVAL_SEC={o.Thresholds.HealthIntervalSec}: invalid thresholds");
