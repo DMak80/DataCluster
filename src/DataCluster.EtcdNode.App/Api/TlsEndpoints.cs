@@ -59,8 +59,10 @@ public static class TlsEndpoints
         // Слот доверия API-грани (09-api-sections.md §4): seed с BootstrapCaPem —
         // временный CA (BootstrapActive=true; серты панели CN seed проверяются по
         // нему до включения auth); иначе — CA контура. BootstrapCaPem задаётся
-        // только seed (09 §4 «только seed»); переключение на CA контура после
-        // бутстрапа — EtcdAuthProcess BOOTSTRAP_WRITE → SwapToContourCa (задача 6).
+        // только seed (09 §4 «только seed»); переключение на CA контура —
+        // EtcdAuthProcess: после бутстрапа BOOTSTRAP_WRITE → SwapToContourCa
+        // либо при обнаружении уже включённого auth у seed (`AUTH_PROBE` →
+        // `ETCD_AUTH_ENABLED`, g §2) (задача 6).
         X509Certificate2? bootstrapCa = tls.BootstrapCaPem is { Length: > 0 } bootstrapPem
             ? TlsMaterial.LoadPem(bootstrapPem)
             : null;

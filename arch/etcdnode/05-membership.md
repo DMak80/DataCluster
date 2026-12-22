@@ -114,8 +114,11 @@ Member unstarted или недоступен И надзор не восстан
     недоступен (нет `LeaderMemberId`, члена нет в списке, пустой client
     URL) — transient-ошибка, повтор тиком, без fallback на localhost.
     Причина: etcd v3.5.21 при включённом auth теряет контекст
-    аутентификации при переадресации member-мутации (promote и т.п.) с
-    follower'а на лидера etcd по peer-каналу (`auth: user name is empty`) —
-    мутация через follower отвергается;
+    аутентификации при peer-переадресации `promote` с follower'а на лидера
+    etcd по peer-каналу (`auth: user name is empty`) — `promote` через
+    follower отвергается; `add`/`remove` идут через Raft-предложение и через
+    follower работоспособны. По решению проекта все три мутирующих
+    member-RPC (`add`/`remove`/`promote`) адресуются клиентскому URL лидера
+    etcd единообразно, без fallback на localhost;
   - **чтения** — member list, status, KV — по-прежнему с localhost:2379
     своего узла.

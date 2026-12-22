@@ -7,10 +7,12 @@ namespace DataCluster.EtcdNode.App.Api;
 /// Инициализация (09 §4 «срок»): seed с BootstrapCaPem — временный CA
 /// (BootstrapActive=true; клиентские сертификаты панели CN seed проверяются по
 /// нему); иначе — CA контура (client_ca_pem ключа /workers/api_tls/etcdnode или
-/// env-фоллбек). После бутстрапа (g §2 BOOTSTRAP_WRITE, OnTrustSwitch) —
-/// <see cref="SwapToContourCa"/>: временный CA больше не принимается, остаётся
-/// только CA контура. Чтение CurrentCa/BootstrapActive — из middleware и
-/// обработчика password; запись — только инициализация и переключение доверия.</summary>
+/// env-фоллбек). Переключение на CA контура (<see cref="SwapToContourCa"/>):
+/// после бутстрапа (g §2 BOOTSTRAP_WRITE, OnTrustSwitch) либо при обнаружении
+/// уже включённого auth у seed (`AUTH_PROBE` → `ETCD_AUTH_ENABLED`, g §2) —
+/// временный CA больше не принимается, остаётся только CA контура. Чтение
+/// CurrentCa/BootstrapActive — из middleware и обработчика password; запись —
+/// только инициализация и переключение доверия.</summary>
 public sealed class ApiTrustSlot
 {
     private readonly object _sync = new();
