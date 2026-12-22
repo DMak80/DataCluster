@@ -87,7 +87,9 @@
    "ETCDNODE_ETCD_PASSWORD" src/` пуст; пароль не пишется в логи, ответы
    API, etcd, env (гейты §6).
 3. Бутстрап seed соответствует порядку `10` §4 / `g` §4: member check ДО
-   записей; auth ДО bootstrap-записей; переключение доверия — после.
+   записей; auth ДО bootstrap-записей; переключение доверия — после
+   записей, а при обнаружении уже включённого auth у seed — немедленно
+   при обнаружении (не дожидаясь `BOOTSTRAP_WRITE`; N1).
 4. Декларация `adminpanel` пишется с `ADMINPANEL_API__ENDPOINTS__0..N`
    (`00` §6.1); старого имени `ADMINPANEL_ETCD__ENDPOINTS` в коде EtcdNode
    не осталось.
@@ -181,7 +183,7 @@
 | 6 | `TlsEndpoints.cs`/`ClientCertAuthMiddleware` — единый статический CA; временный CA не принимается | `09` §4: бутстрап-исключение (временный CA, CN `seed`, только password); `10` §4 п.5: переключение доверия | 3, 6 |
 | 7 | `EtcdNodeSpecBuilder.cs:39-43` — env managed без TLS-материала | `01` §3: managed-env = `ETCD_ARGS`, роль, `ETCDNODE_API_TLS_{CERT,KEY,CLIENT_CA,CLIENT_CERT,CLIENT_KEY}` | 7 |
 | 8 | `SeedBootstrapProcess.cs` — нет auth-фазы и ключа `clients/etcdnode` | `10` §4 (auth ДО записей), `00` §1/§5 (seed пишет `clients/etcdnode` на бутстрапе при отсутствии), `09` §3 | 2, 5 |
-| 9 | `MembershipProcess.AddAsync` и `ResumeAsync` — нет выдачи пароля и подтверждения auth до promote | `05` §2 / `a-membership` A5 (health-ожидание И подтверждение auth), A2 (перед promote — подтверждение auth и выдача пароля), `enums` §1 (`RUNNING` — auth подтверждена), `g` §3 | 8 |
+| 9 | `MembershipProcess.AddAsync` и `ResumeAsync` — нет выдачи пароля и подтверждения доставки пароля до promote | `05` §2 / `a-membership` A5 (health-ожидание И подтверждение доставки пароля (HTTP 200)), A2 (перед promote — подтверждение доставки пароля и выдача пароля), `enums` §1 (`RUNNING` — voting; auth подтверждается после promote), `g` §3 | 8 |
 | 10 | `LeaderTick`/`ReconcileLoop` — нет фазы доставки пароля | `g` §3: повтор каждый тик `ReconcileLoop` (перезапуски/repair) | 8 |
 | 11 | Фикстура `EtcdNodeEnvironment` — etcd без auth, пароля нет | спека §6.1: фикстуры не подключаются к etcd «без пароля»; ответ 8.1: харнесс с auth — этап 3 | 9 |
 | 12 | Юнит-тесты фиксируют старые имена (`ADMINPANEL_ETCD__ENDPOINTS`, минимальный managed-env) | п.4, п.5, п.7 таблицы | 4, 7, 9 |
@@ -218,16 +220,28 @@
   аутентифицированным range) → `ETCD_AUTHENTICATED` / `ETCD_AUTH_REJECTED`.
   Переходы — дословно `g` §2; значения состояний — C#-enum с именами по
   `enums` §6 (`EtcdAuthState`).
+- `ETCD_AUTH_REJECTED`: etcd отверг пароль; смена пароля невозможна —
+  другой пароль не сохраняется (`EtcdCredentialStore.Set` → false, 409 без
+  изменения), повтор того же может быть предложен, проверяется сохранённый
+  пароль; смена — только перезапуск процесса (пароль в памяти стирается)
+  (`g` §2/§5, `10` §5/§7). `OfferPassword` учитывает результат `Set` и
+  будит процесс только для сохранённого пароля.
 - Ветка seed: `ETCD_AUTHENTICATED` → `MEMBER_CHECK` → `BOOTSTRAP_AUTH` →
   `BOOTSTRAP_WRITE` → `ETCD_AUTHENTICATED` (процесс завершён); другие
   члены в member list → `GRACEFUL_STOP` (docker-stop-примитив,
   HTTP-операция не используется — как в `g` §2; в коде уже есть:
   `SeedBootstrapProcess` + `IContainerSelfStop`).
 - Такт процесса — `ScanIntervalSec` (существующий бюджет; новых таймеров
-  нет). Отказы — по `g` §5 (остаться и повторить; секрет в лог не пишется).
+  нет): `EtcdAuthProcess.RunAsync` получает интервал из
+  `options.Loops.ScanIntervalSec` (параметр конструктора/`Func<TimeSpan>`,
+  не хардкод 5 с; `RunPollInterval` не вводится; N6). Отказы — по `g` §5
+  (остаться и повторить; секрет в лог не пишется).
 - Вход пароля: сигнал от API-обработчика password (задача 3): обработчик
-  кладёт пароль в `EtcdCredentialStore` (память) и пробуждает процесс.
-  Пароль не передаётся через параметры состояний/логи строкой.
+  атомарно устанавливает пароль в `EtcdCredentialStore` (память; `Set`
+  возвращает true при установке/совпадении, false при другом значении) и
+  будит процесс только при успешной установке/совпадении; `OfferPassword`
+  учитывает результат `Set` (N4/N5). Пароль не передаётся через параметры
+  состояний/логи строкой.
 - Выход: процесс завершается (успех) — `Program` открывает гейт циклов
   (задача 6); состояние процесса доступно для логов и `/healthz`
   (без секрета — `10` §8).
@@ -254,7 +268,10 @@
 - Auth-операции (`IEtcdGateway`, стиль `Result<>`): `AuthUserAddAsync`,
   `AuthUserGrantRoleAsync` (роль `root` — предопределена etcd),
   `AuthEnableAsync`, `AuthStatusAsync`. Повторное включение/создание при
-  уже существующих — идемпотентный успех (`10` §6).
+  уже существующих — идемпотентный успех (`10` §6): повтор `AuthEnable` с
+  валидным токеном — фактический ответ etcd v3.5.21 200; ветка
+  `auth already enabled` (`IsAuthAlreadyEnabled`) — defensive для
+  нестандартного ответа (N10).
 - Классификация auth-ошибок: хелпер `EtcdHttpException.IsAuthError` —
   по фактическим текстам etcd v3.5.21 (факт зондов, задача 1 п.4):
   `etcdserver: user name is empty`, `authentication is not enabled`,
@@ -269,7 +286,13 @@
   (канон: 503 убран, коммит `4abf0f2`; обработчик не обращается к etcd —
   §8 вопрос 8.5): `200` (принят; повтор того же — идемпотентно), `400`
   (пустая строка), `409` (другой пароль при установленном — без
-  изменения). Пароль не логируется, не возвращается, не пишется на диск.
+  изменения; после `ETCD_AUTH_REJECTED` смена пароля невозможна — смена
+  только перезапуском, пароль в памяти стирается). Установка атомарна:
+  обработчик вызывает `EtcdCredentialStore.Set("root", password)` и по его
+  результату отвечает 200 (true — установлен/совпал) или 409 (false —
+  другой уже установлен); сигнал процессу (`OfferPassword`) — только после
+  успешного `Set`; два параллельных разных пароля → ровно один 200, другой
+  409 (N4/N5). Пароль не логируется, не возвращается, не пишется на диск.
 - Проверка серта (поведение — `09` §4): обработчик требует клиентский
   серт и сверяет CN: фаза бутстрапа (seed, auth ещё не включён,
   `ETCDNODE_BOOTSTRAP_CA_PEM` задан) — серт подписан временным CA, CN
@@ -292,8 +315,12 @@
   существующих маршрутов не ухудшается).
 - `ApiTrustSlot` (новый, `App/Api/`): память — текущий CA
   (`X509Certificate2?`) + флаг фазы бутстрапа; `Swap(...)` вызывает
-  `EtcdAuthProcess` после `BOOTSTRAP_WRITE` / при обнаружении уже
-  включённого auth (`10` §4 п.5, `09` §4 «срок»). Seed без
+  `EtcdAuthProcess` после `BOOTSTRAP_WRITE`, а при обнаружении уже
+  включённого auth у seed — НЕМЕДЛЕННО, не дожидаясь `BOOTSTRAP_WRITE`
+  (`10` §4 п.5, `09` §4 «срок», N1): после переключения
+  `BootstrapActive=false`, `CurrentCa=CA контура`, временный CA больше не
+  принимается (`PasswordHandler`/middleware — только CA контура + CN
+  `etcdnode`). Seed без
   `ETCDNODE_BOOTSTRAP_CA_PEM` — фазы бутстрапа нет: слот сразу CA контура,
   действует правило `09` §2 (временный CA не принимается); пароль может
   прийти только с CN `etcdnode`.
@@ -306,6 +333,10 @@
 1. env-конфигурация + fail-fast проверки (как сейчас); для
    managed/external — env-фоллбек начальных опций, без синхронного чтения
    `/settings/**` до поднятия API (вариант A, задача 6; канон `01` §4);
+   env-фоллбек managed валидирует применимые к env инварианты (имя,
+   advertise-URL, пороги, циклы, watchdog-гард, слепки; всё, кроме
+   `DockerTopology`) — невалидный env fail-fast (`InvalidOperationException`
+   до старта; N3);
    начальный `EtcdNodeEnv.LoadAsync` толерантен к отказу чтения
    `/settings/**` как auth-ошибкой (401/auth-ошибка без кредов), так и
    ответом learner `503 rpc not supported for learner` (managed-узел до
@@ -321,7 +352,11 @@
    `root` паролем оператора, grant `root:root`, включить auth — учётка
    ДО auth, `10` §6, решение 8.4; переключить gateway на креды через
    `EtcdCredentialStore`) → `BOOTSTRAP_WRITE` → переключение слота доверия
-   на CA контура; у managed до promote проба `AUTH_PROBE` переживает
+   на CA контура; при обнаружении уже включённого auth у seed
+   (`AUTH_PROBE`/re-probe → `ETCD_AUTH_ENABLED`) — немедленный
+   `OnTrustSwitch()` (слот на CA контура), не дожидаясь `BOOTSTRAP_WRITE`;
+   после переключения временный CA не принимается (N1); у managed до
+   promote проба `AUTH_PROBE` переживает
    learner-503 (не auth-ошибка: остаётся в `AUTH_PROBE`, повтор тактом),
    предложенный через API пароль лежит в `EtcdCredentialStore` и не
    теряется; после promote (learner → voter) проба получает auth-ошибку →
@@ -381,17 +416,23 @@
 - `MembershipProcess.AddAsync` (создание): после `EnsureNodeAsync` и ДО
   `PromoteAsync` — выдача пароля и подтверждение доставки по HTTP 200
   (`PASSWORD_CONFIRMED`) в бюджете `NodeBootSec` с `progress.Mark()` на
-  итерациях; 409/ошибка/недоступность — повтор в бюджете; исчерпание
-  бюджета — откат члена (существующая rollback-ветка). Основание — `05`
-  §2 / `a-membership` A5: «health-ожидание (бюджет `NodeBootSec`) и
-  подтверждение auth»; promote — после подтверждения доставки (200).
+  итерациях (в `MembershipProcess` передаётся `ILoopProgress`, он же — в
+  `DeliverAndConfirmAsync` в обоих вызовах `AddAsync`/`ResumeAsync`; N2);
+  409/ошибка/недоступность — повтор в бюджете; исчерпание бюджета — откат
+  члена (существующая rollback-ветка). Основание — `05` §2 /
+  `a-membership` A5: «health-ожидание (бюджет `NodeBootSec`) и
+  подтверждение доставки пароля (HTTP 200)» / «не получил подтверждения
+  доставки пароля (200) в бюджете — член выводится» (N9); promote — после
+  подтверждения доставки (200).
   Instances-ключ `/etcd/instances/etcd-node-<k>` до promote не пишется:
   managed-узел — learner, его etcd отвергает клиентские KV-RPC `503 rpc
   not supported for learner`; ключ появляется после promote (агент —
   voter, проверка кредов пройдена, см. §7 п.12).
 - `LeaderTick`/`ReconcileLoop`: новая фаза `password` (после `supervisor`,
   до `api-tls`) — `PasswordDeliveryProcess.TickAsync` по всем
-  managed/external-членам (повтор/перезапуски/repair, `g` §3;
+  managed/external-членам с `ILoopProgress` (heartbeat итераций по членам,
+  чтобы последовательные POST с таймаутом 10 с не превысили порог
+  watchdog; N2) (повтор/перезапуски/repair, `g` §3;
   `b-node-supervisor` B2: repair пересоздаёт контейнер — пароль досылается
   этим же механизмом).
 - Seed после бутстрапа лидером не чинится и пароль не досылается (`10` §3).
@@ -625,7 +666,8 @@ default-члены интерфейса (состав п.3, список — т�
    память); методы: `Set(string user, string password)` — true при
    установке/совпадении, false при другом значении; `TryGet(out string
    user, out string password)`; `HasValue`. Пароль не включается в
-   `ToString`, не логируется, не попадает в тексты исключений.
+   `ToString`, не логируется, не попадает в тексты исключений. Комментарий
+   класса — учётка `root` (`10` §2, решение 8.4), не `etcdnode` (N7).
 2. `EtcdGateway`: конструктор `EtcdGateway(HttpClient httpClient,
    EtcdCredentialStore? credentials = null)` (дефолт — прежнее поведение).
    При наличии кредов: токен из `/v3/auth/authenticate` (кэш; обновление
@@ -641,8 +683,11 @@ default-члены интерфейса (состав п.3, список — т�
    стиль `Result<>`; пути grpc-gateway: `/v3/auth/user/add`,
    `/v3/auth/user/grant` (факт зондов: «grant-role» → 404),
    `/v3/auth/enable`, `/v3/auth/status`.
-   Ошибка «user already exists»/«role already exists»/«auth already
-   enabled» — идемпотентный успех (`10` §6).
+   Идемпотентный успех (`10` §6): повтор `user/add`/`grant` при уже
+   существующих — по фактическим ошибкам etcd; повтор `AuthEnable` с
+   валидным токеном etcd v3.5.21 отвечает 200 (идемпотентный успех на
+   уровне HTTP). Ветка `auth already enabled` (`IsAuthAlreadyEnabled`) —
+   defensive для нестандартного ответа, помечается комментарием (N10).
    Форма добавления — DEFAULT-ЧЛЕНЫ интерфейса (прецедент —
    `MoveLeaderAsync`, `IEtcdGateway.cs:55-63`): default →
    `Task.FromResult(Result.Failed(new NotSupportedException(...)))`,
@@ -678,6 +723,8 @@ default-члены интерфейса (состав п.3, список — т�
 5. Юнит-тесты (fake HttpMessageHandler): токен добавляется в запрос при
    кредах; при отсутствии кредов — запросы без токена (прежнее поведение);
    refresh токена при auth-ошибке; идемпотентность auth-операций;
+   `AuthEnable` на фактическом ответе etcd 200 при повторе; ветка
+   `IsAuthAlreadyEnabled` — отдельный defensive-тест/пометка (N10);
    `EtcdCredentialStore.Set` — отказ при другом пароле; пароль отсутствует
    в строках/исключениях.
 
@@ -708,16 +755,22 @@ src/DataCluster.Shared.Etcd/Client/IEtcdGateway.cs` — непуст.
 **Точный состав изменений:**
 
 1. Состояния и переходы — дословно `g` §2 (таблица документа; в коде —
-   switch по состоянию + такт `ScanIntervalSec`). Вход: роль, gateway
+   switch по состоянию). Такт `RunAsync` — из `ScanIntervalSec`
+   (`options.Loops.ScanIntervalSec` через параметр конструктора или
+   `Func<TimeSpan>`; не хардкод 5 с, `RunPollInterval` не вводится;
+   допустима защита от нуля `Math.Max(1, ...)`; N6). Вход: роль, gateway
    (с `EtcdCredentialStore`), endpoint, флаг «временный CA задан»
-   (`BootstrapCaPem` задан), сигнал пароля (обработчик password
-   вызывает `OfferPassword(string)` — кладёт в стор и пробуждает),
+   (`BootstrapCaPem` задан), сигнал пароля (`OfferPassword(string)`
+   возвращает результат `EtcdCredentialStore.Set`: кладёт в стор и
+   пробуждает процесс только при успешной установке/совпадении; при
+   другом значении `Set` → false, сигнала нет; N4/N5),
    делегаты seed-фаз (`CheckMembersAsync`, `WriteMissingAsync` — задача 5),
    делегат переключения доверия (`OnTrustSwitch` — задача 3/6).
 2. `AUTH_PROBE`: range без кредов (`EtcdCredentialStore.HasValue == false`
    — проба ВСЕГДА без кредов, даже если стор заполнен: проба определяет
-   состояние etcd); auth-ошибка → `EtcdAuthEnabled`; успех →
-   `EtcdAuthDisabled`.
+   состояние etcd); auth-ошибка → `EtcdAuthEnabled`, у seed при этом —
+   немедленно `OnTrustSwitch()` (слот доверия на CA контура), не
+   дожидаясь `BOOTSTRAP_WRITE` (N1); успех → `EtcdAuthDisabled`.
 3. `EtcdAuthDisabled`: seed + пароль → `EtcdAuthVerifying`; non-seed —
    повторная проба на каждом такте: auth-ошибка → `EtcdAuthEnabled`, иначе
    лог «auth выключен вне свежего seed» (один раз на смену состояния) и
@@ -729,6 +782,12 @@ src/DataCluster.Shared.Etcd/Client/IEtcdGateway.cs` — непуст.
 5. `EtcdAuthVerifying`: аутентифицированный range (креды из стора); успех
    → `EtcdAuthenticated`; auth-ошибка → `EtcdAuthRejected`; transient —
    ожидание.
+5а. `EtcdAuthRejected`: etcd отверг пароль; смена пароля невозможна —
+   другой пароль не сохраняется (`Set` → false), повтор того же может быть
+   предложен, проверяется сохранённый пароль; смена — только перезапуск
+   процесса (пароль в памяти стирается) (`g` §2/§5, `10` §5/§7, N4).
+   Переход в `EtcdAuthVerifying` — только при наличии сохранённого пароля
+   (`_pendingPassword` не ставится при `Set=false`).
 6. `EtcdAuthenticated`: seed + bootstrap-фазы не исполнялись →
    `MemberCheck`; seed + исполнялись — процесс завершён; non-seed —
    процесс завершён. Цикла `Authenticated → MemberCheck → … →
@@ -752,7 +811,13 @@ src/DataCluster.Shared.Etcd/Client/IEtcdGateway.cs` — непуст.
     default-члены auth `IEtcdGateway` (задача 1); fake self-stop):
     все переходы таблицы `g`
     §2; seed-ветка целиком; `GracefulStop` без записей; отвергнутый
-    пароль → ожидание нового; идемпотентность повторного `BootstrapAuth`;
+    пароль → `ETCD_AUTH_REJECTED`: другой пароль (`OfferPassword` → false)
+    не сохраняется и не запускает проверку, повтор того же проверяется
+    сохранённым паролем; смена — только перезапуск; `OfferPassword`
+    учитывает результат `Set` (N4/N5); seed с уже включённым auth
+    (`AUTH_PROBE` auth-ошибка) — `OnTrustSwitch` вызван немедленно, до
+    `BOOTSTRAP_WRITE` (N1); такт `RunAsync` — из `ScanIntervalSec` (не
+    хардкод 5 с; N6); идемпотентность повторного `BootstrapAuth`;
     отсутствие цикла bootstrap-фаз; проба без кредов при заполненном
     сторе.
 
@@ -791,24 +856,40 @@ src/DataCluster.EtcdNode.Core/Provisioning/Processes/EtcdAuthProcess.cs`
    проверка серта: `HttpContext.Connection.ClientCertificate` — нет →
    401 (общая политика); CN из subject: фаза бутстрапа (слот: временный
    CA активен) — CN `seed`, иначе 403; не бутстрап — CN `etcdnode`, иначе
-   403; `EtcdCredentialStore.HasValue`: нет — `Set` + сигнал процессу →
-   200; да, тот же пароль → 200 (идемпотентно); да, другой → 409 без
-   изменения. Обработчик НЕ обращается к etcd и НЕ даёт 503 (решение
+   403; установка пароля атомарна — обработчик вызывает
+   `EtcdCredentialStore.Set("root", password)` (одна атомарная операция
+   под lock стора: true — пароль установлен или совпал с сохранённым;
+   false — уже установлен другой, без изменения): true → 200 и сигнал
+   процессу (`offerPassword`/`OfferPassword` только после успешного
+   `Set`); false → 409 без изменения и без сигнала (N5). Повтор того же
+   пароля — 200 идемпотентно; другой при установленном — 409. После
+   `ETCD_AUTH_REJECTED` смена пароля невозможна: другой — 409 без
+   изменения, повтор того же может быть предложен, проверяется
+   сохранённый пароль; смена — только перезапуск (пароль в памяти
+   стирается) (N4, `10` §5/§7). Обработчик НЕ обращается к etcd и НЕ даёт
+   503 (решение
    заказчика — §8 вопрос 8.5: etcd seed'а не работает на момент вызова
    пароля, seed инициализирует etcd после приёма пароля; канон — `10` §5 /
-   `07` §2, 503 убран, коммит `4abf0f2`). Семантика пароля не меняется:
-   пароль задаётся один раз, сменить нельзя. Пароль не логируется, не
+   `07` §2, 503 убран, коммит `4abf0f2`). Пароль не логируется, не
    возвращается (`10` §5).
 2. `ApiTrustSlot`: `CurrentCa` (X509Certificate2?), `BootstrapActive`
    (bool), `SwapToContourCa(X509Certificate2)`, `UseBootstrapCa(...)`.
    Инициализация: seed с `BootstrapCaPem` — `BootstrapActive=true`,
    CurrentCa=временный CA; иначе CurrentCa=CA контура (`09` §4 «срок»).
+   `SwapToContourCa(CA контура)` — атомарно под lock: `BootstrapActive=false`,
+   `CurrentCa=CA контура`; вызывается `EtcdAuthProcess` после
+   `BOOTSTRAP_WRITE`, а у seed при обнаружении уже включённого auth —
+   немедленно, не дожидаясь `BOOTSTRAP_WRITE` (N1); после переключения
+   временный CA не принимается.
 3. `EtcdNodeApiAuthMiddleware`: режим `AllowInsecureHttp` (WAF-тесты) —
    pass-through (как `Enabled=false` нынешней политики); открытая зона
    (`/healthz`, `/metrics`) — pass-through; префикс `/api`: нет серта → 401; цепочка к CurrentCa —
    не прошла → 401; прошла, но `BootstrapActive` и путь ≠
    `/api/etcd/password` (или CN ≠ `seed`) → 403; иначе pass-through.
-   `Shared.Tls.ClientCertAuthMiddleware` НЕ меняется.
+   После `SwapToContourCa` (`BootstrapActive=false`) действует только
+   правило CA контура + CN `etcdnode`: запрос с временным CA → 401, с
+   контурным CN `etcdnode` → 200; CN `seed` с временным CA больше не
+   принимается (N1). `Shared.Tls.ClientCertAuthMiddleware` НЕ меняется.
 4. `ApiModule`: `endpoints.MapPost("/api/etcd/password", ...)` — коды
    200/400/409 через `Results.Problem` (образец — существующий
    `PUT /api/etcd/config`); `metrics.Track("password", code)`.
@@ -818,6 +899,13 @@ src/DataCluster.EtcdNode.Core/Provisioning/Processes/EtcdAuthProcess.cs`
    (CN не той фазы: `etcdnode` в фазе бутстрапа; `seed` после); в теле
    ответа и логах пароля нет; метрика инкрементируется кодом. Теста
    503 НЕТ: обработчик не обращается к etcd (§8 вопрос 8.5).
+   Атомарность (N5): два параллельных POST с разными паролями при пустом
+   сторе — ровно один 200, другой 409; в сторе пароль победителя;
+   сигнал процессу — только по сохранённому паролю. Смена слота доверия
+   (N1): seed с `BootstrapCaPem` и пробой «auth включён» →
+   `BootstrapActive=false`, `CurrentCa=CA контура`; запрос с временным CA
+   → 401; с контурным CN `etcdnode` → 200 (CN `seed` временным CA больше
+   не принимается).
 
 **Проверка:** `grep -n "api/etcd/password"
 src/DataCluster.EtcdNode.App/Api/ApiModule.cs` непуст;
@@ -892,7 +980,10 @@ src/tests/DataCluster.EtcdNode.UnitTests` — пусто;
    порядок), чтобы `Program.cs:69` компилировался между задачами 5 и 6
    (каждая задача оставляет дерево собираемым, её собственная проверка
    исполнима); wrapper удаляется задачей 6 вместе с вызовом `Program.cs`.
-2. Результат фаз — те же `SeedBootstrapResult`/`SeedBootstrapOutcome`.
+2. Результат фаз — собственные типы (`SeedMemberCheckResult` для
+   `CheckMembersAsync`, `Result<int>` для `WriteMissingAsync`); мёртвые
+   публичные `SeedBootstrapResult`/`SeedBootstrapOutcome` удаляются после
+   снятия wrapper `ExecuteAsync` задачей 6 (N8).
 3. Тесты: member check до записей; запись `clients/etcdnode` только при
    отсутствии; существующие ключи не перезаписываются; частичный успех;
    выпуск серта при наличии CA-ключа и пропуск без него; декларация
@@ -920,17 +1011,19 @@ rpc not supported for learner` на клиентские KV-RPC, поэтому 
 **Файлы:**
 - `src/DataCluster.EtcdNode.App/Program.cs`;
 - `src/DataCluster.EtcdNode.App/Options.cs` — env-фоллбек начальных
-  опций managed/external без чтения `/settings/**`;
+  опций managed/external без чтения `/settings/**`; валидация применимых
+  к env инвариантов managed в ветке фоллбека (кроме `DockerTopology`; N3);
 - `src/DataCluster.EtcdNode.App/Loops/KeepaliveLoop.cs`,
   `ReconcileLoop.cs`, `SnapshotLoop.cs` — ожидание гейта;
 - `src/DataCluster.EtcdNode.App/SettingsPollerHost.cs` — ожидание гейта;
 - `src/DataCluster.EtcdNode.App/Loops/EtcdAuthGate.cs` (новый —
   `TaskCompletionSource`-гейт: `WaitAsync(ct)`, `Open()`);
 - `src/DataCluster.EtcdNode.App/Api/TlsEndpoints.cs` — инициализация
-  `ApiTrustSlot` (seed с `BootstrapCaPem` — временный CA).
+  `ApiTrustSlot` (seed с `BootstrapCaPem` — временный CA; переключение на
+  CA контура — немедленно при обнаружении уже включённого auth, N1).
 - `src/DataCluster.EtcdNode.Core/Provisioning/Processes/EtcdAuthProcess.cs` —
   `AUTH_PROBE` переживает learner-503, предложенный пароль не теряется
-  (п.4);
+  (п.4); такт `RunAsync` — из `ScanIntervalSec` (N6);
 - `src/DataCluster.EtcdNode.App/Api/WorkerApiCertReader.cs` — learner-503 →
   `Unreachable` (env-серт), не `Broken` (п.6);
 - `src/tests/DataCluster.EtcdNode.UnitTests/App/SettingsFromEtcdTests.cs`,
@@ -943,7 +1036,8 @@ rpc not supported for learner` на клиентские KV-RPC, поэтому 
 1. Удалить нынешний синхронный seed-блок `Program.cs:52-98`
    (`SeedBootstrapProcess` + `SeedSelfStop`) И wrapper-ом совместимости
    `SeedBootstrapProcess.ExecuteAsync` из задачи 5 (вызов переезжает в
-   `EtcdAuthProcess`): бутстрап исполняет
+   `EtcdAuthProcess`); вместе с wrapper удалить мёртвые публичные
+   `SeedBootstrapOutcome`/`SeedBootstrapResult` (N8): бутстрап исполняет
    `EtcdAuthProcess` (задача 2) через делегаты; `IContainerSelfStop`
    для `GracefulStop` передаётся в процесс (сборка драйвера — нынешняя
    функция `SeedSelfStop`, переносится как есть).
@@ -966,7 +1060,13 @@ rpc not supported for learner` на клиентские KV-RPC, поэтому 
    включённом auth) и ответу learner `503 rpc not supported for learner`
    (managed-узел до promote — learner; факт прогона задачи 9, §7 п.12):
    в обоих случаях — env-фоллбек (`ConfigSource=env-fallback`), старт не
-   роняется, API поднимается на env-серте. Прочие ошибки чтения
+   роняется, API поднимается на env-серте. В ветке env-фоллбека managed
+   (auth-ошибка или learner-503) до возврата `options` валидировать
+   применимые к env инварианты (`EtcdNodeStartupChecks.EnsureValid` или
+   эквивалент: имя, advertise-URL, пороги, циклы, watchdog-гард, слепки),
+   пропуская только `DockerTopology` (у managed приходит из `/settings/**`,
+   валидируется после reload); невалидный env —
+   `InvalidOperationException` до старта (N3). Прочие ошибки чтения
    `/settings/**` (сеть/флейп/иные коды) и настоящие конфигурационные
    ошибки (невалидный `ETCDNODE_ROLE`, пустые имя/advertise-URL,
    невалидные env-значения порогов/циклов/слепков, битый PEM) —
@@ -974,7 +1074,8 @@ rpc not supported for learner` на клиентские KV-RPC, поэтому 
    конфигурация только env, чтения `/settings/**` нет; порядок бутстрапа
    `g` §4 не меняется.
 4. Запуск: `app.StartAsync()` (Kestrel слушает) → фоном
-   `EtcdAuthProcess.RunAsync(ct)`: по завершении —
+   `EtcdAuthProcess.RunAsync(ct)` (такт — `options.Loops.ScanIntervalSec`,
+   не хардкод 5 с; `RunPollInterval` убран; N6): по завершении —
    (a) managed/external: `AUTH_PROBE` переживает learner-503 (остаётся в
    `AUTH_PROBE`, повтор тактом; пароль, предложенный через API, лежит в
    `EtcdCredentialStore` и не теряется); после promote (learner → voter)
@@ -1012,8 +1113,10 @@ rpc not supported for learner` на клиентские KV-RPC, поэтому 
 `EtcdAuthProcess`, п.1 точного состава);
 `grep -n "EtcdAuthGate" src/DataCluster.EtcdNode.App/Program.cs` непуст;
 `grep -rn "ClientCertAuthMiddleware" src/DataCluster.EtcdNode.App` —
-только упоминания в комментариях/ссылках на замену; сборка Release
-зелёная (§6.5). Поведение (тесты, вариант A):
+только упоминания в комментариях/ссылках на замену;
+`grep -rn "SeedBootstrapOutcome\|SeedBootstrapResult" src/` — пусто (N8);
+`grep -rn "RunPollInterval" src/DataCluster.EtcdNode.Core` — пусто (N6);
+сборка Release зелёная (§6.5). Поведение (тесты, вариант A):
 - managed/external при включённом auth etcd и без кредов на старте
   стартует (не crash-loop), API поднят и отвечает (`/healthz`,
   `POST /api/etcd/password` доступен до получения пароля) — начальный
@@ -1035,7 +1138,15 @@ rpc not supported for learner` на клиентские KV-RPC, поэтому 
 - толерантность — к auth-ошибке отсутствия кредов и learner-503:
   настоящие конфигурационные ошибки env и прочие ошибки чтения
   `/settings/**` по-прежнему fail-fast (юнит-тесты
-  `EtcdNodeEnvTests`/`EtcdNodeStartupChecksTests`); интеграционные серии
+  `EtcdNodeEnvTests`/`EtcdNodeStartupChecksTests`); managed + auth-ошибка/
+  learner-503 + невалидный env (порог/цикл) — `InvalidOperationException`
+  до старта, валидный env-фоллбек стартует (N3);
+- seed с `BootstrapCaPem` и уже включённым auth (`AUTH_PROBE` → auth-ошибка):
+  слот доверия немедленно на CA контура (`BootstrapActive=false`),
+  `BOOTSTRAP_WRITE` не ждётся; временный CA → 401, контурный CN `etcdnode`
+  → 200 (N1);
+- такт `EtcdAuthProcess.RunAsync` — из `ScanIntervalSec` (не 5 с; N6);
+  интеграционные серии
   `SingleLeaderTests` (managed-контейнеры создаются при уже включённом
   auth; до promote — learner), `SnapshotAgentTests` (перезапуск external
   при включённом auth), `SettingsFromEtcdTests` (external: `source: etcd`
@@ -1100,18 +1211,23 @@ src/DataCluster.EtcdNode.Core/Membership/EtcdNodeSpecBuilder.cs` непуст;
 §4): фиксируется факт learner (`503 rpc not supported for learner` до
 promote) и смысл подтверждения доставки — HTTP 200 (`PASSWORD_CONFIRMED`),
 а не появление instances-ключа; правка кода задачи 8 — после уточнения
-канона.
+канона. Формулировка `05` §2 «не подтвердил auth» исправлена на «не
+получил подтверждения доставки пароля (200) в бюджете» (N9).
 
 **Файлы:**
 - `src/DataCluster.EtcdNode.Core/Provisioning/IEtcdNodePasswordDelivery.cs`
   (новый — интерфейс: `DeliverAndConfirmAsync(node, progress, ct)` для
-  гейта `AddAsync`/`ResumeAsync` + `TickAsync(members, ct)` для фазы
-  тика; интерфейс — для инъекции тест-двойка в риг, задача 9);
+  гейта `AddAsync`/`ResumeAsync` + `TickAsync(members, progress, ct)` для
+  фазы тика; `ILoopProgress` — heartbeat итераций ожидания/членов; N2;
+  интерфейс — для инъекции тест-двойка в риг, задача 9);
 - `src/DataCluster.EtcdNode.Core/Provisioning/Processes/PasswordDeliveryProcess.cs`
   (новый — реализация интерфейса);
-- `src/DataCluster.EtcdNode.Core/Provisioning/Processes/MembershipProcess.cs`;
+- `src/DataCluster.EtcdNode.Core/Provisioning/Processes/MembershipProcess.cs`
+  — `ILoopProgress` в конструкторе/тиках, передача в
+  `DeliverAndConfirmAsync`/`TickAsync`;
 - `src/DataCluster.EtcdNode.App/Loops/LeaderTick.cs`,
-  `ReconcileLoop.cs` — фаза `password`;
+  `ReconcileLoop.cs` — фаза `password`; передача `ILoopProgress` в
+  `TickAsync`;
 - `src/DataCluster.EtcdNode.App/Program.cs` — DI;
 - `src/tests/DataCluster.EtcdNode.UnitTests/Provisioning/` — тесты;
 - `src/tests/DataCluster.EtcdNode.IntegrationTests/Membership/MembershipProcessTests.cs`
@@ -1133,7 +1249,7 @@ promote) и смысл подтверждения доставки — HTTP 200 
    voter, проходит проверку кредов (`ETCD_AUTH_ENABLED` →
    `ETCD_AUTH_VERIFYING` → `ETCD_AUTHENTICATED`) и пишет свой ключ
    (`ClaimStore`/keepalive).
-   - `TickAsync(members, ct)`: для каждого managed/external-члена:
+   - `TickAsync(members, progress, ct)`: для каждого managed/external-члена:
      `/etcd/instances/etcd-node-<k>` (или `etcd1/2/3`) отсутствует →
      `PostPasswordAsync(https://<имя>:8080/api/etcd/password, пароль)`;
      200 — подтверждение получено (`PASSWORD_CONFIRMED`); ожидания
@@ -1141,36 +1257,50 @@ promote) и смысл подтверждения доставки — HTTP 200 
      того же пароля идемпотентен (200) и прекращается, когда ключ
      появился; 409/ошибка — лог (без пароля), повтор следующим тиком
      (`g` §3: `PASSWORD_REJECTED` → повтор).
+     На каждой итерации по члену — `progress.Mark()` (heartbeat, чтобы
+     последовательные POST с таймаутом 10 с не превысили порог watchdog
+     reconcile; N2).
      Состояния доставки — `enums` §7 (внутренний enum процесса).
    - Член с существующим `/etcd/instances/<id>` — пропуск (auth
      подтверждён).
-2. `MembershipProcess` — один гейт в ДВУХ путях, ПЕРЕД `PromoteAsync`:
+2. `MembershipProcess` — один гейт в ДВУХ путях, ПЕРЕД `PromoteAsync`;
+   `MembershipProcess` получает `ILoopProgress` (DI уже регистрирует
+   `ILoopProgress` → `HealthState`, `Program.cs:91`; в `ReconcileLoop`
+   прогресс уже есть) и передаёт его в `DeliverAndConfirmAsync` в обоих
+   вызовах (`AddAsync`, `ResumeAsync`) — `progress: null` не допускается
+   (N2):
    - `DeliverAndConfirmAsync(etcd-node-<k>, progress, ct)` (гейт
      `AddAsync`/`ResumeAsync`): если `/etcd/instances/etcd-node-<k>` уже
      есть → успех без вызова `PostPasswordAsync`; иначе
      `PostPasswordAsync`; HTTP 200 — подтверждение доставки
      (`PASSWORD_CONFIRMED`) → успех СРАЗУ, без ожидания instances-ключа;
-     409/ошибка/недоступность — повтор в бюджете `NodeBootSec` (итерации
-     с `progress.Mark()`, задержка ~1 с — как в `EtcdNodeProvisioner`);
-     исчерпание бюджета — ошибка. После promote managed-агент становится
+      409/ошибка/недоступность — повтор в бюджете `NodeBootSec` (итерации
+      с `progress.Mark()` на КАЖДОЙ итерации ожидания, задержка ~1 с —
+      как в `EtcdNodeProvisioner`; N2: без heartbeat watchdog reconcile
+      (2×15=30 с) сносит лидера раньше исчерпания бюджета 100 с);
+      исчерпание бюджета — ошибка. После promote managed-агент становится
      voter, проходит проверку кредов и записывает `/etcd/instances/<id>`.
    - `AddAsync` (создание): после `EnsureNodeAsync` (успех) и ДО
      `PromoteAsync` — `IEtcdNodePasswordDelivery.DeliverAndConfirmAsync(
-     etcd-node-<k>, progress, ct)`; успех → `PromoteAsync`; исчерпание
+     etcd-node-<k>, progress, ct)` (прогресс — `ILoopProgress`
+     `MembershipProcess`); успех → `PromoteAsync`; исчерпание
      бюджета → ошибка тика (существующая rollback-ветка `AddAsync`
      откатывает члена). Основание — `05` §2 / `a-membership` A5 (в
      уточнении канона: подтверждение доставки — 200, см. выше);
    - `ResumeAsync` (takeover-доводка PROVISIONING-члена): ПЕРЕД
      `PromoteAsync` — тот же гейт через `DeliverAndConfirmAsync`
-     (бюджет `NodeBootSec`). Основание — `a-membership` A2 («перед
-     promote — подтверждение auth и выдача пароля»), `enums` §1
-     (`RUNNING` — auth подтверждена): фаза `password` тика (п.3) этот
+     (бюджет `NodeBootSec`, `progress` — `ILoopProgress`). Основание —
+     `a-membership` A2 («перед promote — подтверждение доставки пароля
+     (HTTP 200) и выдача пароля»), `enums` §1
+     (`RUNNING` — voting; auth подтверждается после promote): фаза
+     `password` тика (п.3) этот
      promote НЕ гейтит — membership в тике исполняется раньше доставки
      пароля.
 3. `LeaderTickPhases` += фаза `Password` (после `Supervisor`, до
    `ApiTls`); `ReconcileLoop` — проводка: `password →
-   passwordDelivery.TickAsync(freshMembers, ct)` (состав — из фактов
-   тика; ошибки фазы — в aggregate, цикл не рвётся).
+   passwordDelivery.TickAsync(freshMembers, progress, ct)` (состав — из
+   фактов тика; `progress` — `ILoopProgress` reconcile, heartbeat на
+   итерациях по членам; N2; ошибки фазы — в aggregate, цикл не рвётся).
 4. DI (`Program.cs`): `EtcdNodeNeighborClient`,
    `PasswordDeliveryProcess` (как `IEtcdNodePasswordDelivery`),
    передача в `MembershipProcess`/`LeaderTick`. Интерфейс — для рига
@@ -1182,7 +1312,11 @@ promote) и смысл подтверждения доставки — HTTP 200 
    успех сразу, без появления instances-ключа (запрос ровно один,
    ожидания ключа нет); instances-ключ уже есть → успех без вызова
    `PostPasswordAsync`; 409/ошибка/недоступность → повтор в бюджете
-   `NodeBootSec`, исчерпание бюджета → ошибка (и откат в `AddAsync`);
+   `NodeBootSec` с `progress.Mark()` на КАЖДОЙ итерации ожидания
+   (тест-двойник `ILoopProgress` фиксирует вызовы `Mark()`), исчерпание
+   бюджета → ошибка (и откат в `AddAsync`); `MembershipProcess` передаёт
+   ненулевой `ILoopProgress` в `DeliverAndConfirmAsync` (оба пути) и в
+   `TickAsync`; `TickAsync` отмечает итерации по членам (N2);
    пароль в логах отсутствует; `TickAsync` — триггер по отсутствию
    instances-ключа, пропуск подтверждённого члена, 409 — повтор тиком;
    фаза тика вызывается лидером.
@@ -1282,8 +1416,9 @@ operation password на живом узле.
      агент получает TLS-env задачи 7; точечная правка конструктора
      `MembershipProcess` (`:73`) выполнена в задаче 8 (тест-двойк);
    - тест-двойк `IEtcdNodePasswordDelivery` (приватный класс в файле):
-     фиксирует вызовы доставки, `DeliverAndConfirmAsync` → Success
-     (симулирует подтверждение auth). Основание: реальный путь доставки
+     фиксирует вызовы доставки (включая переданный `ILoopProgress`),
+     `DeliverAndConfirmAsync` → Success и `TickAsync(members, progress, ct)`
+     (симулирует подтверждение доставки). Основание: реальный путь доставки
      (лидер → API managed-агента) из тест-хост-процесса недостижим
      (`EtcdNodeSpec` — без host-портов; хост не резолвит DNS docker-сети
      — прецедент probe-ретая `RigGateway`); реальный auth-путь покрыт
@@ -1326,12 +1461,23 @@ src/tests/DataCluster.EtcdNode.IntegrationTests/EtcdNodeEnvironment.cs` —
    коды password ↔ `10` §5; env ↔ `01` §3; декларация ↔ `00` §6.1;
    имя учётки ↔ `10` §2 (`root` — задача 0b, решение 8.4);
    гейт promote ↔ `a-membership` A2/A5 (задача 8 — `AddAsync` и
-   `ResumeAsync`).
+   `ResumeAsync`); `OfferPassword`/обработчик ↔ `g` §2/§5
+   (`ETCD_AUTH_REJECTED` — смена пароля невозможна, другой — 409,
+   повтор того же проверяется сохранённым; N4/N5); `AuthEnable` ↔ `10` §6
+   (повтор — фактический ответ etcd 200, ветка `IsAuthAlreadyEnabled` —
+   defensive; N10); `05` §2 — формулировка «не получил подтверждения
+   доставки пароля (200) в бюджете» (N9); переключение доверия у seed при
+   уже включённом auth — немедленное (N1).
 5. Гейты (§6) — полный прогон: сборка Release; юнит-серии
    (`Shared.Etcd`, `EtcdNode`, остальные — на предмет регрессии
    `Shared.Etcd`); `DataCluster.E2ePrepare`; интеграционные серии
    EtcdNode. Вывод — в файлы логов; таймауты ожиданий ≤ 30 с на шаг.
 6. `git status --short` — границы §1.3 п.6.
+7. Точечные проверки исправлений ревью: `grep -n "etcdnode"
+   src/DataCluster.Shared.Etcd/Client/EtcdCredentialStore.cs` — пусто
+   (комментарий `root`, N7); `grep -rn
+   "SeedBootstrapOutcome\|SeedBootstrapResult" src/` — пусто (N8);
+   `grep -rn "RunPollInterval" src/DataCluster.EtcdNode.Core` — пусто (N6).
 
 **Проверка:** все grep — указанный результат; гейты §6 — зелёные;
 `git status --short` — только разрешённые пути.
@@ -1406,9 +1552,12 @@ src/tests/DataCluster.EtcdNode.IntegrationTests/EtcdNodeEnvironment.cs` —
 3. **Переключение доверия API (временный CA → CA контура):** самая тонкая
    часть этапа; ошибка оставляет бутстрап-исключение открытым или
    закрывает его преждевременно. Митигация — явный `SwapToContourCa`
-   после `BOOTSTRAP_WRITE`/обнаружения auth (`3.3`, `3.4`); проверка —
-   юнит-тесты задачи 3 + интеграционный путь seed (этап 13, полный
-   бутстрап с панелью — вне этапа 3).
+   после `BOOTSTRAP_WRITE`, а при обнаружении уже включённого auth у
+   seed — немедленно при обнаружении (`AUTH_PROBE`/re-probe →
+   `ETCD_AUTH_ENABLED`), не дожидаясь `BOOTSTRAP_WRITE` (N1; `3.3`,
+   `3.4`, задачи 2/3/6); после переключения временный CA не принимается.
+   Проверка — юнит-тесты задачи 3 + интеграционный путь seed (этап 13,
+   полный бутстрап с панелью — вне этапа 3).
 4. **Seed без `ETCDNODE_BOOTSTRAP_CA_PEM`:** фазы бутстрапа нет, пароль
    принимается только с CN `etcdnode` (CA контура); seed без пароля не
    стартует циклы — осознанное поведение (операторская ошибка), в логах
@@ -1417,8 +1566,12 @@ src/tests/DataCluster.EtcdNode.IntegrationTests/EtcdNodeEnvironment.cs` —
 5. **Гонка доставки пароля и promote:** пароль досылается до promote;
    подтверждение доставки — HTTP 200 (п.12), не instances-ключ; окно
    «член добавлен, пароль не принят» закрыто бюджетом `NodeBootSec` и
-   откатом члена (`3.6`); поведение при медленном promote (catch-up) —
-   интеграционная проверка этапа 13.
+   откатом члена (`3.6`); ожидание доставки в гейте promote и фаза
+   `TickAsync` отмечают прогресс reconcile (`ILoopProgress`/
+   `progress.Mark()` на каждой итерации ожидания; N2) — иначе watchdog
+   (2×15=30 с) сносит лидера раньше исчерпания бюджета `NodeBootSec`
+   (100 с). Поведение при медленном promote (catch-up) — интеграционная
+   проверка этапа 13.
 6. **TLS-материал лидера из env, а не из etcd:** для managed-лидера
    (сменившего лидерство) материал приходит из его env (тождествен ключам
    etcd); чтение ключей etcd после auth — best-effort (обновление не
@@ -1490,7 +1643,26 @@ src/tests/DataCluster.EtcdNode.IntegrationTests/EtcdNodeEnvironment.cs` —
     `a-membership` A2/A5 (при необходимости `01-agent` §4). Эмпирическое
     подтверждение — интеграционные серии задачи 9 (`SingleLeaderTests` и
     остальные); до зелёного прогона гейта §6.8 закрытие не подтверждено
-    эмпирически.
+    эмпирически. Формулировка `05` §2 «не подтвердил auth» исправлена на
+    «не получил подтверждения доставки пароля (200) в бюджете» (N9).
+13. **Дефекты код-ревью этапа 3 (N1–N10) — выявлены и закрываются:**
+    ревью реализации (2026-12-22) выявило N1–N10; план приведён в
+    соответствие, исправления распределены по задачам: N1 — немедленное
+    переключение доверия у seed при уже включённом auth (задачи 2, 3, 6);
+    N2 — `ILoopProgress`/`Mark()` в гейте promote и фазе тика (задача 8);
+    N3 — валидация managed env-фоллбека, кроме `DockerTopology` (задача
+    6); N4 — после `ETCD_AUTH_REJECTED` смена пароля невозможна, другой
+    — 409, повтор того же проверяется сохранённым, смена — только
+    перезапуск (задачи 2, 3; канон `g` §2/§5); N5 — атомарная установка
+    пароля (`Set`), два параллельных разных пароля — один 200, другой
+    409 (задача 3); N6 — такт `RunAsync` из `ScanIntervalSec` (задачи 2,
+    6); N7 — комментарий `EtcdCredentialStore` — `root` (задача 1); N8 —
+    удаление мёртвых `SeedBootstrapOutcome`/`SeedBootstrapResult` (задачи
+    5, 6); N9 — формулировка `05-membership` §2 «не получил подтверждения
+    доставки пароля (200) в бюджете»; N10 — тест идемпотентности
+    `AuthEnable` на фактическом ответе etcd 200, ветка
+    `IsAuthAlreadyEnabled` — defensive (задача 1). Закрытие
+    подтверждается повторным ревью и гейтами §6.
 
 ## 8. Вопросы
 
