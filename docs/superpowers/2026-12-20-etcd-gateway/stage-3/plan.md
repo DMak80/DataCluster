@@ -298,7 +298,9 @@
 
 Новый порядок в `Program.cs` (вместо нынешнего синхронного блока до API):
 
-1. env-конфигурация + fail-fast проверки (как сейчас);
+1. env-конфигурация + fail-fast проверки (как сейчас); для
+   managed/external — env-фоллбек начальных опций, без синхронного чтения
+   `/settings/**` до поднятия API (вариант A, задача 6; канон `01` §4);
 2. Kestrel: mTLS-грань на env-серте; слот доверия — временный CA (seed с
    `ETCDNODE_BOOTSTRAP_CA_PEM`) или CA контура (остальные роли);
 3. `EtcdAuthProcess` (фон, до циклов): проба → пароль (через API) →
@@ -307,8 +309,11 @@
    ДО auth, `10` §6, решение 8.4; переключить gateway на креды через
    `EtcdCredentialStore`) → `BOOTSTRAP_WRITE` → переключение слота доверия
    на CA контура;
-4. managed/external: после `ETCD_AUTHENTICATED` — чтение `/settings/**`
-   (аутентифицированным gateway) и открытие гейта циклов;
+4. managed/external: после получения пароля и `ETCD_AUTHENTICATED` —
+   перечитывание `/settings/**` аутентифицированным gateway (существующий
+   best-effort reload; снапшот `EtcdNodeOptionsProvider` обновляется) и
+   открытие гейта циклов (`EtcdAuthGate.Open()`); до этого начальные
+   опции — env-фоллбек, API уже поднят на env-серте;
 5. циклы (`KeepaliveLoop`, `ReconcileLoop`, `SnapshotLoop`,
    `SettingsPollerHost`) ждут гейт (задача 6).
 
@@ -878,10 +883,16 @@ src/DataCluster.EtcdNode.Core/Provisioning/Processes/SeedBootstrapProcess.cs`
 ### Задача 6 — `Program.cs`: новый порядок старта и гейт циклов
 
 **Цель:** API поднимается до бутстрапа; auth-процесс до циклов;
-конфигурация читается после auth; переключение доверия — на месте.
+конфигурация читается после auth; переключение доверия — на месте. Для
+managed/external начальное чтение `/settings/**` НЕ является синхронным
+предусловием до поднятия API (решение заказчика — вариант A; канон `01`
+§4: «для managed/external — API на env-серте → проба auth → пароль от
+лидера → циклы»).
 
 **Файлы:**
 - `src/DataCluster.EtcdNode.App/Program.cs`;
+- `src/DataCluster.EtcdNode.App/Options.cs` — env-фоллбек начальных
+  опций managed/external без чтения `/settings/**`;
 - `src/DataCluster.EtcdNode.App/Loops/KeepaliveLoop.cs`,
   `ReconcileLoop.cs`, `SnapshotLoop.cs` — ожидание гейта;
 - `src/DataCluster.EtcdNode.App/SettingsPollerHost.cs` — ожидание гейта;
@@ -904,28 +915,46 @@ src/DataCluster.EtcdNode.Core/Provisioning/Processes/SeedBootstrapProcess.cs`
    `app.UseMiddleware<EtcdNodeApiAuthMiddleware>()` вместо
    `ClientCertAuthMiddleware` (задача 3); маршруты — как сейчас +
    password.
-3. Запуск: `app.StartAsync()` (Kestrel слушает) → фоном
+3. Начальные опции managed/external — env-фоллбек, БЕЗ синхронного
+   чтения `/settings/**` до поднятия API (вариант A; канон `01` §4).
+   Синхронный вызов `EtcdNodeEnv.LoadAsync` из `Program.cs:39-41` до
+   `builder.Build()`/`app.StartAsync()` убрать: начальные опции
+   managed/external — разбор env без чтения etcd (env-фоллбек; для
+   managed топология и остальные настройки — из `/settings/**` после
+   аутентифицированного перечитывания, до этого циклы закрыты гейтом);
+   API поднимается на env-серте (существующий `WorkerApiCertReader` +
+   `TlsEndpoints.ConfigureMtls`, п.6). Толерантность — ТОЛЬКО к
+   auth-ошибке отсутствия кредов до получения пароля: чтение
+   `/settings/**`/ключа API-серта без кредов при включённом auth
+   (401/auth-ошибка) не роняет старт. Настоящие конфигурационные ошибки
+   (невалидный `ETCDNODE_ROLE`, пустые имя/advertise-URL, невалидные
+   env-значения порогов/циклов/слепков, битый PEM) — по-прежнему
+   fail-fast до старта. Seed-путь — без изменения смысла: конфигурация
+   только env, чтения `/settings/**` нет; порядок бутстрапа `g` §4 не
+   меняется.
+4. Запуск: `app.StartAsync()` (Kestrel слушает) → фоном
    `EtcdAuthProcess.RunAsync(ct)`: по завершении —
-   (a) managed/external: перечитать конфигурацию
-   `EtcdNodeEnv.LoadAsync(gateway, endpoint)` (аутентифицированный
-   gateway) + проверить инварианты + обновить снапшот
-   `EtcdNodeOptionsProvider` (механизм live-обновления — как
-   `SettingsPollerHost`; fail-fast невалидного набора — как сейчас);
-   (b) seed: ничего не перечитывать (конфигурация только env);
-   (c) `EtcdAuthGate.Open()`. Ошибки внутри процесса — ретрай тактом
-   (автомат `g`), процесс не роняет хост; фатальные конфигурационные
-   ошибки — как сейчас (fail-fast до старта).
-4. Четыре hosted-сервиса: в начале `ExecuteAsync` —
+   (a) managed/external: после получения пароля и `ETCD_AUTHENTICATED`
+   перечитать конфигурацию `EtcdNodeEnv.LoadAsync(gateway, endpoint)`
+   аутентифицированным gateway (DI-gateway с `EtcdCredentialStore`) —
+   существующий best-effort reload: ошибка чтения/невалидный набор —
+   лог, прежний снапшот жив — и обновить снапшот
+   `EtcdNodeOptionsProvider` (`ConfigSource=etcd`, значения
+   `/settings/**`); (b) seed: ничего не перечитывать (конфигурация
+   только env); (c) `EtcdAuthGate.Open()`. Ошибки внутри процесса —
+   ретрай тактом (автомат `g`), процесс не роняет хост; фатальные
+   конфигурационные ошибки env — как сейчас (fail-fast до старта, п.3).
+5. Четыре hosted-сервиса: в начале `ExecuteAsync` —
    `await gate.WaitAsync(stoppingToken)` (гейт закрыт до auth — циклы не
    работают; `/healthz` открыт и во время бутстрапа).
-5. `WorkerApiCertReader.ReadAsync` (чтение ключ
+6. `WorkerApiCertReader.ReadAsync` (чтение ключ
    `/workers/api_tls/etcdnode` до Kestrel): при auth-ошибке etcd
    (аутентификация включена, кредов ещё нет) — статус `Unreachable`
    (env-фоллбек + warning), НЕ fail-fast: проверять, что классификация
    ошибки не ломает startup (ныне `Broken` — fail-fast; auth-ошибка — не
    Broken). При необходимости — правка `WorkerApiCertReader`
    (классификация auth-ошибок как `Unreachable`).
-6. `/healthz`: проверить, что секция `etcd-reachable`
+7. `/healthz`: проверить, что секция `etcd-reachable`
    (`ServiceProbes.EtcdReachableAsync`) использует DI-gateway с
    кредами (после auth — аутентифицированная проба, `10` §8); новых
    секций нет.
@@ -938,7 +967,24 @@ src/DataCluster.EtcdNode.Core/Provisioning/Processes/SeedBootstrapProcess.cs`
 `grep -n "EtcdAuthGate" src/DataCluster.EtcdNode.App/Program.cs` непуст;
 `grep -rn "ClientCertAuthMiddleware" src/DataCluster.EtcdNode.App` —
 только упоминания в комментариях/ссылках на замену; сборка Release
-зелёная (§6.5).
+зелёная (§6.5). Поведение (тесты, вариант A):
+- managed/external при включённом auth etcd и без кредов на старте
+  стартует (не crash-loop), API поднят и отвечает (`/healthz`,
+  `POST /api/etcd/password` доступен до получения пароля) — начальный
+  `LoadAsync` не является предусловием старта API;
+- после получения пароля и `ETCD_AUTHENTICATED` конфигурация перечитана
+  аутентифицированным gateway: в снапшоте `EtcdNodeOptionsProvider`
+  применены значения `/settings/**` (`ConfigSource=etcd`), затем
+  `EtcdAuthGate.Open()` — циклы стартуют;
+- seed не затронут: конфигурация только env, `/settings/**` не читается,
+  порядок бутстрапа `g` §4 прежний (`EtcdAuthProcessTests` seed-ветка,
+  `SeedBootstrapProcessTests`, `SeedBootstrapIntegrationTests`);
+- толерантность только к auth-ошибке отсутствия кредов: настоящие
+  конфигурационные ошибки env по-прежнему fail-fast (юнит-тесты
+  `EtcdNodeEnvTests`/`EtcdNodeStartupChecksTests`); интеграционные серии
+  `SingleLeaderTests` (managed-контейнеры создаются при уже включённом
+  auth), `SnapshotAgentTests` (перезапуск external при включённом auth),
+  `SettingsFromEtcdTests` (external: `source: etcd` после auth) — зелёные.
 
 ### Задача 7 — env managed-узла и TLS-материал лидера
 
@@ -1300,8 +1346,10 @@ src/tests/DataCluster.EtcdNode.IntegrationTests/EtcdNodeEnvironment.cs` —
    по правилу spec-first), НЕ молчаливое ослабление.
 8. **Существующие интеграционные сценарии** (SingleLeader, Snapshot и
    др.) после cred-перехода gateway фикстуры: сценарии не меняются, но
-   требуют аутентифицированного etcd — риск падения вне области задачи
-   фиксируется и разбирается отдельно (AGENTS.md).
+   требуют аутентифицированного etcd — известный блокер «начальный
+   `LoadAsync` при auth-enabled etcd» выявлен и закрыт вариантом A (п.11);
+   прочие падения вне области задачи фиксируются и разбираются отдельно
+   (AGENTS.md).
 9. **Multi-host/Swarm:** доставка пароля по DNS-имени сети контура —
    одинакова для Plain/Swarm; Swarm-размещение managed-узлов не менялось.
 10. **Не проверено:** фактическое поведение etcd auth при online-enable
@@ -1309,6 +1357,22 @@ src/tests/DataCluster.EtcdNode.IntegrationTests/EtcdNodeEnvironment.cs` —
     `auth is not enabled` при попытке authenticate; переживание
     `EtcdCredentialStore` перезапуска процесса (не переживает — по
     канону `10` §7).
+11. **Начальный `LoadAsync` при auth-enabled etcd — ВЫЯВЛЕН И ЗАКРЫТ
+    вариантом A:** закоммиченный код задач 0–8 (`Program.cs:39-41`)
+    синхронно вызывал `EtcdNodeEnv.LoadAsync` до
+    `builder.Build()`/`app.StartAsync()`; при включённом auth etcd range
+    `/settings/**` без кредов получал 401 → throw → crash-loop, API не
+    поднимался (managed/external). Решение заказчика — вариант A:
+    для managed/external начальные опции — env-фоллбек, API на
+    env-серте → проба auth → пароль от лидера → перечитывание
+    `/settings/**` аутентифицированным gateway (существующий
+    best-effort reload) → `EtcdAuthGate.Open()` → циклы. Канон `01` §4
+    уже описывает этот порядок («для managed/external — API на
+    env-серте → проба auth → пароль от лидера (`10` §3) → циклы»);
+    код приведён в соответствие (задача 6). Подтверждение — интеграционные
+    серии задачи 9 (SingleLeader — managed-контейнеры при включённом
+    auth; Snapshot — перезапуск external; SettingsFromEtcd — external
+    после auth); до прогона гейта §6.8 не проверено эмпирически.
 
 ## 8. Вопросы
 
@@ -1453,6 +1517,15 @@ src/tests/DataCluster.EtcdNode.IntegrationTests/EtcdNodeEnvironment.cs` —
     операций с соседними узлами, если они появятся в секции;
   - DI: `EtcdCredentialStore`, `EtcdAuthGate`, `ApiTrustSlot`,
     `PasswordDeliveryProcess` — зарегистрированы в `Program.cs`.
+- Порядок старта этапа 3 (задача 6, вариант A): managed/external —
+  начальные опции env-фоллбек, API на env-серте → проба auth → пароль
+  от лидера → перечитывание `/settings/**` аутентифицированным gateway
+  (best-effort reload, снапшот `EtcdNodeOptionsProvider` обновлён,
+  `ConfigSource=etcd`) → `EtcdAuthGate.Open()` → циклы; seed —
+  конфигурация только env, порядок бутстрапа `g` §4. Этап 4 опирается
+  на этот порядок: операции/секции после гейта работают с эффективным
+  снапшотом; `GET /api/etcd/config`/`GET /api/admin-panel/config` отдают
+  перечитанный `ConfigSource` (`etcd` | `env-fallback`).
 - Ответы на вопросы §8 закрыты (2026-12-21) и зафиксированы в каноне —
   задача 0 выполнена ДО кода этапа 3 (`g` §2 + `enums` §6 — повторная
   проба `ETCD_AUTH_DISABLED`; `10` §3 — момент появления харнесса);
