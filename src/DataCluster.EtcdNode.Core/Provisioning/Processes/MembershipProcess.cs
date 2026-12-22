@@ -390,9 +390,13 @@ public sealed class MembershipProcess(
     }
 
     // Мутирующие member-RPC (add learner/remove/promote) — только на клиентский
-    // URL лидера etcd (05-membership.md §6): etcd v3.5.21 при включённом auth
-    // теряет контекст аутентификации при переадресации member-мутации с
-    // follower'а на лидера по peer-каналу («auth: user name is empty»).
+    // URL лидера etcd (05-membership.md §6). Причина: etcd v3.5.21 при
+    // включённом auth теряет контекст аутентификации при peer-переадресации
+    // promote с follower'а на лидера по peer-каналу («auth: user name is
+    // empty») — promote через follower отвергается; add/remove идут через
+    // Raft-предложение и через follower работоспособны. По решению проекта все
+    // три мутирующих member-RPC адресуются клиентскому URL лидера etcd
+    // единообразно, без fallback на localhost.
     // Чтения (status/member list/KV) — по-прежнему с localhost своего узла.
     private async Task<Result<T>> MemberMutationAsync<T>(
         Func<string, CancellationToken, Task<Result<T>>> call, CancellationToken ct)

@@ -466,28 +466,79 @@ public sealed class EtcdGatewayAuthTests
     }
 
     [Fact]
-    public async Task LearnerEndpoint_AuthenticateRejectedAsLearner_RequestProceedsWithoutToken()
+    public async Task MemberList_WithCredentials_AuthenticatesAndSendsTokenHeader()
     {
-        // Managed-член до promote — learner: etcd v3.5.21 отвергает на learner все
-        // RPC кроме maintenance Status и serializable Range (503 rpc not supported
-        // for learner), включая /v3/auth/authenticate. Это не auth-ошибка (05 §2):
-        // токен не нужен, запрос идёт без него (health-проба StatusAsync learner'а
-        // разрешена etcd и auth не требует); KV-RPC learner'а всё равно отвергаются 503.
+        // Member list — не исключение (10 §2): при кредах токен получается
+        // через /v3/auth/authenticate и передаётся заголовком Authorization.
+        // Токен из кэша не попадает в maintenance status (анонимный путь).
+        var handler = new FakeHandler((req, _) => req.RequestUri!.AbsolutePath switch
+        {
+            "/v3/auth/authenticate" => (200, """{"header":{},"token":"members-tok"}"""),
+            "/v3/cluster/member/list" => (200, """{"members":[{"ID":"1","name":"etcd","peerURLs":["http://etcd:2380"],"clientURLs":["http://etcd:2379"]}]}"""),
+            "/v3/maintenance/status" => (200, """{"header":{"revision":"7"},"version":"3.5.21","leader":"1"}"""),
+            _ => (404, "{}"),
+        });
+        var gateway = NewGateway(handler, Store());
+
+        var list = await gateway.MemberListAsync(Endpoint, CancellationToken.None);
+        var status = await gateway.StatusAsync(Endpoint, CancellationToken.None);
+
+        list.IsSuccess.Should().BeTrue();
+        list.Value.Should().ContainSingle().Which.Id.Should().Be(1);
+        status.IsSuccess.Should().BeTrue();
+        handler.Requests.Where(r => r.Path == "/v3/auth/authenticate").Should().ContainSingle();
+        var listRequest = handler.Requests.Should().Contain(r => r.Path == "/v3/cluster/member/list").Subject;
+        listRequest.Auth.Should().Be("members-tok");
+        var statusRequest = handler.Requests.Should().Contain(r => r.Path == "/v3/maintenance/status").Subject;
+        statusRequest.Auth.Should().BeNull("maintenance status не несёт Authorization даже при закэшированном токене");
+    }
+
+    [Fact]
+    public async Task MemberList_WithCredentials_LearnerAuthenticate503_NotBypassed()
+    {
+        // Обход learner-503 в authenticate удалён: аутентификация выполняется
+        // только для вызовов, которым нужен токен, и к voter-endpoint'ам;
+        // status идёт анонимным путём. Отказ authenticate на learner-endpoint
+        // (503 rpc not supported for learner) — ошибка вызова, без запроса
+        // member list без токена.
         var handler = new FakeHandler((req, _) => req.RequestUri!.AbsolutePath switch
         {
             "/v3/auth/authenticate" => (503, """{"error":"etcdserver: rpc not supported for learner","code":14}"""),
-            "/v3/maintenance/status" => (200, """{"header":{},"version":"3.5.21","leader":"1"}"""),
+            "/v3/cluster/member/list" => (200, """{"members":[]}"""),
+            _ => (404, "{}"),
+        });
+        var gateway = NewGateway(handler, Store());
+
+        var result = await gateway.MemberListAsync(Endpoint, CancellationToken.None);
+
+        result.IsSuccess.Should().BeFalse();
+        result.Error!.Message.Should().Contain("rpc not supported for learner");
+        handler.Requests.Should().ContainSingle().Which.Path.Should().Be("/v3/auth/authenticate");
+    }
+
+    [Fact]
+    public async Task Status_WithCredentials_DoesNotAuthenticate_NoAuthorizationHeader()
+    {
+        // arch/etcdnode/10-etcd-auth.md §2: maintenance status в etcd v3.5.21 не
+        // требует аутентификации (authMaintenanceServer.Status пропускает запрос
+        // без проверки) — gateway для StatusAsync не запрашивает токен и не
+        // отправляет Authorization даже при заданных кредах.
+        var handler = new FakeHandler((req, _) => req.RequestUri!.AbsolutePath switch
+        {
+            "/v3/maintenance/status" => (200, """{"header":{"revision":"7"},"version":"3.5.21","leader":"1"}"""),
             _ => (404, "{}"),
         });
         var gateway = NewGateway(handler, Store());
 
         var result = await gateway.StatusAsync(Endpoint, CancellationToken.None);
 
-        result.IsSuccess.Should().BeTrue("health-проба status learner'а — не auth-ошибка, идёт без токена");
+        result.IsSuccess.Should().BeTrue();
         result.Value.LeaderMemberId.Should().Be(1);
-        var status = handler.Requests.Should().Contain(r => r.Path == "/v3/maintenance/status").Subject;
-        status.Auth.Should().BeNull("токена у learner-эндпоинта нет — запрос без Authorization");
-        handler.Requests.Should().Contain(r => r.Path == "/v3/auth/authenticate");
+        result.Value.Revision.Should().Be(7);
+        handler.Requests.Should().ContainSingle().Which.Path.Should().Be("/v3/maintenance/status");
+        handler.Requests.Should().NotContain(r => r.Path == "/v3/auth/authenticate");
+        handler.Requests.Single(r => r.Path == "/v3/maintenance/status")
+            .Auth.Should().BeNull("maintenance status не несёт Authorization даже при заданных кредах");
     }
 
     [Fact]

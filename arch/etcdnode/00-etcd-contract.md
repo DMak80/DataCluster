@@ -85,9 +85,9 @@ bootstrap — `etcdnode-seed`; лидер при перевыпуске серв
   `/workers/api_tls/clients/<name>`.
 - **Декларации сервисов** — пишет только seed на bootstrap; лидер их только
   читает; правка деклараций из UI в этот контракт не входит.
-- **Креды etcd** — все etcd-вызовы агентов — с кредами `root`
-  ([10-etcd-auth.md](10-etcd-auth.md) §2); пароль — только в памяти процесса
-  ([10-etcd-auth.md](10-etcd-auth.md) §2).
+- **Креды etcd** — etcd-вызовы агентов — с кредами `root`, кроме
+  maintenance status ([10-etcd-auth.md](10-etcd-auth.md) §2); пароль — только
+  в памяти процесса ([10-etcd-auth.md](10-etcd-auth.md) §2).
 - **Панель** — etcd не читает и не пишет: только через API
   ([09-api-sections.md](09-api-sections.md) §2).
 - **Останов узла** — `POST /api/etcd/stop`

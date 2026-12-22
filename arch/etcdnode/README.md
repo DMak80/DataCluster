@@ -23,7 +23,7 @@ supervisord, модель — [01-agent.md](01-agent.md)). Контейнер `e
   [06-node-supervision.md](06-node-supervision.md));
 - HTTP API с mTLS (`/api/*`, `/healthz`, `/metrics` на `:8080`), keepalive/
   lease, журнал фаз ([07-api.md](07-api.md)). Единственный прямой клиент
-  etcd: все etcd-вызовы — с кредами `root`
+  etcd: etcd-вызовы — с кредами `root`, кроме maintenance status
   ([10-etcd-auth.md](10-etcd-auth.md) §2). API-шлюз клиентов: секции по CN
   ([09-api-sections.md](09-api-sections.md) §2).
 

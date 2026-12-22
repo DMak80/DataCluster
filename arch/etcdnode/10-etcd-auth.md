@@ -20,12 +20,24 @@ Auth включается в рантайме (флагов etcd для этог
 
 - Единственная учётная запись etcd — `root`; роль — `root` (полное
   пространство ключей); других учётных записей нет.
-- Все etcd-вызовы агентов — `http://localhost:2379` своего узла и
+- etcd-вызовы агентов — `http://localhost:2379` своего узла и
   client-грани членов контура (например, клиентский URL лидера etcd для
   мутирующих member-RPC — [05-membership.md](05-membership.md) §6) —
-  используют `root` + пароль. Токен аутентификации выдаёт член etcd,
-  которому адресован запрос; кэш токена — на каждый endpoint отдельно
-  (запрос к лидеру получает токен у лидера).
+  используют `root` + пароль; исключение — maintenance status (ниже).
+  Токен аутентификации выдаёт член etcd, которому адресован запрос; кэш
+  токена — на каждый endpoint отдельно (запрос к лидеру получает токен у
+  лидера).
+- Исключение — maintenance status (`POST /v3/maintenance/status`): в etcd
+  v3.5.21 он не требует аутентификации (`authMaintenanceServer.Status`
+  пропускает запрос без проверки). Gateway для `StatusAsync` не запрашивает
+  токен (`/v3/auth/authenticate`) и не отправляет `Authorization`, даже
+  когда креды заданы; остальные etcd-вызовы (member list, KV, cluster
+  member-мутации и т. д.) идут с кредами `root` и токеном.
+- Снимок БД (`/v3/maintenance/snapshot`) требует auth
+  (`authMaintenanceServer.Snapshot` проверяет `isAuthenticated`) — идёт с
+  токеном; снятие слепка — только к localhost своего узла (процесс
+  [processes/c-snapshot-export.md](processes/c-snapshot-export.md) C3
+  передаёт `[Localhost]`).
 - Пароль не пишется на диск, в etcd, в env, в логи и в ответы API;
   переменной пароля в env нет ни у одной роли.
 

@@ -65,11 +65,15 @@ public sealed class EtcdUnreachableException(string message) : Exception(message
 // base64-кодирование ключей. Таймаут задаётся конфигурацией клиента, не здесь.
 //
 // Аутентификация (arch/etcdnode/10-etcd-auth.md; процесс g-etcd-auth.md):
-// необязательный EtcdCredentialStore. При установленных кредах каждый /v3/*-запрос
-// несёт токен из /v3/auth/authenticate (кэш; обновление при auth-ошибке ответа).
-// Без кредов поведение прежнее (обратная совместимость: AdminPanel, фикстуры,
-// WorkerApiCertReader). РАСХОЖДЕНИЯ гипотез плана с фактом etcd v3.5.21 (сверено
-// пробой; план §7 п.1 / задача 1 п.2 — фиксация выбора здесь):
+// необязательный EtcdCredentialStore. При установленных кредах /v3/*-запросы
+// несут токен из /v3/auth/authenticate (кэш; обновление при auth-ошибке ответа);
+// исключение — maintenance status (StatusAsync): всегда без аутентификации
+// (10 §2), токен не запрашивается и Authorization не отправляется даже при
+// заданных кредах. Снимок БД (/v3/maintenance/snapshot) требует auth (10 §2) —
+// идёт с токеном. Без кредов поведение прежнее (обратная совместимость:
+// AdminPanel, фикстуры, WorkerApiCertReader). РАСХОЖДЕНИЯ гипотез плана с
+// фактом etcd v3.5.21 (сверено пробой; план §7 п.1 / задача 1 п.2 — фиксация
+// выбора здесь):
 //   (а) токен передаётся заголовком «Authorization: <token>» БЕЗ префикса Bearer
 //       (план гипотезировал поле «token» в телах /v3/*-запросов — etcd его не
 //       распознаёт («user name is empty»); «Authorization: Bearer <token>» → 401);
@@ -184,8 +188,10 @@ public sealed class EtcdGateway(HttpClient httpClient, EtcdCredentialStore? cred
         return result;
     }
 
-    // слепок БД: аутентифицированный POST (токен заголовком, как в PostAsync);
-    // stale-token — один повтор с пересозданием токена.
+    // Слепок БД: аутентифицированный POST (токен заголовком, как в PostAsync;
+    // 10 §2 — maintenance snapshot требует auth); stale-token — один повтор с
+    // пересозданием токена. Снятие слепка — только к localhost своего узла
+    // (SnapshotLoop C3 передаёт [Localhost]).
     private async Task<byte[]> SnapshotAsync(string endpoint, CancellationToken ct, bool retryOnStaleToken)
     {
         if (credentials is { HasValue: true })
@@ -251,10 +257,15 @@ public sealed class EtcdGateway(HttpClient httpClient, EtcdCredentialStore? cred
         return output.ToArray();
     }
 
+    // maintenance status — всегда без аутентификации (arch/etcdnode/10-etcd-auth.md
+    // §2): etcd v3.5.21 не требует auth для /v3/maintenance/status; токен не
+    // запрашивается (/v3/auth/authenticate не вызывается) и Authorization не
+    // отправляется даже при заданных кредах.
     public async Task<Result<EtcdStatusPayload>> StatusAsync(string endpoint, CancellationToken ct)
     {
         var result = await Result<StatusResponse>.FromAsync(
-            async () => await PostAsync<StatusResponse>(endpoint, "/v3/maintenance/status", new { }, ct));
+            async () => await SendAnonymousAsync<StatusResponse>(
+                endpoint, "/v3/maintenance/status", new { }, ct));
         return result.Map(r => new EtcdStatusPayload(
             r.Version, r.DbSize, r.Leader, r.RaftIndex, r.RaftTerm, r.Header?.Revision));
     }
@@ -480,6 +491,15 @@ public sealed class EtcdGateway(HttpClient httpClient, EtcdCredentialStore? cred
     // Единичный POST /v3/*: тело — JSON (runtime-тип body), токен — заголовком
     // «Authorization» (БЕЗ Bearer — факт etcd v3.5.21, см. комментарий класса).
     private async Task<T> SendOnceAsync<T>(string endpoint, string path, object body, CancellationToken ct)
+        => await SendCoreAsync<T>(endpoint, path, body, TokenFor(endpoint), ct);
+
+    // Анонимный POST /v3/* (maintenance status, 10 §2): заголовок Authorization
+    // не добавляется никогда — даже если для endpoint уже закэширован токен.
+    private async Task<T> SendAnonymousAsync<T>(string endpoint, string path, object body, CancellationToken ct)
+        => await SendCoreAsync<T>(endpoint, path, body, null, ct);
+
+    private async Task<T> SendCoreAsync<T>(
+        string endpoint, string path, object body, string? token, CancellationToken ct)
     {
         using var request = new HttpRequestMessage(HttpMethod.Post, endpoint + path)
         {
@@ -488,7 +508,7 @@ public sealed class EtcdGateway(HttpClient httpClient, EtcdCredentialStore? cred
                 Encoding.UTF8,
                 "application/json"),
         };
-        if (TokenFor(endpoint) is { } token)
+        if (token is not null)
             request.Headers.TryAddWithoutValidation("Authorization", token);
 
         using var response = await httpClient.SendAsync(request, ct);
@@ -531,12 +551,10 @@ public sealed class EtcdGateway(HttpClient httpClient, EtcdCredentialStore? cred
     // в исключениях/строках не появляется (ответ его не содержит). При выключенном
     // auth etcd («authentication is not enabled») — токен не нужен: запросы идут
     // без него (auth могут включить позже — повторная аутентификация на следующем
-    // запросе; окно короткое: бутстрап seed). Learner до promote отвергает
-    // authenticate 503 «rpc not supported for learner» (etcd v3.5.21 разрешает
-    // learner'у только maintenance Status и serializable Range) — это не
-    // auth-ошибка (arch/etcdnode/05-membership.md §2): токен не нужен, запрос
-    // идёт без него (health-проба status learner'а); KV-RPC learner'а всё равно
-    // отвергаются 503 вызывающему.
+    // запросе; окно короткое: бутстрап seed). Аутентификация выполняется только
+    // для вызовов, которым нужен токен, и только к voter-endpoint'ам; maintenance
+    // status идёт анонимным путём (10 §2). Отказ learner-endpoint'а (503 «rpc not
+    // supported for learner») здесь не обходится — ошибка возвращается вызывающему.
     private async Task AuthenticateAsync(string endpoint, CancellationToken ct)
     {
         if (!credentials!.TryGet(out var user, out var password))
@@ -548,7 +566,7 @@ public sealed class EtcdGateway(HttpClient httpClient, EtcdCredentialStore? cred
             response = await SendOnceAsync<AuthenticateResponse>(
                 endpoint, "/v3/auth/authenticate", new { name = user, password }, ct);
         }
-        catch (EtcdHttpException e) when (e.IsAuthNotEnabled || e.IsLearnerUnsupported)
+        catch (EtcdHttpException e) when (e.IsAuthNotEnabled)
         {
             return;
         }
