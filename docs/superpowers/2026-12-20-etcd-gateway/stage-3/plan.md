@@ -930,8 +930,11 @@ src/DataCluster.EtcdNode.Core/Provisioning/Processes/SeedBootstrapProcess.cs`
    кредами (после auth — аутентифицированная проба, `10` §8); новых
    секций нет.
 
-**Проверка:** `grep -n "SeedBootstrapProcess" src/DataCluster.EtcdNode.App/Program.cs`
-— пусто (вызовы переехали в автомат);
+**Проверка:** `grep -n "ExecuteAsync" src/DataCluster.EtcdNode.App/Program.cs` —
+пусто (синхронный вызов бутстрапа переехал в автомат; имя типа
+`SeedBootstrapProcess` в `Program.cs` допустимо — wiring делегатов
+`CheckMembersAsync`/`WriteMissingAsync`/`IContainerSelfStop` в
+`EtcdAuthProcess`, п.1 точного состава);
 `grep -n "EtcdAuthGate" src/DataCluster.EtcdNode.App/Program.cs` непуст;
 `grep -rn "ClientCertAuthMiddleware" src/DataCluster.EtcdNode.App` —
 только упоминания в комментариях/ссылках на замену; сборка Release
