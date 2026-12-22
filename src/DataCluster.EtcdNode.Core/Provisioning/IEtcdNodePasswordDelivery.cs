@@ -13,14 +13,18 @@ namespace DataCluster.EtcdNode.Core.Provisioning;
 public interface IEtcdNodePasswordDelivery
 {
     /// <summary>Гейт MembershipProcess.AddAsync/ResumeAsync — ПЕРЕД PromoteAsync:
-    /// выдать пароль узлу etcd-node-&lt;k&gt; и подтвердить auth (появление
-    /// /etcd/instances/etcd-node-&lt;k&gt;) в бюджете NodeBootSec. Успех → promote
-    /// разрешён; исчерпание бюджета → ошибка тика (rollback-ветка AddAsync).</summary>
+    /// если /etcd/instances/etcd-node-&lt;k&gt; уже есть — успех без вызова; иначе
+    /// выдать пароль узлу etcd-node-&lt;k&gt; и подтвердить доставку (HTTP 200 =
+    /// PASSWORD_CONFIRMED, g §3) в бюджете NodeBootSec. 409/ошибка — повтор в
+    /// бюджете; исчерпание → ошибка тика (rollback-ветка AddAsync). Managed-член
+    /// до promote — learner: instances-ключ и проверка кредов агентом — после
+    /// promote (05-membership.md §2).</summary>
     Task<Result> DeliverAndConfirmAsync(int k, ILoopProgress? progress, CancellationToken ct);
 
     /// <summary>Фаза тика ReconcileLoop: для каждого члена без ключа
-    /// /etcd/instances/&lt;id&gt; — выдать пароль (200 → подтверждение получено,
-    /// ключ появится сам; 409/ошибка — лог без пароля, повтор следующим тиком,
-    /// g §3). Члены с instances-ключом (лидер/seed/подтверждённые) — пропуск.</summary>
+    /// /etcd/instances/&lt;id&gt; — выдать пароль (200 = PASSWORD_CONFIRMED; ключ
+    /// появится после promote; 409/ошибка — лог без пароля, повтор следующим
+    /// тиком, g §3). Члены с instances-ключом (лидер/seed/подтверждённые) —
+    /// пропуск.</summary>
     Task<Result> TickAsync(IReadOnlyList<EtcdMember> members, CancellationToken ct);
 }

@@ -9,17 +9,18 @@ using Microsoft.Extensions.Logging;
 namespace DataCluster.EtcdNode.Core.Provisioning.Processes;
 
 /// <summary>Состояния доставки пароля (arch/etcdnode/processes/enums.md §7) —
-/// внутренний enum процесса. Источник истины подтверждения — ключ
-/// /etcd/instances/&lt;id&gt; (g §3): агент подтвердил auth — ключ появился сам.</summary>
+/// внутренний enum процесса. Подтверждение доставки — HTTP 200 (g §3:
+/// PASSWORD_CONFIRMED); ключ /etcd/instances/&lt;id&gt; — признак подтверждённой
+/// агентом аутентификации (появляется после promote, voter; 05-membership.md §2).</summary>
 internal enum PasswordDeliveryState
 {
     /// <summary>Пароля в памяти нет.</summary>
     Unset,
 
-    /// <summary>Лидер отправил пароль, подтверждения нет.</summary>
+    /// <summary>Лидер отправил пароль, HTTP 200 ещё не получен.</summary>
     Sending,
 
-    /// <summary>Агент подтвердил аутентификацию (200 / instances-ключ).</summary>
+    /// <summary>Доставка подтверждена: HTTP 200 на POST /api/etcd/password.</summary>
     Confirmed,
 
     /// <summary>Агент отверг пароль: 409/ошибка.</summary>
@@ -29,8 +30,10 @@ internal enum PasswordDeliveryState
 /// <summary>Доставка пароля лидером членам managed/external
 /// (arch/etcdnode/processes/g-etcd-auth.md §3, задача 8). Пароль лидера — из
 /// <see cref="EtcdCredentialStore"/> (после auth у лидера пароль есть).
-/// Триггер — отсутствие своего ключа /etcd/instances/&lt;id&gt;; подтверждение —
-/// появление ключа. Пароль НЕ логируется (только имя узла / HTTP-код / сеть).
+/// Триггер — отсутствие своего ключа /etcd/instances/&lt;id&gt;; подтверждение
+/// доставки — HTTP 200 (PASSWORD_CONFIRMED), instances-ключ появляется после
+/// promote (voter; 05-membership.md §2). Пароль НЕ логируется (только имя узла /
+/// HTTP-код / сеть).
 /// Реализация <see cref="IEtcdNodePasswordDelivery"/>; интерфейс — для
 /// тест-двойка в риг (задача 9).</summary>
 public sealed class PasswordDeliveryProcess(
@@ -42,10 +45,13 @@ public sealed class PasswordDeliveryProcess(
     TimeProvider clock,
     ILogger<PasswordDeliveryProcess>? logger = null) : IEtcdNodePasswordDelivery
 {
-    /// <summary>Гейт AddAsync/ResumeAsync — ПЕРЕД PromoteAsync: выдать пароль
-    /// etcd-node-&lt;k&gt; и подтвердить auth (instances-ключ) в бюджете
-    /// NodeBootSec; итерации с progress.Mark(), задержка ~1 с (паттерн
-    /// EtcdNodeProvisioner.EnsureNodeAsync).</summary>
+    /// <summary>Гейт AddAsync/ResumeAsync — ПЕРЕД PromoteAsync: если instances-ключ
+    /// уже есть — успех без вызова; иначе выдать пароль etcd-node-&lt;k&gt; и
+    /// подтвердить доставку (HTTP 200 = PASSWORD_CONFIRMED, g §3) — успех сразу,
+    /// НЕ дожидаясь instances-ключа (managed до promote — learner, KV-RPC
+    /// отвергаются 503; 05-membership.md §2). 409/ошибка — повтор в бюджете
+    /// NodeBootSec с progress.Mark() и задержкой ~1 с (паттерн
+    /// EtcdNodeProvisioner.EnsureNodeAsync); исчерпание — ошибка.</summary>
     public async Task<Result> DeliverAndConfirmAsync(int k, ILoopProgress? progress, CancellationToken ct)
     {
         if (!store.TryGet(out _, out var password))
@@ -56,29 +62,30 @@ public sealed class PasswordDeliveryProcess(
         var nodeUrl = $"https://{nodeName}:8080/api/etcd/password";
         var instancesKey = EtcdDomainKeys.InstancesPrefix + nodeName;
         var deadline = clock.GetUtcNow().AddSeconds(options.NodeBootSec);
-        Result last = Result.Success();
+        Exception? lastError = null;
 
         while (clock.GetUtcNow() < deadline)
         {
             progress?.Mark(); // heartbeat исполненной итерации ожидания
 
-            // Подтверждение — instances-ключ члена появился.
+            // Ключ уже есть — агент подтвердил аутентификацию (после promote).
             var inst = await gateway.GetAsync(endpoint, instancesKey, ct);
             if (inst.IsSuccess && inst.Value is not null)
                 return Result.Success();
 
-            // Не подтверждён — выдаем пароль (200 → ждём подтверждения на
-            // следующей итерации; 409/ошибка — повтор в бюджете).
+            // Выдаём пароль: 200 = доставка подтверждена (PASSWORD_CONFIRMED,
+            // g §3) — успех сразу, без ожидания instances-ключа; 409/ошибка —
+            // повтор в бюджете.
             var delivered = await neighbor.PostPasswordAsync(nodeUrl, password, ct);
-            last = delivered.IsSuccess
-                ? Result.Success()
-                : Result.Failed(delivered.Error!);
+            if (delivered.IsSuccess)
+                return Result.Success();
+            lastError = delivered.Error;
             await Task.Delay(1000, ct);
         }
 
         return Result.Failed(new ApplicationException(
             $"etcd-node-{k}: password delivery not confirmed within {options.NodeBootSec}s: "
-            + $"{last.Error?.Message}"));
+            + $"{lastError?.Message}"));
     }
 
     /// <summary>Фаза тика: для каждого члена без instances-ключа — выдать
@@ -103,7 +110,7 @@ public sealed class PasswordDeliveryProcess(
             var nodeUrl = $"https://{name}:8080/api/etcd/password";
             var delivered = await neighbor.PostPasswordAsync(nodeUrl, password, ct);
             var state = delivered.IsSuccess
-                ? PasswordDeliveryState.Sending // отправлен; подтверждение — instances-ключ следующим тиком
+                ? PasswordDeliveryState.Confirmed // 200 = PASSWORD_CONFIRMED (g §3)
                 : PasswordDeliveryState.Rejected;
 
             // Пароль в лог НЕ пишется — только имя узла, состояние и причина.

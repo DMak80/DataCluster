@@ -47,6 +47,13 @@ public class EtcdAuthProcessTests
         => Result<IReadOnlyList<Kv>>.Failed(
             new EtcdHttpException(Endpoint, 401, "etcdserver: user name is empty"));
 
+    // Ответ learner'а etcd v3.5.21 на клиентский KV-RPC (managed до promote —
+    // learner, arch/etcdnode/05-membership.md §2): НЕ auth-ошибка.
+    private static Result<IReadOnlyList<Kv>> LearnerError()
+        => Result<IReadOnlyList<Kv>>.Failed(
+            new EtcdHttpException(Endpoint, 503,
+                "{\"error\":\"etcdserver: rpc not supported for learner\",\"code\":14}"));
+
     // --- Задача 2, п.12: seed-ветка ЦЕЛИКОМ (g §2: STARTING→PROBE→DISABLED→
     // VERIFYING→AUTHENTICATED→MEMBER_CHECK→BOOTSTRAP_AUTH→BOOTSTRAP_WRITE→
     // AUTHENTICATED, процесс завершён). ---
@@ -108,6 +115,49 @@ public class EtcdAuthProcessTests
 
         process.State.Should().Be(EtcdAuthState.EtcdAuthenticated);
         process.IsSatisfied.Should().BeTrue();
+    }
+
+    // --- non-seed, managed до promote (learner): проба получает 503 «rpc not
+    // supported for learner» — не auth-ошибка: AUTH_PROBE остаётся, не падает;
+    // предложенный в этот период пароль сохраняется (стор + _pendingPassword) и
+    // после promote (voter) проверяется: auth-ошибка пробы → ETCD_AUTH_ENABLED →
+    // ETCD_AUTH_VERIFYING → ETCD_AUTHENTICATED (g §2, §5; 05-membership.md §2). ---
+    [Fact]
+    public async Task NonSeed_Learner503_StaysAuthProbe_KeepsPendingPassword_ThenAuthenticatesAfterPromote()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var probeGateway = new FakeAuthGateway
+        {
+            Members = [Managed()],
+            RangeOverride = _ => LearnerError(), // до promote — learner
+        };
+        var gateway = new FakeAuthGateway { Members = [Managed()] }; // с кредами: range успешен
+        var store = new EtcdCredentialStore();
+        var logger = new CapturingLogger<EtcdAuthProcess>();
+        var process = new EtcdAuthProcess(
+            gateway, Endpoint, isSeed: false, store, probeGateway: probeGateway, logger: logger);
+
+        await process.TickAsync(ct);
+        process.State.Should().Be(EtcdAuthState.AuthProbe, "learner-503 — не auth-ошибка, остаёмся в AUTH_PROBE");
+        gateway.RangeCalls.Should().Be(0, "проверка кредов не идёт, пока узел learner");
+
+        // Лидер выдал пароль, пока узел ещё learner: пароль не теряется.
+        process.OfferPassword("leader-password");
+        await process.TickAsync(ct);
+        process.State.Should().Be(EtcdAuthState.AuthProbe, "learner всё ещё отвергает KV-RPC");
+        store.TryGet(out _, out var stored).Should().BeTrue("пароль сохранён в сторе и не потерян");
+        stored.Should().Be("leader-password");
+        gateway.RangeCalls.Should().Be(0);
+
+        // Promote: узел стал voter'ом, auth включён → проба получает auth-ошибку;
+        // отложенный пароль сразу идёт на проверку аутентифицированным gateway.
+        probeGateway.RangeOverride = _ => AuthError();
+        await process.TickAsync(ct);
+
+        process.State.Should().Be(EtcdAuthState.EtcdAuthenticated);
+        process.IsSatisfied.Should().BeTrue();
+        gateway.RangeCalls.Should().BeGreaterThanOrEqualTo(1, "после promote пароль проверен аутентифицированным range");
+        logger.Messages.Should().NotContain(m => m.Contains("leader-password"), "пароль не логируется");
     }
 
     // --- non-seed: auth выключен вне свежего seed → повторная проба на следующем

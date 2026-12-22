@@ -32,6 +32,13 @@ public sealed class EtcdHttpException(string endpoint, int statusCode, string bo
         body.Contains("invalid auth token", StringComparison.OrdinalIgnoreCase)
         || body.Contains("user name is empty", StringComparison.OrdinalIgnoreCase);
 
+    // etcd v3.5.21: learner отвергает клиентские KV-RPC (range/запись) с HTTP 503
+    // «etcdserver: rpc not supported for learner» (code 14). Это НЕ auth-ошибка:
+    // managed-член до promote — learner (arch/etcdnode/05-membership.md §2).
+    public bool IsLearnerUnsupported =>
+        statusCode == 503
+        && body.Contains("rpc not supported for learner", StringComparison.OrdinalIgnoreCase);
+
     // auth на etcd выключен: токен не нужен, запросы идут без него.
     public bool IsAuthNotEnabled =>
         body.Contains("authentication is not enabled", StringComparison.OrdinalIgnoreCase);

@@ -283,6 +283,25 @@ public sealed class EtcdGatewayAuthTests
     }
 
     [Fact]
+    public void IsLearnerUnsupported_MatchesActualEtcdV3521Response_AndIsNotAuthError()
+    {
+        // Managed-член до promote — learner: клиентский KV-RPC получает 503
+        // «rpc not supported for learner» (code 14); это НЕ auth-ошибка
+        // (arch/etcdnode/05-membership.md §2): AUTH_PROBE не должен переходить
+        // в ETCD_AUTH_ENABLED на learner-503.
+        var learner = new EtcdHttpException(
+            Endpoint, 503, """{"error":"etcdserver: rpc not supported for learner","code":14}""");
+        learner.IsLearnerUnsupported.Should().BeTrue();
+        learner.IsAuthError.Should().BeFalse();
+
+        // Только фактический ответ learner: иной 503 или другой код — не learner.
+        new EtcdHttpException(Endpoint, 503, """{"error":"etcdserver: request timed out","code":14}""")
+            .IsLearnerUnsupported.Should().BeFalse();
+        new EtcdHttpException(Endpoint, 500, """{"error":"etcdserver: rpc not supported for learner","code":14}""")
+            .IsLearnerUnsupported.Should().BeFalse();
+    }
+
+    [Fact]
     public async Task Snapshot_WithCredentials_SendsTokenHeader()
     {
         // Слепок (/v3/maintenance/snapshot) при кредах несёт токен заголовком.

@@ -44,7 +44,8 @@
   сохранённым volume: member возвращается с теми же данными; после подъёма
   API лидер заново выдаёт пароль `POST /api/etcd/password`
   ([10-etcd-auth.md](10-etcd-auth.md) §3); state `PROVISIONING` → `RUNNING`
-  после подтверждённой auth и voting-членства.
+  после voting-членства; подтверждение auth агентом и
+  `/etcd/instances/<id>` — после promote ([05-membership.md](05-membership.md) §2).
 - Состав перечитывается НА МОМЕНТ решения: если доводка этого же тика вывела
   члена, repair не «воскрешает» узел по устаревшему снимку.
 - Repair не поднимает seed/external: их подъём — владелец

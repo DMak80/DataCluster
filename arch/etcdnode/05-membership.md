@@ -32,10 +32,20 @@
 получает env из [01-agent.md](01-agent.md) §3, включая TLS-материал и
 внутренний клиентский серт; после подъёма API лидер выдаёт пароль
 `POST /api/etcd/password` ([10-etcd-auth.md](10-etcd-auth.md) §3) →
-health-ожидание (бюджет `NodeBootSec`) и подтверждение auth → **catch-up**:
-тиковые попытки `member promote` (etcd сам отвергает промоут отстающего
-learner'а — отказ transient, ретрай тиком) → `state=RUNNING` — voting-член,
-auth etcd подтверждена.
+health-ожидание (бюджет `NodeBootSec`) и подтверждение доставки пароля
+(HTTP 200; переходы — [g-etcd-auth.md](processes/g-etcd-auth.md) §3) →
+**catch-up**: тиковые попытки `member promote` (etcd сам отвергает промоут
+отстающего learner'а — отказ transient, ретрай тиком) → `state=RUNNING` —
+voting-член.
+
+**До promote managed-член — learner:** etcd v3.5.21 отвергает его клиентские
+KV-RPC (range/запись) с HTTP 503 `etcdserver: rpc not supported for learner`
+— это не auth-ошибка. До promote агент стартует на env-фоллбеке (ответ
+learner 503 на стартовое чтение `/settings/**` и серта API не роняет агент;
+проба auth остаётся в `AUTH_PROBE` —
+[processes/g-etcd-auth.md](processes/g-etcd-auth.md) §2), а проверка кредов
+агентом (`ETCD_AUTHENTICATED`) и запись `/etcd/instances/<id>` происходят
+только после promote (voter).
 
 **Learner не голосует** — кворум не меняется ни на одном шаге. Отказы
 откатываются: member-add не прошёл — листы узла удаляются; узел не поднялся
@@ -92,8 +102,8 @@ Member unstarted или недоступен И надзор не восстан
   уже-voting член (краш-окно promote → `RUNNING`) переводится в `RUNNING` без
   повторного promote (etcd 3.5 отвергает promote voting-члена перманентно —
   сверка по факту ДО вызова). После пересоздания контейнера пароль выдаётся
-  заново ([10-etcd-auth.md](10-etcd-auth.md) §3); `RUNNING` — voting + auth
-  подтверждена.
+  заново ([10-etcd-auth.md](10-etcd-auth.md) §3); `RUNNING` — voting-член
+  (креды агент подтверждает и `/etcd/instances/<id>` пишет после promote, §2).
 - **Транспорт member-API** — `Shared.Etcd` `EtcdGateway` своего узла
   (`http://localhost:2379`; списка endpoints в конфиге агента нет):
   `MemberAddAsync` (isLearner), `MemberRemoveAsync`, `MemberPromoteAsync`

@@ -33,9 +33,10 @@ B2 repair (Repair): ОДИН шаг за тик — только узлы RUNNIN
    пересоздание без host-публикаций и с сохранёнными volume (-data,
    -snapshots); после подъёма API лидер заново выдаёт пароль
    POST /api/etcd/password ([10-etcd-auth.md](../10-etcd-auth.md) §3);
-   state=RUNNING после подтверждённой auth и voting-членства; политика
-   останова/подъёма по ролям — [06-node-supervision.md](../06-node-supervision.md)
-   §2/§5
+   state=RUNNING после voting-членства; подтверждение auth агентом и
+   `/etcd/instances/<id>` — после promote ([05-membership.md](../05-membership.md)
+   §2); политика останова/подъёма по ролям —
+   [06-node-supervision.md](../06-node-supervision.md) §2/§5
 B3 orphan-cleanup: объекты etcd-node-* (label `etcdnode`) без члена в
    составе → снос контейнера и volume (-data, -snapshots);
    состав и объекты перечитываются на момент решения (снимок начала тика

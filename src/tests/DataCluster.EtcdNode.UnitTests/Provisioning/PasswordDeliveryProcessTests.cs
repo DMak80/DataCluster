@@ -1,4 +1,5 @@
 using System.Net;
+using System.Diagnostics;
 using DataCluster.EtcdNode.Core.Api;
 using DataCluster.EtcdNode.Core.Etcd;
 using DataCluster.EtcdNode.Core.Membership;
@@ -9,8 +10,10 @@ using DataCluster.Shared.Etcd.Client;
 namespace DataCluster.EtcdNode.UnitTests.Provisioning;
 
 // Доставка пароля лидером (arch/etcdnode/processes/g-etcd-auth.md §3, задача 8):
-// триггер — отсутствие своего ключа /etcd/instances/<id>; подтверждение — появление
-// ключа; 409/ошибка — лог без пароля + повтор следующим тиком; пароль не логируется.
+// триггер — отсутствие своего ключа /etcd/instances/<id>; подтверждение доставки —
+// HTTP 200 (PASSWORD_CONFIRMED), а НЕ появление instances-ключа (managed до promote
+// — learner, его KV-RPC отвергаются 503; ключ появляется после promote, voter).
+// 409/ошибка — лог без пароля + повтор следующим тиком; пароль не логируется.
 public class PasswordDeliveryProcessTests
 {
     private const string Endpoint = "http://localhost:2379";
@@ -141,6 +144,72 @@ public class PasswordDeliveryProcessTests
         handler.Calls.Should().NotBeEmpty("пароль выдавался в бюджете");
     }
 
+    // Гейт: HTTP 200 — подтверждение доставки (PASSWORD_CONFIRMED, g §3) →
+    // успех СРАЗУ, без ожидания instances-ключа (до promote его не будет: learner).
+    [Fact]
+    public async Task DeliverAndConfirm_200_ReturnsSuccessImmediately_WithoutWaitingForInstancesKey()
+    {
+        var gateway = new FakeSeedGateway(); // instances-ключа нет и не появится
+        var handler = new FakeNeighborHandler(HttpStatusCode.OK);
+        using var neighbor = new EtcdNodeNeighborClient(handler);
+        var process = new PasswordDeliveryProcess(
+            gateway, Endpoint, neighbor, StoreWithPassword(), Options(nodeBootSec: 10), TimeProvider.System);
+
+        var sw = Stopwatch.StartNew();
+        var result = await process.DeliverAndConfirmAsync(
+            1, progress: null, TestContext.Current.CancellationToken);
+        sw.Stop();
+
+        result.IsSuccess.Should().BeTrue("HTTP 200 = PASSWORD_CONFIRMED — гейт promote пройден без instances-ключа");
+        handler.Calls.Should().ContainSingle("пароль выдан один раз, ожидания ключа нет");
+        sw.Elapsed.Should().BeLessThan(TimeSpan.FromSeconds(5),
+            "успех возвращается сразу по 200, а не по истечении бюджета NodeBootSec");
+        gateway.Store.ContainsKey(EtcdDomainKeys.InstancesPrefix + "etcd-node-1").Should().BeFalse(
+            "instances-ключ до promote не появляется — подтверждение доставки по 200");
+    }
+
+    // Гейт: 409/ошибка — повтор в бюджете NodeBootSec; затем 200 → успех.
+    [Theory]
+    [InlineData(HttpStatusCode.Conflict)]
+    [InlineData(HttpStatusCode.InternalServerError)]
+    public async Task DeliverAndConfirm_ErrorThen200_RetriesInBudget_ThenSuccess(HttpStatusCode firstStatus)
+    {
+        var gateway = new FakeSeedGateway();
+        var handler = new FakeNeighborHandler(firstStatus, HttpStatusCode.OK);
+        using var neighbor = new EtcdNodeNeighborClient(handler);
+        var process = new PasswordDeliveryProcess(
+            gateway, Endpoint, neighbor, StoreWithPassword(), Options(nodeBootSec: 10), TimeProvider.System);
+
+        var sw = Stopwatch.StartNew();
+        var result = await process.DeliverAndConfirmAsync(
+            1, progress: null, TestContext.Current.CancellationToken);
+        sw.Stop();
+
+        result.IsSuccess.Should().BeTrue("409/ошибка — повтор в бюджете; 200 на повторе подтверждает доставку");
+        handler.Calls.Should().HaveCount(2, "первая попытка отвергнута, вторая принята (200)");
+        sw.Elapsed.Should().BeLessThan(TimeSpan.FromSeconds(8));
+    }
+
+    // Гейт: пароль не попадает ни в лог, ни в сообщение ошибки исчерпания бюджета.
+    [Fact]
+    public async Task DeliverAndConfirm_Rejected_NeverLogsOrExposesPassword()
+    {
+        var gateway = new FakeSeedGateway();
+        var handler = new FakeNeighborHandler(HttpStatusCode.Conflict);
+        using var neighbor = new EtcdNodeNeighborClient(handler);
+        var logger = new CapturingLogger<PasswordDeliveryProcess>();
+        var process = new PasswordDeliveryProcess(
+            gateway, Endpoint, neighbor, StoreWithPassword(), Options(nodeBootSec: 1), TimeProvider.System,
+            logger: logger);
+
+        var result = await process.DeliverAndConfirmAsync(
+            1, progress: null, TestContext.Current.CancellationToken);
+
+        result.IsSuccess.Should().BeFalse();
+        result.Error!.Message.Should().NotContain(Password, "пароль не попадает в текст ошибки");
+        logger.Messages.Should().NotContain(m => m.Contains(Password), "пароль не пишется в лог");
+    }
+
     // Лидер без пароля в сторе (ещё не аутентифицирован) — нечего выдавать, тик Success.
     [Fact]
     public async Task TickAsync_NoPasswordInStore_Success_NoDelivery()
@@ -158,8 +227,12 @@ public class PasswordDeliveryProcessTests
         handler.Calls.Should().BeEmpty("у лидера нет пароля — выдача невозможна");
     }
 
-    private sealed class FakeNeighborHandler(HttpStatusCode status) : HttpMessageHandler
+    private sealed class FakeNeighborHandler : HttpMessageHandler
     {
+        private readonly HttpStatusCode[] _statuses;
+
+        public FakeNeighborHandler(params HttpStatusCode[] statuses) => _statuses = statuses;
+
         public List<(string Url, string Body)> Calls { get; } = [];
 
         protected override async Task<HttpResponseMessage> SendAsync(
@@ -169,6 +242,7 @@ public class PasswordDeliveryProcessTests
                 ? string.Empty
                 : await request.Content.ReadAsStringAsync(ct);
             Calls.Add((request.RequestUri!.ToString(), body));
+            var status = _statuses[Math.Min(Calls.Count - 1, _statuses.Length - 1)];
             return new HttpResponseMessage(status);
         }
     }

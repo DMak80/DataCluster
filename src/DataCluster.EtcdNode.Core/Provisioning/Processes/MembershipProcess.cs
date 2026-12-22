@@ -171,9 +171,12 @@ public sealed class MembershipProcess(
         }
 
         // Гейт пароля (задача 8, g §3 / 05 §2 / a-membership A5): ПЕРЕД promote —
-        // выдать пароль etcd-node-<k> + подтвердить auth (instances-ключ) в
-        // бюджете NodeBootSec. Успех → promote; исчерпание бюджета → ошибка тика
-        // (откат члена — контейнер без auth в контур не вводим).
+        // выдать пароль etcd-node-<k> + подтвердить доставку (HTTP 200 =
+        // PASSWORD_CONFIRMED) в бюджете NodeBootSec. Managed до promote — learner
+        // (KV-RPC отвергаются 503), поэтому instances-ключ и проверка кредов
+        // агентом появятся после promote (voter). Успех → promote; исчерпание
+        // бюджета → ошибка тика (откат члена — контейнер без пароля в контур не
+        // вводим).
         var delivered = await passwordDelivery.DeliverAndConfirmAsync(k, progress: null, ct);
         if (!delivered.IsSuccess)
         {
@@ -219,9 +222,10 @@ public sealed class MembershipProcess(
         }
 
         // Гейт пароля (задача 8, a-membership A2 / enums §1): ПЕРЕД promote —
-        // выдать пароль + подтвердить auth (бюджет NodeBootSec). Фаза password
-        // тика этот promote НЕ гейтит (membership в тике исполняется раньше
-        // доставки пароля).
+        // выдать пароль + подтвердить доставку (HTTP 200; бюджет NodeBootSec);
+        // instances-ключ и проверка кредов агентом — после promote (05 §2). Фаза
+        // password тика этот promote НЕ гейтит (membership в тике исполняется
+        // раньше доставки пароля).
         var delivered = await passwordDelivery.DeliverAndConfirmAsync(member.K, progress: null, ct);
         if (!delivered.IsSuccess)
             return Result.Failed(delivered.Error!);

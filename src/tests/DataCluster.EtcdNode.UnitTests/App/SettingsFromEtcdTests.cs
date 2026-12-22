@@ -201,6 +201,11 @@ public class SettingsFromEtcdTests
     private static EtcdHttpException AuthError()
         => new(Endpoint, 401, "{\"error\":\"etcdserver: user name is empty\",\"code\":16}");
 
+    // Фактический ответ etcd v3.5.21 на клиентский KV-RPC learner'а (managed-член
+    // до promote — learner, arch/etcdnode/05-membership.md §2).
+    private static EtcdHttpException LearnerError()
+        => new(Endpoint, 503, "{\"error\":\"etcdserver: rpc not supported for learner\",\"code\":14}");
+
     [Fact]
     public async Task LoadAsync_Managed_AuthErrorWithoutCreds_ReturnsEnvFallback()
     {
@@ -241,6 +246,93 @@ public class SettingsFromEtcdTests
         loaded.Docker.Network.Should().Be("env-contour");
         loaded.Docker.Hosts.Should().ContainSingle().Which.Name.Should().Be("local");
         gateway.RangeCalls.Should().Be(1);
+    }
+
+    // Managed-член до promote — learner: range /settings/** без кредов получает
+    // 503 «rpc not supported for learner» (не auth-ошибка) → тот же env-фоллбек,
+    // API поднимается на env-серте (05-membership.md §2, 01-agent.md §4).
+    [Theory]
+    [InlineData("managed")]
+    [InlineData("external")]
+    public async Task LoadAsync_Learner503WithoutCreds_ReturnsEnvFallback(string role)
+    {
+        var gateway = new FakeEtcdGateway(new Dictionary<string, string>())
+        {
+            RangeError = LearnerError(),
+        };
+        var env = role == "managed"
+            ? new Dictionary<string, string?> { ["ETCDNODE_ROLE"] = "managed" }
+            : Env();
+
+        var loaded = await EtcdNodeEnv.LoadAsync(
+            gateway, Endpoint, k => env.TryGetValue(k, out var v) ? v : null,
+            ct: TestContext.Current.CancellationToken);
+
+        loaded.Role.Should().Be(role == "managed" ? EtcdNodeRole.Managed : EtcdNodeRole.External);
+        loaded.ConfigSource.Should().Be("env-fallback", "learner 503 до promote → env fallback for API startup");
+        loaded.NodeName.Should().NotBeNullOrWhiteSpace();
+        loaded.Thresholds.NodeBootSec.Should().Be(role == "managed" ? 100 : 60);
+        loaded.Api.AdvertiseUrl.Should().StartWith("https://");
+        gateway.RangeCalls.Should().Be(1);
+    }
+
+    // Толерантность — только к фактическому ответу learner (503 + текст). Иной
+    // 503 или тот же текст с другим кодом — по-прежнему fail-fast.
+    [Theory]
+    [InlineData(503, "{\"error\":\"etcdserver: request timed out\",\"code\":14}")]
+    [InlineData(500, "{\"error\":\"etcdserver: rpc not supported for learner\",\"code\":14}")]
+    public async Task LoadAsync_NonLearner503_StillFailsFast(int statusCode, string body)
+    {
+        var gateway = new FakeEtcdGateway(new Dictionary<string, string>())
+        {
+            RangeError = new EtcdHttpException(Endpoint, statusCode, body),
+        };
+        var env = new Dictionary<string, string?> { ["ETCDNODE_ROLE"] = "managed" };
+
+        var act = async () => await EtcdNodeEnv.LoadAsync(
+            gateway, Endpoint, k => env.TryGetValue(k, out var v) ? v : null,
+            ct: TestContext.Current.CancellationToken);
+
+        await act.Should().ThrowAsync<InvalidOperationException>()
+            .WithMessage("*etcd settings range failed*");
+    }
+
+    [Fact]
+    public async Task LoadAsync_External_InvalidEnvWithLearner503_StillFailsFastBeforeRange()
+    {
+        var gateway = new FakeEtcdGateway(new Dictionary<string, string>())
+        {
+            RangeError = LearnerError(),
+        };
+        var env = Env();
+        env["ETCDNODE_THRESHOLDS__NODE_BOOT_SEC"] = "0";
+
+        var act = async () => await EtcdNodeEnv.LoadAsync(
+            gateway, Endpoint, k => env.TryGetValue(k, out var v) ? v : null,
+            ct: TestContext.Current.CancellationToken);
+
+        var ex = await act.Should().ThrowAsync<InvalidOperationException>();
+        ex.Which.Message.Should().Contain("invalid thresholds",
+            "genuine env configuration errors stay fail-fast");
+        gateway.RangeCalls.Should().Be(0, "env validation runs before any etcd read");
+    }
+
+    [Fact]
+    public async Task LoadAsync_Seed_Learner503Gateway_StillEnvOnlyNoRange()
+    {
+        var gateway = new FakeEtcdGateway(new Dictionary<string, string>())
+        {
+            RangeError = LearnerError(),
+        };
+        var seedEnv = Env();
+        seedEnv["ETCDNODE_ROLE"] = "seed";
+
+        var seed = await EtcdNodeEnv.LoadAsync(
+            gateway, Endpoint, k => seedEnv.TryGetValue(k, out var v) ? v : null,
+            ct: TestContext.Current.CancellationToken);
+
+        seed.ConfigSource.Should().Be("env-fallback");
+        gateway.RangeCalls.Should().Be(0, "seed path is unchanged: env only, no etcd read");
     }
 
     [Fact]

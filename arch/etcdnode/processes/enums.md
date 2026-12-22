@@ -11,8 +11,8 @@
 | Значение | Что означает | Кто пишет | Выходы |
 |---|---|---|---|
 | `NOT_INITIALIZED` | Лист узла создан до member-add; узел ещё не заявлен членом | агент-лидер (подготовка add) | `PROVISIONING` — [A](a-membership.md) |
-| `PROVISIONING` | Член добавлен (learner), контейнер создан/пересоздан, API отвечает; пароль ещё не подтверждён или promote не прошёл | агент-лидер | `RUNNING` — promote + подтверждённый подъём [A](a-membership.md)/[B](b-node-supervisor.md) |
-| `RUNNING` | Член voting, auth etcd подтверждена, health-проба клиентской грани отвечает | агент-лидер | `UNREACHABLE` — молчание дольше `NodeDeadSec` или член unstarted [B](b-node-supervisor.md); вывод — [A](a-membership.md) |
+| `PROVISIONING` | Член добавлен (learner), контейнер создан/пересоздан, API отвечает; доставка пароля не подтверждена (200) или promote не прошёл | агент-лидер | `RUNNING` — promote + подтверждённый подъём [A](a-membership.md)/[B](b-node-supervisor.md) |
+| `RUNNING` | Член voting (promote выполнен); агент подтверждает auth etcd (`ETCD_AUTHENTICATED`) и пишет `/etcd/instances/<id>` после promote ([05-membership.md](../05-membership.md) §2); health-проба клиентской грани отвечает | агент-лидер | `UNREACHABLE` — молчание дольше `NodeDeadSec` или член unstarted [B](b-node-supervisor.md); вывод — [A](a-membership.md) |
 | `UNREACHABLE` | Узел молчит/unstarted дольше `NodeDeadSec`; деструктива нет | агент-лидер | `RUNNING` — возврат пробы [B](b-node-supervisor.md); вывод при авто-замене — [A](a-membership.md) |
 | `REMOVING` | Идёт вывод узла (перебор/замена) | агент-лидер | листы `nodes/<k>/*` удаляются — [A](a-membership.md) |
 
@@ -86,8 +86,8 @@ Docker-политика перезапуска контейнеров EtcdNode �
 | Значение | Что означает | Где переходы |
 |---|---|---|
 | `PASSWORD_UNSET` | пароля в памяти нет | [G](g-etcd-auth.md) §3 |
-| `PASSWORD_SENDING` | лидер отправил пароль, подтверждения нет | [G](g-etcd-auth.md) §3 |
-| `PASSWORD_CONFIRMED` | агент подтвердил аутентификацию | [G](g-etcd-auth.md) §3 |
+| `PASSWORD_SENDING` | лидер отправил пароль, HTTP 200 ещё не получен | [G](g-etcd-auth.md) §3 |
+| `PASSWORD_CONFIRMED` | доставка подтверждена: HTTP 200 на `POST /api/etcd/password` | [G](g-etcd-auth.md) §3 |
 | `PASSWORD_REJECTED` | агент отверг пароль: 409/ошибка | [G](g-etcd-auth.md) §3 |
 
 ## 8. Состояния останова узла

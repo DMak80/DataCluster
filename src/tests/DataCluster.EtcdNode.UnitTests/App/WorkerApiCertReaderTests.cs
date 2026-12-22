@@ -22,6 +22,15 @@ public class WorkerApiCertReaderTests
         }
     }
 
+    private sealed class FixedStatusHandler(HttpStatusCode status, string body) : HttpMessageHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
+            => Task.FromResult(new HttpResponseMessage(status)
+            {
+                Content = new StringContent(body, Encoding.UTF8, "application/json"),
+            });
+    }
+
     [Fact]
     public async Task ReadAsync_UsesEtcdnodeCertKey_OnLocalEndpoint()
     {
@@ -49,6 +58,27 @@ public class WorkerApiCertReaderTests
 
         result.Status.Should().Be(ManagedCertStatus.Missing);
         handler.RequestBody.Should().NotBeNull("the request must be sent before the client is disposed");
+    }
+
+    // Managed-член до promote — learner: etcd отвечает на чтение ключа серта 503
+    // «rpc not supported for learner» (не auth-ошибка и не битый ключ). Это
+    // Unreachable → env-серт + warning, НЕ Broken/fail-fast (05-membership.md §2).
+    [Fact]
+    public async Task ReadAsync_Learner503_ReturnsUnreachable_NotBroken()
+    {
+        var handler = new FixedStatusHandler(
+            HttpStatusCode.ServiceUnavailable,
+            """{"error":"etcdserver: rpc not supported for learner","code":14}""");
+        using var http = new HttpClient(handler);
+
+        var result = await WorkerApiCertReader.ReadAsync(
+            http, "http://localhost:2379", "etcdnode", CancellationToken.None);
+
+        result.Status.Should().Be(ManagedCertStatus.Unreachable,
+            "learner 503 → env-серт + warning, не Broken");
+        result.Error.Should().Contain("503");
+        result.CertPem.Should().BeNull();
+        result.KeyPem.Should().BeNull();
     }
 
     [Fact]

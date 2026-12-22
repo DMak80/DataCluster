@@ -186,8 +186,14 @@ ETCDNODE_ROLE=managed|seed|external
   пароля от стартовой панели → member check → bootstrap auth →
   bootstrap-записи → переключение доверия API на CA контура → циклы;
   для managed/external — API на env-серте → проба auth → пароль от лидера
-  ([10-etcd-auth.md](10-etcd-auth.md) §3) → циклы. Ошибка любого шага —
-  fail-fast (supervisord перезапускает агента, `autorestart=true`).
+  ([10-etcd-auth.md](10-etcd-auth.md) §3) → циклы. Managed-член до promote —
+  learner: его клиентские KV-RPC отвергаются 503
+  ([05-membership.md](05-membership.md) §2), поэтому стартовое чтение
+  `/settings/**` и серта API до promote идёт по env-фоллбеку, а проба auth
+  остаётся в `AUTH_PROBE`; после promote (voter) агент подтверждает креды
+  (`ETCD_AUTHENTICATED`), перечитывает `/settings/**` и открывает гейт
+  циклов. Ошибка любого шага — fail-fast (supervisord перезапускает
+  агента, `autorestart=true`).
 - **Старт**: ClaimStore ставит и продлевает lease-ключи `/etcd/instances/<id>`
   и `/etcd/api/<id>` (lease TTL 15 с, keepalive-цикл 5 с), пытается
   захватить единый лидер-клейм `/etcd/leader` (txn `version==0`, lease TTL
