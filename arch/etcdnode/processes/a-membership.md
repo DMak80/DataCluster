@@ -16,11 +16,11 @@ env-фоллбеком; live-применение обновлённых зна�
 
 ```
 A0 кворум-гейт: /v3/maintenance/status → LeaderMemberId; лидера нет —
-   наблюдательный тик (состав не трогаем); member list — с localhost:2379 своего узла; членов делим на managed (peer-URL паттерн
+   наблюдательный тик (состав не трогаем); member list — с localhost:2379 своего узла (мутирующие member-RPC — на клиентский URL лидера etcd, [05-membership.md](../05-membership.md) §6); членов делим на managed (peer-URL паттерн
    http://etcd-node-<k>:2380) и external
 A1 декларация: /etcd/config нет/битая — только наблюдение (N=0), тик успешен
 A2 резюм: managed-член в state=PROVISIONING — доводим (контейнер без
-   host-публикаций, затем promote); перед promote — выдача пароля и
+   host-публикаций, затем promote — клиентский URL лидера etcd, [05-membership.md](../05-membership.md) §6); перед promote — выдача пароля и
    подтверждение доставки (HTTP 200; managed до promote — learner, его
    KV-RPC отвергаются — [05-membership.md](../05-membership.md) §2,
    переходы — [g-etcd-auth.md](g-etcd-auth.md) §3); проверка кредов
@@ -47,7 +47,7 @@ A5 недобор (managed < N): добавление —
    promote, [05-membership.md](../05-membership.md) §2); не поднялся или
    не получил подтверждения доставки в бюджете — член выводится (том не
    создан), повтор следующим тиком новым номером;
-   фаза promoting: promote learner (etcd отвергает промоут отстающего —
+   фаза promoting: promote learner (клиентский URL лидера etcd — [05-membership.md](../05-membership.md) §6; etcd отвергает промоут отстающего —
    transient, ретрай тиком; уже-voting — сверка по факту ДО вызова) →
    state=RUNNING (voting; агент подтверждает креды — ETCD_AUTHENTICATED —
    и пишет /etcd/instances/<id> после promote) → фаза done

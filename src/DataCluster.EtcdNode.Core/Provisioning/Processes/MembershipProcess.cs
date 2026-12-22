@@ -132,8 +132,9 @@ public sealed class MembershipProcess(
         if (!placedPut.IsSuccess)
             return Result.Failed(placedPut.Error!);
 
-        // Член: learner по peer-URL имени сети (детект-паттерн).
-        var added = await MemberFailoverAsync(
+        // Член: learner по peer-URL имени сети (детект-паттерн). Мутирующий
+        // member-RPC — на клиентский URL лидера etcd (05-membership.md §6).
+        var added = await MemberMutationAsync(
             (e, c) => gateway.MemberAddAsync(
                 e, [$"http://etcd-node-{k}:2380"], isLearner: true, c), ct);
         if (!added.IsSuccess)
@@ -263,7 +264,7 @@ public sealed class MembershipProcess(
         }
 
         await journal.WriteAsync(Op, "promoting", claims.InstanceId, null, ct);
-        var promoted = await MemberPromoteFailoverAsync(member.Member.Id, ct);
+        var promoted = await MemberPromoteAsync(member.Member.Id, ct);
         if (!promoted.IsSuccess)
             return Result.Failed(promoted.Error!);
         var put = await PutFailoverAsync(
@@ -278,7 +279,7 @@ public sealed class MembershipProcess(
     {
         await journal.WriteAsync(Op, phase, claims.InstanceId, null, ct);
 
-        var removed = await MemberRemoveFailoverAsync(memberId, ct);
+        var removed = await MemberRemoveAsync(memberId, ct);
         if (!removed.IsSuccess)
             return Result.Failed(removed.Error!);
 
@@ -388,50 +389,60 @@ public sealed class MembershipProcess(
             last.Error ?? new EtcdUnreachableException("etcd endpoints are not set"));
     }
 
-    private async Task<Result<T>> MemberFailoverAsync<T>(
+    // Мутирующие member-RPC (add learner/remove/promote) — только на клиентский
+    // URL лидера etcd (05-membership.md §6): etcd v3.5.21 при включённом auth
+    // теряет контекст аутентификации при переадресации member-мутации с
+    // follower'а на лидера по peer-каналу («auth: user name is empty»).
+    // Чтения (status/member list/KV) — по-прежнему с localhost своего узла.
+    private async Task<Result<T>> MemberMutationAsync<T>(
         Func<string, CancellationToken, Task<Result<T>>> call, CancellationToken ct)
     {
-        Result<T> last = default;
-        foreach (var endpoint in endpoints)
-        {
-            var result = await call(endpoint, ct);
-            if (result.IsSuccess)
-                return result;
-            last = result;
-        }
-
-        return Result<T>.Failed(
-            last.Error ?? new EtcdUnreachableException("etcd endpoints are not set"));
+        var leader = await LeaderEndpointAsync(ct);
+        if (!leader.IsSuccess)
+            return Result<T>.Failed(leader.Error!);
+        return await call(leader.Value, ct);
     }
 
-    private async Task<Result> MemberRemoveFailoverAsync(ulong memberId, CancellationToken ct)
+    private async Task<Result> MemberMutationAsync(
+        Func<string, CancellationToken, Task<Result>> call, CancellationToken ct)
     {
-        Result last = default;
-        foreach (var endpoint in endpoints)
-        {
-            var removed = await gateway.MemberRemoveAsync(endpoint, memberId, ct);
-            if (removed.IsSuccess)
-                return removed;
-            last = removed;
-        }
-
-        return Result.Failed(
-            last.Error ?? new EtcdUnreachableException("etcd endpoints are not set"));
+        var leader = await LeaderEndpointAsync(ct);
+        if (!leader.IsSuccess)
+            return Result.Failed(leader.Error!);
+        return await call(leader.Value, ct);
     }
 
-    private async Task<Result> MemberPromoteFailoverAsync(ulong memberId, CancellationToken ct)
-    {
-        Result last = default;
-        foreach (var endpoint in endpoints)
-        {
-            var promoted = await gateway.MemberPromoteAsync(endpoint, memberId, ct);
-            if (promoted.IsSuccess)
-                return promoted;
-            last = promoted;
-        }
+    private Task<Result> MemberRemoveAsync(ulong memberId, CancellationToken ct)
+        => MemberMutationAsync((e, c) => gateway.MemberRemoveAsync(e, memberId, c), ct);
 
-        return Result.Failed(
-            last.Error ?? new EtcdUnreachableException("etcd endpoints are not set"));
+    private Task<Result> MemberPromoteAsync(ulong memberId, CancellationToken ct)
+        => MemberMutationAsync((e, c) => gateway.MemberPromoteAsync(e, memberId, c), ct);
+
+    // Клиентский URL лидера etcd: LeaderMemberId из /v3/maintenance/status → член
+    // member list → его ClientUrls[0] (непустой). Лидер не определён/недоступен
+    // (нет LeaderMemberId, члена нет в списке, пустой client URL) — transient-
+    // ошибка (повтор тиком), без fallback на localhost (05-membership.md §6).
+    private async Task<Result<string>> LeaderEndpointAsync(CancellationToken ct)
+    {
+        var status = await StatusFailoverAsync(ct);
+        if (!status.IsSuccess)
+            return Result<string>.Failed(status.Error!);
+        if (status.Value.LeaderMemberId is not { } leaderId)
+            return Result<string>.Failed(new ApplicationException(
+                "etcd has no leader — member mutation deferred to next tick"));
+
+        var members = await MemberListFailoverAsync(ct);
+        if (!members.IsSuccess)
+            return Result<string>.Failed(members.Error!);
+        var leader = members.Value.FirstOrDefault(m => m.Id == leaderId);
+        if (leader is null)
+            return Result<string>.Failed(new ApplicationException(
+                $"etcd leader member {leaderId} is absent from member list — member mutation deferred to next tick"));
+        var endpoint = leader.ClientUrls.FirstOrDefault(url => !string.IsNullOrWhiteSpace(url));
+        if (endpoint is null)
+            return Result<string>.Failed(new ApplicationException(
+                $"etcd leader member {leaderId} has no client URL — member mutation deferred to next tick"));
+        return Result<string>.Success(endpoint);
     }
 
     private async Task<Result<Kv?>> GetFailoverAsync(string key, CancellationToken ct)

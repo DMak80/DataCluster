@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Net.Http.Json;
 using System.Text;
 using System.Text.Json;
@@ -84,11 +85,19 @@ public sealed class EtcdGateway(HttpClient httpClient, EtcdCredentialStore? cred
         NumberHandling = JsonNumberHandling.AllowReadingFromString,
     };
 
-    // Текущий токен аутентификации (null — нет токена: без кредов либо auth выключен).
-    private string? _token;
+    // Токен аутентификации — на каждый endpoint свой (словарь endpoint→token):
+    // простой токен etcd v3.5.21 выдаёт член, к которому идёт запрос, и другой
+    // член его не принимает; запрос к лидеру etcd (мутирующие member-RPC —
+    // arch/etcdnode/05-membership.md §6) получает токен у лидера
+    // (arch/etcdnode/10-etcd-auth.md §2). Отсутствие записи — нет токена:
+    // без кредов либо auth выключен.
+    private readonly ConcurrentDictionary<string, string> _tokens = new(StringComparer.Ordinal);
 
-    // Доступ к токену сериализуется: один поток аутентифицирует, остальные ждут.
-    private readonly SemaphoreSlim _authGate = new(1, 1);
+    // Доступ к токену endpoint сериализуется: один поток аутентифицирует, остальные ждут.
+    private readonly ConcurrentDictionary<string, SemaphoreSlim> _authGates = new(StringComparer.Ordinal);
+
+    private string? TokenFor(string endpoint)
+        => _tokens.TryGetValue(endpoint, out var token) ? token : null;
 
     public async Task<Result<IReadOnlyList<Kv>>> RangeAsync(string endpoint, string prefix, CancellationToken ct)
     {
@@ -191,7 +200,7 @@ public sealed class EtcdGateway(HttpClient httpClient, EtcdCredentialStore? cred
             var error = new EtcdHttpException(endpoint, (int)response.StatusCode, errorBody);
             if (retryOnStaleToken && error.IsStaleTokenError)
             {
-                _token = null;
+                _tokens.TryRemove(endpoint, out _);
                 return await SnapshotAsync(endpoint, ct, retryOnStaleToken: false);
             }
 
@@ -215,7 +224,7 @@ public sealed class EtcdGateway(HttpClient httpClient, EtcdCredentialStore? cred
                 Encoding.UTF8,
                 "application/json"),
         };
-        if (_token is { } token)
+        if (TokenFor(endpoint) is { } token)
             request.Headers.TryAddWithoutValidation("Authorization", token);
 
         return await httpClient.SendAsync(request, ct);
@@ -462,7 +471,7 @@ public sealed class EtcdGateway(HttpClient httpClient, EtcdCredentialStore? cred
         catch (EtcdHttpException e) when (e.IsStaleTokenError)
         {
             // Токен устарел (перезапуск etcd / истечение): пересоздать и повторить один раз.
-            _token = null;
+            _tokens.TryRemove(endpoint, out _);
             await EnsureAuthenticatedAsync(endpoint, ct);
             return await SendOnceAsync<T>(endpoint, path, body, ct);
         }
@@ -479,7 +488,7 @@ public sealed class EtcdGateway(HttpClient httpClient, EtcdCredentialStore? cred
                 Encoding.UTF8,
                 "application/json"),
         };
-        if (_token is { } token)
+        if (TokenFor(endpoint) is { } token)
             request.Headers.TryAddWithoutValidation("Authorization", token);
 
         using var response = await httpClient.SendAsync(request, ct);
@@ -501,19 +510,20 @@ public sealed class EtcdGateway(HttpClient httpClient, EtcdCredentialStore? cred
     {
         if (credentials is not { HasValue: true })
             return;
-        if (_token is not null)
+        if (_tokens.ContainsKey(endpoint))
             return;
 
-        await _authGate.WaitAsync(ct);
+        var gate = _authGates.GetOrAdd(endpoint, _ => new SemaphoreSlim(1, 1));
+        await gate.WaitAsync(ct);
         try
         {
-            if (_token is not null)
+            if (_tokens.ContainsKey(endpoint))
                 return; // другой поток уже аутентифицировал
             await AuthenticateAsync(endpoint, ct);
         }
         finally
         {
-            _authGate.Release();
+            gate.Release();
         }
     }
 
@@ -521,7 +531,12 @@ public sealed class EtcdGateway(HttpClient httpClient, EtcdCredentialStore? cred
     // в исключениях/строках не появляется (ответ его не содержит). При выключенном
     // auth etcd («authentication is not enabled») — токен не нужен: запросы идут
     // без него (auth могут включить позже — повторная аутентификация на следующем
-    // запросе; окно короткое: бутстрап seed).
+    // запросе; окно короткое: бутстрап seed). Learner до promote отвергает
+    // authenticate 503 «rpc not supported for learner» (etcd v3.5.21 разрешает
+    // learner'у только maintenance Status и serializable Range) — это не
+    // auth-ошибка (arch/etcdnode/05-membership.md §2): токен не нужен, запрос
+    // идёт без него (health-проба status learner'а); KV-RPC learner'а всё равно
+    // отвергаются 503 вызывающему.
     private async Task AuthenticateAsync(string endpoint, CancellationToken ct)
     {
         if (!credentials!.TryGet(out var user, out var password))
@@ -533,14 +548,14 @@ public sealed class EtcdGateway(HttpClient httpClient, EtcdCredentialStore? cred
             response = await SendOnceAsync<AuthenticateResponse>(
                 endpoint, "/v3/auth/authenticate", new { name = user, password }, ct);
         }
-        catch (EtcdHttpException e) when (e.IsAuthNotEnabled)
+        catch (EtcdHttpException e) when (e.IsAuthNotEnabled || e.IsLearnerUnsupported)
         {
             return;
         }
 
-        _token = response.Token is { Length: > 0 } token
-            ? token
-            : throw new EtcdHttpException(endpoint, 500, "authenticate response has no token");
+        if (response.Token is not { Length: > 0 } token)
+            throw new EtcdHttpException(endpoint, 500, "authenticate response has no token");
+        _tokens[endpoint] = token;
     }
 
     private static string ToB64(string value)

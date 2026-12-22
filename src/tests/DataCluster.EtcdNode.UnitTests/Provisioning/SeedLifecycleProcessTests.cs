@@ -26,8 +26,8 @@ public class SeedLifecycleProcessTests
     }
 
     private static EtcdMember Managed(int k, bool leaf = false, ulong? id = null)
-        => new(id ?? (ulong)(100 + k), $"etcd-node-{k}", [$"http://etcd-node-{k}:2380"], [], leaf);
-    private static EtcdMember Seed(ulong id = 1) => new(id, "etcd-seed", ["http://etcd-seed:2380"], [], false);
+        => new(id ?? (ulong)(100 + k), $"etcd-node-{k}", [$"http://etcd-node-{k}:2380"], [$"http://etcd-node-{k}:2379"], leaf);
+    private static EtcdMember Seed(ulong id = 1) => new(id, "etcd-seed", ["http://etcd-seed:2380"], ["http://etcd-seed:2379"], false);
 
     private static (FakeSeedGateway Gateway, RecordingSelfStop Stop, SeedLifecycleProcess Process) Rig(
         int declared, ulong? etcdLeaderId, params EtcdMember[] members)
@@ -67,7 +67,7 @@ public class SeedLifecycleProcessTests
     [InlineData(1, false, "RUNNING", "RUNNING", false)]
     public async Task Condition_NManagedVotingRunning(int declared, bool learner2, string s1, string s2, bool met)
     {
-        var (gw, _, p) = Rig(declared, 777, Seed(), Managed(1), Managed(2, leaf: learner2));
+        var (gw, _, p) = Rig(declared, 101, Seed(), Managed(1), Managed(2, leaf: learner2));
         gw.Store[EtcdDomainKeys.StateKey(1)] = $"\"{s1}\"";
         gw.Store[EtcdDomainKeys.StateKey(2)] = $"\"{s2}\"";
         var config = EtcdConfigJson.Parse(gw.Store[EtcdDomainKeys.ConfigKey]);
@@ -86,7 +86,7 @@ public class SeedLifecycleProcessTests
     [Fact]
     public async Task SeedNotEtcdLeader_RemovesSelfThenStops_WithoutMoveLeader()
     {
-        var (gw, stop, p) = Rig(1, 777, Seed(), Managed(1));
+        var (gw, stop, p) = Rig(1, 101, Seed(), Managed(1));
         gw.Store[EtcdDomainKeys.StateKey(1)] = $"\"{ManagedNodeStates.Running}\"";
 
         (await p.TickAsync(TestContext.Current.CancellationToken)).Should().Be(SeedLifecycleState.WaitingComposition);
@@ -159,7 +159,7 @@ public class SeedLifecycleProcessTests
     [Fact]
     public async Task RemoveFailure_Retries_ThenMemberAlreadyAbsent_GoesToStopping()
     {
-        var (gw, stop, p) = Rig(1, 777, Seed(), Managed(1));
+        var (gw, stop, p) = Rig(1, 101, Seed(), Managed(1));
         gw.Store[EtcdDomainKeys.StateKey(1)] = $"\"{ManagedNodeStates.Running}\"";
         var failRemove = true;
         gw.MemberRemoveOverride = (_, _) => failRemove ? Result.Failed(new ApplicationException("unhealthy")) : Result.Success();
@@ -187,7 +187,7 @@ public class SeedLifecycleProcessTests
     public async Task MemberAlreadyAbsent_GoesStopping_WithoutMemberRemove()
     {
         // seed уже нет в member list (повтор после потерянного ответа remove) — только останов.
-        var (gw, stop, p) = Rig(1, 777, Managed(1));
+        var (gw, stop, p) = Rig(1, 101, Managed(1));
         gw.Store[EtcdDomainKeys.StateKey(1)] = $"\"{ManagedNodeStates.Running}\"";
         (await p.TickAsync(TestContext.Current.CancellationToken)).Should().Be(SeedLifecycleState.Stopping);
         gw.MemberRemoveCalls.Should().BeEmpty();
@@ -198,7 +198,7 @@ public class SeedLifecycleProcessTests
     [Fact]
     public async Task ConditionLostBeforeRemove_ReturnsToWaiting_SeedStaysMember()
     {
-        var (gw, stop, p) = Rig(1, 777, Seed(), Managed(1));
+        var (gw, stop, p) = Rig(1, 101, Seed(), Managed(1));
         gw.Store[EtcdDomainKeys.StateKey(1)] = $"\"{ManagedNodeStates.Running}\"";
         await p.TickAsync(TestContext.Current.CancellationToken); // -> WaitingComposition
         (await p.TickAsync(TestContext.Current.CancellationToken)).Should().Be(SeedLifecycleState.RemovingSelf);
@@ -229,7 +229,7 @@ public class SeedLifecycleProcessTests
             SeedLifecycleState.Observing,
             "WAITING_COMPOSITION without declaration observes");
 
-        var (gw2, _, p2) = Rig(1, 777, Seed(), Managed(1));
+        var (gw2, _, p2) = Rig(1, 101, Seed(), Managed(1));
         gw2.Store[EtcdDomainKeys.StateKey(1)] = $"\"{ManagedNodeStates.Running}\"";
         (await p2.TickAsync(TestContext.Current.CancellationToken)).Should().Be(SeedLifecycleState.WaitingComposition);
         (await p2.TickAsync(TestContext.Current.CancellationToken)).Should().Be(SeedLifecycleState.RemovingSelf);
@@ -237,6 +237,63 @@ public class SeedLifecycleProcessTests
         (await p2.TickAsync(TestContext.Current.CancellationToken)).Should().Be(
             SeedLifecycleState.WaitingComposition,
             "N=0 from REMOVING_SELF returns to WAITING_COMPOSITION per canon");
+    }
+
+    // member remove — мутирующий member-RPC: адресуется клиентскому URL лидера
+    // etcd (05-membership.md §6), а не localhost своего узла (при включённом auth
+    // мутация через follower рискованна).
+    [Fact]
+    public async Task RemoveSelf_UsesLeaderClientUrl_NotLocalhost()
+    {
+        var (gw, _, p) = Rig(1, 101, Seed(), Managed(1)); // лидер etcd — managed etcd-node-1
+        gw.Store[EtcdDomainKeys.StateKey(1)] = $"\"{ManagedNodeStates.Running}\"";
+
+        (await p.TickAsync(TestContext.Current.CancellationToken)).Should().Be(SeedLifecycleState.WaitingComposition);
+        (await p.TickAsync(TestContext.Current.CancellationToken)).Should().Be(SeedLifecycleState.RemovingSelf);
+        (await p.TickAsync(TestContext.Current.CancellationToken)).Should().Be(SeedLifecycleState.Stopping);
+
+        gw.MemberRemoveCalls.Should().ContainSingle();
+        gw.MemberRemoveCalls[0].MemberId.Should().Be(1UL);
+        gw.MemberRemoveCalls[0].Endpoint.Should().Be("http://etcd-node-1:2379",
+            "member remove — на ClientUrls[0] лидера etcd, не на localhost");
+        gw.MemberRemoveCalls[0].Endpoint.Should().NotBe("http://localhost:2379");
+    }
+
+    // Лидер etcd не определён (LeaderMemberId отсутствует в member list) —
+    // transient: остаёмся в REMOVING_SELF, member remove не шлётся (без fallback
+    // на localhost), повтор следующим тиком.
+    [Fact]
+    public async Task RemoveSelf_LeaderUnresolved_StaysRemoving_NoLocalhostFallback()
+    {
+        var (gw, stop, p) = Rig(1, 777, Seed(), Managed(1));
+        gw.Store[EtcdDomainKeys.StateKey(1)] = $"\"{ManagedNodeStates.Running}\"";
+
+        (await p.TickAsync(TestContext.Current.CancellationToken)).Should().Be(SeedLifecycleState.WaitingComposition);
+        (await p.TickAsync(TestContext.Current.CancellationToken)).Should().Be(SeedLifecycleState.RemovingSelf);
+        (await p.TickAsync(TestContext.Current.CancellationToken)).Should().Be(SeedLifecycleState.RemovingSelf,
+            "лидер не определён — transient-отказ, повтор тиком");
+
+        gw.MemberRemoveCalls.Should().BeEmpty("без fallback на localhost при неопределённом лидере etcd");
+        stop.Calls.Should().BeEmpty();
+    }
+
+    // Лидер etcd определён, но его client URL пуст — тоже transient, без
+    // member remove на localhost.
+    [Fact]
+    public async Task RemoveSelf_LeaderWithoutClientUrl_StaysRemoving_NoLocalhostFallback()
+    {
+        var (gw, stop, p) = Rig(1, 101, Seed(), Managed(1));
+        gw.Store[EtcdDomainKeys.StateKey(1)] = $"\"{ManagedNodeStates.Running}\"";
+        // Лидер — managed id 101, но без client URL.
+        gw.Members = [Seed(), new EtcdMember(101, "etcd-node-1", ["http://etcd-node-1:2380"], [], false)];
+
+        (await p.TickAsync(TestContext.Current.CancellationToken)).Should().Be(SeedLifecycleState.WaitingComposition);
+        (await p.TickAsync(TestContext.Current.CancellationToken)).Should().Be(SeedLifecycleState.RemovingSelf);
+        (await p.TickAsync(TestContext.Current.CancellationToken)).Should().Be(SeedLifecycleState.RemovingSelf,
+            "client URL лидера не определён — transient-отказ");
+
+        gw.MemberRemoveCalls.Should().BeEmpty("без fallback на localhost");
+        stop.Calls.Should().BeEmpty();
     }
 
     // N1: длинный seed-тик (несколько медленных проб кандидатов подряд)

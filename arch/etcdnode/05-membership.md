@@ -104,8 +104,18 @@ Member unstarted или недоступен И надзор не восстан
   сверка по факту ДО вызова). После пересоздания контейнера пароль выдаётся
   заново ([10-etcd-auth.md](10-etcd-auth.md) §3); `RUNNING` — voting-член
   (креды агент подтверждает и `/etcd/instances/<id>` пишет после promote, §2).
-- **Транспорт member-API** — `Shared.Etcd` `EtcdGateway` своего узла
-  (`http://localhost:2379`; списка endpoints в конфиге агента нет):
-  `MemberAddAsync` (isLearner), `MemberRemoveAsync`, `MemberPromoteAsync`
-  (HTTP JSON `/v3/cluster/member/*`); member list читается с localhost
-  своего узла.
+- **Транспорт member-API** — `Shared.Etcd` `EtcdGateway` (HTTP JSON
+  `/v3/cluster/member/*`; списка endpoints в конфиге агента нет):
+  - **мутирующие member-RPC** — `MemberAddAsync` (isLearner),
+    `MemberRemoveAsync`, `MemberPromoteAsync` — адресуются **клиентскому URL
+    лидера etcd**: `LeaderMemberId` из `/v3/maintenance/status` → член
+    member list → его `ClientUrls[0]` (непустой), с кредами `root`+пароль
+    ([10-etcd-auth.md](10-etcd-auth.md) §2); лидер не определён или
+    недоступен (нет `LeaderMemberId`, члена нет в списке, пустой client
+    URL) — transient-ошибка, повтор тиком, без fallback на localhost.
+    Причина: etcd v3.5.21 при включённом auth теряет контекст
+    аутентификации при переадресации member-мутации (promote и т.п.) с
+    follower'а на лидера etcd по peer-каналу (`auth: user name is empty`) —
+    мутация через follower отвергается;
+  - **чтения** — member list, status, KV — по-прежнему с localhost:2379
+    своего узла.

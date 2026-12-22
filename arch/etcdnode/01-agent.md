@@ -71,8 +71,9 @@ supervisord, роли узла, env-конфигурация, API и адрес�
   host loopback (`127.0.0.1`), после бутстрапа публикация снимается;
   managed/external host-портов не имеют (детали — этап 2).
 - **Взаимодействие с etcd**: свой узел — всегда `http://localhost:2379`
-  (координация, lease/клеймы, member-API `/v3/cluster/*`, чтение
-  `/etcd/config`, снятие слепка `/v3/snapshot/save`). Списка endpoints в
+  (координация, lease/клеймы, member list, чтение
+  `/etcd/config`, снятие слепка `/v3/snapshot/save`; мутирующие member-RPC —
+  на клиентский URL лидера etcd, [05-membership.md](05-membership.md) §6). Списка endpoints в
   конфиге агента НЕТ. Статус/экспорт и обслуживание контура (compact +
   defrag) — клиент с failover: `localhost:2379` первым + client-грани членов
   из member list (имена сети `http://etcd-node-<j>:2379` — канон адресации

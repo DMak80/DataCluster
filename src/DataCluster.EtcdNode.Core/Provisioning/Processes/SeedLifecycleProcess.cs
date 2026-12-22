@@ -57,7 +57,9 @@ public static class SeedLifecycleRules
 // Автомат вывода seed-узла (arch/etcdnode/processes/d-seed-lifecycle.md):
 // состояние только в памяти, etcd-записей нет (свои instances/api держит
 // координационный слой); вызывается каждый тик ScanIntervalSec независимо от лидер-клейма
-// агента; все обращения к etcd — к своему localhost:2379.
+// агента; чтения и move-leader — к своему localhost:2379 (move-leader — seed
+// сам лидер etcd), member remove — на клиентский URL лидера etcd
+// (arch/etcdnode/05-membership.md §6).
 public sealed class SeedLifecycleProcess(
     IEtcdGateway gateway, IContainerSelfStop selfStop, string nodeName,
     string etcdEndpoint = EtcdDomainKeys.LocalEndpoint,
@@ -149,7 +151,13 @@ public sealed class SeedLifecycleProcess(
 
             case SeedLifecycleState.RemovingSelf:
                 if (!condition.Met) { State = SeedLifecycleState.WaitingComposition; return State; }
-                var removed = await MarkedAsync(() => gateway.MemberRemoveAsync(etcdEndpoint, seedMember.Id, ct));
+                // member remove — мутирующий member-RPC: на клиентский URL лидера
+                // etcd (05-membership.md §6), не на localhost. Лидер не определён
+                // (нет LeaderMemberId / члена нет в списке / пустой client URL) —
+                // transient: остаёмся в REMOVING_SELF, повтор следующим тиком.
+                var leaderEndpoint = LeaderClientUrl(members, etcdLeaderId);
+                if (leaderEndpoint is null) return State;
+                var removed = await MarkedAsync(() => gateway.MemberRemoveAsync(leaderEndpoint, seedMember.Id, ct));
                 if (!removed.IsSuccess)
                 {
                     // Ответ мог потеряться — сверяем факт по свежему member list.
@@ -171,6 +179,15 @@ public sealed class SeedLifecycleProcess(
 
     private static bool IsSeedEtcdLeader(EtcdMember seed, ulong? etcdLeaderId)
         => etcdLeaderId is { } id && id == seed.Id;
+
+    // Клиентский URL лидера etcd из фактов тика: LeaderMemberId → член member
+    // list → его ClientUrls[0] (непустой); null — лидер не определён (transient).
+    private static string? LeaderClientUrl(IReadOnlyList<EtcdMember> members, ulong? etcdLeaderId)
+    {
+        if (etcdLeaderId is not { } leaderId) return null;
+        var leader = members.FirstOrDefault(m => m.Id == leaderId);
+        return leader?.ClientUrls.FirstOrDefault(url => !string.IsNullOrWhiteSpace(url));
+    }
 
     // Здоровый managed-кандидат: voting, /etcd/nodes/<k>/state=RUNNING, отвечает
     // /v3/maintenance/status; детерминированно — с наименьшим k.

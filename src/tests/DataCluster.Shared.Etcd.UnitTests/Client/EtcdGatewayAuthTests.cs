@@ -16,15 +16,16 @@ public sealed class EtcdGatewayAuthTests
     // отвечает заготовленным ответом (решает responder по запросу).
     private sealed class FakeHandler(Func<HttpRequestMessage, string, (int Code, string Body)> responder) : HttpMessageHandler
     {
-        public readonly List<(string Path, string? Auth, string Body)> Requests = [];
+        public readonly List<(string Host, string Path, string? Auth, string Body)> Requests = [];
 
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
         {
             var body = request.Content is null ? string.Empty : await request.Content.ReadAsStringAsync(ct);
             request.Headers.TryGetValues("Authorization", out var values);
             var auth = values is null ? null : string.Join(",", values);
+            var host = request.RequestUri!.Host;
             var path = request.RequestUri!.AbsolutePath;
-            Requests.Add((path, auth, body));
+            Requests.Add((host, path, auth, body));
             var (code, respBody) = responder(request, body);
             return new HttpResponseMessage((HttpStatusCode)code)
             {
@@ -336,6 +337,157 @@ public sealed class EtcdGatewayAuthTests
         result.IsSuccess.Should().BeTrue();
         var snapshot = handler.Requests.Should().Contain(r => r.Path == "/v3/maintenance/snapshot").Subject;
         snapshot.Auth.Should().Be("snap-tok");
+    }
+
+    [Fact]
+    public async Task PerEndpointTokens_TwoEndpoints_EachAuthenticatedOwnToken_StaleOneDoesNotResetOther()
+    {
+        // Токен — у члена etcd, к которому идёт запрос (простой токен v3.5.21):
+        // каждый endpoint аутентифицируется своим токеном; stale-token одного
+        // endpoint не сбрасывает кэш токена другого.
+        const string endpointA = "http://etcd-a:2379";
+        const string endpointB = "http://etcd-b:2379";
+        var authCallsA = 0;
+        var authCallsB = 0;
+        var handler = new FakeHandler((req, _) =>
+        {
+            var host = req.RequestUri!.Host;
+            var path = req.RequestUri!.AbsolutePath;
+            if (path == "/v3/auth/authenticate")
+            {
+                if (host == "etcd-a")
+                {
+                    authCallsA++;
+                    return (200, authCallsA == 1
+                        ? """{"header":{},"token":"tok-a1"}"""
+                        : """{"header":{},"token":"tok-a2"}""");
+                }
+                if (host == "etcd-b")
+                {
+                    authCallsB++;
+                    return (200, """{"header":{},"token":"tok-b1"}""");
+                }
+                return (404, "{}");
+            }
+
+            if (path == "/v3/kv/range")
+            {
+                req.Headers.TryGetValues("Authorization", out var values);
+                var auth = values is null ? null : string.Join(",", values);
+                if (host == "etcd-a")
+                    return auth == "tok-a2"
+                        ? (200, """{"kvs":[]}""")
+                        : (401, """{"error":"etcdserver: invalid auth token","code":16}""");
+                if (host == "etcd-b")
+                    return auth == "tok-b1"
+                        ? (200, """{"kvs":[]}""")
+                        : (401, """{"error":"etcdserver: invalid auth token","code":16}""");
+                return (404, "{}");
+            }
+
+            return (404, "{}");
+        });
+        var gateway = NewGateway(handler, Store());
+
+        // A: первый токен tok-a1 отвергнут (401) → refresh своим токеном tok-a2 → повтор успешен.
+        (await gateway.RangeAsync(endpointA, "/a/", CancellationToken.None)).IsSuccess.Should().BeTrue();
+        // B: свой токен tok-b1 у своего endpoint; повтор B и повтор A берут кэш своих endpoint.
+        (await gateway.RangeAsync(endpointB, "/b/", CancellationToken.None)).IsSuccess.Should().BeTrue();
+        (await gateway.RangeAsync(endpointB, "/b/", CancellationToken.None)).IsSuccess.Should().BeTrue();
+        (await gateway.RangeAsync(endpointA, "/a/", CancellationToken.None)).IsSuccess.Should().BeTrue();
+
+        authCallsA.Should().Be(2, "A аутентифицирован своим токеном и обновлён при stale-token");
+        authCallsB.Should().Be(1, "B аутентифицирован один раз своим токеном; stale-token A не сбросил токен B");
+        var ranges = handler.Requests.Where(r => r.Path == "/v3/kv/range").ToList();
+        ranges.Should().HaveCount(5); // A: tok-a1 (401) → tok-a2; B×2: tok-b1; A: tok-a2 из кэша
+        ranges.Where(r => r.Host == "etcd-a").Select(r => r.Auth)
+            .Should().Equal("tok-a1", "tok-a2", "tok-a2");
+        ranges.Where(r => r.Host == "etcd-b").Select(r => r.Auth)
+            .Should().Equal("tok-b1", "tok-b1");
+    }
+
+    [Fact]
+    public async Task Snapshot_WithCredentials_UsesAndRefreshesTokenOfItsOwnEndpoint()
+    {
+        // Слепок несёт токен своего endpoint; stale-token слепка обновляет только
+        // токен этого endpoint и не сбрасывает кэш другого члена.
+        const string endpointA = "http://etcd-a:2379";
+        const string endpointB = "http://etcd-b:2379";
+        var authCallsA = 0;
+        var authCallsB = 0;
+        var handler = new FakeHandler((req, _) =>
+        {
+            var host = req.RequestUri!.Host;
+            var path = req.RequestUri!.AbsolutePath;
+            if (path == "/v3/auth/authenticate")
+            {
+                if (host == "etcd-a")
+                {
+                    authCallsA++;
+                    return (200, """{"header":{},"token":"tok-a"}""");
+                }
+                if (host == "etcd-b")
+                {
+                    authCallsB++;
+                    return (200, authCallsB == 1
+                        ? """{"header":{},"token":"tok-b1"}"""
+                        : """{"header":{},"token":"tok-b2"}""");
+                }
+                return (404, "{}");
+            }
+            if (path == "/v3/kv/range")
+                return (200, """{"kvs":[]}""");
+            if (path == "/v3/maintenance/snapshot")
+            {
+                req.Headers.TryGetValues("Authorization", out var values);
+                var auth = values is null ? null : string.Join(",", values);
+                return auth == "tok-b2"
+                    ? (200, """{"result":{"blob":"ARosAA=="}}""")
+                    : (401, """{"error":"etcdserver: invalid auth token","code":16}""");
+            }
+            return (404, "{}");
+        });
+        var gateway = NewGateway(handler, Store());
+
+        (await gateway.RangeAsync(endpointA, "/a/", CancellationToken.None)).IsSuccess.Should().BeTrue();
+        (await gateway.SnapshotSaveAsync(endpointB, CancellationToken.None)).IsSuccess.Should().BeTrue();
+        (await gateway.RangeAsync(endpointA, "/a/", CancellationToken.None)).IsSuccess.Should().BeTrue();
+
+        authCallsA.Should().Be(1, "токен endpoint A не сброшен stale-token-повтором слепка endpoint B");
+        authCallsB.Should().Be(2, "слепок получил токен у своего endpoint и обновил его при stale-token");
+        var snapshots = handler.Requests.Where(r => r.Path == "/v3/maintenance/snapshot").ToList();
+        snapshots.Should().HaveCount(2);
+        snapshots[0].Host.Should().Be("etcd-b");
+        snapshots[0].Auth.Should().Be("tok-b1");
+        snapshots[1].Host.Should().Be("etcd-b");
+        snapshots[1].Auth.Should().Be("tok-b2");
+        handler.Requests.Where(r => r.Path == "/v3/kv/range")
+            .Should().OnlyContain(r => r.Host == "etcd-a" && r.Auth == "tok-a");
+    }
+
+    [Fact]
+    public async Task LearnerEndpoint_AuthenticateRejectedAsLearner_RequestProceedsWithoutToken()
+    {
+        // Managed-член до promote — learner: etcd v3.5.21 отвергает на learner все
+        // RPC кроме maintenance Status и serializable Range (503 rpc not supported
+        // for learner), включая /v3/auth/authenticate. Это не auth-ошибка (05 §2):
+        // токен не нужен, запрос идёт без него (health-проба StatusAsync learner'а
+        // разрешена etcd и auth не требует); KV-RPC learner'а всё равно отвергаются 503.
+        var handler = new FakeHandler((req, _) => req.RequestUri!.AbsolutePath switch
+        {
+            "/v3/auth/authenticate" => (503, """{"error":"etcdserver: rpc not supported for learner","code":14}"""),
+            "/v3/maintenance/status" => (200, """{"header":{},"version":"3.5.21","leader":"1"}"""),
+            _ => (404, "{}"),
+        });
+        var gateway = NewGateway(handler, Store());
+
+        var result = await gateway.StatusAsync(Endpoint, CancellationToken.None);
+
+        result.IsSuccess.Should().BeTrue("health-проба status learner'а — не auth-ошибка, идёт без токена");
+        result.Value.LeaderMemberId.Should().Be(1);
+        var status = handler.Requests.Should().Contain(r => r.Path == "/v3/maintenance/status").Subject;
+        status.Auth.Should().BeNull("токена у learner-эндпоинта нет — запрос без Authorization");
+        handler.Requests.Should().Contain(r => r.Path == "/v3/auth/authenticate");
     }
 
     [Fact]

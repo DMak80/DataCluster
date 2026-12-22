@@ -47,7 +47,7 @@ seed не выводится.
 | `OBSERVING` | Декларации нет/битая или `N=0` | Вывода нет; агент штатно держит lease/API, работает в режиме наблюдения | Валидная декларация `N>0` → `WAITING_COMPOSITION` |
 | `WAITING_COMPOSITION` | Валидная декларация `N>0`, условие вывода НЕ выполнено | Вывода нет; seed остаётся участником; лидер (seed или иной агент) доводит состав по [A](a-membership.md) | Условие выполнено и seed — лидер etcd → `TRANSFERRING_LEADER`; условие выполнено и seed НЕ лидер etcd → `REMOVING_SELF`; декларация пропала/битая/`N=0` → `OBSERVING` |
 | `TRANSFERRING_LEADER` | Условие выполнено; seed — лидер etcd-кластера | Выбирает здорового managed-члена: голосующий, `/etcd/nodes/<k>/state=RUNNING`, отвечает `/v3/maintenance/status`; детерминированно — с наименьшим `<k>`; вызывает move-leader etcd этому члену | Успех → `REMOVING_SELF`; неудача/transient — остаётся в `TRANSFERRING_LEADER`, повтор на следующем тике, себя НЕ выводит; условие больше не выполнено → `WAITING_COMPOSITION`; seed уже не лидер etcd → `REMOVING_SELF` |
-| `REMOVING_SELF` | Условие выполнено и seed НЕ лидер etcd (или передача лидерства успешна) | Вызывает `member remove` для своего member id (peer-URL `http://etcd-seed:2380`) | Успех или член уже отсутствует в member list → `STOPPING`; transient-отказ — остаётся в `REMOVING_SELF`, повтор на следующем тике; до успешного вывода условие перестало выполняться → `WAITING_COMPOSITION` (seed остаётся участником) |
+| `REMOVING_SELF` | Условие выполнено и seed НЕ лидер etcd (или передача лидерства успешна) | Вызывает `member remove` для своего member id (peer-URL `http://etcd-seed:2380`) на клиентском URL лидера etcd ([05-membership.md](../05-membership.md) §6; лидер не определён/недоступен — transient) | Успех или член уже отсутствует в member list → `STOPPING`; transient-отказ — остаётся в `REMOVING_SELF`, повтор на следующем тике; до успешного вывода условие перестало выполняться → `WAITING_COMPOSITION` (seed остаётся участником) |
 | `STOPPING` | Seed выведен из member list (member remove успешен или член уже отсутствовал) | Штатный self-stop своего контейнера `etcd-seed` через docker API (явный stop — docker-политика перезапуска не ставится ([06-node-supervision.md](../06-node-supervision.md) §5), контейнер не поднимается) | Self-stop принят/контейнер остановлен → `STOPPED`; ошибка/контейнер ещё работает — остаётся в `STOPPING`, повтор на следующем тике |
 | `STOPPED` | Контейнер `etcd-seed` остановлен, процесс завершён | Терминальное состояние; seed отсутствует в member list; N managed-узлов работают под своим агентом-лидером | Выходов нет |
 
@@ -64,6 +64,7 @@ seed не выводится.
 - Пока seed не выведен, он остаётся голосующим участником контура; при
   `N=0` и недостижении состава не выводится.
 - Действия процесса не зависят от того, держит ли seed лидер-клейм
-  `/etcd/leader`: move-leader/member remove/self-stop выполняет сам
-  seed-агент по своей локальной etcd-грани (`http://localhost:2379`) и
-  docker-транспорту из полной конфигурации контейнера.
+  `/etcd/leader`: move-leader etcd (seed — лидер etcd) и self-stop выполняет
+  сам seed-агент по своей локальной etcd-грани (`http://localhost:2379`) и
+  docker-транспорту из полной конфигурации контейнера; `member remove` —
+  на клиентский URL лидера etcd ([05-membership.md](../05-membership.md) §6).

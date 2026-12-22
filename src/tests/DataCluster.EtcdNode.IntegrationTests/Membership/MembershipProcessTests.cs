@@ -720,8 +720,17 @@ public sealed class MembershipProcessTests(EtcdMembershipEnvironment env)
                 : Result<EtcdStatusPayload>.Failed(new ApplicationException($"etcd-node-{k} is not running"));
         }
 
+        // Мутирующие member-RPC идут на клиентский URL лидера etcd из member
+        // list (05-membership.md §6): http://etcd-seed:2379 или
+        // http://etcd-node-<k>:2379 — в хост-процессе рига они не резолвятся,
+        // поэтому, как и localhost, рерайтятся на endpoint риг-среды. Пробы
+        // StatusAsync (IsProbe) обрабатываются до Rewrite.
         private string Rewrite(string endpoint)
-            => endpoint == "http://localhost:2379" ? targetEndpoint : endpoint;
+            => endpoint == "http://localhost:2379"
+               || endpoint == "http://etcd-seed:2379"
+               || IsProbe(endpoint)
+                ? targetEndpoint
+                : endpoint;
 
         public Task<Result<IReadOnlyList<Kv>>> RangeAsync(string endpoint, string prefix, CancellationToken ct)
             => inner.RangeAsync(Rewrite(endpoint), prefix, ct);
