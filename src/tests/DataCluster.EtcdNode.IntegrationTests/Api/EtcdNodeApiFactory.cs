@@ -112,7 +112,10 @@ internal sealed class LocalhostRewritingGateway(IEtcdGateway inner, Func<string>
 // Collection-fixture API-тестов: один etcd + одна WAF-фабрика на Api-класс.
 public sealed class EtcdApiFixture : IAsyncLifetime
 {
-    public EtcdMembershipEnvironment Env { get; } = new();
+    // Голый etcd (enableAuth: false): сценарий EtcdApiTests не меняется —
+    // WAF-хост (AllowInsecureHttp) и его gateway работают без кредов; auth
+    // риг-etcd включается только в коллекции состава (задача 9, паттерн п.1).
+    public EtcdMembershipEnvironment Env { get; } = new(enableAuth: false);
 
     public EtcdNodeApiFactory Factory { get; } = new();
 

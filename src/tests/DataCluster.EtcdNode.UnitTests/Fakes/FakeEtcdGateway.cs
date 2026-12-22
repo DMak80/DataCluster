@@ -28,9 +28,15 @@ internal sealed class FakeEtcdGateway(IReadOnlyDictionary<string, string> kv) : 
     // managed-узел обязан прочитать etcd ДО валидации env).
     public int RangeCalls { get; private set; }
 
+    // Управляемый отказ RangeAsync (юниты толерантности LoadAsync к auth-ошибке
+    // до получения кредов и fail-fast прочих отказов чтения etcd).
+    public Exception? RangeError { get; set; }
+
     public Task<Result<IReadOnlyList<Kv>>> RangeAsync(string endpoint, string prefix, CancellationToken ct)
     {
         RangeCalls++;
+        if (RangeError is { } error)
+            return Task.FromResult(Result<IReadOnlyList<Kv>>.Failed(error));
         // Все ключи с данным префиксом, детерминированный порядок — по ключу.
         IReadOnlyList<Kv> found = Store
             .Where(p => p.Key.StartsWith(prefix, StringComparison.Ordinal))

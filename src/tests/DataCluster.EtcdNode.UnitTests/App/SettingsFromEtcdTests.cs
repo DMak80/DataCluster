@@ -194,6 +194,212 @@ public class SettingsFromEtcdTests
         gateway.RangeCalls.Should().Be(0, "seed never reads /settings/**");
     }
 
+    // Вариант A (канон 01-agent.md §4): managed/external стартуют при
+    // ВКЛЮЧЁННОМ auth etcd без кредов — чтение /settings/** без токена получает
+    // auth-ошибку; LoadAsync НЕ падает, а возвращает env-фоллбек для поднятия
+    // API. Конфигурация /settings/** перечитывается после auth (reload).
+    private static EtcdHttpException AuthError()
+        => new(Endpoint, 401, "{\"error\":\"etcdserver: user name is empty\",\"code\":16}");
+
+    [Fact]
+    public async Task LoadAsync_Managed_AuthErrorWithoutCreds_ReturnsEnvFallback()
+    {
+        var gateway = new FakeEtcdGateway(new Dictionary<string, string>())
+        {
+            RangeError = AuthError(),
+        };
+        var env = new Dictionary<string, string?> { ["ETCDNODE_ROLE"] = "managed" };
+
+        var loaded = await EtcdNodeEnv.LoadAsync(
+            gateway, Endpoint, k => env.TryGetValue(k, out var v) ? v : null,
+            ct: TestContext.Current.CancellationToken);
+
+        loaded.Role.Should().Be(EtcdNodeRole.Managed);
+        loaded.ConfigSource.Should().Be("env-fallback", "auth-enabled etcd without creds → env fallback for API startup");
+        loaded.NodeName.Should().NotBeNullOrWhiteSpace("identity comes from the container hostname");
+        loaded.Thresholds.NodeBootSec.Should().Be(100, "env/default fallback values are used until the authenticated reload");
+        loaded.Api.AdvertiseUrl.Should().StartWith("https://");
+        gateway.RangeCalls.Should().Be(1);
+    }
+
+    [Fact]
+    public async Task LoadAsync_External_AuthErrorWithoutCreds_ReturnsEnvFallback()
+    {
+        var gateway = new FakeEtcdGateway(new Dictionary<string, string>())
+        {
+            RangeError = AuthError(),
+        };
+        var env = Env();
+
+        var loaded = await EtcdNodeEnv.LoadAsync(
+            gateway, Endpoint, k => env.TryGetValue(k, out var v) ? v : null,
+            ct: TestContext.Current.CancellationToken);
+
+        loaded.Role.Should().Be(EtcdNodeRole.External);
+        loaded.ConfigSource.Should().Be("env-fallback");
+        loaded.Thresholds.NodeBootSec.Should().Be(60);
+        loaded.Docker.Network.Should().Be("env-contour");
+        loaded.Docker.Hosts.Should().ContainSingle().Which.Name.Should().Be("local");
+        gateway.RangeCalls.Should().Be(1);
+    }
+
+    [Fact]
+    public async Task LoadAsync_External_InvalidEnv_StillFailsFastBeforeRange()
+    {
+        var gateway = new FakeEtcdGateway(new Dictionary<string, string>())
+        {
+            RangeError = AuthError(),
+        };
+        var env = Env();
+        env["ETCDNODE_THRESHOLDS__NODE_BOOT_SEC"] = "0";
+
+        var act = async () => await EtcdNodeEnv.LoadAsync(
+            gateway, Endpoint, k => env.TryGetValue(k, out var v) ? v : null,
+            ct: TestContext.Current.CancellationToken);
+
+        var ex = await act.Should().ThrowAsync<InvalidOperationException>();
+        ex.Which.Message.Should().Contain("invalid thresholds",
+            "genuine env configuration errors stay fail-fast");
+        gateway.RangeCalls.Should().Be(0, "env validation runs before any etcd read");
+    }
+
+    [Theory]
+    [InlineData("managed")]
+    [InlineData("external")]
+    public async Task LoadAsync_NonAuthRangeError_StillFailsFast(string role)
+    {
+        var gateway = new FakeEtcdGateway(new Dictionary<string, string>())
+        {
+            RangeError = new EtcdUnreachableException("etcd unreachable"),
+        };
+        var env = role == "managed"
+            ? new Dictionary<string, string?> { ["ETCDNODE_ROLE"] = "managed" }
+            : Env();
+
+        var act = async () => await EtcdNodeEnv.LoadAsync(
+            gateway, Endpoint, k => env.TryGetValue(k, out var v) ? v : null,
+            ct: TestContext.Current.CancellationToken);
+
+        var ex = await act.Should().ThrowAsync<InvalidOperationException>();
+        ex.Which.Message.Should().Contain("etcd settings range failed");
+        gateway.RangeCalls.Should().Be(1);
+    }
+
+    [Fact]
+    public async Task LoadAsync_Managed_AuthErrorThenAuthenticatedReload_ReadsEtcdConfig()
+    {
+        var gateway = new FakeEtcdGateway(new Dictionary<string, string>
+        {
+            [SettingsKeys.ThresholdsNodeBootSec] = "33",
+            [SettingsKeys.DockerNetwork] = "etcd-contour",
+            [SettingsKeys.DockerHostName(0)] = "local",
+            [SettingsKeys.DockerHostEndpoint(0)] = "unix:///var/run/docker.sock",
+        })
+        {
+            RangeError = AuthError(),
+        };
+        var env = new Dictionary<string, string?> { ["ETCDNODE_ROLE"] = "managed" };
+
+        // Старт без кредов: auth-ошибка → env-фоллбек (API поднимается).
+        var initial = await EtcdNodeEnv.LoadAsync(
+            gateway, Endpoint, k => env.TryGetValue(k, out var v) ? v : null,
+            ct: TestContext.Current.CancellationToken);
+        initial.ConfigSource.Should().Be("env-fallback");
+        initial.Docker.Network.Should().BeEmpty();
+
+        // После auth: gateway с полученными кредами читает /settings/** — reload.
+        gateway.RangeError = null;
+        var reloaded = await EtcdNodeEnv.LoadAsync(
+            gateway, Endpoint, k => env.TryGetValue(k, out var v) ? v : null,
+            ct: TestContext.Current.CancellationToken);
+        reloaded.ConfigSource.Should().Be("etcd");
+        reloaded.Thresholds.NodeBootSec.Should().Be(33);
+        reloaded.Docker.Network.Should().Be("etcd-contour");
+        reloaded.Docker.Hosts.Should().ContainSingle()
+            .Which.Endpoint.Should().Be("unix:///var/run/docker.sock");
+        gateway.RangeCalls.Should().Be(2);
+    }
+
+    [Fact]
+    public async Task LoadAsync_External_AuthErrorThenAuthenticatedReload_MergesEtcdConfig()
+    {
+        var gateway = new FakeEtcdGateway(new Dictionary<string, string>
+        {
+            [SettingsKeys.ThresholdsNodeBootSec] = "40",
+            [SettingsKeys.DockerNetwork] = "etcd-contour",
+        })
+        {
+            RangeError = AuthError(),
+        };
+        var env = Env();
+
+        var initial = await EtcdNodeEnv.LoadAsync(
+            gateway, Endpoint, k => env.TryGetValue(k, out var v) ? v : null,
+            ct: TestContext.Current.CancellationToken);
+        initial.ConfigSource.Should().Be("env-fallback");
+        initial.Docker.Network.Should().Be("env-contour");
+
+        gateway.RangeError = null;
+        var reloaded = await EtcdNodeEnv.LoadAsync(
+            gateway, Endpoint, k => env.TryGetValue(k, out var v) ? v : null,
+            ct: TestContext.Current.CancellationToken);
+        reloaded.ConfigSource.Should().Be("etcd");
+        reloaded.Thresholds.NodeBootSec.Should().Be(40);
+        reloaded.Docker.Network.Should().Be("etcd-contour");
+        reloaded.Docker.Hosts.Should().ContainSingle().Which.Name.Should().Be("local");
+        gateway.RangeCalls.Should().Be(2);
+    }
+
+    [Fact]
+    public async Task LoadAsync_Seed_AuthErrorGateway_StillEnvOnlyNoRange()
+    {
+        var gateway = new FakeEtcdGateway(new Dictionary<string, string>())
+        {
+            RangeError = AuthError(),
+        };
+        var seedEnv = Env();
+        seedEnv["ETCDNODE_ROLE"] = "seed";
+
+        var seed = await EtcdNodeEnv.LoadAsync(
+            gateway, Endpoint, k => seedEnv.TryGetValue(k, out var v) ? v : null,
+            ct: TestContext.Current.CancellationToken);
+
+        seed.ConfigSource.Should().Be("env-fallback");
+        seed.Thresholds.NodeBootSec.Should().Be(60);
+        gateway.RangeCalls.Should().Be(0, "seed path is unchanged: env only, no etcd read");
+    }
+
+    [Fact]
+    public void ApplyReloaded_UpdatesProviderProvisioningAndS3Ca()
+    {
+        var envOptions = EtcdNodeEnv.Load(k => Env().TryGetValue(k, out var v) ? v : null);
+        var provider = new EtcdNodeOptionsProvider(envOptions);
+        var provisioning = new EtcdProvisioningOptions(
+            envOptions.Docker.Mode, envOptions.Docker.Network, envOptions.Docker.Images.EtcdNode,
+            "local", envOptions.Thresholds.NodeBootSec, envOptions.Thresholds.NodeDeadSec,
+            envOptions.Thresholds.HealthIntervalSec, EtcdNodeEnv.RenderAgentEnv(envOptions));
+        var applier = new EtcdNodeSettingsApplier(
+            provider, provisioning, NullLogger<EtcdNodeSettingsApplier>.Instance);
+        var validPem = SelfSignedCaPem();
+        var reloaded = EtcdNodeEnv.Merge(Doc(
+            (SettingsKeys.ThresholdsNodeBootSec, "45"),
+            (SettingsKeys.DockerNetwork, "etcd-contour"),
+            (SettingsKeys.DockerImage, "datacluster/etcdnode:test"),
+            (SettingsKeys.DockerHostName(0), "local"),
+            (SettingsKeys.DockerHostEndpoint(0), "unix:///var/run/docker.sock"),
+            (SettingsKeys.S3CaPem, validPem)), envOptions);
+
+        applier.ApplyReloaded(reloaded);
+
+        provider.Current.Should().BeSameAs(reloaded, "the reloaded snapshot becomes current");
+        provisioning.Network.Should().Be("etcd-contour");
+        provisioning.Image.Should().Be("datacluster/etcdnode:test");
+        provisioning.NodeBootSec.Should().Be(45);
+        provisioning.PlainHost.Should().Be("local");
+        provider.Current.S3CaPemPath.Should().NotBeNullOrEmpty();
+        File.ReadAllText(provider.Current.S3CaPemPath!).Should().Be(validPem);
+    }
+
     [Fact]
     public void Apply_ValidSnapshot_UpdatesProviderAndProvisioning()
     {

@@ -1,4 +1,5 @@
 using System.Text.Json;
+using System.Net;
 using DotNet.Testcontainers.Builders;
 using DotNet.Testcontainers.Containers;
 using DotNet.Testcontainers.Networks;
@@ -20,9 +21,18 @@ public sealed class EtcdNodeServicesCollection : ICollectionFixture<EtcdNodeServ
 /// три агента с docker-доступом в сети etcdn-svc-&lt;RunTag&gt;-net, все объекты
 /// прогона имеют общий префикс, teardown снимает телеметрию до удаления и
 /// ассертит чистоту etcd-префиксов, контейнеров, томов и сети.</summary>
+/// Аутентификация (задача 9, паттерн п.1; ответ 8.1): после готовности контура
+/// харнесс в роли seed (10-etcd-auth.md §3) включает auth (учётка root ДО auth,
+/// 10 §6, решение 8.4) и раздаёт пароль агентам узлов через хост-порт их API
+/// (харнесс-серт CN etcdnode). Gateway фикстуры — с кредами (root + тестовый
+/// пароль); гонка «агент стартовал до auth» закрыта re-probe non-seed (8.2).
 public sealed class EtcdNodeServicesEnvironment : IAsyncLifetime
 {
     public const string ProbeImage = "192.168.0.1:5000/quay.io/coreos/etcd:v3.5.21";
+
+    // Тестовый пароль харнесса (константа — живёт только в харнессе и памяти
+    // агентов; спека §6.1; значение не логируется).
+    public const string TestPassword = "it-services-pw-1f7e90";
 
     public string RunTag { get; } = Guid.NewGuid().ToString("N")[..8];
     public string ObjectPrefix => $"etcdn-svc-{RunTag}";
@@ -48,10 +58,18 @@ public sealed class EtcdNodeServicesEnvironment : IAsyncLifetime
     public string ClientCertPem { get; private set; } = "";
     public string ClientKeyPem { get; private set; } = "";
 
+    // Харнесс-серт CN etcdnode (задача 9): раздача пароля через хост-порт узла
+    // (09-api-sections.md §2/§4) И env внутреннего клиентского серта узлов
+    // (01-agent.md §3 — им лидер досылает пароль узлам после рестарта).
+    public string EtcdNodeClientCertPem { get; private set; } = "";
+    public string EtcdNodeClientKeyPem { get; private set; } = "";
+
     public EtcdNodeServicesEnvironment()
     {
         _network = new NetworkBuilder().WithName(NetworkName).Build();
-        Gateway = new EtcdGateway(_http);
+        var credentials = new EtcdCredentialStore();
+        credentials.Set("root", TestPassword);
+        Gateway = new EtcdGateway(_http, credentials);
     }
 
     public string ServiceName(string scenario) => $"{ObjectPrefix}-svc-{scenario}";
@@ -78,6 +96,10 @@ public sealed class EtcdNodeServicesEnvironment : IAsyncLifetime
             .WithEnvironment("ETCDNODE_API_TLS_CERT", ServerCertPem)
             .WithEnvironment("ETCDNODE_API_TLS_KEY", ServerKeyPem)
             .WithEnvironment("ETCDNODE_API_TLS_CLIENT_CA", ApiCaPem)
+            // Внутренний клиентский серт CN etcdnode (01 §3): лидер досылает
+            // пароль узлам (g-etcd-auth.md §3).
+            .WithEnvironment("ETCDNODE_API_TLS_CLIENT_CERT", EtcdNodeClientCertPem)
+            .WithEnvironment("ETCDNODE_API_TLS_CLIENT_KEY", EtcdNodeClientKeyPem)
             .WithEnvironment("ETCDNODE_DOCKER__MODE", "Plain")
             .WithEnvironment("ETCDNODE_DOCKER__HOSTS__0__NAME", "local")
             .WithEnvironment("ETCDNODE_DOCKER__HOSTS__0__ENDPOINT", "unix:///var/run/docker.sock")
@@ -112,6 +134,8 @@ public sealed class EtcdNodeServicesEnvironment : IAsyncLifetime
             "etcd-seed", "localhost");
         (ClientCertPem, ClientKeyPem) = Api.TestPki.IssueCertificate(
             ApiCaPem, ApiCaKeyPem, "panel");
+        (EtcdNodeClientCertPem, EtcdNodeClientKeyPem) =
+            Api.TestPki.IssueCertificate(ApiCaPem, ApiCaKeyPem, "etcdnode");
 
         await _network.CreateAsync(ct);
         for (var i = 1; i <= 3; i++)
@@ -126,12 +150,91 @@ public sealed class EtcdNodeServicesEnvironment : IAsyncLifetime
         await SeedSettingsAsync(ct);
         BaselineServerJson = (await Gateway.GetAsync(Endpoint, EtcdDomainKeys.CertKey, ct)).Value!.Value;
         await WaitApiReadyAsync(ct);
+        // Харнесс-auth (задача 9 п.1; бюджет — в пределах существующего
+        // ожидания старта фикстуры, ≤100 с AGENTS.md; НОВЫХ бюджетов нет).
+        await EnableAuthAsync(ct);
+        await DistributePasswordAsync(ct);
         _foreign = new ContainerBuilder(ProbeImage)
             .WithName($"{ObjectPrefix}-foreign")
             .WithNetwork(_network)
             .WithNetworkAliases($"{ObjectPrefix}-foreign")
             .Build();
         await _foreign.StartAsync(ct);
+    }
+
+    // Харнесс в роли seed (10-etcd-auth.md §3 «тестовый харнесс»): учётка root
+    // (решение 8.4) ДО auth + роль root + включение auth (10 §6). Идемпотентно;
+    // значение пароля не логируется.
+    private async Task EnableAuthAsync(CancellationToken ct)
+    {
+        var add = await Gateway.AuthUserAddAsync(Endpoint, "root", TestPassword, ct);
+        add.IsSuccess.Should().BeTrue(add.Error?.Message);
+        var grant = await Gateway.AuthUserGrantRoleAsync(Endpoint, "root", "root", ct);
+        grant.IsSuccess.Should().BeTrue(grant.Error?.Message);
+        var enable = await Gateway.AuthEnableAsync(Endpoint, ct);
+        enable.IsSuccess.Should().BeTrue(enable.Error?.Message);
+    }
+
+    // Раздача пароля агентам узлов (задача 9 п.1): POST
+    // https://<имя узла>:8080/api/etcd/password через хост-порт узла, харнесс-
+    // серт CN etcdnode; ожидание 200 (повтор тем же паролем идемпотентен —
+    // 200). Поллинг ≤30 с × 1 с — в пределах существующего ожидания старта
+    // фикстуры; значение пароля не логируется.
+    private async Task DistributePasswordAsync(CancellationToken ct)
+    {
+        var body = new StringContent(
+            $$"""{"password":{{System.Text.Json.JsonSerializer.Serialize(TestPassword)}}}""",
+            System.Text.Encoding.UTF8, "application/json");
+        for (var i = 1; i <= 3; i++)
+        {
+            using var handler = new SocketsHttpHandler
+            {
+                SslOptions = new()
+                {
+                    EnabledSslProtocols = System.Security.Authentication.SslProtocols.Tls12,
+                    RemoteCertificateValidationCallback = (_, cert, _, _) =>
+                        cert is System.Security.Cryptography.X509Certificates.X509Certificate2 c
+                        && DataCluster.Shared.Tls.TlsChain.ValidateChain(c, DataCluster.Shared.Tls.TlsMaterial.LoadPem(ApiCaPem)),
+                    ClientCertificates = new System.Security.Cryptography.X509Certificates.X509CertificateCollection
+                    {
+                        System.Security.Cryptography.X509Certificates.X509CertificateLoader.LoadPkcs12(
+                            System.Security.Cryptography.X509Certificates.X509Certificate2
+                                .CreateFromPem(EtcdNodeClientCertPem, EtcdNodeClientKeyPem)
+                                .Export(System.Security.Cryptography.X509Certificates.X509ContentType.Pkcs12), null),
+                    },
+                },
+            };
+            using var client = new HttpClient(handler)
+            {
+                BaseAddress = new Uri($"https://localhost:{_apiPorts[i]}"),
+                Timeout = TimeSpan.FromSeconds(5),
+            };
+            var deadline = DateTimeOffset.UtcNow.AddSeconds(30);
+            string? last = null;
+            while (DateTimeOffset.UtcNow < deadline)
+            {
+                try
+                {
+                    using var response = await client.PostAsync("/api/etcd/password", body, ct);
+                    if (response.StatusCode == HttpStatusCode.OK)
+                    {
+                        last = null;
+                        break;
+                    }
+
+                    last = $"HTTP {(int)response.StatusCode}";
+                }
+                catch (Exception e) when (!ct.IsCancellationRequested)
+                {
+                    last = e.Message; // сеть/рестарт агента — повтор
+                }
+
+                await Task.Delay(1000, ct);
+            }
+
+            last.Should().BeNull(
+                $"password delivery to {NodeName(i)} did not return 200 within 30 s: {last}");
+        }
     }
 
     private async Task SeedSettingsAsync(CancellationToken ct)
@@ -194,7 +297,12 @@ public sealed class EtcdNodeServicesEnvironment : IAsyncLifetime
         var name = ServiceName(scenario);
         await Gateway.DeleteAsync(
             Endpoint, $"{SettingsKeys.ServicesPrefix}{name}/", prefix: true, ct);
-        await Gateway.DeleteAsync(Endpoint, $"/workers/api_tls/clients/{name}", prefix: false, ct);
+        // Клиентский серт сервиса — префиксно: лидер не удаляет ключи снятых
+        // деклараций (f-api-tls §4), а сценарий "foreign" — префикс имени
+        // "foreign-api" (тот же префикс в /settings/services/**); точечный
+        // GetAsync ниже — range [key, PrefixEnd(key)) — захватил бы оставшийся
+        // ключ соседнего сценария. Сброс своих клиентских сертов — префиксом.
+        await Gateway.DeleteAsync(Endpoint, $"/workers/api_tls/clients/{name}", prefix: true, ct);
         await DockerAsync($"rm -f {name}", okWhenMissing: true);
         await DockerAsync($"volume rm {name}-data {name}-snapshots", okWhenMissing: true);
 
@@ -214,7 +322,7 @@ public sealed class EtcdNodeServicesEnvironment : IAsyncLifetime
         var ct = TestContext.Current.CancellationToken;
         var name = ServiceName(scenario);
         await DeleteServiceDeclarationAsync(name);
-        await Gateway.DeleteAsync(Endpoint, $"/workers/api_tls/clients/{name}", prefix: false, ct);
+        await Gateway.DeleteAsync(Endpoint, $"/workers/api_tls/clients/{name}", prefix: true, ct);
         await DockerAsync($"rm -f {name}", okWhenMissing: true);
         await DockerAsync($"volume rm {name}-data {name}-snapshots", okWhenMissing: true);
     }

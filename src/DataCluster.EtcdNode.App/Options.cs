@@ -321,8 +321,13 @@ public static class EtcdNodeEnv
 
     /// <summary>Загрузка конфигурации: seed — только env (канон);
     /// managed/external — /settings/** из etcd (env-фоллбек при отсутствии
-    /// ключей). Вызывается ПОСЛЕ старта/доступности локального etcd; отказ
-    /// чтения etcd — fail-fast (supervisord перезапустит агента).
+    /// ключей). Auth-ошибка чтения /settings/** без кредов (auth etcd включён,
+    /// пароль ещё не получен от лидера/панели) — НЕ fail-fast: возвращается
+    /// env-фоллбек, чтобы API поднялся и принял пароль (01-agent.md §4:
+    /// managed/external — API на env-серте → проба auth → пароль → циклы);
+    /// конфигурация /settings/** перечитывается после auth аутентифицированным
+    /// gateway. Прочие отказы чтения etcd — fail-fast (supervisord перезапустит
+    /// агента).
     /// WAF-контур (AllowInsecureHttp) конфигурацию etcd не читает.</summary>
     public static async Task<EtcdNodeOptions> LoadAsync(
         DataCluster.Shared.Etcd.Client.IEtcdGateway gateway,
@@ -344,8 +349,18 @@ public static class EtcdNodeEnv
 
         var range = await gateway.RangeAsync(endpoint, DataCluster.EtcdNode.Core.Etcd.SettingsKeys.Prefix, ct);
         if (!range.IsSuccess)
+        {
+            // Auth включён, кредов до пароля нет: range без токена получает
+            // auth-ошибку («user name is empty»). Это НЕ конфигурационная
+            // ошибка: API обязан подняться на env-серте/фоллбеке, чтобы принять
+            // пароль (10-etcd-auth.md §3), а /settings/** перечитается после
+            // auth (Program.cs). Валидация env (external) уже выполнена выше;
+            // managed валидируется после merge /settings/**.
+            if (range.Error is DataCluster.Shared.Etcd.Client.EtcdHttpException { IsAuthError: true })
+                return options;
             throw new InvalidOperationException(
                 $"etcd settings range failed: {range.Error?.Message} — local etcd must be up before the agent reads /settings/**");
+        }
         var doc = DataCluster.EtcdNode.Core.Etcd.SettingsDocument.From(range.Value);
         var merged = Merge(doc, options);
         // Watchdog-гард — часть fail-fast инвариантов эффективного набора:

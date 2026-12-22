@@ -13,7 +13,7 @@ public sealed class EtcdNodeHealth(
     ServiceProbes probes,
     HealthState health,
     ClaimStore claims,
-    EtcdNodeOptions options,
+    EtcdNodeOptionsProvider provider,
     TimeProvider clock) : IHealthCheck
 {
     public async Task<HealthCheckResult> CheckHealthAsync(HealthCheckContext context, CancellationToken ct = default)
@@ -62,7 +62,10 @@ public sealed class EtcdNodeHealth(
 
         // loops-alive: возраст последнего keepalive-тика (пассивно, HealthState);
         // порог — общий хелпер LoopStaleness (keepalive — быстрый цикл).
-        var loops = options.Loops;
+        // Текущий снапшот настроек (а не статичные опции старта): после
+        // аутентифицированного reload managed/external пороги циклов могли
+        // измениться — /healthz должен оценивать свежесть по актуальным.
+        var loops = provider.Current.Loops;
         var staleAfter = DataCluster.Shared.Core.HealthChecks.LoopStaleness.FastLoops(loops.ScanIntervalSec, loops.KeepaliveSec);
         var snapshot = health.Snapshot();
         data["keepalive"] = LoopEntry("keepalive", snapshot.LastKeepaliveTick);

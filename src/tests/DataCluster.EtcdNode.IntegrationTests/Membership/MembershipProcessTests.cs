@@ -25,25 +25,43 @@ public sealed class MembershipProcessTests(EtcdMembershipEnvironment env)
         NodeSupervisor Supervisor,
         PlainEtcdNodeDriver Driver,
         EtcdProvisioningOptions Options,
-        ClaimStore Claims);
+        ClaimStore Claims,
+        RecordingPasswordDelivery Delivery);
 
-    // Тест-двойк гейта доставки пароля (задача 8): риг membership не тестирует
-    // саму доставку (это задача 9) — гейт пропускает поток (успех), promote
-    // идёт как прежде.
-    private sealed class NoOpPasswordDelivery : IEtcdNodePasswordDelivery
+    // Тест-двойк гейта доставки пароля (задачи 8/9): риг membership не тестирует
+    // саму доставку (реальный путь — лидер → API managed-агента — из тест-хост-
+    // процесса недостижим: EtcdNodeSpec без host-портов, хост не резолвит DNS
+    // docker-сети; реальный auth-путь покрыт фикстурами-агентами и
+    // PasswordEndpointTests) — фиксирует вызовы доставки, гейт пропускает
+    // поток (успех), promote идёт как прежде; fail=true — отказ (отложенный
+    // тест «AddAsync — бюджет и откат», задача 8).
+    private sealed class RecordingPasswordDelivery(bool fail = false) : IEtcdNodePasswordDelivery
     {
+        public List<int> Delivered { get; } = [];
+
         public Task<Result> DeliverAndConfirmAsync(int k, ILoopProgress? progress, CancellationToken ct)
-            => Task.FromResult(Result.Success());
+        {
+            Delivered.Add(k);
+            return Task.FromResult(fail
+                ? Result.Failed(new ApplicationException($"etcd-node-{k}: delivery failed (test double)"))
+                : Result.Success());
+        }
 
         public Task<Result> TickAsync(IReadOnlyList<EtcdMember> members, CancellationToken ct)
             => Task.FromResult(Result.Success());
     }
 
-    private Rig NewRig(int nodeDeadSec = 6)
+    private Rig NewRig(int nodeDeadSec = 6, bool passwordDeliveryFails = false)
     {
         var apiCa = Api.TestPki.GenerateCa("etcdnode-member-it");
         var (apiCert, apiKey) = Api.TestPki.IssueCertificate(apiCa.CaPem, apiCa.CaKeyPem, "etcd-node-it",
             Enumerable.Range(1, 7).Select(i => $"etcd-node-{i}").Append("etcd-seed").Append("localhost").ToArray());
+        // Внутренний клиентский серт CN etcdnode (задача 9 п.5): материал
+        // ApiTlsMaterial — созданный агент получает TLS-env задачи 7
+        // (EtcdNodeSpecBuilder: ровно 7 ключей 01 §3; без материала Build
+        // отклоняет тик и состав не сходится).
+        var (nodeClientCert, nodeClientKey) =
+            Api.TestPki.IssueCertificate(apiCa.CaPem, apiCa.CaKeyPem, "etcdnode");
         var agentEnv = new Dictionary<string, string>
         {
             ["ETCDNODE_ROLE"] = "external", // EtcdNodeSpecBuilder перезапишет на managed
@@ -72,7 +90,8 @@ public sealed class MembershipProcessTests(EtcdMembershipEnvironment env)
         };
         var options = new EtcdProvisioningOptions(
             "Plain", env.NetworkName, "datacluster/etcdnode:dev", "local",
-            60, nodeDeadSec, 1, agentEnv);
+            60, nodeDeadSec, 1, agentEnv,
+            new ApiTlsMaterial(apiCert, apiKey, apiCa.CaPem, nodeClientCert, nodeClientKey));
         var driver = new PlainEtcdNodeDriver(
             [new HostEndpoint("local", "unix:///var/run/docker.sock")],
             new DataCluster.Shared.Docker.DockerEngineFactory());
@@ -84,12 +103,13 @@ public sealed class MembershipProcessTests(EtcdMembershipEnvironment env)
         var gateway = new RigGateway(env.Gateway, env.Endpoint, driver);
         var provisioner = new EtcdNodeProvisioner(driver, gateway, options);
         SeedSettingsAsync(env, options, apiCert, apiKey, apiCa.CaPem).GetAwaiter().GetResult();
+        var delivery = new RecordingPasswordDelivery(passwordDeliveryFails);
         var membership = new MembershipProcess(
             gateway, [env.Endpoint], journal, driver, provisioner, claims, options,
-            new NoOpPasswordDelivery());
+            delivery);
         var supervisor = new NodeSupervisor(
             gateway, [env.Endpoint], journal, driver, provisioner, claims, options, TimeProvider.System);
-        return new Rig(membership, supervisor, driver, options, claims);
+        return new Rig(membership, supervisor, driver, options, claims, delivery);
     }
 
     private static async Task DeclareAsync(EtcdMembershipEnvironment env, int nodes)
@@ -606,8 +626,11 @@ public sealed class MembershipProcessTests(EtcdMembershipEnvironment env)
             stop.Calls.Should().ContainSingle().Which.Should().Be("etcd-seed", "self-stop goes through IContainerSelfStop");
             // После member remove endpoint seed (env.Endpoint) больше не
             // обслуживает кластер, а probe-URL узла через рерайтер уводился бы
-            // на мёртвый seed — состав читаем ИЗНУТРИ сети (docker exec etcdctl).
-            var members = RunDocker("exec etcd-node-1 etcdctl member list");
+            // на мёртвый seed — состав читаем ИЗНУТРИ сети (docker exec etcdctl;
+            // auth риг-etcd включён харнессом — учётные данные root, пароль
+            // фикстуры; значение не логируется).
+            var members = RunDocker(
+                $"exec etcd-node-1 etcdctl --user=root:{EtcdMembershipEnvironment.TestPassword} member list");
             members.Should().NotContain("etcd-seed",
                 "seed removed itself from the real etcd member list");
             members.Should().Contain("http://etcd-node-1:2380",
@@ -618,6 +641,42 @@ public sealed class MembershipProcessTests(EtcdMembershipEnvironment env)
             await rig.Driver.RemoveNodeAsync(1, removeVolume: true, TestContext.Current.CancellationToken);
             await rig.Claims.DisposeAsync();
             await env.ResetSeedAsync(TestContext.Current.CancellationToken); // bare etcd-seed fixture после member remove
+        }
+    }
+
+    // Отложенный тест задачи 8 (гейт MembershipProcess.AddAsync: отказ
+    // доставки пароля → RemoveAsync-откат члена — контейнер без auth в контур
+    // не вводим): риг с отказывающим двойком; доставка зафиксирована на k=1,
+    // член откатан (состава нет), контейнер узла снят.
+    [Fact]
+    public async Task AddAsync_PasswordDeliveryFailed_RollsBackMember()
+    {
+        var rig = NewRig(passwordDeliveryFails: true);
+        try
+        {
+            await DeclareAsync(env, 1);
+
+            // Act: тик — AddAsync: member-add → контейнер → гейт отказывает →
+            // RemoveAsync-откат (one-shot за тик; предикат выполняется по итогу
+            // первого тика — следующий не нужен).
+            await RunUntilAsync(rig, env, async () =>
+                rig.Delivery.Delivered.Count > 0 && (await ManagedAsync(env)).Count == 0,
+                budgetSec: 180, "password delivery failure rolls the member back");
+
+            // Assert: доставка попыткилась (k=1); откат выполнен — managed-
+            // членов нет, контейнер узла снят (removeVolume=false у гейта; том
+            // убирает CleanupAsync).
+            rig.Delivery.Delivered.Should().Contain(1, "the gate called delivery for etcd-node-1");
+            (await ManagedAsync(env)).Should().BeEmpty(
+                "the member is rolled back by RemoveAsync after a failed password delivery");
+            var objects = await rig.Driver.ListNodeObjectsAsync(TestContext.Current.CancellationToken);
+            objects.IsSuccess.Should().BeTrue(objects.Error?.Message);
+            objects.Value.Should().NotContain("etcd-node-1",
+                "the container of the rolled-back member is removed by the gate");
+        }
+        finally
+        {
+            await CleanupAsync(rig, env);
         }
     }
 

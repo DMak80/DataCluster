@@ -24,14 +24,17 @@ using DataCluster.Shared.Metrics.Worker;
 // контейнере etcdNode (managed/seed/external): mTLS API :8080, ClaimStore /etcd
 // на localhost:2379, KeepaliveLoop + ReconcileLoop + SnapshotLoop под одним
 // лидер-клеймом /etcd/leader.
-// Порядок старта (arch/etcdnode/01-agent.md §4): локальный etcd → (seed)
-// member check + bootstrap-запись → чтение конфигурации /settings/** (env-
-// фоллбек) → валидация → серт API → API → циклы → поллер настроек. Ошибка
-// любого шага — fail-fast (supervisord перезапускает агента).
+// Порядок старта (arch/etcdnode/01-agent.md §4): локальный etcd → API на
+// env-серте → проба auth → (seed) пароль/бутстрап; (managed/external) пароль
+// от лидера → перечитывание /settings/** аутентифицированным gateway → циклы.
+// Для managed/external начальные опции — env-фоллбек: auth-ошибка чтения
+// /settings/** без кредов не роняет агент (пароль приходит в API после старта).
+// Ошибка настоящего шага — fail-fast (supervisord перезапускает агента).
 string[] localEndpoints = [EtcdDomainKeys.LocalEndpoint];
 
-// Шлюз к своему etcd — до конфигурации: managed/external читают /settings/**,
-// seed делает member check/bootstrap.
+// Шлюз к своему etcd БЕЗ кредов — до конфигурации: AUTH_PROBE/re-probe
+// (EtcdAuthProcess, ответ 8.2) и первичное чтение /settings/** (managed/
+// external; auth-ошибка до получения пароля → env-фоллбек, см. Options.cs).
 var settingsHttp = new HttpClient(EtcdConnectCallback.CreateHandler())
     { Timeout = TimeSpan.FromSeconds(7.5) };
 IEtcdGateway bootstrapGateway = new EtcdGateway(settingsHttp);
@@ -378,7 +381,10 @@ _ = Task.Run(async () =>
             var reloaded = await EtcdNodeEnv.LoadAsync(
                 app.Services.GetRequiredService<IEtcdGateway>(),
                 EtcdDomainKeys.LocalEndpoint, s3CaPemPath: s3CaPemPath, ct: authCt);
-            optionsProvider.Set(reloaded);
+            // Публикация перечитанного набора: снапшот провайдера + провижининг
+            // (Docker-топология managed-узла приходит только из /settings/**) +
+            // S3 CA — та же публикация, что и у live-апплайера настроек.
+            app.Services.GetRequiredService<EtcdNodeSettingsApplier>().ApplyReloaded(reloaded);
             app.Logger.LogInformation("EtcdNode: конфигурация перечитана после auth");
         }
         catch (Exception ex)

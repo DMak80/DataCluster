@@ -52,6 +52,29 @@ public sealed class EtcdNodeSettingsApplier(
         // Docker-транспорт/провижининг — при следующей операции: параметры
         // состава обновляются из снапшота (MembershipProcess/NodeSupervisor
         // читают их на тике/операции).
+        ApplyProvisioning(candidate, provisioning);
+        return true;
+    }
+
+    /// <summary>Публикация конфигурации, перечитанной ПОСЛЕ auth (Program.cs,
+    /// g §1: managed/external стартуют на env-фоллбеке, /settings/** читается
+    /// аутентифицированным gateway по завершении EtcdAuthProcess). Набор уже
+    /// провалидирован EtcdNodeEnv.LoadAsync (EnsureValid + watchdog guard);
+    /// здесь — S3 CA, снапшот провайдера и провижининг (Docker-топология
+    /// managed-узла приходит только из /settings/**, поэтому без обновления
+    /// провижининга лидер/надзор работали бы на пустом env-фоллбеке).</summary>
+    public void ApplyReloaded(EtcdNodeOptions candidate)
+    {
+        ApplyS3Ca(candidate);
+        provider.Set(candidate);
+        ApplyProvisioning(candidate, provisioning);
+    }
+
+    // Docker-транспорт/провижининг — при следующей операции: параметры
+    // состава обновляются из снапшота (MembershipProcess/NodeSupervisor
+    // читают их на тике/операции).
+    private static void ApplyProvisioning(EtcdNodeOptions candidate, EtcdProvisioningOptions provisioning)
+    {
         provisioning.Mode = candidate.Docker.Mode;
         provisioning.Network = candidate.Docker.Network;
         provisioning.Image = candidate.Docker.Images.EtcdNode;
@@ -66,7 +89,6 @@ public sealed class EtcdNodeSettingsApplier(
             candidate.Api.Tls.ServerCertPem, candidate.Api.Tls.ServerKeyPem,
             candidate.Api.Tls.ClientCaPem, candidate.Api.Tls.ClientCertPem,
             candidate.Api.Tls.ClientKeyPem);
-        return true;
     }
 
     // S3 CA: live-обновление доходит до экспортёра слепков (02-snapshots §1/§3):

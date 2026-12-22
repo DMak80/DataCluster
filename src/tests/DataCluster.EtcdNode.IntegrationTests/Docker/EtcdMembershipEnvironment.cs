@@ -15,10 +15,21 @@ namespace DataCluster.EtcdNode.IntegrationTests.Docker;
 // /v3/* требует POST). Полный teardown при любом исходе: свои ключи →
 // контейнер → сеть; успех DisposeAsync сети/контейнера — ассерт чистоты
 // (удаление несуществующих объектов testcontainers падает).
+// Аутентификация (задача 9, паттерн п.1; ответ 8.1): харнесс в роли seed
+// (10-etcd-auth.md §3) включает auth риг-etcd — учётка root (решение 8.4,
+// учётка ДО auth, 10 §6) + роль root + enable; креды (root + тестовый пароль)
+// получает Gateway фикстуры (через него ходят и риг-гейтвеи). ResetSeedAsync
+// пересоздаёт seed-контур и заново включает auth тем же паролем. Голый etcd
+// (WAF-хост EtcdApiFixture) — enableAuth: false: сценарий EtcdApiTests не
+// меняется (план: «голый etcd — запускает НОВЫЙ Program»).
 public sealed class EtcdMembershipEnvironment : IAsyncLifetime
 {
     // Уникальный тег прогона: имя сети уникально на каждый запуск.
     public string RunTag { get; } = Guid.NewGuid().ToString("N")[..8];
+
+    // Тестовый пароль харнесса (константа — живёт только в харнессе и памяти
+    // тестируемых агентов; спека §6.1; значение не логируется).
+    public const string TestPassword = "it-membership-pw-6b21f4";
 
     public string NetworkName => $"etcdm-{RunTag}-net";
 
@@ -40,11 +51,29 @@ public sealed class EtcdMembershipEnvironment : IAsyncLifetime
 
     public EtcdGateway Gateway { get; }
 
-    public EtcdMembershipEnvironment()
+    // enableAuth — включать ли auth риг-etcd (харнесс-паттерн задачи 9).
+    // false — голый etcd (WAF-хост EtcdApiFixture: сценарий EtcdApiTests не
+    // меняется); креды при этом устанавливаются (gateway с кредами на выключенном
+    // auth работает без токена — authenticate отвечает «authentication is not
+    // enabled», EtcdGateway идёт дальше без токена).
+    private readonly bool _enableAuth;
+
+    // Публичный конструктор БЕЗ параметров — требование xUnit к collection
+    // fixture (активация рефлексией: необязательный bool-параметр xUnit не
+    // резолвит — «unresolved constructor arguments: Boolean enableAuth»).
+    // Штатная коллекция состава получает auth-enabled риг.
+    public EtcdMembershipEnvironment() : this(enableAuth: true)
+    {
+    }
+
+    // enableAuth=false — голый etcd для WAF-хоста EtcdApiFixture (internal:
+    // xUnit не должен выбирать этот конструктор для collection fixture).
+    internal EtcdMembershipEnvironment(bool enableAuth)
     {
         _network = new NetworkBuilder()
             .WithName(NetworkName)
             .Build();
+        _enableAuth = enableAuth;
         _etcd = new ContainerBuilder("192.168.0.1:5000/quay.io/coreos/etcd:v3.5.21")
             .WithNetwork(_network)
             .WithNetworkAliases("etcd-seed")
@@ -62,7 +91,9 @@ public sealed class EtcdMembershipEnvironment : IAsyncLifetime
                 "--initial-cluster-state=new")
             .WithPortBinding(2379, assignRandomHostPort: true)
             .Build();
-        Gateway = new EtcdGateway(_http);
+        var credentials = new EtcdCredentialStore();
+        credentials.Set("root", TestPassword);
+        Gateway = new EtcdGateway(_http, credentials);
     }
 
     public async ValueTask InitializeAsync()
@@ -73,6 +104,21 @@ public sealed class EtcdMembershipEnvironment : IAsyncLifetime
         await _etcd.StartAsync(ct);
         Endpoint = $"http://localhost:{_etcd.GetMappedPublicPort(2379)}";
         await WaitReadyAsync(ct);
+        if (_enableAuth)
+            await EnableAuthAsync(ct);
+    }
+
+    // Харнесс в роли seed (10-etcd-auth.md §3 «тестовый харнесс»): учётка root
+    // (решение 8.4) ДО auth + роль root + включение auth (10 §6). Идемпотентно
+    // (повторные user/add, grant, enable — успех); значение пароля не логируется.
+    private async Task EnableAuthAsync(CancellationToken ct)
+    {
+        var add = await Gateway.AuthUserAddAsync(Endpoint, "root", TestPassword, ct);
+        add.IsSuccess.Should().BeTrue(add.Error?.Message);
+        var grant = await Gateway.AuthUserGrantRoleAsync(Endpoint, "root", "root", ct);
+        grant.IsSuccess.Should().BeTrue(grant.Error?.Message);
+        var enable = await Gateway.AuthEnableAsync(Endpoint, ct);
+        enable.IsSuccess.Should().BeTrue(enable.Error?.Message);
     }
 
     public async ValueTask DisposeAsync()
@@ -141,7 +187,8 @@ public sealed class EtcdMembershipEnvironment : IAsyncLifetime
     // managed-членов и ключей — cleanup кейса зовёт при упорном (raft-
     // транзиент) отказе вывода членов; следующий кейс серии строит rig по
     // свежему env.Endpoint и получает чистый raft-состав. Host-порт меняется
-    // на новый динамический (Endpoint обновляется).
+    // на новый динамический (Endpoint обновляется). Auth включается заново
+    // тем же паролем (свежий etcd — auth выключен; стор кредов не меняется).
     public async Task ResetSeedAsync(CancellationToken ct)
     {
         await _etcd.DisposeAsync();
@@ -163,6 +210,8 @@ public sealed class EtcdMembershipEnvironment : IAsyncLifetime
         await _etcd.StartAsync(ct);
         Endpoint = $"http://localhost:{_etcd.GetMappedPublicPort(2379)}";
         await WaitReadyAsync(ct);
+        if (_enableAuth)
+            await EnableAuthAsync(ct);
     }
 
     // ownS3-нода (лениво): контейнер owns3:dev в сети контура, порт 9000 —
