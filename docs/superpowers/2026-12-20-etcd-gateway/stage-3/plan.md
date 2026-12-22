@@ -95,8 +95,11 @@
    не осталось.
 5. Правки канона (ответы 8.1, 8.2 — задача 0; уточнение по итогам
    задачи 8/9 — `g` §3, `05-membership` §2, `a-membership` A2/A5,
-   `01-agent` §4 при необходимости) внесены ПЕРВЫМИ (до кода),
-   ссылки/значения согласованы с кодом.
+   `01-agent` §4 при необходимости; `05-membership` §6 — транспорт
+   member-API при auth: мутации — client URL лидера etcd, чтения/status/
+   member list — localhost, `a-membership` A0/A5 — ссылкой,
+   `d-seed-lifecycle` §3 — ссылкой при изменении транспорта remove seed)
+   внесены ПЕРВЫМИ (до кода), ссылки/значения согласованы с кодом.
 6. `git status --short` показывает только: `src/DataCluster.EtcdNode.*`,
    `src/DataCluster.Shared.Etcd/**`, `src/tests/DataCluster.EtcdNode.*`,
    `src/tests/DataCluster.Shared.Etcd.UnitTests/` (тесты задачи 1),
@@ -104,7 +107,8 @@
    `arch/etcdnode/processes/enums.md`, `arch/etcdnode/10-etcd-auth.md`),
    файлы уточнения канона этапа 3 (`arch/etcdnode/processes/g-etcd-auth.md`,
    `arch/etcdnode/05-membership.md`, `arch/etcdnode/processes/a-membership.md`,
-   `arch/etcdnode/01-agent.md` — при необходимости)
+   `arch/etcdnode/01-agent.md`, `arch/etcdnode/processes/d-seed-lifecycle.md`
+   — при необходимости)
    и файлы этого этапа `plan.md`, `review.md`. `src/DataCluster.Shared.Tls/**` (middleware 401-политики —
    НЕ меняется, новая EtcdNode-политика живёт в `EtcdNode.App`), панели
    (`AdminPanel.*`, `StartupPanel.*`), `deploy/`, `docker/` не менялись.
@@ -263,8 +267,10 @@
   Механика (факт зондов etcd `v3.5.21` — реализовано в задаче 1; логи
   `/tmp/datacluster-stage3-checks/`): токен — заголовок
   `Authorization: <token>` БЕЗ Bearer (Bearer → 401; поле «token» в теле
-  etcd не распознаёт); кэш токена, обновление при auth-ошибке; grant —
-  путь `/v3/auth/user/grant` («grant-role» → 404).
+  etcd не распознаёт); кэш токена НА КАЖДЫЙ endpoint (словарь
+  endpoint→token; stale-token-retry и snapshot — по своему endpoint),
+  обновление при auth-ошибке; grant — путь `/v3/auth/user/grant`
+  («grant-role» → 404).
 - Auth-операции (`IEtcdGateway`, стиль `Result<>`): `AuthUserAddAsync`,
   `AuthUserGrantRoleAsync` (роль `root` — предопределена etcd),
   `AuthEnableAsync`, `AuthStatusAsync`. Повторное включение/создание при
@@ -278,6 +284,16 @@
   `user name already exists`, `authentication failed, invalid user ID or
   password`, `invalid auth token` — для `AUTH_PROBE` и состояний
   процесса.
+- Транспорт member-API при включённом auth (решение лида, §7 п.14;
+  канон — `05-membership` §6): мутирующие member-RPC (`MemberAddAsync`,
+  `MemberRemoveAsync`, `MemberPromoteAsync`, включая откаты) адресуются
+  клиентскому URL лидера etcd (`LeaderMemberId` из
+  `/v3/maintenance/status` → член member list → его `ClientUrls[0]`) с
+  кредами; member list/status/чтения — по-прежнему
+  `http://localhost:2379` своего узла; лидер не определён/недоступен —
+  transient-отказ тика, повтор следующим тиком, без фолбэка на localhost.
+  Выбор endpoint — в `MembershipProcess` и `SeedLifecycleProcess`
+  (задача 8 п.6), gateway лишь несёт токен своего endpoint.
 
 ### 3.3. Операция `POST /api/etcd/password` и бутстрап-исключение
 
@@ -670,9 +686,15 @@ default-члены интерфейса (состав п.3, список — т�
    класса — учётка `root` (`10` §2, решение 8.4), не `etcdnode` (N7).
 2. `EtcdGateway`: конструктор `EtcdGateway(HttpClient httpClient,
    EtcdCredentialStore? credentials = null)` (дефолт — прежнее поведение).
-   При наличии кредов: токен из `/v3/auth/authenticate` (кэш; обновление
-   при auth-ошибке ответа — invalid token/authentication failed); токен
-   передаётся заголовком `Authorization: <token>` БЕЗ Bearer (факт
+   При наличии кредов: токен из `/v3/auth/authenticate` — кэш НА КАЖДЫЙ
+   endpoint (словарь endpoint→token; не один общий `_token` на все
+   endpoint'ы); каждый запрос несёт токен своего endpoint; обновление при
+   auth-ошибке ответа (invalid token/authentication failed) — инвалидация
+   и повторная аутентификация только по endpoint запроса (stale-token-retry
+   по своему endpoint); `SnapshotSaveAsync`/`SnapshotAsync` —
+   аутентификация, токен и stale-token-retry по своему endpoint (токен
+   другого endpoint не используется и не сбрасывается). Токен передаётся
+   заголовком `Authorization: <token>` БЕЗ Bearer (факт
    зондов etcd v3.5.21: Bearer → 401, поле «token» в теле etcd не
    распознаёт — «user name is empty»; реализовано в коде задачи 1, текст
    плана приведён в соответствие факту; логи
@@ -726,7 +748,14 @@ default-члены интерфейса (состав п.3, список — т�
    `AuthEnable` на фактическом ответе etcd 200 при повторе; ветка
    `IsAuthAlreadyEnabled` — отдельный defensive-тест/пометка (N10);
    `EtcdCredentialStore.Set` — отказ при другом пароле; пароль отсутствует
-   в строках/исключениях.
+   в строках/исключениях. Два endpoint'а (per-endpoint токены):
+   `authenticate` вызывается отдельно для каждого endpoint; запрос к
+   endpoint A несёт токен A, запрос к endpoint B — токен B (токены не
+   общие/не перепутаны); stale-token на A пересоздаёт токен только A,
+   токен B остаётся кэшированным (повторного `authenticate` на B нет);
+   `SnapshotSaveAsync` на B несёт токен B и при stale-токене B
+   пересоздаёт токен только B. Существующие одно-endpoint'овые тесты
+   остаются зелёными.
 
 **Проверка:** `grep -rn "ETCDNODE_ETCD_PASSWORD" src/` — пусто;
 `dotnet test src/tests/DataCluster.Shared.Etcd.UnitTests --no-build` —
@@ -1214,6 +1243,21 @@ promote) и смысл подтверждения доставки — HTTP 200 
 канона. Формулировка `05` §2 «не подтвердил auth» исправлена на «не
 получил подтверждения доставки пароля (200) в бюджете» (N9).
 
+**Канон — транспорт member-API при включённом auth (spec-first, до кода;
+решение лида, §7 п.14):** `05-membership.md` §6 — единственный источник
+факта: мутирующие member-RPC (`MemberAddAsync`, `MemberRemoveAsync`,
+`MemberPromoteAsync`, включая откаты) адресуются клиентскому URL лидера
+etcd (`LeaderMemberId` из `/v3/maintenance/status` → член member list →
+его `ClientUrls[0]`) с кредами; member list/status/чтения — по-прежнему
+`http://localhost:2379` своего узла; лидер не определён/недоступен —
+transient-отказ, повтор тиком, без фолбэка на localhost. Причина: при
+включённом auth переадресация member-мутации с follower на лидера etcd по
+peer-каналу теряет контекст аутентификации (`auth: user name is empty`,
+503 `request timed out`). `a-membership.md` A0/A5 — при необходимости
+ссылкой на `05` §6 (без дублирования); `d-seed-lifecycle.md` §3 (строка о
+локальной etcd-грани для member remove) — ссылкой на `05` §6 при
+изменении транспорта remove seed (п.6). Правка канона — ДО кода задачи 8.
+
 **Файлы:**
 - `src/DataCluster.EtcdNode.Core/Provisioning/IEtcdNodePasswordDelivery.cs`
   (новый — интерфейс: `DeliverAndConfirmAsync(node, progress, ct)` для
@@ -1222,9 +1266,19 @@ promote) и смысл подтверждения доставки — HTTP 200 
   интерфейс — для инъекции тест-двойка в риг, задача 9);
 - `src/DataCluster.EtcdNode.Core/Provisioning/Processes/PasswordDeliveryProcess.cs`
   (новый — реализация интерфейса);
+- `src/DataCluster.EtcdNode.Core/Etcd/EtcdLeaderEndpoint.cs` (новый —
+  выбор клиентского URL лидера etcd: `StatusAsync` → `LeaderMemberId` →
+  `MemberListAsync` → член с этим Id → `ClientUrls[0]`; `Result<string>`,
+  отказы transient; п.6);
 - `src/DataCluster.EtcdNode.Core/Provisioning/Processes/MembershipProcess.cs`
   — `ILoopProgress` в конструкторе/тиках, передача в
-  `DeliverAndConfirmAsync`/`TickAsync`;
+  `DeliverAndConfirmAsync`/`TickAsync`; member-мутации (`MemberAddAsync`,
+  `MemberRemoveAsync`, `MemberPromoteAsync`, включая откаты) — через
+  `EtcdLeaderEndpoint` на client URL лидера etcd (п.6);
+- `src/DataCluster.EtcdNode.Core/Provisioning/Processes/SeedLifecycleProcess.cs`
+  — `RemovingSelf`: `MemberRemoveAsync` через `EtcdLeaderEndpoint` на
+  client URL лидера etcd; чтения/member list/status/move-leader — localhost
+  (п.6);
 - `src/DataCluster.EtcdNode.App/Loops/LeaderTick.cs`,
   `ReconcileLoop.cs` — фаза `password`; передача `ILoopProgress` в
   `TickAsync`;
@@ -1233,7 +1287,8 @@ promote) и смысл подтверждения доставки — HTTP 200 
 - `src/tests/DataCluster.EtcdNode.IntegrationTests/Membership/MembershipProcessTests.cs`
   — точечная правка `NewRig` (`:73`): новый аргумент `MembershipProcess`
   (обязательный параметр — дерево собираемо после задачи 8); внедряется
-  тест-двойк `IEtcdNodePasswordDelivery` (приватный класс в файле).
+  тест-двойк `IEtcdNodePasswordDelivery` (приватный класс в файле);
+  `RigGateway` — рерайт leader client URL на `env.Endpoint` (п.6).
 
 **Точный состав изменений:**
 
@@ -1320,13 +1375,94 @@ promote) и смысл подтверждения доставки — HTTP 200 
    пароль в логах отсутствует; `TickAsync` — триггер по отсутствию
    instances-ключа, пропуск подтверждённого члена, 409 — повтор тиком;
    фаза тика вызывается лидером.
+6. Транспорт member-мутаций при включённом auth (решение лида, §7 п.14;
+   канон — блок «Канон — транспорт member-API...» выше, `05-membership`
+   §6 — до кода):
+   - `EtcdLeaderEndpoint.ResolveAsync(IEtcdGateway gateway,
+     IReadOnlyList<string> localEndpoints, CancellationToken ct)` →
+     `Result<string>`: `StatusAsync` по `localEndpoints` (localhost своего
+     узла) → `LeaderMemberId`; `MemberListAsync` по `localEndpoints` →
+     член с `Id == LeaderMemberId` → его `ClientUrls[0]`. Любой отказ
+     (status/member list failed, `LeaderMemberId` null, член не найден,
+     `ClientUrls` пуст) → `Result.Failed` (transient); фолбэка на
+     localhost или другие endpoint'ы для мутации НЕТ.
+   - `MembershipProcess`: непосредственно ПЕРЕД каждой member-мутацией
+     (`MemberAddAsync` в `AddAsync`; `MemberRemoveAsync` в `RemoveAsync`
+     — включая откаты `AddAsync` и вывод при переборе/замене;
+     `MemberPromoteAsync` в `PromoteAsync`) — свежий
+     `EtcdLeaderEndpoint.ResolveAsync(gateway, endpoints, ct)`; отказ
+     резолва → `Result.Failed` тика (transient, повтор следующим тиком,
+     мутация не отправляется); успех → вызов gateway с `leader.Value`
+     (`ClientUrls[0]` лидера) и кредами (gateway — с
+     `EtcdCredentialStore`); существующие `MemberFailoverAsync`/
+     `MemberRemoveFailoverAsync`/`MemberPromoteFailoverAsync` для мутаций
+     заменяются на этот путь (перебора endpoint'ов/фолбэка на follower
+     нет). Member list/status/чтения (`GetAsync`/`RangeAsync`/`PutAsync`/
+     `DeleteAsync`, журнал) — по-прежнему `localEndpoints`
+     (`http://localhost:2379`). Отказ мутации на leader-endpoint (503
+     `request timed out`, сеть, иная transient-ошибка) → `Result.Failed`,
+     состояние не меняется (learner остаётся PROVISIONING — resume
+     следующим тиком; член при remove остаётся в составе — повтор
+     следующим тиком); существующие откаты (`AddAsync`: ошибка add →
+     чистка листов; ошибка доставки пароля/исчерпание бюджета →
+     `RemoveAsync`-откат) сохраняются, откатный remove тоже идёт через
+     leader-endpoint.
+   - `SeedLifecycleProcess.RemovingSelf`: `MemberRemoveAsync` — через тот
+     же `EtcdLeaderEndpoint.ResolveAsync(gateway, [etcdEndpoint], ct)` на
+     `ClientUrls[0]` лидера etcd; лидер не определён/недоступен →
+     transient: состояние остаётся `REMOVING_SELF`, self-stop не
+     вызывается, повтор следующим тиком; `GetAsync`/`MemberListAsync`/
+     `StatusAsync`/`RangeAsync` и `MoveLeaderAsync` (вызывается только
+     когда seed — лидер etcd) — по-прежнему `etcdEndpoint` (localhost);
+     сверка факта после неудачного remove (`MemberListAsync(etcdEndpoint)`)
+     — localhost. Путь remove при auth проверяется юнит-тестами ниже и
+     существующим интеграционным
+     `SeedLifecycle_RealEtcd_MovesLeaderRemovesSelf_ThenSelfStop`
+     (остаётся зелёным).
+   - Интеграционный риг `RigGateway` (`MembershipProcessTests.cs`):
+     хост-процесс теста не резолвит DNS сети контура — `Rewrite`
+     дополнительно отображает `http://etcd-seed:2379` → `env.Endpoint`;
+     для member-мутаций (`MemberAddAsync`/`MemberRemoveAsync`/
+     `MemberPromoteAsync`) клиентский URL managed-члена
+     `http://etcd-node-<k>:2379` (лидер etcd в риге после move-leader)
+     также отображается на `env.Endpoint`; probe-семантика `StatusAsync`
+     для `http://etcd-node-<k>:2379` сохраняется (это проба узла, не
+     leader-endpoint).
+   - Тесты (юнит, `src/tests/DataCluster.EtcdNode.UnitTests/Provisioning/`,
+     fake gateway):
+     * выбор leader-endpoint для мутаций: `MembershipProcess` — member
+       add/promote/remove (включая откатный remove) вызываются с
+       `ClientUrls[0]` члена-лидера (например, `http://etcd-node-2:2379`),
+       НЕ с localhost; member list/status — с localhost;
+     * лидер не определён (`LeaderMemberId` null / member list/status
+       failed / лидер отсутствует в member list / пустые `ClientUrls`) —
+       мутация не отправляется, тик `Failed` (transient), повтор
+       следующим тиком после появления лидера успешен; фолбэка на
+       localhost нет;
+     * transient-отказ мутации на leader-endpoint (503/timeout) —
+       `Result.Failed`, повтора на localhost нет, состояние сохраняется
+       (PROVISIONING/член в составе), следующий тик повторяет;
+     * `SeedLifecycleProcess`: `RemovingSelf` вызывает `MemberRemoveAsync`
+       с `ClientUrls[0]` лидера (не localhost); status/member list/range/
+       get/move-leader — localhost; лидер недоступен/не определён —
+       остаётся `REMOVING_SELF`, self-stop не вызывается, повтор тиком;
+     * существующие `SeedLifecycleProcessTests` остаются зелёными:
+       фикстуры `Managed`/`Seed`/`Rig` дополняются `ClientUrls` и
+       членом-лидером с `Id == LeaderId` (иначе leader-endpoint не
+       резолвится); ожидания `MemberRemoveCalls` — endpoint = leader
+       client URL; `MembershipProcessProgressTests` (voting-член, мутаций
+       нет) остаётся зелёным; интеграционный `MembershipProcessTests`
+       зелёный через `RigGateway`.
 
 **Проверка:** `grep -n "api/etcd/password"
 src/DataCluster.EtcdNode.Core/Provisioning/Processes/PasswordDeliveryProcess.cs`
 непуст; `grep -n "Password" src/DataCluster.EtcdNode.App/Loops/LeaderTick.cs`
 непуст; `grep -rn "PostPasswordAsync\|/api/etcd/password"
 src/DataCluster.EtcdNode.Core` — только neighbor/delivery; юнит-тесты —
-зелёные; точечная правка `NewRig` выполнена
+зелёные; `grep -n "EtcdLeaderEndpoint"
+src/DataCluster.EtcdNode.Core/Provisioning/Processes/MembershipProcess.cs
+src/DataCluster.EtcdNode.Core/Provisioning/Processes/SeedLifecycleProcess.cs`
+— оба файла непусты; точечная правка `NewRig` выполнена
 (`MembershipProcessTests.cs:73` — новый аргумент `MembershipProcess`),
 решение собирается.
 
@@ -1374,6 +1510,9 @@ operation password на живом узле.
 процесс фоновый (хост не блокирует), WAF-режим — pass-through (задача
 3); проверяется гейтом §6.8). После этапа 3 все интеграционные серии
 `DataCluster.EtcdNode.IntegrationTests` зелёные, гейт §6.8 проходит.
+`SingleLeaderTests` — зелёный при любом расхождении лидеров агента и
+etcd (в т.ч. лидер агента — etcd-follower): promote и member-мутации
+идут на client URL etcd-лидера (задача 8 п.6, §7 п.14).
 
 **Точный состав изменений:**
 
@@ -1423,7 +1562,10 @@ operation password на живом узле.
      (`EtcdNodeSpec` — без host-портов; хост не резолвит DNS docker-сети
      — прецедент probe-ретая `RigGateway`); реальный auth-путь покрыт
      другими фикстурами задачи и `PasswordEndpointTests`; назначение
-     рига — логика состава (`05` §7.2);
+     рига — логика состава (`05` §7.2); `RigGateway` рерайтерит leader
+     client URL на `env.Endpoint` (задача 8 п.6), существующий
+     `SeedLifecycle_RealEtcd_MovesLeaderRemovesSelf_ThenSelfStop` остаётся
+     зелёным;
    - auth риг-etcd (паттерн п.1, ответ 8.1): `EtcdMembershipEnvironment`
      включает auth + учётку `root` + тестовый пароль; креды
      передаются `Gateway`/`RigGateway`/`ClaimStore`/`EtcdWorkJournal`
@@ -1496,7 +1638,8 @@ src/tests/DataCluster.EtcdNode.IntegrationTests/EtcdNodeEnvironment.cs` —
    `arch/etcdnode/processes/enums.md`, `arch/etcdnode/10-etcd-auth.md`;
    уточнением канона этапа 3: `arch/etcdnode/processes/g-etcd-auth.md`,
    `arch/etcdnode/05-membership.md`, `arch/etcdnode/processes/a-membership.md`,
-   `arch/etcdnode/01-agent.md` — при необходимости; пути §1.3 п.6).
+   `arch/etcdnode/01-agent.md`, `arch/etcdnode/processes/d-seed-lifecycle.md`
+   — при необходимости; пути §1.3 п.6).
 2. **Секрет:** `grep -rn "ETCDNODE_ETCD_PASSWORD" src/` — пусто;
    пароль не пишется в логи/ответы/etcd/env (проверка чтением задач
    3/8 + юнит-тесты); `grep -rn "etcdPassword" src/DataCluster.EtcdNode.*`
@@ -1663,6 +1806,37 @@ src/tests/DataCluster.EtcdNode.IntegrationTests/EtcdNodeEnvironment.cs` —
     `AuthEnable` на фактическом ответе etcd 200, ветка
     `IsAuthAlreadyEnabled` — defensive (задача 1). Закрытие
     подтверждается повторным ревью и гейтами §6.
+14. **Дефект «member-мутации (promote) при включённом auth через follower
+    не проходят» — ВЫЯВЛЕН И ЗАКРЫВАЕТСЯ:** прогон задачи 9
+    (интеграционная серия EtcdNode, 61 passed / 1 failed; журнал
+    `/tmp/datacluster-stage3-impl5.log`) —
+    `SingleLeaderTests.OneLeaderAgent_RunsMembershipAndSnapshots_NoSecondLeaderClaim`:
+    лидер агента — node1 (etcd-follower), лидер etcd — node2;
+    `MemberPromoteAsync` на `http://localhost:2379` (follower)
+    переадресуется лидеру etcd по peer-каналу и отвергается
+    `auth: user name is empty` (в логе лидера etcd — 7627 записей
+    `failed to promote a member ... auth: user name is empty`), клиент
+    получает `503 etcdserver: request timed out`; promote learner'а не
+    проходит, состав не сходится за 90 с. В зелёном прогоне impl4 лидеры
+    агента и etcd совпадали, поэтому дефект не проявлялся. Решение лида:
+    мутирующие member-RPC (`MemberAddAsync`, `MemberRemoveAsync`,
+    `MemberPromoteAsync`, включая откаты; remove в `SeedLifecycleProcess`)
+    адресуются клиентскому URL лидера etcd (`LeaderMemberId` из
+    `/v3/maintenance/status` → член member list → его `ClientUrls[0]`) с
+    кредами; member list/status/чтения — по-прежнему с
+    `http://localhost:2379` своего узла; лидер не определён/недоступен —
+    transient-отказ тика, повтор следующим тиком, без фолбэка на
+    localhost; `EtcdGateway` держит токен на каждый endpoint (словарь
+    endpoint→token; stale-token-retry и snapshot — по своему endpoint).
+    Канон уточняется реализатором ПЕРВЫМ (spec-first): `05-membership.md`
+    §6 — единственный источник факта, `a-membership.md` A0/A5 — ссылкой
+    при необходимости, `d-seed-lifecycle.md` §3 — ссылкой при изменении
+    транспорта remove seed; без дублирования. Задача 8 п.6 (транспорт
+    member-мутаций, `SeedLifecycleProcess`), задача 1 п.2/п.5
+    (per-endpoint токены). Эмпирическое подтверждение — интеграционные
+    серии задачи 9 (`SingleLeaderTests` при расхождении лидеров агента и
+    etcd, а также остальные серии); до зелёного прогона гейта §6.8
+    закрытие не подтверждено эмпирически.
 
 ## 8. Вопросы
 
