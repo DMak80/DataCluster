@@ -112,7 +112,7 @@ public class EtcdNodeProvisionerProbeTests
         var options = new EtcdProvisioningOptions(
             "Plain", "contour-net", "img", "local", 100, 300, 15,
             new Dictionary<string, string>());
-        var (cmd, env) = EtcdNodeSpecBuilder.Build(3, options);
+        var (_, cmd, env) = EtcdNodeSpecBuilder.Build(3, options);
         var spec = new EtcdNodeSpec(3, "local", options.Image, cmd, env, options.Network);
 
         options.NodeBootSec = 5; // бюджет готовности живёт в мутабельных опциях

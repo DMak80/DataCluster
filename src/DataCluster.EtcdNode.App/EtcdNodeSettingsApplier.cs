@@ -60,6 +60,12 @@ public sealed class EtcdNodeSettingsApplier(
         provisioning.NodeDeadSec = candidate.Thresholds.NodeDeadSec;
         provisioning.HealthIntervalSec = candidate.Thresholds.HealthIntervalSec;
         provisioning.AgentEnv = EtcdNodeEnv.RenderAgentEnv(candidate);
+        // API TLS-материал (задача 7): live-обновление до инжекта в env новых
+        // managed-узлов + клиентского серта/доверия исходящих вызовов.
+        provisioning.ApiTlsMaterial = new ApiTlsMaterial(
+            candidate.Api.Tls.ServerCertPem, candidate.Api.Tls.ServerKeyPem,
+            candidate.Api.Tls.ClientCaPem, candidate.Api.Tls.ClientCertPem,
+            candidate.Api.Tls.ClientKeyPem);
         return true;
     }
 

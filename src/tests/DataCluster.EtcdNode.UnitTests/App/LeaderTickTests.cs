@@ -9,7 +9,7 @@ namespace DataCluster.EtcdNode.UnitTests.App;
 // финальную цепочку; упакованная в Result отмена прерывает её до следующей фазы.
 public class LeaderTickTests
 {
-    private static LeaderFacts Facts() => new([], []);
+    private static LeaderFacts Facts() => new([], [], []);
 
     [Fact]
     public async Task MembershipFailure_StillCallsServiceTick()
@@ -20,6 +20,7 @@ public class LeaderTickTests
             new LeaderTickPhases(
                 _ => Task.FromResult(Result<LeaderFacts>.Success(Facts())),
                 (_, _) => throw new InvalidOperationException("membership failed"),
+                (_, _) => Task.FromResult(Result.Success()),
                 (_, _) => Task.FromResult(Result.Success()),
                 _ =>
                 {
@@ -53,6 +54,7 @@ public class LeaderTickTests
                     new OperationCanceledException("tick canceled"))),
                 (_, _) => Task.FromResult(Result.Success()),
                 (_, _) => Task.FromResult(Result.Success()),
+                (_, _) => Task.FromResult(Result.Success()),
                 _ =>
                 {
                     apiTlsCalled = true;
@@ -82,6 +84,7 @@ public class LeaderTickTests
                 _ => Task.FromResult(Result<LeaderFacts>.Success(Facts())),
                 (_, _) => Task.FromResult(Result.Success()),
                 (_, _) => Task.FromResult(Result.Success()),
+                (_, _) => Task.FromResult(Result.Success()),
                 _ => Task.FromResult(Result.Failed(
                     new OperationCanceledException("api tls canceled"))),
                 _ =>
@@ -96,5 +99,30 @@ public class LeaderTickTests
         (await act.Should().ThrowAsync<OperationCanceledException>())
             .Which.Message.Should().Be("api tls canceled");
         serviceCalled.Should().BeFalse();
+    }
+
+    // Задача 8: фаза доставки пароля вызывается лидерским тиком (после supervisor).
+    [Fact]
+    public async Task PasswordPhase_IsCalled_ByLeaderTick()
+    {
+        var passwordCalled = false;
+        var tick = new LeaderTick(
+            new LeaderTickPhases(
+                _ => Task.FromResult(Result<LeaderFacts>.Success(Facts())),
+                (_, _) => Task.FromResult(Result.Success()),
+                (_, _) => Task.FromResult(Result.Success()),
+                (_, _) =>
+                {
+                    passwordCalled = true;
+                    return Task.FromResult(Result.Success());
+                },
+                _ => Task.FromResult(Result.Success()),
+                _ => Task.FromResult(Result.Success())),
+            NullLogger<LeaderTick>.Instance);
+
+        var result = await tick.RunAsync(CancellationToken.None);
+
+        result.IsSuccess.Should().BeTrue();
+        passwordCalled.Should().BeTrue("фаза password вызывается лидером");
     }
 }

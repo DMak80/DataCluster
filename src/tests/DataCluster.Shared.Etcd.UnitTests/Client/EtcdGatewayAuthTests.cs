@@ -1,0 +1,321 @@
+using System.Net;
+using System.Text;
+using System.Text.Json;
+using DataCluster.Shared.Etcd.Client;
+using Xunit;
+
+namespace DataCluster.Shared.Etcd.UnitTests.Client;
+
+// Аутентификация gateway (10-etcd-auth.md; процесс g): токен из
+// /v3/auth/authenticate передаётся заголовком «Authorization» БЕЗ Bearer (факт
+// etcd v3.5.21 — план §7 п.1); без кредов поведение прежнее; refresh при
+// stale-token; auth-операции идемпотентны; пароля нет в строках/исключениях.
+public sealed class EtcdGatewayAuthTests
+{
+    // Управляемый транспорт: перехватывает path/заголовок Authorization/тело и
+    // отвечает заготовленным ответом (решает responder по запросу).
+    private sealed class FakeHandler(Func<HttpRequestMessage, string, (int Code, string Body)> responder) : HttpMessageHandler
+    {
+        public readonly List<(string Path, string? Auth, string Body)> Requests = [];
+
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
+        {
+            var body = request.Content is null ? string.Empty : await request.Content.ReadAsStringAsync(ct);
+            request.Headers.TryGetValues("Authorization", out var values);
+            var auth = values is null ? null : string.Join(",", values);
+            var path = request.RequestUri!.AbsolutePath;
+            Requests.Add((path, auth, body));
+            var (code, respBody) = responder(request, body);
+            return new HttpResponseMessage((HttpStatusCode)code)
+            {
+                Content = new StringContent(respBody, Encoding.UTF8, "application/json"),
+            };
+        }
+    }
+
+    private const string Endpoint = "http://etcd:2379";
+
+    private static EtcdCredentialStore Store(string user = "etcdnode", string password = "s3cret")
+    {
+        var store = new EtcdCredentialStore();
+        store.Set(user, password);
+        return store;
+    }
+
+    private static EtcdGateway NewGateway(FakeHandler handler, EtcdCredentialStore? credentials = null)
+        => new(new HttpClient(handler), credentials);
+
+    [Fact]
+    public async Task Credentials_Present_AuthenticateCalled_TokenSentInAuthorizationHeader()
+    {
+        // Arrange — authenticate отдаёт токен; range успешен.
+        var handler = new FakeHandler((req, _) => req.RequestUri!.AbsolutePath switch
+        {
+            "/v3/auth/authenticate" => (200, """{"header":{},"token":"tok123"}"""),
+            "/v3/kv/range" => (200, """{"kvs":[]}"""),
+            _ => (404, "{}"),
+        });
+        var gateway = NewGateway(handler, Store());
+
+        // Act
+        var result = await gateway.RangeAsync(Endpoint, "/a/", CancellationToken.None);
+
+        // Assert — успех; authenticate вызван с кредами; range нёс токен в Authorization.
+        result.IsSuccess.Should().BeTrue();
+        var authenticate = handler.Requests.Should().Contain(r => r.Path == "/v3/auth/authenticate").Subject;
+        var authBody = JsonDocument.Parse(authenticate.Body).RootElement;
+        authBody.GetProperty("name").GetString().Should().Be("etcdnode");
+        authBody.GetProperty("password").GetString().Should().Be("s3cret");
+
+        var range = handler.Requests.Should().Contain(r => r.Path == "/v3/kv/range").Subject;
+        range.Auth.Should().Be("tok123");
+    }
+
+    [Fact]
+    public async Task Credentials_Absent_NoAuthenticate_NoToken_LegacyBehaviour()
+    {
+        // Arrange — gateway без кредов (прежнее поведение).
+        var handler = new FakeHandler((req, _) => req.RequestUri!.AbsolutePath switch
+        {
+            "/v3/kv/range" => (200, """{"kvs":[]}"""),
+            _ => (404, "{}"),
+        });
+        var gateway = NewGateway(handler); // credentials = null
+
+        // Act
+        var result = await gateway.RangeAsync(Endpoint, "/a/", CancellationToken.None);
+
+        // Assert — успех; authenticate НЕ вызывался; запрос без заголовка Authorization.
+        result.IsSuccess.Should().BeTrue();
+        handler.Requests.Should().OnlyContain(r => r.Path == "/v3/kv/range");
+        handler.Requests.Should().OnlyContain(r => r.Auth == null);
+    }
+
+    [Fact]
+    public async Task Credentials_Present_AuthNotEnabled_RequestProceedsWithoutToken()
+    {
+        // Arrange — стор заполнен, но auth на etcd выключен (окно бутстрапа seed):
+        // authenticate → «authentication is not enabled»; запрос идёт без токена.
+        var handler = new FakeHandler((req, _) => req.RequestUri!.AbsolutePath switch
+        {
+            "/v3/auth/authenticate" => (400, """{"error":"etcdserver: authentication is not enabled","code":9}"""),
+            "/v3/kv/range" => (200, """{"kvs":[]}"""),
+            _ => (404, "{}"),
+        });
+        var gateway = NewGateway(handler, Store());
+
+        // Act
+        var result = await gateway.RangeAsync(Endpoint, "/a/", CancellationToken.None);
+
+        // Assert — успех; range без заголовка Authorization (auth выключен — токен не нужен).
+        result.IsSuccess.Should().BeTrue();
+        var range = handler.Requests.Should().Contain(r => r.Path == "/v3/kv/range").Subject;
+        range.Auth.Should().BeNull();
+    }
+
+    [Fact]
+    public async Task StaleToken_RefreshedOnInvalidAuthToken_RetrySucceeds()
+    {
+        // Arrange — первый токен «old» протух: range с ним → 401 invalid auth token;
+        // повторная аутентификация отдаёт «new»; повторный range успешен.
+        var authCalls = 0;
+        var handler = new FakeHandler((req, _) =>
+        {
+            var path = req.RequestUri!.AbsolutePath;
+            if (path == "/v3/auth/authenticate")
+            {
+                authCalls++;
+                return (200, authCalls == 1 ? """{"header":{},"token":"old"}""" : """{"header":{},"token":"new"}""");
+            }
+
+            if (path == "/v3/kv/range")
+            {
+                req.Headers.TryGetValues("Authorization", out var values);
+                var auth = values is null ? null : string.Join(",", values);
+                return auth == "old"
+                    ? (401, """{"error":"etcdserver: invalid auth token","code":16}""")
+                    : (200, """{"kvs":[]}""");
+            }
+
+            return (404, "{}");
+        });
+        var gateway = NewGateway(handler, Store());
+
+        // Act
+        var result = await gateway.RangeAsync(Endpoint, "/a/", CancellationToken.None);
+
+        // Assert — успех после refresh; authenticate вызван дважды; финальный range с «new».
+        result.IsSuccess.Should().BeTrue();
+        authCalls.Should().Be(2);
+        var ranges = handler.Requests.Where(r => r.Path == "/v3/kv/range").ToList();
+        ranges.Should().HaveCount(2);
+        ranges[0].Auth.Should().Be("old");
+        ranges[1].Auth.Should().Be("new");
+    }
+
+    [Fact]
+    public async Task AuthUserAdd_SendsNameAndPassword_ToCorrectPath()
+    {
+        var handler = new FakeHandler((req, _) => req.RequestUri!.AbsolutePath switch
+        {
+            "/v3/auth/user/add" => (200, """{"header":{}}"""),
+            _ => (404, "{}"),
+        });
+        var gateway = NewGateway(handler);
+
+        var result = await gateway.AuthUserAddAsync(Endpoint, "etcdnode", "s3cret", CancellationToken.None);
+
+        result.IsSuccess.Should().BeTrue();
+        var request = handler.Requests.Should().Contain(r => r.Path == "/v3/auth/user/add").Subject;
+        var body = JsonDocument.Parse(request.Body).RootElement;
+        body.GetProperty("name").GetString().Should().Be("etcdnode");
+        body.GetProperty("password").GetString().Should().Be("s3cret");
+    }
+
+    [Fact]
+    public async Task AuthUserAdd_DuplicateAlreadyExists_IdempotentSuccess()
+    {
+        // Повторное создание существующей учётки — идемпотентный успех (10 §6).
+        var handler = new FakeHandler((req, _) => req.RequestUri!.AbsolutePath switch
+        {
+            "/v3/auth/user/add" => (400, """{"error":"etcdserver: user name already exists","code":9}"""),
+            _ => (404, "{}"),
+        });
+        var gateway = NewGateway(handler);
+
+        var result = await gateway.AuthUserAddAsync(Endpoint, "etcdnode", "s3cret", CancellationToken.None);
+
+        result.IsSuccess.Should().BeTrue();
+    }
+
+    [Fact]
+    public async Task AuthUserGrantRole_UsesGrantPath_NotGrantRole()
+    {
+        // Факт etcd v3.5.21: путь /v3/auth/user/grant (плановый grant-role → 404).
+        var handler = new FakeHandler((req, _) => req.RequestUri!.AbsolutePath switch
+        {
+            "/v3/auth/user/grant" => (200, """{"header":{}}"""),
+            _ => (404, """{"error":"not found"}"""),
+        });
+        var gateway = NewGateway(handler);
+
+        var result = await gateway.AuthUserGrantRoleAsync(Endpoint, "etcdnode", "root", CancellationToken.None);
+
+        result.IsSuccess.Should().BeTrue();
+        var request = handler.Requests.Should().Contain(r => r.Path == "/v3/auth/user/grant").Subject;
+        var body = JsonDocument.Parse(request.Body).RootElement;
+        body.GetProperty("role").GetString().Should().Be("root");
+        body.GetProperty("user").GetString().Should().Be("etcdnode");
+    }
+
+    [Fact]
+    public async Task AuthEnable_Success_AndAlreadyEnabled_Idempotent()
+    {
+        var enableCalls = 0;
+        var handler = new FakeHandler((req, _) => req.RequestUri!.AbsolutePath switch
+        {
+            "/v3/auth/enable" => ++enableCalls == 1
+                ? (200, """{"header":{}}""")
+                : (400, """{"error":"etcdserver: auth already enabled","code":9}"""),
+            _ => (404, "{}"),
+        });
+        var gateway = NewGateway(handler);
+
+        var first = await gateway.AuthEnableAsync(Endpoint, CancellationToken.None);
+        var second = await gateway.AuthEnableAsync(Endpoint, CancellationToken.None);
+
+        first.IsSuccess.Should().BeTrue();
+        second.IsSuccess.Should().BeTrue(); // «auth already enabled» → идемпотентный успех
+        handler.Requests.Should().OnlyContain(r => r.Path == "/v3/auth/enable");
+    }
+
+    [Fact]
+    public async Task AuthStatus_ParsesEnabled_Flag()
+    {
+        var handler = new FakeHandler((req, _) => req.RequestUri!.AbsolutePath switch
+        {
+            "/v3/auth/status" => (200, """{"header":{},"enabled":true,"authRevision":"5"}"""),
+            _ => (404, "{}"),
+        });
+        var gateway = NewGateway(handler);
+
+        var result = await gateway.AuthStatusAsync(Endpoint, CancellationToken.None);
+
+        result.IsSuccess.Should().BeTrue();
+        result.Value.Enabled.Should().BeTrue();
+    }
+
+    [Fact]
+    public async Task AuthStatus_EnabledFieldAbsent_MapsToFalse()
+    {
+        // protojson пропускает default: при auth выключен поле enabled отсутствует.
+        var handler = new FakeHandler((req, _) => req.RequestUri!.AbsolutePath switch
+        {
+            "/v3/auth/status" => (200, """{"header":{},"authRevision":"1"}"""),
+            _ => (404, "{}"),
+        });
+        var gateway = NewGateway(handler);
+
+        var result = await gateway.AuthStatusAsync(Endpoint, CancellationToken.None);
+
+        result.IsSuccess.Should().BeTrue();
+        result.Value.Enabled.Should().BeFalse();
+    }
+
+    [Fact]
+    public void IsAuthError_MatchesActualEtcdV3521Texts()
+    {
+        // Фактические тексты etcd v3.5.21 (план §7 п.1 — фиксация выбора).
+        new EtcdHttpException(Endpoint, 400, """{"error":"etcdserver: user name is empty","code":3}""")
+            .IsAuthError.Should().BeTrue();
+        new EtcdHttpException(Endpoint, 400, """{"error":"etcdserver: authentication is not enabled","code":9}""")
+            .IsAuthError.Should().BeTrue();
+        new EtcdHttpException(Endpoint, 400, """{"error":"etcdserver: user name already exists","code":9}""")
+            .IsAuthError.Should().BeTrue();
+        new EtcdHttpException(Endpoint, 400, """{"error":"etcdserver: authentication failed, invalid user ID or password","code":3}""")
+            .IsAuthError.Should().BeTrue();
+        new EtcdHttpException(Endpoint, 401, """{"error":"etcdserver: invalid auth token","code":16}""")
+            .IsAuthError.Should().BeTrue();
+
+        // Чужая ошибка — не auth.
+        new EtcdHttpException(Endpoint, 500, """{"error":"etcdserver: mvcc: database space exceeded","code":11}""")
+            .IsAuthError.Should().BeFalse();
+    }
+
+    [Fact]
+    public async Task Snapshot_WithCredentials_SendsTokenHeader()
+    {
+        // Слепок (/v3/maintenance/snapshot) при кредах несёт токен заголовком.
+        var handler = new FakeHandler((req, _) => req.RequestUri!.AbsolutePath switch
+        {
+            "/v3/auth/authenticate" => (200, """{"header":{},"token":"snap-tok"}"""),
+            "/v3/maintenance/snapshot" => (200, """{"result":{"blob":"ARosAA=="}}"""),
+            _ => (404, "{}"),
+        });
+        var gateway = NewGateway(handler, Store());
+
+        var result = await gateway.SnapshotSaveAsync(Endpoint, CancellationToken.None);
+
+        result.IsSuccess.Should().BeTrue();
+        var snapshot = handler.Requests.Should().Contain(r => r.Path == "/v3/maintenance/snapshot").Subject;
+        snapshot.Auth.Should().Be("snap-tok");
+    }
+
+    [Fact]
+    public async Task Password_NotPresentInExceptionMessages()
+    {
+        // Пароль не попадает в тексты исключений (10 §2): ошибка etcd содержит
+        // только ответ сервера, пароль — лишь в теле запроса.
+        var handler = new FakeHandler((req, _) => req.RequestUri!.AbsolutePath switch
+        {
+            "/v3/auth/authenticate" => (400, """{"error":"etcdserver: authentication failed, invalid user ID or password","code":3}"""),
+            _ => (404, "{}"),
+        });
+        var gateway = NewGateway(handler, Store("etcdnode", "top-secret-pw"));
+
+        var result = await gateway.RangeAsync(Endpoint, "/a/", CancellationToken.None);
+
+        result.IsSuccess.Should().BeFalse();
+        result.Error!.Message.Should().NotContain("top-secret-pw");
+    }
+}

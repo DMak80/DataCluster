@@ -7,6 +7,8 @@ using DataCluster.EtcdNode.Core.Provisioning;
 using DataCluster.EtcdNode.Core.Provisioning.Processes;
 using DataCluster.Shared.Etcd.Client;
 using DataCluster.Shared.Etcd.Coordination;
+using DataCluster.Shared.Core;
+using DataCluster.Shared.Core.Hosting;
 using Xunit;
 
 namespace DataCluster.EtcdNode.IntegrationTests.Membership;
@@ -24,6 +26,18 @@ public sealed class MembershipProcessTests(EtcdMembershipEnvironment env)
         PlainEtcdNodeDriver Driver,
         EtcdProvisioningOptions Options,
         ClaimStore Claims);
+
+    // Тест-двойк гейта доставки пароля (задача 8): риг membership не тестирует
+    // саму доставку (это задача 9) — гейт пропускает поток (успех), promote
+    // идёт как прежде.
+    private sealed class NoOpPasswordDelivery : IEtcdNodePasswordDelivery
+    {
+        public Task<Result> DeliverAndConfirmAsync(int k, ILoopProgress? progress, CancellationToken ct)
+            => Task.FromResult(Result.Success());
+
+        public Task<Result> TickAsync(IReadOnlyList<EtcdMember> members, CancellationToken ct)
+            => Task.FromResult(Result.Success());
+    }
 
     private Rig NewRig(int nodeDeadSec = 6)
     {
@@ -71,7 +85,8 @@ public sealed class MembershipProcessTests(EtcdMembershipEnvironment env)
         var provisioner = new EtcdNodeProvisioner(driver, gateway, options);
         SeedSettingsAsync(env, options, apiCert, apiKey, apiCa.CaPem).GetAwaiter().GetResult();
         var membership = new MembershipProcess(
-            gateway, [env.Endpoint], journal, driver, provisioner, claims, options);
+            gateway, [env.Endpoint], journal, driver, provisioner, claims, options,
+            new NoOpPasswordDelivery());
         var supervisor = new NodeSupervisor(
             gateway, [env.Endpoint], journal, driver, provisioner, claims, options, TimeProvider.System);
         return new Rig(membership, supervisor, driver, options, claims);

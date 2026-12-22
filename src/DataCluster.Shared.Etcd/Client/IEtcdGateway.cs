@@ -70,7 +70,37 @@ public interface IEtcdGateway
 
     // POST /v3/maintenance/defragment — дефрагментация БД на конкретной ноде.
     Task<Result> DefragmentAsync(string endpoint, CancellationToken ct);
+
+    // --- Auth-операции etcd (arch/etcdnode/10-etcd-auth.md §6; процесс g) ---
+    // Форма — default-члены интерфейса (прецедент — MoveLeaderAsync выше):
+    // существующие тестовые реализации IEtcdGateway правок не требуют.
+    // Ошибка «user already exists» — идемпотентный успех (10 §6).
+
+    // POST /v3/auth/user/add — создание учётной записи (пароль не логируется).
+    Task<Result> AuthUserAddAsync(string endpoint, string user, string password, CancellationToken ct)
+        => Task.FromResult(Result.Failed(
+            new NotSupportedException("auth user add is not implemented by this etcd gateway")));
+
+    // POST /v3/auth/user/grant — выдача роли учётной записи (роль root предопределена
+    // etcd). Путь — /v3/auth/user/grant (факт etcd v3.5.21; плановый grant-role → 404).
+    Task<Result> AuthUserGrantRoleAsync(string endpoint, string user, string role, CancellationToken ct)
+        => Task.FromResult(Result.Failed(
+            new NotSupportedException("auth user grant is not implemented by this etcd gateway")));
+
+    // POST /v3/auth/enable — включение аутентификации; повторное включение при
+    // уже включённом auth — идемпотентный успех (10 §6).
+    Task<Result> AuthEnableAsync(string endpoint, CancellationToken ct)
+        => Task.FromResult(Result.Failed(
+            new NotSupportedException("auth enable is not implemented by this etcd gateway")));
+
+    // POST /v3/auth/status — состояние аутентификации.
+    Task<Result<EtcdAuthStatus>> AuthStatusAsync(string endpoint, CancellationToken ct)
+        => Task.FromResult(Result<EtcdAuthStatus>.Failed(
+            new NotSupportedException("auth status is not implemented by this etcd gateway")));
 }
+
+// Состояние аутентификации etcd (POST /v3/auth/status).
+public sealed record EtcdAuthStatus(bool Enabled);
 
 // Цель сравнения в txn-compare.
 public enum TxnTarget

@@ -11,6 +11,11 @@ public static class EtcdDomainKeys
     public const string InstancesPrefix = "/etcd/instances/";
     public const string ApiPrefix = "/etcd/api/";
     public const string CertKey = "/workers/api_tls/etcdnode";
+
+    /// <summary>Внутренний клиентский серт CN etcdnode (00-etcd-contract.md §1,
+    /// 09-api-sections.md §3): лидер EtcdNode; seed — на бутстрапе, если ключа
+    /// нет. Формат JSON: {"cert_pem","key_pem","updated_unix","updated_by"}.</summary>
+    public const string ClientCertKey = "/workers/api_tls/clients/etcdnode";
     public const string LocalEndpoint = "http://localhost:2379";
 
     public static string StateKey(int k) => $"{NodesPrefix}{k}/state";

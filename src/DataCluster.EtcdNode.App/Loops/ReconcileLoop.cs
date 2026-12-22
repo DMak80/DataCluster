@@ -20,6 +20,7 @@ internal sealed class ReconcileLoop(
     IEtcdGateway etcd,
     MembershipProcess membership,
     NodeSupervisor supervisor,
+    IEtcdNodePasswordDelivery passwordDelivery,
     SeedLifecycleProcess seed,
     ApiTlsProcess apiTls,
     ManagedServiceProcess services,
@@ -27,6 +28,7 @@ internal sealed class ReconcileLoop(
     ILoggerFactory loggerFactory,
     ILogger<ReconcileLoop> logger,
     HealthState health,
+    EtcdAuthGate authGate,
     DataCluster.Shared.Metrics.Worker.WorkerMetricsInstrumentation metrics) : BackgroundService, IHealthCheckService
 {
     public bool Inited { get; private set; }
@@ -37,6 +39,17 @@ internal sealed class ReconcileLoop(
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
+        // Гейт auth (задача 6, g §1): цикл не стартует, пока EtcdAuthProcess не
+        // подтвердил креды (member add / вывод узлов — только после auth).
+        try
+        {
+            await authGate.WaitAsync(stoppingToken);
+        }
+        catch (OperationCanceledException)
+        {
+            return; // остановка хоста во время бутстрапа — цикл не стартовал
+        }
+
         Inited = true;
         try
         {
@@ -144,6 +157,7 @@ internal sealed class ReconcileLoop(
                 FactsPhase,
                 (facts, token) => membership.TickAsync(facts.Dead, token),
                 SupervisorPhase,
+                (facts, token) => passwordDelivery.TickAsync(facts.Members, token),
                 async token =>
                 {
                     var tls = await apiTls.TickAsync(token);
@@ -163,7 +177,7 @@ internal sealed class ReconcileLoop(
             var nodes = await ReadNodesAsync(endpoints, token);
             var facts = await supervisor.ObserveAsync(managed, nodes, token, progress);
             return facts.IsSuccess
-                ? Result<LeaderFacts>.Success(new LeaderFacts(nodes, facts.Value))
+                ? Result<LeaderFacts>.Success(new LeaderFacts(nodes, facts.Value, members.Value))
                 : Result<LeaderFacts>.Failed(facts.Error!);
         }
 

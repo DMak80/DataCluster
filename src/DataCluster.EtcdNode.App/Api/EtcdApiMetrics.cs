@@ -9,7 +9,7 @@ public sealed class EtcdApiMetrics(Meter meter, string name = "etcdnode_api_oper
 {
     private readonly Counter<long> _counter = meter.CreateCounter<long>(name);
 
-    // operation ∈ put-etcd-config | get-config.
+    // operation ∈ put-etcd-config | get-config | password.
     public void Track(string operation, int statusCode)
         => _counter.Add(1, new KeyValuePair<string, object?>("operation", operation),
             new KeyValuePair<string, object?>("code", statusCode.ToString(System.Globalization.CultureInfo.InvariantCulture)));

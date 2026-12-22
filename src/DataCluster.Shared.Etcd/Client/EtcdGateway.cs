@@ -8,14 +8,64 @@ namespace DataCluster.Shared.Etcd.Client;
 
 // HTTP-ошибка gateway: не-2xx от /v3/*.
 public sealed class EtcdHttpException(string endpoint, int statusCode, string body)
-    : Exception($"etcd {endpoint} responded {statusCode}: {body}");
+    : Exception($"etcd {endpoint} responded {statusCode}: {body}")
+{
+    // Классификация auth-ошибок (arch/etcdnode/processes/g-etcd-auth.md AUTH_PROBE;
+    // план задачи 1 п.4). ТЕКСТЫ — фактические для etcd v3.5.21 (сверено пробой
+    // против образа 192.168.0.1:5000/quay.io/coreos/etcd:v3.5.21 и исходником
+    // release-3.5 server/auth/store.go; план §7 п.1 — фиксация выбора):
+    //   «etcdserver: user name is empty» — запрос без токена при включённом auth
+    //     (СИГНАЛ AUTH_PROBE: etcd ответил auth-ошибкой → auth включён);
+    //   «etcdserver: authentication is not enabled» — authenticate при выключенном auth;
+    //   «etcdserver: user name already exists» — повторный user/add (идемпотентность);
+    //   «etcdserver: authentication failed, invalid user ID or password» — неверный пароль;
+    //   «etcdserver: invalid auth token» — невалидный/просроченный токен (HTTP 401).
+    public bool IsAuthError =>
+        body.Contains("user name is empty", StringComparison.OrdinalIgnoreCase)
+        || body.Contains("authentication is not enabled", StringComparison.OrdinalIgnoreCase)
+        || body.Contains("user name already exists", StringComparison.OrdinalIgnoreCase)
+        || body.Contains("authentication failed", StringComparison.OrdinalIgnoreCase)
+        || body.Contains("invalid auth token", StringComparison.OrdinalIgnoreCase);
+
+    // Токен устарел/не принят — повод пересоздать его и повторить запрос один раз.
+    public bool IsStaleTokenError =>
+        body.Contains("invalid auth token", StringComparison.OrdinalIgnoreCase)
+        || body.Contains("user name is empty", StringComparison.OrdinalIgnoreCase);
+
+    // auth на etcd выключен: токен не нужен, запросы идут без него.
+    public bool IsAuthNotEnabled =>
+        body.Contains("authentication is not enabled", StringComparison.OrdinalIgnoreCase);
+
+    // Идемпотентные «уже существует/включено» (10 §6): успешный исход повторной операции.
+    public bool IsUserAlreadyExists =>
+        body.Contains("user name already exists", StringComparison.OrdinalIgnoreCase);
+
+    public bool IsRoleAlreadyExists =>
+        body.Contains("role already exists", StringComparison.OrdinalIgnoreCase);
+
+    public bool IsAuthAlreadyEnabled =>
+        body.Contains("auth already enabled", StringComparison.OrdinalIgnoreCase);
+}
 
 // Все живые endpoints не ответили (после failover).
 public sealed class EtcdUnreachableException(string message) : Exception(message);
 
 // Реализация IEtcdGateway: HttpClient (именованный клиент DI / IHttpClientFactory),
 // base64-кодирование ключей. Таймаут задаётся конфигурацией клиента, не здесь.
-public sealed class EtcdGateway(HttpClient httpClient) : IEtcdGateway
+//
+// Аутентификация (arch/etcdnode/10-etcd-auth.md; процесс g-etcd-auth.md):
+// необязательный EtcdCredentialStore. При установленных кредах каждый /v3/*-запрос
+// несёт токен из /v3/auth/authenticate (кэш; обновление при auth-ошибке ответа).
+// Без кредов поведение прежнее (обратная совместимость: AdminPanel, фикстуры,
+// WorkerApiCertReader). РАСХОЖДЕНИЯ гипотез плана с фактом etcd v3.5.21 (сверено
+// пробой; план §7 п.1 / задача 1 п.2 — фиксация выбора здесь):
+//   (а) токен передаётся заголовком «Authorization: <token>» БЕЗ префикса Bearer
+//       (план гипотезировал поле «token» в телах /v3/*-запросов — etcd его не
+//       распознаёт («user name is empty»); «Authorization: Bearer <token>» → 401);
+//   (б) путь выдачи роли — /v3/auth/user/grant (плановый /v3/auth/user/grant-role → 404);
+//   (в) классификация auth-ошибок (EtcdHttpException.IsAuthError) — по фактическим
+//       текстам etcd v3.5.21 (см. комментарий у EtcdHttpException).
+public sealed class EtcdGateway(HttpClient httpClient, EtcdCredentialStore? credentials = null) : IEtcdGateway
 {
     public const string HttpClientName = "etcd";
     // etcd gateway сериализует int64 decimal-строками и не приводит proto-имена к camelCase.
@@ -23,6 +73,12 @@ public sealed class EtcdGateway(HttpClient httpClient) : IEtcdGateway
     {
         NumberHandling = JsonNumberHandling.AllowReadingFromString,
     };
+
+    // Текущий токен аутентификации (null — нет токена: без кредов либо auth выключен).
+    private string? _token;
+
+    // Доступ к токену сериализуется: один поток аутентифицирует, остальные ждут.
+    private readonly SemaphoreSlim _authGate = new(1, 1);
 
     public async Task<Result<IReadOnlyList<Kv>>> RangeAsync(string endpoint, string prefix, CancellationToken ct)
     {
@@ -105,25 +161,54 @@ public sealed class EtcdGateway(HttpClient httpClient) : IEtcdGateway
 
     public async Task<Result<byte[]>> SnapshotSaveAsync(string endpoint, CancellationToken ct)
     {
-        var result = await Result<byte[]>.FromAsync(async () =>
+        var result = await Result<byte[]>.FromAsync(async () => await SnapshotAsync(endpoint, ct, retryOnStaleToken: true));
+        return result;
+    }
+
+    // слепок БД: аутентифицированный POST (токен заголовком, как в PostAsync);
+    // stale-token — один повтор с пересозданием токена.
+    private async Task<byte[]> SnapshotAsync(string endpoint, CancellationToken ct, bool retryOnStaleToken)
+    {
+        if (credentials is { HasValue: true })
+            await EnsureAuthenticatedAsync(endpoint, ct);
+
+        using var response = await SendSnapshotOnceAsync(endpoint, ct);
+        if (!response.IsSuccessStatusCode)
         {
-            // etcd 3.5.x: путь /v3/maintenance/snapshot (путь /v3/snapshot/save появился в 3.6+).
-            using var response = await httpClient.PostAsJsonAsync(endpoint + "/v3/maintenance/snapshot", new { }, Json, ct);
-            if (!response.IsSuccessStatusCode)
+            var errorBody = response.Content is null
+                ? string.Empty
+                : await response.Content.ReadAsStringAsync(ct);
+            var error = new EtcdHttpException(endpoint, (int)response.StatusCode, errorBody);
+            if (retryOnStaleToken && error.IsStaleTokenError)
             {
-                var errorBody = response.Content is null
-                    ? string.Empty
-                    : await response.Content.ReadAsStringAsync(ct);
-                throw new EtcdHttpException(endpoint, (int)response.StatusCode, errorBody);
+                _token = null;
+                return await SnapshotAsync(endpoint, ct, retryOnStaleToken: false);
             }
 
-            // grpc-gateway отдаёт поток JSON-фреймов {"result":{"blob":"<base64>"}}\n
-            // (по чанку на Send) — декодируем в бинарный слепок БД; сырой бинарный
-            // поток (если endpoint отдаёт его напрямую) возвращаем как есть.
-            var body = await response.Content.ReadAsByteArrayAsync(ct);
-            return DecodeSnapshotBody(body);
-        });
-        return result;
+            throw error;
+        }
+
+        // grpc-gateway отдаёт поток JSON-фреймов {"result":{"blob":"<base64>"}}\n
+        // (по чанку на Send) — декодируем в бинарный слепок БД; сырой бинарный
+        // поток (если endpoint отдаёт его напрямую) возвращаем как есть.
+        var body = await response.Content.ReadAsByteArrayAsync(ct);
+        return DecodeSnapshotBody(body);
+    }
+
+    private async Task<HttpResponseMessage> SendSnapshotOnceAsync(string endpoint, CancellationToken ct)
+    {
+        // etcd 3.5.x: путь /v3/maintenance/snapshot (путь /v3/snapshot/save появился в 3.6+).
+        using var request = new HttpRequestMessage(HttpMethod.Post, endpoint + "/v3/maintenance/snapshot")
+        {
+            Content = new StringContent(
+                JsonSerializer.Serialize(new { }, Json),
+                Encoding.UTF8,
+                "application/json"),
+        };
+        if (_token is { } token)
+            request.Headers.TryAddWithoutValidation("Authorization", token);
+
+        return await httpClient.SendAsync(request, ct);
     }
 
     // Декодирование тела /v3/maintenance/snapshot: конверт grpc-gateway → байты
@@ -229,6 +314,73 @@ public sealed class EtcdGateway(HttpClient httpClient) : IEtcdGateway
             async () => await PostAsync<DefragmentResponse>(endpoint, "/v3/maintenance/defragment", new { }, ct));
     }
 
+    // --- Auth-операции etcd (10-etcd-auth.md §6; процесс g BOOTSTRAP_AUTH) ---
+    // Пароль не логируется и не возвращается: в исключениях EtcdHttpException
+    // содержит только ответ etcd (пароль в ответе не присутствует).
+
+    // POST /v3/auth/user/add — создание учётной записи. Повторное создание
+    // существующей — идемпотентный успех («user name already exists», 10 §6).
+    public async Task<Result> AuthUserAddAsync(string endpoint, string user, string password, CancellationToken ct)
+    {
+        return await Result.FromAsync(async () =>
+        {
+            try
+            {
+                await PostAsync<AuthOperationResponse>(
+                    endpoint, "/v3/auth/user/add", new { name = user, password }, ct);
+            }
+            catch (EtcdHttpException e) when (e.IsUserAlreadyExists)
+            {
+                // Учётка уже создана — идемпотентный успех.
+            }
+        });
+    }
+
+    // POST /v3/auth/user/grant — выдача роли (роль root предопределена etcd).
+    // Повторная выдача etcd игнорирует (успех); «role already exists» — на всякий
+    // случай — идемпотентный успех. Путь — /v3/auth/user/grant (факт v3.5.21).
+    public async Task<Result> AuthUserGrantRoleAsync(string endpoint, string user, string role, CancellationToken ct)
+    {
+        return await Result.FromAsync(async () =>
+        {
+            try
+            {
+                await PostAsync<AuthOperationResponse>(
+                    endpoint, "/v3/auth/user/grant", new { role, user }, ct);
+            }
+            catch (EtcdHttpException e) when (e.IsRoleAlreadyExists)
+            {
+                // Роль уже выдана — идемпотентный успех.
+            }
+        });
+    }
+
+    // POST /v3/auth/enable — включение аутентификации. Повторное включение при
+    // уже включённом auth — идемпотентный успех (10 §6).
+    public async Task<Result> AuthEnableAsync(string endpoint, CancellationToken ct)
+    {
+        return await Result.FromAsync(async () =>
+        {
+            try
+            {
+                await PostAsync<AuthOperationResponse>(endpoint, "/v3/auth/enable", new { }, ct);
+            }
+            catch (EtcdHttpException e) when (e.IsAuthAlreadyEnabled)
+            {
+                // auth уже включён — идемпотентный успех.
+            }
+        });
+    }
+
+    // POST /v3/auth/status — состояние аутентификации. Поле enabled отсутствует
+    // при false (protojson пропускает default) → false.
+    public async Task<Result<EtcdAuthStatus>> AuthStatusAsync(string endpoint, CancellationToken ct)
+    {
+        var result = await Result<AuthStatusResponse>.FromAsync(
+            async () => await PostAsync<AuthStatusResponse>(endpoint, "/v3/auth/status", new { }, ct));
+        return result.Map(r => new EtcdAuthStatus(r.Enabled));
+    }
+
     // Compare → protojson: target (enum: VERSION=0, MOD=2, VALUE=3), result (EQUAL=0/GREATER=1),
     // поле сравнения = цели (version/mod_revision/value).
     private static Dictionary<string, object> CompareToDto(TxnCompare c)
@@ -284,9 +436,42 @@ public sealed class EtcdGateway(HttpClient httpClient) : IEtcdGateway
         _ => throw new InvalidOperationException($"unknown txn operation: {op}"),
     };
 
+    // POST с аутентификацией: при установленных кредах — токен (кэш; обновление при
+    // stale-token-ошибке ответа и один повтор). Без кредов — прежнее поведение.
     private async Task<T> PostAsync<T>(string endpoint, string path, object body, CancellationToken ct)
     {
-        using var response = await httpClient.PostAsJsonAsync(endpoint + path, body, Json, ct);
+        if (credentials is not { HasValue: true })
+            return await SendOnceAsync<T>(endpoint, path, body, ct);
+
+        await EnsureAuthenticatedAsync(endpoint, ct);
+        try
+        {
+            return await SendOnceAsync<T>(endpoint, path, body, ct);
+        }
+        catch (EtcdHttpException e) when (e.IsStaleTokenError)
+        {
+            // Токен устарел (перезапуск etcd / истечение): пересоздать и повторить один раз.
+            _token = null;
+            await EnsureAuthenticatedAsync(endpoint, ct);
+            return await SendOnceAsync<T>(endpoint, path, body, ct);
+        }
+    }
+
+    // Единичный POST /v3/*: тело — JSON (runtime-тип body), токен — заголовком
+    // «Authorization» (БЕЗ Bearer — факт etcd v3.5.21, см. комментарий класса).
+    private async Task<T> SendOnceAsync<T>(string endpoint, string path, object body, CancellationToken ct)
+    {
+        using var request = new HttpRequestMessage(HttpMethod.Post, endpoint + path)
+        {
+            Content = new StringContent(
+                JsonSerializer.Serialize(body, body.GetType(), Json),
+                Encoding.UTF8,
+                "application/json"),
+        };
+        if (_token is { } token)
+            request.Headers.TryAddWithoutValidation("Authorization", token);
+
+        using var response = await httpClient.SendAsync(request, ct);
         if (!response.IsSuccessStatusCode)
         {
             // null-safe: отдельные серверы/заглушки присылают ответ без тела (Content = null)
@@ -298,6 +483,53 @@ public sealed class EtcdGateway(HttpClient httpClient) : IEtcdGateway
 
         return await response.Content.ReadFromJsonAsync<T>(Json, ct)
             ?? throw new EtcdHttpException(endpoint, (int)response.StatusCode, "empty response");
+    }
+
+    // Токен под замком: при кредах и отсутствующем токене — аутентификация.
+    private async Task EnsureAuthenticatedAsync(string endpoint, CancellationToken ct)
+    {
+        if (credentials is not { HasValue: true })
+            return;
+        if (_token is not null)
+            return;
+
+        await _authGate.WaitAsync(ct);
+        try
+        {
+            if (_token is not null)
+                return; // другой поток уже аутентифицировал
+            await AuthenticateAsync(endpoint, ct);
+        }
+        finally
+        {
+            _authGate.Release();
+        }
+    }
+
+    // POST /v3/auth/authenticate → токен в кэш. Пароль — только в теле запроса,
+    // в исключениях/строках не появляется (ответ его не содержит). При выключенном
+    // auth etcd («authentication is not enabled») — токен не нужен: запросы идут
+    // без него (auth могут включить позже — повторная аутентификация на следующем
+    // запросе; окно короткое: бутстрап seed).
+    private async Task AuthenticateAsync(string endpoint, CancellationToken ct)
+    {
+        if (!credentials!.TryGet(out var user, out var password))
+            return;
+
+        AuthenticateResponse response;
+        try
+        {
+            response = await SendOnceAsync<AuthenticateResponse>(
+                endpoint, "/v3/auth/authenticate", new { name = user, password }, ct);
+        }
+        catch (EtcdHttpException e) when (e.IsAuthNotEnabled)
+        {
+            return;
+        }
+
+        _token = response.Token is { Length: > 0 } token
+            ? token
+            : throw new EtcdHttpException(endpoint, 500, "authenticate response has no token");
     }
 
     private static string ToB64(string value)
@@ -486,6 +718,27 @@ public sealed class EtcdGateway(HttpClient httpClient) : IEtcdGateway
     }
 
     private sealed class TransferLeaderResponse
+    {
+        [JsonPropertyName("header")]
+        public object? Header { get; set; }
+    }
+
+    // Ответ /v3/auth/authenticate: токен (simple-token etcd 3.5).
+    private sealed class AuthenticateResponse
+    {
+        [JsonPropertyName("token")]
+        public string? Token { get; set; }
+    }
+
+    // Ответ /v3/auth/status: enabled отсутствует при false (protojson default).
+    private sealed class AuthStatusResponse
+    {
+        [JsonPropertyName("enabled")]
+        public bool Enabled { get; set; }
+    }
+
+    // Ответ auth-операций (user/add, user/grant, enable): только header.
+    private sealed class AuthOperationResponse
     {
         [JsonPropertyName("header")]
         public object? Header { get; set; }

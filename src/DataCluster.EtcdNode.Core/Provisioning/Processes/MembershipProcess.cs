@@ -19,7 +19,8 @@ public sealed class MembershipProcess(
     IEtcdNodeDriver driver,
     EtcdNodeProvisioner provisioner,
     ClaimStore claims,
-    EtcdProvisioningOptions options)
+    EtcdProvisioningOptions options,
+    IEtcdNodePasswordDelivery passwordDelivery)
 {
     private const string Op = "membership";
 
@@ -150,7 +151,15 @@ public sealed class MembershipProcess(
         // имена сети); initial-cluster — полный состав для join (без него etcd
         // не может fetch cluster info при state=existing).
         var initialCluster = EtcdNodeSpecBuilder.InitialCluster(allMembers, k);
-        var (cmd, env) = EtcdNodeSpecBuilder.Build(k, options, initialCluster);
+        var (hasMaterial, cmd, env) = EtcdNodeSpecBuilder.Build(k, options, initialCluster);
+        if (!hasMaterial)
+        {
+            // Нет API TLS-материала (задача 7) — контейнер не стартует API;
+            // transient: узел остаётся PROVISIONING, тик доводки (ResumeAsync)
+            // повторит следующим (ApiTlsProcess перевыпустит ключ).
+            return Result.Failed(new InvalidOperationException(
+                $"API TLS material is not available for etcd-node-{k} — retry next tick"));
+        }
         var spec = new EtcdNodeSpec(
             k, host, options.Image, cmd, env, options.Network);
         var ensured = await provisioner.EnsureNodeAsync(spec, ct);
@@ -159,6 +168,17 @@ public sealed class MembershipProcess(
             // Бюджет исчерпан: откат члена, retry следующим тиком новым номером.
             await RemoveAsync(k, addedMember.Id, "removing", removeVolume: false, ct);
             return Result.Failed(ensured.Error!);
+        }
+
+        // Гейт пароля (задача 8, g §3 / 05 §2 / a-membership A5): ПЕРЕД promote —
+        // выдать пароль etcd-node-<k> + подтвердить auth (instances-ключ) в
+        // бюджете NodeBootSec. Успех → promote; исчерпание бюджета → ошибка тика
+        // (откат члена — контейнер без auth в контур не вводим).
+        var delivered = await passwordDelivery.DeliverAndConfirmAsync(k, progress: null, ct);
+        if (!delivered.IsSuccess)
+        {
+            await RemoveAsync(k, addedMember.Id, "removing", removeVolume: false, ct);
+            return Result.Failed(delivered.Error!);
         }
 
         var promoted = await PromoteAsync(new ManagedMember(k, addedMember), ct);
@@ -187,13 +207,24 @@ public sealed class MembershipProcess(
             if (!members.IsSuccess)
                 return Result.Failed(members.Error!);
             var initialCluster = EtcdNodeSpecBuilder.InitialCluster(members.Value, member.K);
-            var (cmd, env) = EtcdNodeSpecBuilder.Build(member.K, options, initialCluster);
+            var (hasMaterial, cmd, env) = EtcdNodeSpecBuilder.Build(member.K, options, initialCluster);
+            if (!hasMaterial)
+                return Result.Failed(new InvalidOperationException(
+                    $"API TLS material is not available for etcd-node-{member.K} — retry next tick"));
             var spec = new EtcdNodeSpec(
                 member.K, host, options.Image, cmd, env, options.Network);
             var ensured = await provisioner.EnsureNodeAsync(spec, ct);
             if (!ensured.IsSuccess)
                 return Result.Failed(ensured.Error!);
         }
+
+        // Гейт пароля (задача 8, a-membership A2 / enums §1): ПЕРЕД promote —
+        // выдать пароль + подтвердить auth (бюджет NodeBootSec). Фаза password
+        // тика этот promote НЕ гейтит (membership в тике исполняется раньше
+        // доставки пароля).
+        var delivered = await passwordDelivery.DeliverAndConfirmAsync(member.K, progress: null, ct);
+        if (!delivered.IsSuccess)
+            return Result.Failed(delivered.Error!);
 
         return await PromoteAsync(member, ct);
     }

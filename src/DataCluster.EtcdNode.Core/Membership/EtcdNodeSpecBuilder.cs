@@ -3,12 +3,16 @@ using DataCluster.Shared.Etcd.Client;
 namespace DataCluster.EtcdNode.Core.Membership;
 
 /// <summary>Спецификация managed-узла etcd-node-&lt;k&gt; (arch/etcdnode/04-placement.md §2):
-/// CMD образа — supervisord; ETCD_ARGS — флаги etcd; env — минимальный
-/// (ETCD_ARGS + роль), конфигурация агента — /settings/** в etcd
-/// (arch/etcdnode/01-agent.md §3).</summary>
+/// CMD образа — supervisord; ETCD_ARGS — флаги etcd; env — РОВНО 7 ключей
+/// (arch/etcdnode/01-agent.md §3): ETCD_ARGS, ETCDNODE_ROLE, TLS-материал API
+/// (ETCDNODE_API_TLS_{CERT,KEY,CLIENT_CA,CLIENT_CERT,CLIENT_KEY} из
+/// options.ApiTlsMaterial, PutIf). Конфигурация агента — /settings/** в etcd.
+/// Материал полностью отсутствует (все поля null) — HasMaterial=false: вызывающий
+/// (тик доводки) отклоняет тик с логом и повторяет следующим (ApiTlsProcess
+/// перевыпустит ключ).</summary>
 public static class EtcdNodeSpecBuilder
 {
-    public static (string[] Cmd, IReadOnlyDictionary<string, string> Env) Build(
+    public static (bool HasMaterial, string[] Cmd, IReadOnlyDictionary<string, string> Env) Build(
         int k, EtcdProvisioningOptions options, string? initialCluster = null)
     {
         // client advertise — имя узла сети контура (arch/etcdnode/04-placement.md):
@@ -32,16 +36,41 @@ public static class EtcdNodeSpecBuilder
             "--quota-backend-bytes=8589934592",
         ]);
 
-        // Минимальный env managed-узла (arch/etcdnode/01-agent.md §3): РОВНО
-        // ETCD_ARGS + ETCDNODE_ROLE=managed. Имя узла/advertise-URL агент
-        // вычисляет из hostname контейнера (спека — ContainerSpec.Hostname =
-        // имени узла); остальная конфигурация — /settings/** в etcd.
+        // Env managed-узла (arch/etcdnode/01-agent.md §3): РОВНО 7 ключей при
+        // полном материале — ETCD_ARGS + ETCDNODE_ROLE=managed + TLS-материал API.
+        // Имя узла/advertise-URL агент вычисляет из hostname контейнера (спека —
+        // ContainerSpec.Hostname = имени узла); остальная конфигурация —
+        // /settings/** в etcd.
         var env = new Dictionary<string, string>(StringComparer.Ordinal)
         {
             ["ETCD_ARGS"] = string.Join(' ', args),
             ["ETCDNODE_ROLE"] = "managed",
         };
-        return ([], env); // Cmd пуст: контейнер стартует CMD образа (supervisord)
+
+        // TLS-материал API (01 §3, 09-api-sections.md §3): PutIf — пустое/null
+        // значение не пишется (частичный материал — только заполненные ключи).
+        var tls = options.ApiTlsMaterial;
+        PutIf(env, "ETCDNODE_API_TLS_CERT", tls?.ServerCertPem);
+        PutIf(env, "ETCDNODE_API_TLS_KEY", tls?.ServerKeyPem);
+        PutIf(env, "ETCDNODE_API_TLS_CLIENT_CA", tls?.ClientCaPem);
+        PutIf(env, "ETCDNODE_API_TLS_CLIENT_CERT", tls?.ClientCertPem);
+        PutIf(env, "ETCDNODE_API_TLS_CLIENT_KEY", tls?.ClientKeyPem);
+
+        // Материал полностью отсутствует (все поля null) — вызывающий отклоняет
+        // тик (контейнер без TLS-материла не стартует API; ApiTlsProcess
+        // перевыпустит ключ — следующий тик доводки).
+        var hasMaterial = tls is not null
+            && (tls.ServerCertPem is not null || tls.ServerKeyPem is not null
+                || tls.ClientCaPem is not null || tls.ClientCertPem is not null
+                || tls.ClientKeyPem is not null);
+
+        return (hasMaterial, [], env); // Cmd пуст: контейнер стартует CMD образа (supervisord)
+    }
+
+    private static void PutIf(IDictionary<string, string> env, string key, string? value)
+    {
+        if (!string.IsNullOrEmpty(value))
+            env[key] = value;
     }
 
     public static string InitialCluster(IReadOnlyList<EtcdMember> members, int k)

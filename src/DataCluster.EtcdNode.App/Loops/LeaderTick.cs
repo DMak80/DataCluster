@@ -1,22 +1,27 @@
 using DataCluster.EtcdNode.Core.Etcd;
 using DataCluster.EtcdNode.Core.Membership;
 using DataCluster.Shared.Core;
+using DataCluster.Shared.Etcd.Client;
 using Microsoft.Extensions.Logging;
 
 namespace DataCluster.EtcdNode.App.Loops;
 
 /// <summary>Факты наблюдения лидерского тика: state-листы и проблемы узлов
-/// (arch/etcdnode/processes/b-node-supervisor.md §2).</summary>
+/// (arch/etcdnode/processes/b-node-supervisor.md §2) + состав кластера для
+/// фазы доставки пароля (g §3).</summary>
 internal sealed record LeaderFacts(
     IReadOnlyList<EtcdNodesParser.ManagedNodeState> Nodes,
-    IReadOnlyList<ManagedDeadFact> Dead);
+    IReadOnlyList<ManagedDeadFact> Dead,
+    IReadOnlyList<EtcdMember> Members);
 
 /// <summary>Фазовые делегаты лидерского тика: наблюдение, состав, надзор,
-/// затем завершающая цепочка сертов и сервисов (arch/etcdnode/08-operability.md §1).</summary>
+/// доставка пароля членам (g §3), затем завершающая цепочка сертов и сервисов
+/// (arch/etcdnode/08-operability.md §1).</summary>
 internal sealed record LeaderTickPhases(
     Func<CancellationToken, Task<Result<LeaderFacts>>> Facts,
     Func<LeaderFacts, CancellationToken, Task<Result>> Membership,
     Func<LeaderFacts, CancellationToken, Task<Result>> Supervisor,
+    Func<LeaderFacts, CancellationToken, Task<Result>> Password,
     Func<CancellationToken, Task<Result>> ApiTls,
     Func<CancellationToken, Task<Result>> Services);
 
@@ -54,6 +59,8 @@ internal sealed class LeaderTick(LeaderTickPhases phases, ILogger<LeaderTick> lo
                 ct, errors);
             ThrowIfCancellation(ct);
             await RunPhaseAsync("supervisor", phases.Supervisor, ct, errors, availableFacts.Value);
+            ThrowIfCancellation(ct);
+            await RunPhaseAsync("password", phases.Password, ct, errors, availableFacts.Value);
             ThrowIfCancellation(ct);
         }
         else if (facts is { Error: { } factsError })

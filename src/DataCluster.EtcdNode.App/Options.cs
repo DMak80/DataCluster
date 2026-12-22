@@ -50,6 +50,20 @@ public sealed class TlsOptions
     public string? ClientCaPem { get; set; }
     public string? ClientCaKeyPem { get; set; }
     public string? ClientCaPath { get; set; }
+
+    /// <summary>Внутренний клиентский серт (CN etcdnode, 09-api-sections.md §3):
+    /// передаётся managed/seed в env при старте (ETCDNODE_API_TLS_CLIENT_CERT/
+    /// KEY), чтобы агент вызвал соседа до чтения etcd; после старта источник —
+    /// ключ /workers/api_tls/clients/etcdnode (задача 7).</summary>
+    public string? ClientCertPem { get; set; }
+    public string? ClientKeyPem { get; set; }
+
+    /// <summary>Временный CA фазы бутстрапа (09-api-sections.md §4): публичная
+    /// часть в env ETCDNODE_BOOTSTRAP_CA_PEM — только seed, до включения auth;
+    /// по нему проверяются клиентские серты панели (CN seed) на
+    /// POST /api/etcd/password.</summary>
+    public string? BootstrapCaPem { get; set; }
+
     public bool AllowInsecureHttp { get; set; }
 }
 
@@ -177,6 +191,9 @@ public static class EtcdNodeEnv
                     ServerCertPath = NonEmpty(getenv("ETCDNODE_API_TLS_CERT_PATH")),
                     ServerKeyPath = NonEmpty(getenv("ETCDNODE_API_TLS_KEY_PATH")),
                     ClientCaPath = NonEmpty(getenv("ETCDNODE_API_TLS_CLIENT_CA_PATH")),
+                    ClientCertPem = NonEmpty(getenv("ETCDNODE_API_TLS_CLIENT_CERT")),
+                    ClientKeyPem = NonEmpty(getenv("ETCDNODE_API_TLS_CLIENT_KEY")),
+                    BootstrapCaPem = NonEmpty(getenv("ETCDNODE_BOOTSTRAP_CA_PEM")),
                     AllowInsecureHttp = Bool(getenv, "ETCDNODE_API_TLS_ALLOW_INSECURE_HTTP", false),
                 },
             },
@@ -241,6 +258,9 @@ public static class EtcdNodeEnv
         PutIf(env, "ETCDNODE_API_TLS_CERT_PATH", o.Api.Tls.ServerCertPath);
         PutIf(env, "ETCDNODE_API_TLS_KEY_PATH", o.Api.Tls.ServerKeyPath);
         PutIf(env, "ETCDNODE_API_TLS_CLIENT_CA_PATH", o.Api.Tls.ClientCaPath);
+        PutIf(env, "ETCDNODE_API_TLS_CLIENT_CERT", o.Api.Tls.ClientCertPem);
+        PutIf(env, "ETCDNODE_API_TLS_CLIENT_KEY", o.Api.Tls.ClientKeyPem);
+        PutIf(env, "ETCDNODE_BOOTSTRAP_CA_PEM", o.Api.Tls.BootstrapCaPem);
         PutIf(env, "ETCDNODE_DOCKER_TLS_CA", o.Docker.Tls?.CaPem);
         PutIf(env, "ETCDNODE_DOCKER_TLS_CERT", o.Docker.Tls?.ClientCertPem);
         PutIf(env, "ETCDNODE_DOCKER_TLS_KEY", o.Docker.Tls?.ClientKeyPem);
@@ -492,6 +512,9 @@ public static class EtcdNodeEnv
                 ClientCaPem = o.Api.Tls.ClientCaPem,
                 ClientCaKeyPem = o.Api.Tls.ClientCaKeyPem,
                 ClientCaPath = o.Api.Tls.ClientCaPath,
+                ClientCertPem = o.Api.Tls.ClientCertPem,
+                ClientKeyPem = o.Api.Tls.ClientKeyPem,
+                BootstrapCaPem = o.Api.Tls.BootstrapCaPem,
                 AllowInsecureHttp = o.Api.Tls.AllowInsecureHttp,
             },
         },
@@ -556,8 +579,11 @@ public static class EtcdNodeEnv
             dict[S.ServicePortContainer(name, 0)] = "8080";
             dict[S.ServicePortHost(name, 0)] = "7080";
             dict[S.ServiceApiClient(name)] = "true";
+            // API-входные точки (00-etcd-contract.md §6.1): 0..N-1 — managed
+            // https://etcd-node-<k>:8080 (k=1..N), N — seed https://etcd-seed:8080.
             for (var k = 1; k <= declaredNodes.Value; k++)
-                dict[S.ServiceEnv(name, $"ADMINPANEL_ETCD__ENDPOINTS__{k - 1}")] = $"http://etcd-node-{k}:2379";
+                dict[S.ServiceEnv(name, $"ADMINPANEL_API__ENDPOINTS__{k - 1}")] = $"https://etcd-node-{k}:8080";
+            dict[S.ServiceEnv(name, $"ADMINPANEL_API__ENDPOINTS__{declaredNodes.Value}")] = "https://etcd-seed:8080";
         }
         else if (declaredNodes == 0)
         {

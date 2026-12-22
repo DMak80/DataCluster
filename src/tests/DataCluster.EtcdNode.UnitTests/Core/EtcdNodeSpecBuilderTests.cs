@@ -4,9 +4,12 @@ namespace DataCluster.EtcdNode.UnitTests.Core;
 
 // Сборка спецификации managed-узла etcd (EtcdNodeSpecBuilder.Build): контейнер
 // образа EtcdNode (etcd + supervisord + агент) — флаги etcd уходят env
-// ETCD_ARGS одной строкой (Cmd пуст: контейнер стартует CMD образа),
-// конфигурация агента — полный шаблон AgentEnv лидера + идентичность узла
-// (arch/etcdnode/01-agent.md §3, arch/etcdnode/04-placement.md §2).
+// ETCD_ARGS одной строкой (Cmd пуст: контейнер стартует CMD образа). Env —
+// РОВНО 7 ключей 01-agent.md §3 при ПОЛНОМ TLS-материале (ETCD_ARGS,
+// ETCDNODE_ROLE, ETCDNODE_API_TLS_{CERT,KEY,CLIENT_CA,CLIENT_CERT,CLIENT_KEY});
+// PutIf: пустое/null значение — ключ не пишется (частичный материал — только
+// заполненные ключи). Материал полностью отсутствует (все поля null) —
+// HasMaterial=false: вызывающий (тик доводки) отклоняет тик.
 public class EtcdNodeSpecBuilderTests
 {
     private static IReadOnlyDictionary<string, string> Template() => new Dictionary<string, string>
@@ -22,16 +25,19 @@ public class EtcdNodeSpecBuilderTests
         ["ETCDNODE_SNAPSHOTS__RETENTION_OBJECTS"] = "3",
     };
 
-    private static (string[] Cmd, IReadOnlyDictionary<string, string> Env) Build(
-        int k, string? initialCluster = null)
+    private static ApiTlsMaterial FullMaterial() => new(
+        "SERVER-CERT", "SERVER-KEY", "CLIENT-CA", "CLIENT-CERT", "CLIENT-KEY");
+
+    private static (bool HasMaterial, string[] Cmd, IReadOnlyDictionary<string, string> Env) Build(
+        int k, ApiTlsMaterial? material = null, string? initialCluster = null)
     {
         var opts = new EtcdProvisioningOptions(
-            "Plain", "pgw-contour-test", "img", "local", 100, 300, 15, Template());
+            "Plain", "pgw-contour-test", "img", "local", 100, 300, 15, Template(), material);
         return EtcdNodeSpecBuilder.Build(k, opts, initialCluster);
     }
 
-    private static string Args(int k, string? initialCluster = null)
-        => Build(k, initialCluster).Env["ETCD_ARGS"];
+    private static string Args(int k, ApiTlsMaterial? material = null, string? initialCluster = null)
+        => Build(k, material, initialCluster).Env["ETCD_ARGS"];
 
     [Fact]
     public void EnvCarriesEtcdArgs()
@@ -51,7 +57,7 @@ public class EtcdNodeSpecBuilderTests
     public void InitialClusterPassed()
     {
         // Arrange/Act — join с полным составом
-        var (_, env) = Build(2, initialCluster: "seed=http://seed:2380");
+        var (_, _, env) = Build(2, initialCluster: "seed=http://seed:2380");
 
         // Assert — initial-cluster уходит в ETCD_ARGS
         env["ETCD_ARGS"].Should().Contain("--initial-cluster=seed=http://seed:2380");
@@ -73,25 +79,72 @@ public class EtcdNodeSpecBuilderTests
     public void CmdEmpty_ImageCmdUsed()
     {
         // Arrange/Act — сборка спеки узла
-        var (cmd, _) = Build(1);
+        var (_, cmd, _) = Build(1);
 
         // Assert — Cmd НЕ передаётся: контейнер стартует CMD образа (supervisord)
         cmd.Should().BeEmpty();
     }
 
+    // Задача 7: при ПОЛНОМ материале env managed-узла — РОВНО 7 ключей 01 §3.
     [Fact]
-    public void ManagedEnv_IsMinimal_RoleAndEtcdArgsOnly()
+    public void ManagedEnv_FullMaterial_Exactly7Keys()
     {
-        // Минимальный шаблон managed-узла (arch/etcdnode/01-agent.md §3):
-        // env = РОВНО ETCD_ARGS + ETCDNODE_ROLE=managed; конфигурация агента —
-        // /settings/** в etcd, идентичность — из hostname контейнера.
-        var (_, env) = Build(2);
+        var (hasMaterial, _, env) = Build(2, FullMaterial());
 
+        hasMaterial.Should().BeTrue();
         env["ETCDNODE_ROLE"].Should().Be("managed");
-        env["ETCD_ARGS"].Should().Contain("--name=etcd-node-2");
+        env.Keys.Should().BeEquivalentTo(
+        [
+            "ETCD_ARGS",
+            "ETCDNODE_ROLE",
+            "ETCDNODE_API_TLS_CERT",
+            "ETCDNODE_API_TLS_KEY",
+            "ETCDNODE_API_TLS_CLIENT_CA",
+            "ETCDNODE_API_TLS_CLIENT_CERT",
+            "ETCDNODE_API_TLS_CLIENT_KEY",
+        ]);
+        env["ETCDNODE_API_TLS_CERT"].Should().Be("SERVER-CERT");
+        env["ETCDNODE_API_TLS_CLIENT_KEY"].Should().Be("CLIENT-KEY");
+    }
+
+    // Задача 7: частичный материал — только заполненные ключи (PutIf).
+    [Fact]
+    public void ManagedEnv_PartialMaterial_OnlyFilledKeys()
+    {
+        var partial = new ApiTlsMaterial("SERVER-CERT", null, "CLIENT-CA", null, "CLIENT-KEY");
+
+        var (hasMaterial, _, env) = Build(2, partial);
+
+        hasMaterial.Should().BeTrue("хотя бы одно поле не null");
+        env.Should().ContainKey("ETCDNODE_API_TLS_CERT");
+        env.Should().NotContainKey("ETCDNODE_API_TLS_KEY", "null — не пишется");
+        env.Should().ContainKey("ETCDNODE_API_TLS_CLIENT_CA");
+        env.Should().NotContainKey("ETCDNODE_API_TLS_CLIENT_CERT", "null — не пишется");
+        env.Should().ContainKey("ETCDNODE_API_TLS_CLIENT_KEY");
+    }
+
+    // Задача 7: пустая строка — ключ не пишется (PutIf), но материал не «отсутствует».
+    [Fact]
+    public void ManagedEnv_EmptyStringKey_NotWritten()
+    {
+        var empty = new ApiTlsMaterial("", "SERVER-KEY", null, null, null);
+
+        var (_, _, env) = Build(2, empty);
+
+        env.Should().NotContainKey("ETCDNODE_API_TLS_CERT", "пустая строка — не пишется");
+        env.Should().ContainKey("ETCDNODE_API_TLS_KEY");
+    }
+
+    // Задача 7: материал полностью отсутствует (все поля null) — отказ Build
+    // (HasMaterial=false; вызывающий отклоняет тик, ApiTlsProcess перевыпустит ключ).
+    [Fact]
+    public void ManagedEnv_NoMaterial_HasMaterialFalse_EnvMinimal()
+    {
+        var (hasMaterial, _, env) = Build(2); // material = null
+
+        hasMaterial.Should().BeFalse("все поля null — Build отклоняет тик");
         env.Keys.Should().BeEquivalentTo(["ETCD_ARGS", "ETCDNODE_ROLE"]);
-        env.Should().NotContainKey("ETCDNODE_NODE_NAME");
-        env.Should().NotContainKey("ETCDNODE_API_ADVERTISE_URL");
+        env.Should().NotContainKey("ETCDNODE_API_TLS_CERT");
     }
 
     [Fact]
@@ -102,10 +155,10 @@ public class EtcdNodeSpecBuilderTests
         var opts = new EtcdProvisioningOptions(
             "Plain", "pgw-contour-test", "img", "local", 100, 300, 15, template);
 
-        var (_, env) = EtcdNodeSpecBuilder.Build(1, opts);
+        var (_, _, env) = EtcdNodeSpecBuilder.Build(1, opts);
 
         env.Should().NotContainKey("ETCDNODE_S3_CA_PEM");
         env.Should().NotContainKey("ETCDNODE_SNAPSHOTS__INTERVAL_MIN");
-        env.Should().NotContainKey("ETCDNODE_API_TLS_CERT");
+        env.Should().NotContainKey("ETCDNODE_API_TLS_CERT", "материала нет — TLS-ключей нет");
     }
 }

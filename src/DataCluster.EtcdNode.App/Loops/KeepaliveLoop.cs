@@ -16,6 +16,7 @@ internal sealed class KeepaliveLoop(
     ClaimStore claims,
     ILogger<KeepaliveLoop> logger,
     HealthState health,
+    EtcdAuthGate authGate,
     DataCluster.Shared.Metrics.Worker.WorkerMetricsInstrumentation metrics) : BackgroundService, IHealthCheckService
 {
     public bool Inited { get; private set; }
@@ -26,6 +27,17 @@ internal sealed class KeepaliveLoop(
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
+        // Гейт auth (задача 6, g §1): цикл не стартует, пока EtcdAuthProcess не
+        // подтвердил креды; /healthz открыт и во время бутстрапа.
+        try
+        {
+            await authGate.WaitAsync(stoppingToken);
+        }
+        catch (OperationCanceledException)
+        {
+            return; // остановка хоста во время бутстрапа — цикл не стартовал
+        }
+
         Inited = true;
         try
         {

@@ -18,6 +18,9 @@ public class EtcdNodeEnvRenderTests
             ["ETCDNODE_API_TLS_KEY"] = "KEY",
             ["ETCDNODE_API_TLS_CLIENT_CA"] = "CA",
             ["ETCDNODE_API_TLS_CLIENT_CA_KEY"] = "CAKEY",
+            ["ETCDNODE_API_TLS_CLIENT_CERT"] = "CLIENT-CERT",
+            ["ETCDNODE_API_TLS_CLIENT_KEY"] = "CLIENT-KEY",
+            ["ETCDNODE_BOOTSTRAP_CA_PEM"] = "BOOTSTRAP-CA",
             ["ETCDNODE_ADMINPANEL__AUTH__PASSWORD_HASH"] = "$sha256$hash",
             ["ETCDNODE_ADMINPANEL__TLS__CERT"] = "PANEL-CERT",
             ["ETCDNODE_ADMINPANEL__TLS__KEY"] = "PANEL-KEY",
@@ -47,6 +50,9 @@ public class EtcdNodeEnvRenderTests
         var env = EtcdNodeEnv.RenderFullEnv(Options());
 
         env["ETCDNODE_API_TLS_CLIENT_CA_KEY"].Should().Be("CAKEY");
+        env["ETCDNODE_API_TLS_CLIENT_CERT"].Should().Be("CLIENT-CERT");
+        env["ETCDNODE_API_TLS_CLIENT_KEY"].Should().Be("CLIENT-KEY");
+        env["ETCDNODE_BOOTSTRAP_CA_PEM"].Should().Be("BOOTSTRAP-CA");
         env["ETCDNODE_ADMINPANEL__AUTH__PASSWORD_HASH"].Should().Be("$sha256$hash");
         env["ETCDNODE_ADMINPANEL__TLS__CERT"].Should().Be("PANEL-CERT");
         env["ETCDNODE_ADMINPANEL__TLS__KEY"].Should().Be("PANEL-KEY");

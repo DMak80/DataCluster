@@ -1,5 +1,9 @@
+using System.Security.Cryptography;
+using System.Security.Cryptography.X509Certificates;
+using System.Text.Json;
 using DataCluster.EtcdNode.Core.Etcd;
 using DataCluster.EtcdNode.Core.Provisioning.Processes;
+using DataCluster.EtcdNode.Core.Tls;
 using DataCluster.EtcdNode.UnitTests.Fakes;
 using DataCluster.Shared.Etcd.Client;
 
@@ -7,7 +11,8 @@ namespace DataCluster.EtcdNode.UnitTests.Provisioning;
 
 // Bootstrap seed'а (arch/etcdnode/processes/d-seed-lifecycle.md §0):
 // member check ДО записей; запись ТОЛЬКО отсутствующих ключей /settings/**,
-// /workers/api_tls/etcdnode и /etcd/config (гард version==0).
+// /workers/api_tls/etcdnode, /workers/api_tls/clients/etcdnode (внутренний
+// клиентский серт — 00-etcd-contract.md §1/§5) и /etcd/config (гард version==0).
 public class SeedBootstrapProcessTests
 {
     private const string Endpoint = "http://localhost:2379";
@@ -32,14 +37,19 @@ public class SeedBootstrapProcessTests
             Members = [Seed()],
         };
 
-        var result = await NewProcess(
+        var process = NewProcess(
             gateway,
-            certJson: """{"cert_pem":"C","key_pem":"K","client_ca_pem":"CA","updated_unix":1,"updated_by":"etcdnode-seed"}""")
-            .ExecuteAsync(TestContext.Current.CancellationToken);
+            certJson: """{"cert_pem":"C","key_pem":"K","client_ca_pem":"CA","updated_unix":1,"updated_by":"etcdnode-seed"}""");
 
-        result.IsSuccess.Should().BeTrue(result.Error?.Message);
-        result.Value!.Outcome.Should().Be(SeedBootstrapOutcome.Written);
-        result.Value.WrittenKeys.Should().Be(3, "all absent /settings/** keys are written");
+        // Фазовый подход (задача 6): member check → запись отсутствующих ключей
+        // (wrapper ExecuteAsync удалён; бутстрап ведёт EtcdAuthProcess).
+        var check = await process.CheckMembersAsync(TestContext.Current.CancellationToken);
+        check.IsSuccess.Should().BeTrue(check.Error?.Message);
+        check.Value.OthersPresent.Should().BeFalse("seed один — бутстрап-запись разрешена");
+
+        var written = await process.WriteMissingAsync(TestContext.Current.CancellationToken);
+        written.IsSuccess.Should().BeTrue(written.Error?.Message);
+        written.Value.Should().Be(3, "all absent /settings/** keys are written");
         gateway.Store[SettingsKeys.ThresholdsNodeBootSec].Should().Be("100");
         gateway.Store[SettingsKeys.DockerNetwork].Should().Be("contour");
         gateway.Store[SettingsKeys.S3CaPem].Should().Be("S3-CA");
@@ -59,11 +69,13 @@ public class SeedBootstrapProcessTests
         gateway.Store[EtcdDomainKeys.CertKey] = "panel-cert";
         gateway.Store[EtcdDomainKeys.ConfigKey] = """{"nodes":5,"created_unix":100}""";
 
-        var result = await NewProcess(
-            gateway, certJson: """{"cert_pem":"C","key_pem":"K"}""", nodes: 3)
-            .ExecuteAsync(TestContext.Current.CancellationToken);
+        var process = NewProcess(
+            gateway, certJson: """{"cert_pem":"C","key_pem":"K"}""", nodes: 3);
+        var check = await process.CheckMembersAsync(TestContext.Current.CancellationToken);
+        check.Value.OthersPresent.Should().BeFalse();
+        var written = await process.WriteMissingAsync(TestContext.Current.CancellationToken);
 
-        result.IsSuccess.Should().BeTrue();
+        written.IsSuccess.Should().BeTrue();
         gateway.Store[SettingsKeys.ThresholdsNodeBootSec].Should().Be("manual");
         gateway.Store[EtcdDomainKeys.CertKey].Should().Be("panel-cert");
         gateway.Store[EtcdDomainKeys.ConfigKey].Should().Be("""{"nodes":5,"created_unix":100}""");
@@ -99,16 +111,18 @@ public class SeedBootstrapProcessTests
             [SettingsKeys.DockerNetwork] = "seed-network",
         };
 
-        var result = await NewProcess(
+        var process = NewProcess(
             gateway,
             settings: seedSettings,
             certJson:
             """{"cert_pem":"SEED-CERT","key_pem":"SEED-KEY","client_ca_pem":"SEED-CA","client_ca_key_pem":"SEED-CA-KEY","updated_unix":20,"updated_by":"etcdnode-seed"}""",
-            nodes: 3)
-            .ExecuteAsync(TestContext.Current.CancellationToken);
+            nodes: 3);
+        var check = await process.CheckMembersAsync(TestContext.Current.CancellationToken);
+        check.Value.OthersPresent.Should().BeFalse();
+        var written = await process.WriteMissingAsync(TestContext.Current.CancellationToken);
 
-        result.IsSuccess.Should().BeTrue(result.Error?.Message);
-        result.Value!.WrittenKeys.Should().Be(1, "only the absent /settings key is written");
+        written.IsSuccess.Should().BeTrue(written.Error?.Message);
+        written.Value.Should().Be(1, "only the absent /settings key is written");
         gateway.Store[SettingsKeys.AdminPanelPasswordHash].Should().Be(PanelPasswordHash);
         gateway.Store[SettingsKeys.AdminPanelTlsCert].Should().Be(PanelTlsCert);
         gateway.Store[SettingsKeys.AdminPanelTlsKey].Should().Be(PanelTlsKey);
@@ -127,10 +141,13 @@ public class SeedBootstrapProcessTests
             Members = [Seed(), Managed(1)],
         };
 
-        var result = await NewProcess(gateway).ExecuteAsync(TestContext.Current.CancellationToken);
-
-        result.IsSuccess.Should().BeTrue();
-        result.Value!.Outcome.Should().Be(SeedBootstrapOutcome.OtherMembersPresent);
+        // Фазовый подход (задача 6): member check обнаруживает другой член →
+        // НИЧЕГО не пишется. GRACEFUL_STOP self-stop исполняет EtcdAuthProcess
+        // (покрыт его тестами); SeedBootstrapProcess фазы только читает/пишет.
+        var process = NewProcess(gateway);
+        var check = await process.CheckMembersAsync(TestContext.Current.CancellationToken);
+        check.IsSuccess.Should().BeTrue();
+        check.Value.OthersPresent.Should().BeTrue("в списке есть другой член");
         gateway.Store.Should().BeEmpty("member check strictly precedes any write (d-seed-lifecycle §0)");
     }
 
@@ -139,9 +156,111 @@ public class SeedBootstrapProcessTests
     {
         var gateway = new FailingMemberListGateway();
 
-        var result = await NewProcess(gateway).ExecuteAsync(TestContext.Current.CancellationToken);
+        var process = NewProcess(gateway);
+        var check = await process.CheckMembersAsync(TestContext.Current.CancellationToken);
+        check.IsSuccess.Should().BeFalse("member check precedes any write; unreachable etcd fails the bootstrap");
+    }
 
-        result.IsSuccess.Should().BeFalse("member check precedes any write; unreachable etcd fails the bootstrap");
+    // --- Задача 5: внутренний клиентский серт /workers/api_tls/clients/etcdnode ---
+
+    // Выпуск при наличии CA-материала (env): ключ пишется, CN etcdnode,
+    // updated_by=etcdnode (00 §1).
+    [Fact]
+    public async Task WriteMissing_ClientCert_Issued_WhenCaMaterialPresent()
+    {
+        var (caPem, caKeyPem) = GenerateCa("seed-api-ca");
+        var createdUnix = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+        var gateway = new FakeSeedGateway();
+        var process = new SeedBootstrapProcess(
+            gateway, Endpoint, Settings(), apiCertJson: null, declaredNodes: null, createdUnix,
+            caMaterial: new ApiTlsCaMaterial(caPem, caKeyPem));
+
+        var result = await process.WriteMissingAsync(TestContext.Current.CancellationToken);
+
+        result.IsSuccess.Should().BeTrue(result.Error?.Message);
+        gateway.Store.ContainsKey(EtcdDomainKeys.ClientCertKey).Should().BeTrue();
+        using var doc = JsonDocument.Parse(gateway.Store[EtcdDomainKeys.ClientCertKey]);
+        doc.RootElement.GetProperty("updated_by").GetString().Should().Be("etcdnode");
+        doc.RootElement.GetProperty("updated_unix").GetInt64().Should().Be(createdUnix);
+        var certPem = doc.RootElement.GetProperty("cert_pem").GetString()!;
+        using var cert = X509Certificate2.CreateFromPem(certPem);
+        cert.Subject.Should().Contain("CN=etcdnode");
+    }
+
+    // Без CA-материала (env нет, JSON-ключ без CA-полей) — ключ ПРОПУСКАЕТСЯ,
+    // работа продолжается, лог (g §5).
+    [Fact]
+    public async Task WriteMissing_ClientCert_Skipped_WhenNoCaMaterial_LogsAndContinues()
+    {
+        var gateway = new FakeSeedGateway();
+        var logger = new CapturingLogger<SeedBootstrapProcess>();
+        var process = new SeedBootstrapProcess(
+            gateway, Endpoint, Settings(), apiCertJson: null, declaredNodes: null, 1756500000,
+            logger: logger);
+
+        var result = await process.WriteMissingAsync(TestContext.Current.CancellationToken);
+
+        result.IsSuccess.Should().BeTrue();
+        gateway.Store.ContainsKey(EtcdDomainKeys.ClientCertKey).Should().BeFalse(
+            "нет CA-ключа — ключ пропущен (g §5)");
+        gateway.Store.ContainsKey(SettingsKeys.ThresholdsNodeBootSec).Should().BeTrue(
+            "работа продолжается: остальные ключи записаны");
+        logger.Messages.Should().Contain(m => m.Contains("clients/etcdnode"));
+    }
+
+    // Ключ уже есть — НЕ перезаписывается (идемпотентность, 00 §5).
+    [Fact]
+    public async Task WriteMissing_ClientCert_NotOverwritten_WhenKeyExists()
+    {
+        var (caPem, caKeyPem) = GenerateCa("seed-api-ca");
+        var gateway = new FakeSeedGateway();
+        gateway.Store[EtcdDomainKeys.ClientCertKey] = "existing-client-cert";
+        var process = new SeedBootstrapProcess(
+            gateway, Endpoint, Settings(), apiCertJson: null, declaredNodes: null, 1756500000,
+            caMaterial: new ApiTlsCaMaterial(caPem, caKeyPem));
+
+        var result = await process.WriteMissingAsync(TestContext.Current.CancellationToken);
+
+        result.IsSuccess.Should().BeTrue();
+        gateway.Store[EtcdDomainKeys.ClientCertKey].Should().Be("existing-client-cert");
+    }
+
+    // CA-материал из уже записанного JSON-ключа /workers/api_tls/etcdnode
+    // (client_ca_pem + client_ca_key_pem), когда env-материала нет.
+    [Fact]
+    public async Task WriteMissing_ClientCert_FromWrittenJsonKey_WhenEnvMaterialAbsent()
+    {
+        var (caPem, caKeyPem) = GenerateCa("written-ca");
+        var createdUnix = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+        var gateway = new FakeSeedGateway();
+        gateway.Store[EtcdDomainKeys.CertKey] =
+            "{\"cert_pem\":\"C\",\"key_pem\":\"K\",\"client_ca_pem\":" + JsonSerializer.Serialize(caPem)
+            + ",\"client_ca_key_pem\":" + JsonSerializer.Serialize(caKeyPem)
+            + ",\"updated_unix\":1,\"updated_by\":\"etcdnode-seed\"}";
+        var process = new SeedBootstrapProcess(
+            gateway, Endpoint, Settings(), apiCertJson: null, declaredNodes: null, createdUnix);
+
+        var result = await process.WriteMissingAsync(TestContext.Current.CancellationToken);
+
+        result.IsSuccess.Should().BeTrue(result.Error?.Message);
+        gateway.Store.ContainsKey(EtcdDomainKeys.ClientCertKey).Should().BeTrue(
+            "CA-материал взят из уже записанного JSON-ключа");
+    }
+
+    // Тестовый CA (порт TestPki): self-signed с KeyCertSign — материал для
+    // реального выпуска клиентского серта ApiTlsCertificateFactory.
+    private static (string CaPem, string CaKeyPem) GenerateCa(string commonName)
+    {
+        using var rsa = RSA.Create(2048);
+        var request = new CertificateRequest(
+            $"CN={commonName}", rsa, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
+        request.CertificateExtensions.Add(
+            new X509BasicConstraintsExtension(true, false, 0, true));
+        request.CertificateExtensions.Add(
+            new X509KeyUsageExtension(X509KeyUsageFlags.KeyCertSign, true));
+        using var ca = request.CreateSelfSigned(
+            DateTimeOffset.UtcNow.AddDays(-1), DateTimeOffset.UtcNow.AddYears(5));
+        return (ca.ExportCertificatePem(), rsa.ExportPkcs8PrivateKeyPem());
     }
 
     private static EtcdMember Seed() => new(1, "etcd-seed", ["http://etcd-seed:2380"], [], false);

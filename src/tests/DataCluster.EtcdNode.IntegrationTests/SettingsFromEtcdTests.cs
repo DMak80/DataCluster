@@ -442,9 +442,13 @@ public sealed class SeedBootstrapIntegrationTests(EtcdMembershipEnvironment env)
         var bootstrap = new DataCluster.EtcdNode.Core.Provisioning.Processes.SeedBootstrapProcess(
             gateway, env.Endpoint, settings, certJson, declaredNodes: 3, createdUnix: 1756500000);
 
-        var first = await bootstrap.ExecuteAsync(ct);
+        // Фазовый подход (задача 6): member check → запись отсутствующих ключей
+        // (wrapper ExecuteAsync удалён; бутстрап ведёт EtcdAuthProcess).
+        var check = await bootstrap.CheckMembersAsync(ct);
+        check.IsSuccess.Should().BeTrue(check.Error?.Message);
+        check.Value.OthersPresent.Should().BeFalse("single-member etcd — seed один");
+        var first = await bootstrap.WriteMissingAsync(ct);
         first.IsSuccess.Should().BeTrue(first.Error?.Message);
-        first.Value!.Outcome.Should().Be(DataCluster.EtcdNode.Core.Provisioning.Processes.SeedBootstrapOutcome.Written);
 
         var network = await gateway.GetAsync(env.Endpoint, SettingsKeys.DockerNetwork, ct);
         network.Value!.Value.Should().Be(env.NetworkName);
@@ -457,8 +461,11 @@ public sealed class SeedBootstrapIntegrationTests(EtcdMembershipEnvironment env)
         {
             [SettingsKeys.DockerNetwork] = "manual-network",
         };
-        var second = await new DataCluster.EtcdNode.Core.Provisioning.Processes.SeedBootstrapProcess(
-            gateway, env.Endpoint, changed, certJson, declaredNodes: 3, createdUnix: 999).ExecuteAsync(ct);
+        var secondProcess = new DataCluster.EtcdNode.Core.Provisioning.Processes.SeedBootstrapProcess(
+            gateway, env.Endpoint, changed, certJson, declaredNodes: 3, createdUnix: 999);
+        var secondCheck = await secondProcess.CheckMembersAsync(ct);
+        secondCheck.Value.OthersPresent.Should().BeFalse();
+        var second = await secondProcess.WriteMissingAsync(ct);
         second.IsSuccess.Should().BeTrue();
         (await gateway.GetAsync(env.Endpoint, SettingsKeys.DockerNetwork, ct)).Value!.Value
             .Should().Be(env.NetworkName, "existing keys are never overwritten by the bootstrap writer");

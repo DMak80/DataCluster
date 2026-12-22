@@ -5,12 +5,14 @@ using DataCluster.EtcdNode.App.Api.Operations;
 using DataCluster.EtcdNode.App.HealthChecks;
 using DataCluster.EtcdNode.App.Loops;
 using DataCluster.EtcdNode.Core;
+using DataCluster.EtcdNode.Core.Api;
 using DataCluster.EtcdNode.Core.Docker.Drivers;
 using DataCluster.EtcdNode.Core.Etcd;
 using DataCluster.EtcdNode.Core.Membership;
 using DataCluster.EtcdNode.Core.Provisioning;
 using DataCluster.EtcdNode.Core.Provisioning.Processes;
 using DataCluster.EtcdNode.Core.Services;
+using DataCluster.EtcdNode.Core.Tls;
 using DataCluster.Shared.Core.Hosting;
 using DataCluster.Shared.Core.HealthChecks;
 using DataCluster.Shared.Etcd.Client;
@@ -49,31 +51,11 @@ if (!string.IsNullOrWhiteSpace(options.S3CaPem))
     options.S3CaPemPath = s3CaPemPath;
 }
 
-// Seed: bootstrap-запись ОТСУТСТВУЮЩИХ ключей конфигурации до всего
-// остального (arch/etcdnode/processes/d-seed-lifecycle.md §0). Конфигурация
-// seed'а — только env; гонка двух seed'ов закрыта member check + txn-гардами.
-if (options.Role == EtcdNodeRole.Seed)
-{
-    using var bootstrapLoggerFactory = Microsoft.Extensions.Logging.LoggerFactory.Create(b => b.AddConsole());
-    var bootstrapLogger = bootstrapLoggerFactory.CreateLogger("EtcdNode.Seed");
-    var seedNodes = EtcdNodeEnv.ParseSeedNodes(Environment.GetEnvironmentVariable);
-    var seedSettings = EtcdNodeEnv.BuildSeedSettings(options, seedNodes, bootstrapLogger);
-    var seedCertJson = EtcdNodeEnv.BuildApiCertJson(
-        options, DateTimeOffset.UtcNow.ToUnixTimeSeconds());
-    var bootstrap = new SeedBootstrapProcess(
-        bootstrapGateway, EtcdDomainKeys.LocalEndpoint,
-        seedSettings, seedCertJson, seedNodes,
-        DateTimeOffset.UtcNow.ToUnixTimeSeconds(),
-        selfStop: SeedSelfStop(options),
-        nodeName: options.NodeName);
-    var bootResult = await bootstrap.ExecuteAsync(CancellationToken.None);
-    if (!bootResult.IsSuccess)
-        throw new ApplicationException($"seed bootstrap failed: {bootResult.Error?.Message}");
-    Console.WriteLine(
-        bootResult.Value.Outcome == SeedBootstrapOutcome.Written
-            ? $"seed bootstrap: wrote {bootResult.Value.WrittenKeys} settings keys"
-            : "seed bootstrap: other members present — nothing written (graceful stop requested)");
-}
+// Seed bootstrap (member check + запись ОТСУТСТВУЮЩИХ ключей) БОЛЬШЕ НЕ
+// синхронный здесь шаг: его ведёт EtcdAuthProcess (g §2 BOOTSTRAP_AUTH /
+// BOOTSTRAP_WRITE) через делегаты SeedBootstrapProcess.CheckMembersAsync /
+// WriteMissingAsync — ПОСЛЕ поднятия API (задача 6). Синхронный вызов и старая
+// обёртка фаз удалены; Self-stop (SeedSelfStop ниже) передаётся процессу.
 
 // Self-stop для GRACEFUL_STOP bootstrap'а (docker-транспорт из env seed'а).
 static IContainerSelfStop? SeedSelfStop(EtcdNodeOptions seedOptions)
@@ -111,10 +93,16 @@ builder.Services.AddAppMetrics("EtcdNode", builder.Configuration.GetSection("Etc
 builder.Services.AddSingleton(sp => new DataCluster.EtcdNode.Core.EtcdS3NodeBreaker(sp.GetRequiredService<TimeProvider>()));
 
 // etcd-клиент: всегда свой узел http://localhost:2379; список endpoints не конфигурируется.
+// Общий стор кредов (задача 3): gateway С кредами — после auth все etcd-вызовы
+// несут токен; тот же стор — у EtcdAuthProcess и PasswordHandler (одна инстанция
+// на процесс). До auth стор пуст → gateway работает как прежде (без токена).
 builder.Services.AddHttpClient("etcd", c => c.Timeout = TimeSpan.FromSeconds(7.5))
     .ConfigurePrimaryHttpMessageHandler(EtcdConnectCallback.CreateHandler);
+builder.Services.AddSingleton(new EtcdCredentialStore());
 builder.Services.AddSingleton<IEtcdGateway>(sp =>
-    new EtcdGateway(sp.GetRequiredService<IHttpClientFactory>().CreateClient("etcd")));
+    new EtcdGateway(
+        sp.GetRequiredService<IHttpClientFactory>().CreateClient("etcd"),
+        sp.GetRequiredService<EtcdCredentialStore>()));
 
 // Серверный серт API: ключ /workers/api_tls/etcdnode > env; читается ДО Kestrel.
 ManagedCertRead? managedCert = options.Api.Tls.AllowInsecureHttp
@@ -124,6 +112,62 @@ var apiTls = TlsEndpoints.ConfigureMtls(builder, options.Api.Tls, port: 8080, ma
 var apiCertThumbprint = apiTls.ServerCert is { } appliedCert
     ? Convert.ToHexString(SHA256.HashData(appliedCert.RawData)).ToLowerInvariant()
     : null;
+
+// --- Задача 6: auth-контур старта (g §1) ---
+// Гейт «auth завершён»: циклы/поллер ждут его перед первым тиком; /healthz открыт.
+builder.Services.AddSingleton<EtcdAuthGate>();
+// EtcdAuthProcess: bootstrap seed'а ведёт автомат через делегаты
+// SeedBootstrapProcess (checkMembers/writeMissing); для managed/external делегатов
+// нет (процесс ждёт пароль от лидера). probeGateway — БЕЗ кредов (AUTH_PROBE /
+// re-probe — ответ 8.2: проба без кредов даже при заполненном сторе). onTrustSwitch
+// — swap слота доверия на CA контура после бутстрапа.
+builder.Services.AddSingleton(sp =>
+{
+    var gateway = sp.GetRequiredService<IEtcdGateway>(); // с кредами (стор)
+    var store = sp.GetRequiredService<EtcdCredentialStore>();
+    var trustSlot = sp.GetRequiredService<ApiTrustSlot>();
+    var logger = sp.GetRequiredService<ILoggerFactory>().CreateLogger<EtcdAuthProcess>();
+    var isSeed = options.Role == EtcdNodeRole.Seed;
+
+    SeedBootstrapProcess? seedBootstrap = null;
+    if (isSeed)
+    {
+        var seedLogger = sp.GetRequiredService<ILoggerFactory>().CreateLogger<SeedBootstrapProcess>();
+        var seedNodes = EtcdNodeEnv.ParseSeedNodes(Environment.GetEnvironmentVariable);
+        var seedSettings = EtcdNodeEnv.BuildSeedSettings(options, seedNodes, seedLogger);
+        var seedCertJson = EtcdNodeEnv.BuildApiCertJson(
+            options, DateTimeOffset.UtcNow.ToUnixTimeSeconds());
+        seedBootstrap = new SeedBootstrapProcess(
+            gateway, EtcdDomainKeys.LocalEndpoint, seedSettings, seedCertJson, seedNodes,
+            DateTimeOffset.UtcNow.ToUnixTimeSeconds(),
+            caMaterial: options.Api.Tls.ClientCaPem is { Length: > 0 } seedCaPem
+                && options.Api.Tls.ClientCaKeyPem is { Length: > 0 } seedCaKey
+                    ? new ApiTlsCaMaterial(seedCaPem, seedCaKey)
+                    : null,
+            logger: seedLogger);
+    }
+
+    return new EtcdAuthProcess(
+        gateway, EtcdDomainKeys.LocalEndpoint, isSeed, store,
+        checkMembers: seedBootstrap is null ? null : seedBootstrap.CheckMembersAsync,
+        writeMissing: seedBootstrap is null ? null : seedBootstrap.WriteMissingAsync,
+        onTrustSwitch: () =>
+        {
+            if (apiTls.ClientCa is { } contourCa)
+                trustSlot.SwapToContourCa(contourCa);
+        },
+        selfStop: isSeed ? SeedSelfStop(options) : null,
+        nodeName: options.NodeName,
+        probeGateway: bootstrapGateway, // БЕЗ кредов — AUTH_PROBE (8.2)
+        logger: logger);
+});
+
+// POST /api/etcd/password → стор + swap доверия + OfferPassword (задачи 3/6).
+builder.Services.AddSingleton(sp => new PasswordHandler(
+    sp.GetRequiredService<EtcdCredentialStore>(),
+    sp.GetRequiredService<ApiTrustSlot>(),
+    sp.GetRequiredService<EtcdAuthProcess>().OfferPassword,
+    sp.GetRequiredService<ILoggerFactory>().CreateLogger<PasswordHandler>()));
 
 // Единый лидер-клейм и координация: ClaimStore /etcd -> /etcd/leader,
 // /etcd/instances/<id>, /etcd/api/<id>.
@@ -211,15 +255,38 @@ builder.Services.AddSingleton(new EtcdProvisioningOptions(
     options.Docker.Mode, options.Docker.Network, options.Docker.Images.EtcdNode,
     options.Docker.Hosts.Length > 0 ? options.Docker.Hosts[0].Name : "local",
     options.Thresholds.NodeBootSec, options.Thresholds.NodeDeadSec, options.Thresholds.HealthIntervalSec,
-    EtcdNodeEnv.RenderAgentEnv(options)));
+    EtcdNodeEnv.RenderAgentEnv(options),
+    // API TLS-материал (задача 7): инжект в env managed-узла + клиентский серт/доверие
+    // для исходящих вызовов (EtcdNodeNeighborClient); из EtcdNodeOptions.Api.Tls.
+    new ApiTlsMaterial(
+        options.Api.Tls.ServerCertPem, options.Api.Tls.ServerKeyPem,
+        options.Api.Tls.ClientCaPem, options.Api.Tls.ClientCertPem, options.Api.Tls.ClientKeyPem)));
 builder.Services.AddSingleton(sp => new EtcdNodeProvisioner(
     sp.GetRequiredService<IEtcdNodeDriver>(), sp.GetRequiredService<IEtcdGateway>(),
     sp.GetRequiredService<EtcdProvisioningOptions>(), sp.GetRequiredService<ILoopProgress>()));
+// EtcdNodeNeighborClient (задачи 7/8): mTLS-клиент доставки пароля членам
+// (клиентский серт etcdnode + доверие CA контура); серт — из env на старте
+// (options.Api.Tls); live-обновление клиентского серта — позднейшее уточнение.
+builder.Services.AddSingleton(sp => new EtcdNodeNeighborClient(
+    new ApiTlsMaterial(
+        options.Api.Tls.ServerCertPem, options.Api.Tls.ServerKeyPem,
+        options.Api.Tls.ClientCaPem, options.Api.Tls.ClientCertPem,
+        options.Api.Tls.ClientKeyPem)));
+// Доставка пароля лидером членам (задача 8, g §3): интерфейс — для тест-двойка
+// риг (задача 9).
+builder.Services.AddSingleton<IEtcdNodePasswordDelivery>(sp => new PasswordDeliveryProcess(
+    sp.GetRequiredService<IEtcdGateway>(), EtcdDomainKeys.LocalEndpoint,
+    sp.GetRequiredService<EtcdNodeNeighborClient>(),
+    sp.GetRequiredService<EtcdCredentialStore>(),
+    sp.GetRequiredService<EtcdProvisioningOptions>(),
+    sp.GetRequiredService<TimeProvider>(),
+    sp.GetRequiredService<ILoggerFactory>().CreateLogger<PasswordDeliveryProcess>()));
 builder.Services.AddSingleton(sp => new MembershipProcess(
     sp.GetRequiredService<IEtcdGateway>(), localEndpoints,
     sp.GetRequiredService<EtcdWorkJournal>(), sp.GetRequiredService<IEtcdNodeDriver>(),
     sp.GetRequiredService<EtcdNodeProvisioner>(),
-    sp.GetRequiredService<ClaimStore>(), sp.GetRequiredService<EtcdProvisioningOptions>()));
+    sp.GetRequiredService<ClaimStore>(), sp.GetRequiredService<EtcdProvisioningOptions>(),
+    sp.GetRequiredService<IEtcdNodePasswordDelivery>()));
 builder.Services.AddSingleton(sp => new NodeSupervisor(
     sp.GetRequiredService<IEtcdGateway>(), localEndpoints,
     sp.GetRequiredService<EtcdWorkJournal>(), sp.GetRequiredService<IEtcdNodeDriver>(),
@@ -277,11 +344,54 @@ if (apiTls.Source is { } certSource)
     app.Logger.LogInformation("EtcdNode:Api:Tls: API server certificate — source {Source}", certSource);
 if (apiTls.Warning is { } certWarning)
     app.Logger.LogWarning("EtcdNode:Api:Tls: {Warning}", certWarning);
-app.UseMiddleware<DataCluster.Shared.Tls.ClientCertAuthMiddleware>();
+app.UseMiddleware<EtcdNodeApiAuthMiddleware>();
 app.MapAppMetrics();
 app.MapHealthChecks("/healthz");
 app.MapWorkerApi();
 
-await app.RunAsync();
+// Порядок старта (задача 6, g §1): сначала Kestrel слушает (API + /healthz подняты
+// — POST /api/etcd/password доступен лидеру), затем В ФОНЕ EtcdAuthProcess.RunAsync;
+// по завершении — best-effort перезагрузка конфигурации managed/external
+// (аутентифицированный gateway; отказ/невалид — прежний снапшот жив, паттерн
+// SettingsPollerHost), затем EtcdAuthGate.Open() (циклы/поллер стартуют). Ошибки
+// auth-процесса не роняют хост (повтор на тике автомата g).
+await app.StartAsync();
+
+_ = Task.Run(async () =>
+{
+    var authCt = app.Lifetime.ApplicationStopping;
+    try
+    {
+        await app.Services.GetRequiredService<EtcdAuthProcess>().RunAsync(authCt);
+    }
+    catch (OperationCanceledException)
+    {
+        return; // остановка хоста во время бутстрапа — гейт не открываем
+    }
+
+    // (a) managed/external: перечитать конфигурацию аутентифицированным gateway
+    // (LoadAsync валидирует набор — инварианты внутри); best-effort (сбой → лог).
+    if (options.Role != EtcdNodeRole.Seed)
+    {
+        try
+        {
+            var reloaded = await EtcdNodeEnv.LoadAsync(
+                app.Services.GetRequiredService<IEtcdGateway>(),
+                EtcdDomainKeys.LocalEndpoint, s3CaPemPath: s3CaPemPath, ct: authCt);
+            optionsProvider.Set(reloaded);
+            app.Logger.LogInformation("EtcdNode: конфигурация перечитана после auth");
+        }
+        catch (Exception ex)
+        {
+            app.Logger.LogError(
+                ex, "EtcdNode: перезагрузка конфигурации после auth не удалась — прежний снапшот жив");
+        }
+    }
+
+    // (c) гейт открыт — циклы и поллер настроек стартуют.
+    app.Services.GetRequiredService<EtcdAuthGate>().Open();
+});
+
+await app.WaitForShutdownAsync();
 
 public partial class Program;

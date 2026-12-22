@@ -9,7 +9,8 @@ namespace DataCluster.EtcdNode.Core.Membership;
 public sealed class EtcdProvisioningOptions(
     string mode, string network, string image, string plainHost,
     int nodeBootSec, int nodeDeadSec, int healthIntervalSec,
-    IReadOnlyDictionary<string, string> agentEnv)
+    IReadOnlyDictionary<string, string> agentEnv,
+    ApiTlsMaterial? apiTlsMaterial = null)
 {
     public string Mode { get; set; } = mode;
     public string Network { get; set; } = network;
@@ -19,4 +20,23 @@ public sealed class EtcdProvisioningOptions(
     public int NodeDeadSec { get; set; } = nodeDeadSec;
     public int HealthIntervalSec { get; set; } = healthIntervalSec;
     public IReadOnlyDictionary<string, string> AgentEnv { get; set; } = agentEnv;
+
+    /// <summary>API TLS-материал (задача 7): инжект в env managed-узла
+    /// (EtcdNodeSpecBuilder.Build, 01-agent.md §3) и клиентский серт/доверие
+    /// для исходящих вызовов (EtcdNodeNeighborClient). Заполняется из
+    /// EtcdNodeOptions.Api.Tls при DI-регистрации и live-обновлении
+    /// (EtcdNodeSettingsApplier). Полностью null — материал отсутствует,
+    /// Build отклоняет тик (ApiTlsProcess перевыпустит ключ).</summary>
+    public ApiTlsMaterial? ApiTlsMaterial { get; set; } = apiTlsMaterial;
 }
+
+/// <summary>API TLS-материал лидера для managed/external (arch/etcdnode/01-agent.md §3,
+/// 09-api-sections.md §3): серверный серт API + CA контура + внутренний
+/// клиентский серт CN etcdnode. Поля string? — пустое/null значение не
+/// инжектится в env (PutIf-семантика EtcdNodeSpecBuilder).</summary>
+public sealed record ApiTlsMaterial(
+    string? ServerCertPem,
+    string? ServerKeyPem,
+    string? ClientCaPem,
+    string? ClientCertPem,
+    string? ClientKeyPem);

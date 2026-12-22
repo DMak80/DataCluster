@@ -14,6 +14,9 @@ public static class TlsEndpoints
         if (tls.AllowInsecureHttp)
         {
             builder.Services.AddSingleton(new ClientCertAuthOptions(Enabled: false, ClientCa: null));
+            // WAF-режим: EtcdNodeApiAuthMiddleware pass-through (CurrentCa не нужен).
+            builder.Services.AddSingleton(new EtcdNodeApiAuthOptions(
+                Enabled: false, Trust: new ApiTrustSlot(null, bootstrapActive: false)));
             return new ApiTlsSetup(null, null, null); // WAF-тесты; warning логирует Program
         }
         X509Certificate2? serverCert;
@@ -52,6 +55,19 @@ public static class TlsEndpoints
             throw new ApplicationException(
                 "EtcdNode:Api:Tls: ClientCA not set (client_ca_pem of /workers/api_tls/etcdnode or ETCDNODE_API_TLS_CLIENT_CA[_PATH])");
         builder.Services.AddSingleton(new ClientCertAuthOptions(Enabled: true, ClientCa: clientCa));
+
+        // Слот доверия API-грани (09-api-sections.md §4): seed с BootstrapCaPem —
+        // временный CA (BootstrapActive=true; серты панели CN seed проверяются по
+        // нему до включения auth); иначе — CA контура. BootstrapCaPem задаётся
+        // только seed (09 §4 «только seed»); переключение на CA контура после
+        // бутстрапа — EtcdAuthProcess BOOTSTRAP_WRITE → SwapToContourCa (задача 6).
+        X509Certificate2? bootstrapCa = tls.BootstrapCaPem is { Length: > 0 } bootstrapPem
+            ? TlsMaterial.LoadPem(bootstrapPem)
+            : null;
+        var trustSlot = new ApiTrustSlot(bootstrapCa ?? clientCa, bootstrapActive: bootstrapCa is not null);
+        builder.Services.AddSingleton(trustSlot);
+        builder.Services.AddSingleton(new EtcdNodeApiAuthOptions(Enabled: true, Trust: trustSlot));
+
         var httpsOptions = new HttpsConnectionAdapterOptions
         {
             ServerCertificate = serverCert,
@@ -59,9 +75,14 @@ public static class TlsEndpoints
         };
         httpsOptions.AllowAnyClientCertificate();
         builder.WebHost.ConfigureKestrel(o => o.ListenAnyIP(port, lo => lo.UseHttps(httpsOptions)));
-        return new ApiTlsSetup(serverCert, source, warning);
+        return new ApiTlsSetup(serverCert, source, warning, clientCa);
     }
-    public sealed record ApiTlsSetup(X509Certificate2? ServerCert, string? Source, string? Warning);
+    /// <summary>ClientCa — CA контура (client_ca_pem), по которому слот доверия
+    /// проверяет клиентские серты ПОСЛЕ бутстрапа; используется Program.cs для
+    /// onTrustSwitch → ApiTrustSlot.SwapToContourCa (задача 6). В WAF-режиме — null.</summary>
+    public sealed record ApiTlsSetup(
+        X509Certificate2? ServerCert, string? Source, string? Warning,
+        X509Certificate2? ClientCa = null);
     private static X509Certificate2? LoadServerCertificate(TlsOptions tls)
     {
         var certPem = tls.ServerCertPem ?? TlsMaterial.ReadPemFile(tls.ServerCertPath);

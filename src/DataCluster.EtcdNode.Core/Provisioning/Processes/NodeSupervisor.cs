@@ -128,7 +128,10 @@ public sealed class NodeSupervisor(
 
             await PutStateAsync(node.K, ManagedNodeStates.Provisioning, ct);
             var initialCluster = EtcdNodeSpecBuilder.InitialCluster(members.Value, node.K);
-            var (cmd, env) = EtcdNodeSpecBuilder.Build(node.K, options, initialCluster);
+            var (hasMaterial, cmd, env) = EtcdNodeSpecBuilder.Build(node.K, options, initialCluster);
+            if (!hasMaterial)
+                return Result.Failed(new InvalidOperationException(
+                    $"API TLS material is not available for etcd-node-{node.K} — retry next tick"));
             var spec = new EtcdNodeSpec(
                 node.K, placedOn ?? options.PlainHost, options.Image, cmd, env, options.Network);
             var ensured = await provisioner.EnsureNodeAsync(spec, ct);

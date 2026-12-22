@@ -24,6 +24,7 @@ internal sealed class SnapshotLoop(
     TimeProvider clock,
     EtcdS3NodeBreaker breaker,
     ILogger<SnapshotLoop> logger,
+    EtcdAuthGate authGate,
     DataCluster.Shared.Metrics.Worker.WorkerMetricsInstrumentation metrics) : BackgroundService
 {
     // Свой узел — всегда первый (координация/снятие/статус, arch/etcdnode/01-agent.md §2).
@@ -40,6 +41,17 @@ internal sealed class SnapshotLoop(
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
+        // Гейт auth (задача 6, g §1): цикл не стартует, пока EtcdAuthProcess не
+        // подтвердил креды (снятие слепков — только после auth).
+        try
+        {
+            await authGate.WaitAsync(stoppingToken);
+        }
+        catch (OperationCanceledException)
+        {
+            return; // остановка хоста во время бутстрапа — цикл не стартовал
+        }
+
         try
         {
             // Сирота (файл без канонического имени — крах между save и

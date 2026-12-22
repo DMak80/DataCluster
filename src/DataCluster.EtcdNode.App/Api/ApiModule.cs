@@ -61,6 +61,38 @@ public static class ApiModule
                 => r.Headers.TryGetValue("X-Requested-By", out var v) && v.Count > 0 ? v[0] : null;
         });
 
+        // POST /api/etcd/password (10-etcd-auth.md §5): 200 принят / 400 пустая
+        // строка / 401 нет серта / 403 CN не той фазы / 409 другой пароль. К etcd
+        // НЕ обращается и 503 не даёт (решение заказчика: пароль передают до
+        // инициализации etcd; канон 10 §5 — операция не зависит от etcd).
+        endpoints.MapPost("/api/etcd/password", async (
+            HttpRequest request, PasswordHandler handler, CancellationToken ct) =>
+        {
+            var result = await handler.HandleAsync(request, ct);
+            var response = result.IsSuccess
+                ? Results.Ok()
+                : result.Error switch
+                {
+                    EmptyPasswordException => Results.Problem(
+                        statusCode: StatusCodes.Status400BadRequest,
+                        title: "Validation failed", detail: result.Error.Message),
+                    ClientCertificateRequiredException => Results.Problem(
+                        statusCode: StatusCodes.Status401Unauthorized,
+                        title: "Client certificate required", detail: result.Error.Message),
+                    ClientCertificateForbiddenException => Results.Problem(
+                        statusCode: StatusCodes.Status403Forbidden,
+                        title: "Forbidden", detail: result.Error.Message),
+                    PasswordConflictException => Results.Problem(
+                        statusCode: StatusCodes.Status409Conflict,
+                        title: "Password conflict", detail: result.Error.Message),
+                    _ => Results.Problem(
+                        statusCode: StatusCodes.Status500InternalServerError,
+                        title: "Internal error", detail: result.Error!.Message),
+                };
+            metrics.Track("password", GetStatusCode(response));
+            return response;
+        });
+
         return endpoints;
     }
 
