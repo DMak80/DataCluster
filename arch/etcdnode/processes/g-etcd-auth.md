@@ -31,13 +31,13 @@
 |---|---|---|---|
 | `ETCD_STARTING` | старт агента, до циклов | ожидание доступности локального etcd; проверка повторяется | локальный etcd доступен → `AUTH_PROBE`; иначе остаётся |
 | `AUTH_PROBE` | локальный etcd доступен | range-запрос без кредов | range успешен (auth выключен) → `ETCD_AUTH_DISABLED`; etcd ответил auth-ошибкой → `ETCD_AUTH_ENABLED`; иначе остаётся |
-| `ETCD_AUTH_DISABLED` | auth выключен (только свежий seed) | ожидание пароля | seed + пароль → `ETCD_AUTH_VERIFYING`; non-seed — лог «auth выключен вне свежего seed», остаётся |
+| `ETCD_AUTH_DISABLED` | auth выключен (результат пробы: свежий seed — до получения пароля; non-seed — переходное состояние до повторной пробы) | ожидание пароля; non-seed — повторная проба на следующем такте | seed + пароль → `ETCD_AUTH_VERIFYING`; non-seed — повторная проба: range без кредов; etcd ответил auth-ошибкой → `ETCD_AUTH_ENABLED`, иначе лог «auth выключен вне свежего seed» (один раз на смену состояния) и остаётся |
 | `ETCD_AUTH_ENABLED` | auth включён, пароля в памяти нет | ожидание пароля | пароль получен → `ETCD_AUTH_VERIFYING`; без пароля — остаётся |
 | `ETCD_AUTH_VERIFYING` | пароль получен | проверка аутентифицированным запросом | успех → `ETCD_AUTHENTICATED`; auth-ошибка → `ETCD_AUTH_REJECTED`; transient — остаётся |
 | `ETCD_AUTHENTICATED` | креды приняты | штатная работа | seed + bootstrap-фазы ещё не исполнялись в этом запуске → `MEMBER_CHECK`; seed + bootstrap уже исполнен — процесс завершён (штатная работа); non-seed — процесс завершён (штатная работа); auth-ошибка позднее → `ETCD_AUTH_ENABLED` |
 | `ETCD_AUTH_REJECTED` | etcd отверг пароль | ожидание нового пароля | новый пароль → `ETCD_AUTH_VERIFYING`; иначе остаётся |
 | `MEMBER_CHECK` | seed, auth подтверждена | чтение member list ДО любых записей | другие члены есть → `GRACEFUL_STOP`; seed один и auth был выключен → `BOOTSTRAP_AUTH`; seed один, auth уже включён и bootstrap-ключи не записаны → `BOOTSTRAP_WRITE`; seed один, auth включён и bootstrap-ключи записаны — процесс завершён (штатная работа); etcd нечитаем — остаётся |
-| `BOOTSTRAP_AUTH` | seed один, auth выключен | создать учётку `etcdnode`, роль `root`, включить auth, переключить клиента на креды ([../10-etcd-auth.md](../10-etcd-auth.md) §6) | успех → `BOOTSTRAP_WRITE`; ошибка — остаётся |
+| `BOOTSTRAP_AUTH` | seed один, auth выключен | создать учётку `root` (пароль оператора), выдать роль `root`, включить auth, переключить клиента на креды ([../10-etcd-auth.md](../10-etcd-auth.md) §6) | успех → `BOOTSTRAP_WRITE`; ошибка — остаётся |
 | `BOOTSTRAP_WRITE` | auth включён | записать ТОЛЬКО отсутствующие ключи (`/settings/**`, `/workers/api_tls/etcdnode`, `/workers/api_tls/clients/etcdnode`, `/etcd/config`; txn-условие отсутствия на ключ, частичный успех допустим); bootstrap-фазы помечаются исполненными в этом запуске | после записей (успешно или частично) → `ETCD_AUTHENTICATED` (seed дальше штатно, в `MEMBER_CHECK` не возвращается); ошибка — остаётся |
 | `GRACEFUL_STOP` | в member list есть другие члены (seed не первичный) | штатная остановка своего контейнера через docker API (docker-stop-примитив — [H](h-node-stop.md) §5, HTTP-операция не используется); НЕ пишется ничего | останов принят → процесс завершён (`STOPPED` в [H](h-node-stop.md) §2); ошибка — остаётся |
 
@@ -75,7 +75,8 @@
 1. `MEMBER_CHECK` — чтение member list ДО любых записей;
 2. другие члены есть → `GRACEFUL_STOP` без записей;
 3. seed один и auth был выключен → `BOOTSTRAP_AUTH`: создание учётки
-   `etcdnode`, роли `root`, включение auth, переключение клиента на креды;
+   `root` (пароль оператора), выдача роли `root`, включение auth,
+   переключение клиента на креды;
 4. `BOOTSTRAP_WRITE`: запись ТОЛЬКО отсутствующих ключей —
    `/settings/**`, `/workers/api_tls/etcdnode`,
    `/workers/api_tls/clients/etcdnode`, `/etcd/config` (txn-условие
@@ -87,8 +88,9 @@
 
 - Неверный пароль — `ETCD_AUTH_REJECTED`; ждать новый пароль (повтор — по
   новому паролю, §2).
-- auth включён, а учётки `etcdnode` нет — создать при наличии пароля; без
-  пароля — ждать.
+- auth включён — учётка `root` обязательно существует (`AuthEnable`
+  отвергает, пока пользователя `root` нет — `10` §6): случай «учётки нет»
+  исключён; неверный пароль — `ETCD_AUTH_REJECTED` (§2).
 - etcd недоступен — состояние остаётся, повтор на следующем тике.
 - Несовпадение CA (клиентский серт не проверяется ни временным CA, ни CA
   контура) — лог, повтор; секрет в лог не пишется.

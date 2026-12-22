@@ -40,7 +40,7 @@ seed, external) на `:8080`; URL — `https://<имя узла>:8080`
 | `GET /api/etcd/config` | эффективный конфиг (подраздел «Эффективный конфиг») | 200, 503 |
 | `PUT /api/etcd/config` | `{"nodes":N}` (подраздел «Декларация состава») | 200, 400, 409, 503 |
 | `POST /api/etcd/stop` | пусто; 202 до останова | 202, 503 |
-| `POST /api/etcd/password` | `{"password":"<строка>"}` | 200, 400, 409, 503 |
+| `POST /api/etcd/password` | `{"password":"<строка>"}` | 200, 400, 409 |
 | `GET /api/admin-panel/config` | эффективный конфиг (подраздел «Эффективный конфиг») | 200, 503 |
 | `PUT /api/admin-panel/config` | `{"nodes":N}` (подраздел «Декларация состава») | 200, 400, 409, 503 |
 | `POST /api/admin-panel/keys` | `{"prefixes":[...]}` → `{"items":[...]}` | 200, 400, 503 |

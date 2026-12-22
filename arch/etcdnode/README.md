@@ -23,7 +23,7 @@ supervisord, модель — [01-agent.md](01-agent.md)). Контейнер `e
   [06-node-supervision.md](06-node-supervision.md));
 - HTTP API с mTLS (`/api/*`, `/healthz`, `/metrics` на `:8080`), keepalive/
   lease, журнал фаз ([07-api.md](07-api.md)). Единственный прямой клиент
-  etcd: все etcd-вызовы — с кредами `etcdnode`
+  etcd: все etcd-вызовы — с кредами `root`
   ([10-etcd-auth.md](10-etcd-auth.md) §2). API-шлюз клиентов: секции по CN
   ([09-api-sections.md](09-api-sections.md) §2).
 
@@ -88,7 +88,7 @@ managed-узлы не создаются; внешние узлы автомат
 | Внешний HTTP API | секции `/api/etcd/*`, `/api/admin-panel/*`, `/api/discovery/nodes`; config GET/PUT, stop, password, discovery; mTLS | [07-api.md](07-api.md), [09-api-sections.md](09-api-sections.md) |
 | Эксплуатация | циклы и единое лидерство, надёжность, наблюдаемость, конфигурация, риски, HA-контур и вывод seed, восстановление | [08-operability.md](08-operability.md) |
 | Модель секций и авторизация | секции по CN клиентского серта, клиентские серты, redaction секретов | [09-api-sections.md](09-api-sections.md) |
-| Аутентификация etcd и бутстрап | auth etcd (`etcdnode`), доставка пароля, бутстрап seed; процесс G — `processes/g-etcd-auth.md` | [10-etcd-auth.md](10-etcd-auth.md) |
+| Аутентификация etcd и бутстрап | auth etcd (`root`), доставка пароля, бутстрап seed; процесс G — `processes/g-etcd-auth.md` | [10-etcd-auth.md](10-etcd-auth.md) |
 | Останов и подъём | политика останова/подъёма по ролям, операция `POST /api/etcd/stop`; процесс H — `processes/h-node-stop.md` | [06-node-supervision.md](06-node-supervision.md) §5 |
 
 Точные автоматы — в процессах уровня 4 (`processes/`), перечисления — в
@@ -101,7 +101,7 @@ managed-узлы не создаются; внешние узлы автомат
   ([09-api-sections.md](09-api-sections.md) §2).
 - **EtcdNode → etcd**: свой узел `http://localhost:2379` (координация,
   member-API `/v3/cluster/*`, слепок `/v3/snapshot/save`) с кредами
-  `etcdnode` ([10-etcd-auth.md](10-etcd-auth.md) §2); статус/экспорт/
+  `root` ([10-etcd-auth.md](10-etcd-auth.md) §2); статус/экспорт/
   обслуживание слепков — localhost + client-грани членов из member list
   ([01-agent.md](01-agent.md) §2, [00-etcd-contract.md](00-etcd-contract.md)).
 - **EtcdNode → docker**: managed-контейнеры, self-stop seed, единая сеть
