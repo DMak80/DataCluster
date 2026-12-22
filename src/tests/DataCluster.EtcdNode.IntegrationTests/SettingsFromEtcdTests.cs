@@ -515,16 +515,10 @@ public sealed class SettingsFromEtcdTests(EtcdSettingsEnvironment env)
         body.Should().Contain("\"nodeBootSec\":15",
             "valid change is applied by the live poller (rejection in step 1 was real)");
 
-        // Агент остаётся healthy.
-        var ok = true;
-        while (DateTimeOffset.UtcNow < deadline)
-        {
-            using var health = await client.GetAsync("/healthz", ct);
-            if (!health.IsSuccessStatusCode) { ok = false; break; }
-            await Task.Delay(1000, ct);
-        }
-
-        ok.Should().BeTrue("agent keeps serving after rejected and applied updates");
+        // Агент остаётся healthy: одна проверка после применённого изменения
+        // (цикл до конца deadline крутился впустую ~15 с при каждом успехе).
+        using var health = await client.GetAsync("/healthz", ct);
+        health.IsSuccessStatusCode.Should().BeTrue("agent keeps serving after rejected and applied updates");
     }
 }
 

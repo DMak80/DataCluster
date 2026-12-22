@@ -47,6 +47,10 @@ public sealed class EtcdNodeEnvironment : IAsyncLifetime
     // нужна); образ owns3:dev внешний (репозиторий ../OwnS3).
     private IContainer? _ownS3;
 
+    // Бакет слепков создаётся один раз на окружение (PutBucket идемпотентен,
+    // но повторные сетевые вызовы в каждом кейсе не нужны).
+    private bool _snapshotBucketEnsured;
+
     private readonly HttpClient _http = new() { Timeout = TimeSpan.FromSeconds(10) };
 
     // Клиентская грань node1 (динамический host-порт).
@@ -575,14 +579,27 @@ public sealed class EtcdNodeEnvironment : IAsyncLifetime
         var ct = TestContext.Current.CancellationToken;
         await EnsureSnapshotBucketAsync();
         var port = _ownS3!.GetMappedPublicPort(9000);
-        await Gateway.PutAsync(Endpoint, "/s3/clusters/eb/config",
+        // Пишем только отличающееся значение: повторный сид в каждом кейсе не
+        // должен менять mod_revision (иначе это «важное изменение» и лишний
+        // слепок, который затягивает окна тишины поведенческих кейсов).
+        await PutIfChangedAsync("/s3/clusters/eb/config",
             $$"""{"platform":"owns3","nodes":1,"created_unix":1756500000,"etcd_backup":true}""",
-            lease: null, ct);
-        await Gateway.PutAsync(Endpoint, "/s3/clusters/eb/endpoints",
-            $"owns3:9000,localhost:{port}", lease: null, ct);
-        await Gateway.PutAsync(Endpoint, "/s3/clusters/eb/secrets",
+            ct);
+        await PutIfChangedAsync("/s3/clusters/eb/endpoints",
+            $"owns3:9000,localhost:{port}", ct);
+        await PutIfChangedAsync("/s3/clusters/eb/secrets",
             """{"root_user":"it-root","root_password":"it-root-password","access_keys":[{"name":"backups","access_key":"eb-key","secret_key":"eb-secret","policy":"read-write"}]}""",
-            lease: null, ct);
+            ct);
+    }
+
+    private async Task PutIfChangedAsync(string key, string value, CancellationToken ct)
+    {
+        var current = await Gateway.GetAsync(Endpoint, key, ct);
+        if (current.IsSuccess && current.Value is { } kv && kv.Value == value)
+            return;
+        var put = await Gateway.PutAsync(Endpoint, key, value, lease: null, ct);
+        if (!put.IsSuccess)
+            throw new ApplicationException($"seed put {key} failed: {put.Error?.Message}");
     }
 
     // Сид с битыми endpoints (кейс транзиента цели): цель резолвится, но
@@ -591,8 +608,7 @@ public sealed class EtcdNodeEnvironment : IAsyncLifetime
     {
         await StartOwnS3Async();
         var ct = TestContext.Current.CancellationToken;
-        await Gateway.PutAsync(Endpoint, "/s3/clusters/eb/endpoints",
-            "localhost:1", lease: null, ct);
+        await PutIfChangedAsync("/s3/clusters/eb/endpoints", "localhost:1", ct);
     }
 
     // S3-endpoint хостовых кейсов: из списка цели берём host-порт (localhost);
@@ -606,6 +622,8 @@ public sealed class EtcdNodeEnvironment : IAsyncLifetime
     // Фиксированный слепковый bucket на ноде (root-креды, идемпотентно).
     private async Task EnsureSnapshotBucketAsync()
     {
+        if (_snapshotBucketEnsured)
+            return;
         var ct = TestContext.Current.CancellationToken;
         var config = new AmazonS3Config
         {
@@ -628,6 +646,8 @@ public sealed class EtcdNodeEnvironment : IAsyncLifetime
         {
             // bucket уже существует — идемпотентно
         }
+
+        _snapshotBucketEnsured = true;
     }
 
     private async Task WaitOwnS3ReadyAsync(CancellationToken ct)

@@ -125,7 +125,7 @@ public sealed class SnapshotAgentTests(EtcdNodeEnvironment env)
     }
 
     // «Тихая» фаза стационарности (барьер Act): два замера с интервалом
-    // 2×тик скана (~10 с) с НЕИЗМЕННЫМ множеством канонических ключей —
+    // 2×тик скана (ScanIntervalSec=1 → 2 с) с НЕИЗМЕННЫМ множеством канонических ключей —
     // лидер установил эталон и в тишине не снимает; иначе Pulse ложно падает
     // (смена лидера/baseline-null), а ImportantChange зелёный не по своей
     // причине. Сравнение МНОЖЕСТВ, не чисел. Бюджет 30 с.
@@ -142,7 +142,7 @@ public sealed class SnapshotAgentTests(EtcdNodeEnvironment env)
                 continue;
             }
 
-            await Task.Delay(10000, ct);
+            await Task.Delay(2000, ct);
             var second = await TryListSnapshotObjectsAsync(env);
             if (second is not null && CanonicalKeysOf(second).SetEquals(CanonicalKeysOf(first)))
                 return;
@@ -333,12 +333,12 @@ public sealed class SnapshotAgentTests(EtcdNodeEnvironment env)
         // Arrange: отсечка известных канонических ключей (строгий замер)
         var knownKeys = CanonicalKeysOf(await ListSnapshotObjectsAsync(env));
 
-        // Act: 15 с пульс-перезаписи — каждую секунду все пульс-паттерны.
+        // Act: 5 с пульс-перезаписи (≥ 4 тиков скана 1 с) — каждую секунду все пульс-паттерны.
         // Точка отсчёта отодвигается на секунду: слепок, вызванный Act, обязан
         // иметь taken СТРОГО новее неё (метки в имени — секунды).
         var actUnix = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
         await Task.Delay(1100, ct);
-        var deadline = DateTimeOffset.UtcNow.AddSeconds(15);
+        var deadline = DateTimeOffset.UtcNow.AddSeconds(5);
         while (DateTimeOffset.UtcNow < deadline)
         {
             var now = DateTimeOffset.UtcNow.ToUnixTimeSeconds().ToString();
@@ -347,11 +347,11 @@ public sealed class SnapshotAgentTests(EtcdNodeEnvironment env)
             await Task.Delay(1000, ct);
         }
 
-        // Assert: до конца окна (15 с Act + 10 с запаса на тик скана 5 с
+        // Assert: до конца окна (5 с Act + 4 с запаса на тик скана 1 с
         // и выгрузку) НЕТ канонического объекта с taken новее точки отсчёта
         // вне отсечки; поллинг ловит нарушение в любой точке окна, транзиент
         // листинга — пропуск итерации (планового нет: IntervalMin=360 мин).
-        var checkDeadline = DateTimeOffset.UtcNow.AddSeconds(10);
+        var checkDeadline = DateTimeOffset.UtcNow.AddSeconds(4);
         while (DateTimeOffset.UtcNow < checkDeadline)
         {
             var listed = await TryListSnapshotObjectsAsync(env);

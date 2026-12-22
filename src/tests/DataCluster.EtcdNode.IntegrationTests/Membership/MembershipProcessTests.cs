@@ -152,7 +152,7 @@ public sealed class MembershipProcessTests(EtcdMembershipEnvironment env)
             if (!nodesRange.IsSuccess)
             {
                 lastError = nodesRange.Error?.Message;
-                await Task.Delay(1500, ct);
+                await Task.Delay(300, ct);
                 continue;
             }
 
@@ -168,7 +168,7 @@ public sealed class MembershipProcessTests(EtcdMembershipEnvironment env)
             await rig.Membership.TickAsync(facts.Value, ct);
             if (await done())
                 return;
-            await Task.Delay(1500, ct);
+            await Task.Delay(300, ct);
         }
 
         // Хвост истории — срез на момент таймаута.
@@ -324,7 +324,7 @@ public sealed class MembershipProcessTests(EtcdMembershipEnvironment env)
                 var removed = await env.Gateway.MemberRemoveAsync(env.Endpoint, m.Member.Id, ct);
                 if (!removed.IsSuccess)
                     removeErrors.Add($"k{m.K}: {removed.Error?.Message}");
-                await Task.Delay(2000, ct);
+                await Task.Delay(500, ct);
             }
         }
 
@@ -448,7 +448,7 @@ public sealed class MembershipProcessTests(EtcdMembershipEnvironment env)
             for (var i = 0; i < 20; i++)
             {
                 var s1 = (await env.Gateway.StatusAsync(env.Endpoint, ct2)).Value?.LeaderMemberId;
-                await Task.Delay(1000, ct2);
+                await Task.Delay(300, ct2);
                 var s2 = (await env.Gateway.StatusAsync(env.Endpoint, ct2)).Value?.LeaderMemberId;
                 if (s1 is not null && s1 == s2)
                 {
@@ -467,8 +467,9 @@ public sealed class MembershipProcessTests(EtcdMembershipEnvironment env)
                 .First();
             var killed = await rig.Driver.RemoveNodeAsync(dead.K, removeVolume: true, TestContext.Current.CancellationToken);
             killed.IsSuccess.Should().BeTrue(killed.Error?.Message);
-            // Проблема наблюдается дольше порога (NodeDeadSec=6).
-            await Task.Delay(TimeSpan.FromSeconds(8), TestContext.Current.CancellationToken);
+            // Проблема наблюдается дольше порога (NodeDeadSec=6): надзор
+            // фиксирует первое наблюдение с первого тика RunUntilAsync ниже —
+            // ждём замену в цикле без фиксированного сна.
             await RunUntilAsync(rig, env, async () =>
             {
                 var managed = await ManagedAsync(env);
@@ -518,7 +519,7 @@ public sealed class MembershipProcessTests(EtcdMembershipEnvironment env)
                     env.Endpoint, victim.Member.Id, TestContext.Current.CancellationToken);
                 if (removed.IsSuccess)
                     break;
-                await Task.Delay(2000, TestContext.Current.CancellationToken);
+                await Task.Delay(500, TestContext.Current.CancellationToken);
             }
 
             removed.IsSuccess.Should().BeTrue(removed.Error?.Message);
