@@ -511,9 +511,9 @@ public sealed class MembershipProcessTests(EtcdMembershipEnvironment env)
             var victim = (await ManagedAsync(env))
                 .OrderByDescending(m => m.K).First();
             // «unhealthy cluster» на member-remove — транзиент raft-лага:
-            // ретраи до успеха (бюджет 30 с).
+            // ретраи до успеха: до 60 попыток с паузой 500 мс — бюджет 30 с.
             Result removed = Result.Failed(new ApplicationException("not attempted"));
-            for (var i = 0; i < 15; i++)
+            for (var i = 0; i < 60; i++)
             {
                 removed = await env.Gateway.MemberRemoveAsync(
                     env.Endpoint, victim.Member.Id, TestContext.Current.CancellationToken);
