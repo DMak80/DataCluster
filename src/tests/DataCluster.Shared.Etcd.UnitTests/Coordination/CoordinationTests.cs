@@ -108,6 +108,25 @@ public class CoordinationTests
         store.IsMine("shop").Should().BeFalse();
     }
 
+    [Fact]
+    public async Task ClaimStore_ReleaseLeader_DeletesKeyRevokesLeaseAndCancelsGuard()
+    {
+        // Arrange — лидер-клейм взят; гвард лидерства жив.
+        var gateway = new FakeCoordinationGateway();
+        var store = NewStore(gateway);
+        (await store.TryBecomeLeaderAsync(CancellationToken.None)).Value.Should().BeTrue();
+        var leaderToken = store.LeaderToken;
+
+        // Act — освобождение лидер-клейма (локальный etcd перестал быть лидером).
+        await store.ReleaseLeaderAsync(CancellationToken.None);
+
+        // Assert: ключ удалён, lease отозван, IsLeader=false, гвард отменён.
+        store.IsLeader.Should().BeFalse();
+        leaderToken.IsCancellationRequested.Should().BeTrue("освобождение клейма прерывает лидерские тики");
+        gateway.Store.Should().NotContainKey($"{Prefix}/leader");
+        gateway.LiveLeases.Should().BeEmpty();
+    }
+
     // Cancellation-гвард клэйма (§S5): держатель несёт cancel-токен,
     // потеря lease keepalive-тиком отменяет его — исполняющийся тик прерывается.
     [Fact]

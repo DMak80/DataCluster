@@ -185,6 +185,12 @@ builder.Services.AddSingleton(sp => new ClaimStore(
     "/etcd", localEndpoints, sp.GetRequiredService<IEtcdGateway>(),
     sp.GetRequiredService<TimeProvider>(), options.Api.AdvertiseUrl, apiCertThumbprint,
     instanceId: options.NodeName));
+// Гейт лидерства (08-operability.md §1): etcdNode-лидер только на ноде, где
+// локальный etcd — лидер etcd-кластера (клейм /etcd/leader).
+builder.Services.AddSingleton(sp => new EtcdLeaderGate(
+    sp.GetRequiredService<IEtcdGateway>(),
+    sp.GetRequiredService<ClaimStore>(),
+    sp.GetRequiredService<ILoggerFactory>().CreateLogger<EtcdLeaderGate>()));
 builder.Services.AddSingleton(sp => new EtcdWorkJournal(
     sp.GetRequiredService<IEtcdGateway>(), localEndpoints));
 

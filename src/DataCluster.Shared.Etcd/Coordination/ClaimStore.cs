@@ -116,6 +116,28 @@ public sealed class ClaimStore(string keyPrefix, string[] endpoints, IEtcdGatewa
         return Result<bool>.Success(true);
     }
 
+    // Освободить лидер-клейм сейчас (например, локальный etcd перестал быть
+    // лидером etcd-кластера — etcdNode-лидер только на ноде etcd-лидера):
+    // del ключа + revoke lease + отмена leader-гварда (лидерские тики прерываются).
+    public async Task ReleaseLeaderAsync(CancellationToken ct)
+    {
+        long lease;
+        CancellationTokenSource? guard;
+        lock (_sync)
+        {
+            if (_leaderLease is not { } held)
+                return;
+            lease = held;
+            _leaderLease = null;
+            guard = _leaderGuard;
+            _leaderGuard = null;
+        }
+
+        guard?.Cancel();
+        await WithFailoverAsync(endpoint => gateway.DeleteAsync(endpoint, $"{keyPrefix}/leader", prefix: false, ct));
+        await RevokeSilentlyAsync(lease);
+    }
+
     // Наш ли клэйм: lease жив (keepalive его продлевает; провал = потеря).
     public bool IsMine(string cluster)
     {

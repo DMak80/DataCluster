@@ -29,6 +29,7 @@ internal sealed class ReconcileLoop(
     ILogger<ReconcileLoop> logger,
     HealthState health,
     EtcdAuthGate authGate,
+    EtcdLeaderGate leaderGate,
     DataCluster.Shared.Metrics.Worker.WorkerMetricsInstrumentation metrics) : BackgroundService, IHealthCheckService
 {
     public bool Inited { get; private set; }
@@ -80,16 +81,17 @@ internal sealed class ReconcileLoop(
                     }
                 }
 
-                if (!claims.IsLeader)
-                {
-                    var became = await claims.TryBecomeLeaderAsync(stoppingToken);
-                    if (became.IsSuccess && became.Value)
-                        logger.LogInformation("membership leadership acquired: {InstanceId}", claims.InstanceId);
-                }
+                // Гейт лидерства (08-operability.md §1): etcdNode-лидер только на
+                // ноде, где локальный etcd — лидер etcd-кластера; не подтверждено —
+                // клейм не берётся, а удерживаемый освобождается.
+                var leadership = await leaderGate.ReconcileLeadershipAsync(stoppingToken);
+                if (!leadership.IsSuccess && leadership.Error is { } gateError)
+                    logger.LogWarning(gateError, "leadership gate failed: {Message}", gateError.Message);
+                var isLeader = leadership.IsSuccess && leadership.Value;
 
                 var started = Stopwatch.GetTimestamp();
                 var tickResult = Result.Success();
-                if (claims.IsLeader)
+                if (isLeader)
                 {
                     try
                     {

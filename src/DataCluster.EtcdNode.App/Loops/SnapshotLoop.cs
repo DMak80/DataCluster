@@ -25,6 +25,7 @@ internal sealed class SnapshotLoop(
     EtcdS3NodeBreaker breaker,
     ILogger<SnapshotLoop> logger,
     EtcdAuthGate authGate,
+    EtcdLeaderGate leaderGate,
     DataCluster.Shared.Metrics.Worker.WorkerMetricsInstrumentation metrics) : BackgroundService
 {
     // Свой узел — всегда первый (координация/снятие/статус, arch/etcdnode/01-agent.md §2).
@@ -61,14 +62,14 @@ internal sealed class SnapshotLoop(
 
             while (!stoppingToken.IsCancellationRequested)
             {
-                if (!claims.IsLeader)
-                {
-                    var became = await claims.TryBecomeLeaderAsync(stoppingToken);
-                    if (became.IsSuccess && became.Value)
-                        logger.LogInformation("etcdnode leadership acquired: {InstanceId}", claims.InstanceId);
-                }
+                // Гейт лидерства (08-operability.md §1): etcdNode-лидер только на
+                // ноде, где локальный etcd — лидер etcd-кластера; не подтверждено —
+                // клейм не берётся, а удерживаемый освобождается.
+                var leadership = await leaderGate.ReconcileLeadershipAsync(stoppingToken);
+                if (!leadership.IsSuccess && leadership.Error is { } gateError)
+                    logger.LogWarning(gateError, "etcdnode leadership gate failed: {Message}", gateError.Message);
 
-                if (claims.IsLeader)
+                if (leadership.IsSuccess && leadership.Value)
                 {
                     try
                     {
@@ -132,18 +133,16 @@ internal sealed class SnapshotLoop(
     // Тик лидера C1–C5. Возврат — отставание выгрузки (сон RetryIntervalSec).
     private async Task<bool> TickLeaderAsync(CancellationToken ct)
     {
-        // Список endpoints тика (localhost первым + client-грани членов из
-        // member list): статус/экспорт — failover по нему; перечитывается
-        // каждый тик — актуален без отдельной конфигурации.
-        var endpoints = await TickEndpointsAsync(ct);
         var snapshotOpts = options.Current.Snapshots;
 
-        // Экспортёр per-тик: список endpoints обновляется каждый тик; выгрузка
-        // идёт через пул ВСЕХ машин цели (перебор, окно 45 с, бюджеты) —
-        // отказ одной машины выгрузку не отменяет.
+        // Статус/экспорт/бэкап — только к локальной ноде (localhost): etcdNode-
+        // лидер стоит на ноде etcd-лидера (08-operability.md §1), failover по
+        // членам для статуса/бэкапа не используется. Выгрузка идёт через пул
+        // ВСЕХ машин цели (перебор, окно 45 с, бюджеты) — отказ одной машины
+        // выгрузку не отменяет.
         var exporter = new SnapshotExporter(
-            etcd, endpoints,
-            new EtcdBackupTargetResolver(etcd, endpoints),
+            etcd, [Localhost],
+            new EtcdBackupTargetResolver(etcd, [Localhost]),
             t => new EtcdSnapshotS3Pool(
                 t.Endpoints, t.Bucket, t.AccessKey, t.SecretKey, breaker,
                 options.Current.S3CaPemPath, attemptBudget: TimeSpan.FromSeconds(snapshotOpts.TimeoutSec)),
@@ -298,11 +297,12 @@ internal sealed class SnapshotLoop(
                 tickOk = false;
             }
 
-            // C4: обслуживание контура — ОТДЕЛЬНЫЙ вызов SnapshotJob с полным
-            // списком endpoints тика (compact+defrag ПО ВСЕМ членам, канон
-            // arch/etcdnode/02-snapshots.md §5); не чаще MaintenanceIntervalMin;
-            // отказ — warning, тик не фейлит.
-            var maintenance = await new SnapshotJob(etcd, endpoints, SnapshotsDir,
+            // C4: обслуживание контура — ОТДЕЛЬНЫЙ вызов SnapshotJob с client-
+            // гранями членов из member list (compact+defrag ПО ВСЕМ членам,
+            // канон arch/etcdnode/02-snapshots.md §5); не чаще
+            // MaintenanceIntervalMin; отказ — warning, тик не фейлит.
+            var maintenanceEndpoints = await TickEndpointsAsync(ct);
+            var maintenance = await new SnapshotJob(etcd, maintenanceEndpoints, SnapshotsDir,
                 snapshotOpts.RetentionFiles, snapshotOpts.MaintenanceIntervalMin).MaintainAsync(ct);
             if (!maintenance.IsSuccess)
                 logger.LogWarning(maintenance.Error, "etcd maintenance failed: {Message}",
@@ -328,8 +328,10 @@ internal sealed class SnapshotLoop(
         return behind || pendingMaintenance;
     }
 
-    // Список endpoints тика: localhost первым + client-грани членов из
-    // member list (имена сети контура); отказ member-list — только localhost.
+    // Список endpoints обслуживания контура (C4: compact + defrag каждого
+    // члена): localhost первым + client-грани членов из member list (имена
+    // сети контура); отказ member-list — только localhost. Статус/экспорт/
+    // бэкап — только localhost (см. TickLeaderAsync).
     private async Task<string[]> TickEndpointsAsync(CancellationToken ct)
     {
         var members = await etcd.MemberListAsync(Localhost, ct);
