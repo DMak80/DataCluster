@@ -644,26 +644,137 @@ TTL 15 с, 503, клиенты раз в 5 с, единая правда — `07
    DataCluster.EtcdNode.App.Api.Operations; using
    DataCluster.EtcdNode.UnitTests.Fakes; using
    DataCluster.Shared.Etcd.Client;` + глобальные `FluentAssertions`,
-   `Xunit`, `DataCluster.Shared.Core` из csproj) — 5 фактов на существующем
-   `FakeEtcdGateway` (его `RangeAsync` уже фильтрует по префиксу и сортирует
-   по ключу; `RangeError` управляет отказом, `RangeCalls` считает чтения):
+   `Xunit`, `DataCluster.Shared.Core` из csproj) — 5 фактов (счётчик файла
+   не меняется). Факты 2, 4, 5 используют существующий `FakeEtcdGateway`
+   (его `RangeAsync` фильтрует по префиксу и сортирует по ключу;
+   `RangeError` управляет отказом, `RangeCalls` считает чтения); факт 1
+   использует тот же `FakeEtcdGateway`, обёрнутый локальной обёрткой
+   `ReversedRangeGateway`, которая возвращает успешный `RangeAsync` в
+   заведомо обратном порядке ключей (проверка явной сортировки в
+   `DiscoveryHandler`, а не сортировки фейка/etcd). `Fakes/**` не
+   меняется: обёртка лежит в `DiscoveryHandlerTests.cs` (namespace файла,
+   вне класса тестов; `internal sealed`):
+   ```csharp
+   // Локальная обёртка шлюза для проверки явной сортировки DiscoveryHandler:
+   // успешный RangeAsync отдаёт ключи в обратном порядке (заведомо
+   // неотсортированный ответ шлюза), остальные методы делегируются inner.
+   internal sealed class ReversedRangeGateway(IEtcdGateway inner) : IEtcdGateway
+   {
+       public async Task<Result<IReadOnlyList<Kv>>> RangeAsync(
+           string endpoint, string prefix, CancellationToken ct)
+       {
+           var result = await inner.RangeAsync(endpoint, prefix, ct);
+           return result.IsSuccess
+               ? Result<IReadOnlyList<Kv>>.Success(result.Value.Reverse().ToList())
+               : result;
+       }
+
+       public Task<Result<Kv?>> GetAsync(string endpoint, string key, CancellationToken ct)
+           => inner.GetAsync(endpoint, key, ct);
+
+       public Task<Result> PutAsync(string endpoint, string key, string value, long? lease, CancellationToken ct)
+           => inner.PutAsync(endpoint, key, value, lease, ct);
+
+       public Task<Result> DeleteAsync(string endpoint, string keyOrPrefix, bool prefix, CancellationToken ct)
+           => inner.DeleteAsync(endpoint, keyOrPrefix, prefix, ct);
+
+       public Task<Result<TxnResult>> TxnAsync(string endpoint, TxnRequest req, CancellationToken ct)
+           => inner.TxnAsync(endpoint, req, ct);
+
+       public Task<Result<long>> LeaseGrantAsync(string endpoint, int ttlSec, CancellationToken ct)
+           => inner.LeaseGrantAsync(endpoint, ttlSec, ct);
+
+       public Task<Result> LeaseRevokeAsync(string endpoint, long lease, CancellationToken ct)
+           => inner.LeaseRevokeAsync(endpoint, lease, ct);
+
+       public Task<Result> LeaseKeepaliveAsync(string endpoint, long lease, CancellationToken ct)
+           => inner.LeaseKeepaliveAsync(endpoint, lease, ct);
+
+       public Task<Result<byte[]>> SnapshotSaveAsync(string endpoint, CancellationToken ct)
+           => inner.SnapshotSaveAsync(endpoint, ct);
+
+       public Task<Result<EtcdStatusPayload>> StatusAsync(string endpoint, CancellationToken ct)
+           => inner.StatusAsync(endpoint, ct);
+
+       public Task<Result<IReadOnlyList<EtcdMember>>> MemberListAsync(string endpoint, CancellationToken ct)
+           => inner.MemberListAsync(endpoint, ct);
+
+       public Task<Result<EtcdMember>> MemberAddAsync(
+           string endpoint, IReadOnlyList<string> peerUrls, bool isLearner, CancellationToken ct)
+           => inner.MemberAddAsync(endpoint, peerUrls, isLearner, ct);
+
+       public Task<Result> MemberRemoveAsync(string endpoint, ulong memberId, CancellationToken ct)
+           => inner.MemberRemoveAsync(endpoint, memberId, ct);
+
+       public Task<Result> MemberPromoteAsync(string endpoint, ulong memberId, CancellationToken ct)
+           => inner.MemberPromoteAsync(endpoint, memberId, ct);
+
+       public Task<Result> MoveLeaderAsync(string endpoint, ulong targetMemberId, CancellationToken ct)
+           => inner.MoveLeaderAsync(endpoint, targetMemberId, ct);
+
+       public Task<Result<IReadOnlyList<EtcdAlarm>>> AlarmAsync(string endpoint, CancellationToken ct)
+           => inner.AlarmAsync(endpoint, ct);
+
+       public Task<Result> CompactAsync(string endpoint, long revision, CancellationToken ct)
+           => inner.CompactAsync(endpoint, revision, ct);
+
+       public Task<Result> DefragmentAsync(string endpoint, CancellationToken ct)
+           => inner.DefragmentAsync(endpoint, ct);
+
+       public Task<Result> AuthUserAddAsync(string endpoint, string user, string password, CancellationToken ct)
+           => inner.AuthUserAddAsync(endpoint, user, password, ct);
+
+       public Task<Result> AuthUserGrantRoleAsync(string endpoint, string user, string role, CancellationToken ct)
+           => inner.AuthUserGrantRoleAsync(endpoint, user, role, ct);
+
+       public Task<Result> AuthEnableAsync(string endpoint, CancellationToken ct)
+           => inner.AuthEnableAsync(endpoint, ct);
+
+       public Task<Result<EtcdAuthStatus>> AuthStatusAsync(string endpoint, CancellationToken ct)
+           => inner.AuthStatusAsync(endpoint, ct);
+   }
+   ```
+   Все типы обёртки доступны: `IEtcdGateway`, `Kv`, `EtcdMember`,
+   `EtcdStatusPayload`, `EtcdAlarm`, `EtcdAuthStatus`, `TxnRequest`,
+   `TxnResult` — из `using DataCluster.Shared.Etcd.Client;`; `Result` — из
+   `using DataCluster.Shared.Core;` (и глобального using csproj);
+   `Reverse()`/`ToList()`/`Task` — из implicit usings SDK (`System.Linq`,
+   `System.Threading.Tasks`); `FakeEtcdGateway` — из
+   `DataCluster.EtcdNode.UnitTests.Fakes` и передаётся в конструктор
+   `ReversedRangeGateway(fake)` как `IEtcdGateway inner`.
    1. `HandleAsync_ReadsApiPrefix_ReturnsNodesInKeyOrder`:
       `Store` = `/etcd/api/etcd-node-2` c
       `{"url":"https://etcd-node-2:8080","instance":"etcd-node-2","since_unix":1756500002,"cert_thumbprint":"ab"}`,
       `/etcd/api/etcd-node-1` c
       `{"url":"https://etcd-node-1:8080","instance":"etcd-node-1","since_unix":1756500001}`
-      (без `cert_thumbprint`), чужие ключи `/etcd/instances/etcd-node-1`
-      (`"etcd-node-1"`) и `/etcd/nodes/1/state` (`"RUNNING"`); вызвать
-      `HandleAsync(ct)`; `result.IsSuccess == true`;
+      (без `cert_thumbprint`), чужие ключи с валидными записями discovery:
+      `/etcd/instances/etcd-node-9` =
+      `{"url":"https://etcd-node-9:8080","instance":"etcd-node-9","since_unix":1}`
+      и `/etcd/nodes/1/state` =
+      `{"url":"https://etcd-node-8:8080","instance":"etcd-node-8","since_unix":1}`
+      (значения — валидные записи по §3.2, поэтому чужие ключи отсеиваются
+      только реальным чтением ровно `/etcd/api/`, а не проверкой `url`);
+      `var fake = new FakeEtcdGateway(store); var gateway = new
+      ReversedRangeGateway(fake); var handler = new DiscoveryHandler(gateway);`
+      (`store` — `Dictionary<string,string>` с перечисленными парами);
+      вызвать `HandleAsync(ct)` (`gateway.RangeAsync` вернёт ключи в порядке
+      `/etcd/api/etcd-node-2`, `/etcd/api/etcd-node-1` — заведомо не по
+      возрастанию); `result.IsSuccess == true`;
       `result.Value.Select(e => e.GetProperty("instance").GetString())` равно
-      `["etcd-node-1","etcd-node-2"]`; у второго/первого проверены `url`,
-      `since_unix`, наличие/отсутствие `cert_thumbprint`
-      (`TryGetProperty` false у первого); `gateway.RangeCalls == 1`; чужих
+      `["etcd-node-1","etcd-node-2"]` (явная сортировка `OrderBy` в
+      обработчике обязательна: без неё порядок был бы
+      `["etcd-node-2","etcd-node-1"]` и факт красный); `result.Value` длины
+      2, `instance` не содержит `etcd-node-9`/`etcd-node-8`; у второго/первого
+      проверены `url`, `since_unix`, наличие/отсутствие `cert_thumbprint`
+      (`TryGetProperty` false у первого); `fake.RangeCalls == 1`; чужих
       ключей в ответе нет.
    2. `HandleAsync_EmptyPrefix_ReturnsSuccessEmptyList`: пустой `Store`;
       `result.IsSuccess == true`; `result.Value.Should().BeEmpty()`.
    3. `HandleAsync_SkipsMalformedAndInvalidEntries_KeepsValid`: `Store`:
-      `/etcd/api/` (валидный JSON), `/etcd/api/broken` = `"{not-json"`,
+      `/etcd/api/` =
+      `{"url":"https://etcd-empty:8080","instance":"etcd-empty","since_unix":1}`
+      (валидная запись узла; пустой `<id>` — ключ всё равно должен быть
+      пропущен по длине ключа), `/etcd/api/broken` = `"{not-json"`,
       `/etcd/api/array` = `"[1,2]"`, `/etcd/api/no-url` =
       `{"instance":"x"}`, `/etcd/api/bad-url-type` = `{"url":123}`,
       `/etcd/api/blank-url` = `{"url":"  "}`, `/etcd/api/relative` =
@@ -671,7 +782,11 @@ TTL 15 с, 503, клиенты раз в 5 с, единая правда — `07
       `{"url":"http://etcd-node-1:8080","instance":"x"}`, и валидный
       `/etcd/api/good` =
       `{"url":"https://etcd-node-good:8080","instance":"etcd-node-good","since_unix":1}`;
-      результат — ровно один элемент с `instance == "etcd-node-good"`.
+      результат — ровно один элемент (`result.Value.Should().ContainSingle()`),
+      его `instance == "etcd-node-good"`; элемента с
+      `instance == "etcd-empty"` нет (без проверки
+      `kv.Key.Length <= EtcdDomainKeys.ApiPrefix.Length` валидная запись
+      `/etcd/api/` попала бы в ответ).
    4. `HandleAsync_GatewayFailure_ReturnsFailedWithSameError`: для двух
       случаев (цикл в одном факте) — `RangeError = new
       EtcdUnreachableException("etcd down")` и `RangeError = new
@@ -698,8 +813,10 @@ TTL 15 с, 503, клиенты раз в 5 с, единая правда — `07
 
 **Негативные/граничные:** пустой `<id>` (`/etcd/api/`) и битые значения
 пропускаются, а не дают `500`/`503`; `url` не строка/пустой/относительный/
-`http` — пропуск; порядок не зависит от порядка в `Store` (сортировка по
-ключу `Ordinal`); ошибка gateway возвращается тем же `Error`; повторные
+`http` — пропуск; порядок не зависит от порядка ответа `RangeAsync`
+(в факте 1 `ReversedRangeGateway` возвращает обратный порядок ключей;
+`DiscoveryHandler` сортирует явно по ключу `Ordinal`); ошибка gateway
+возвращается тем же `Error`; повторные
 вызовы не используют кэш; JSON-значение клонируется до dispose
 `JsonDocument` (иначе `ObjectDisposedException` при сериализации в
 задаче 2).
@@ -877,23 +994,33 @@ TTL 15 с, 503, клиенты раз в 5 с, единая правда — `07
       `{"url":"https://etcd-node-2:8080","instance":"etcd-node-2","since_unix":1756500002,"cert_thumbprint":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}`,
       `/etcd/api/etcd-node-1` =
       `{"url":"https://etcd-node-1:8080","instance":"etcd-node-1","since_unix":1756500001}`
-      (без `cert_thumbprint`), `/etcd/instances/etcd-node-1` =
-      `"etcd-node-1"`; `GET /api/discovery/nodes` → `200`; parse array:
-      длина 2, порядок `etcd-node-1`, `etcd-node-2`; у первого нет свойства
-      `cert_thumbprint`, `url`/`since_unix` совпадают; у второго
-      `cert_thumbprint` — тот же; `/etcd/instances/*` в ответ не попал.
+      (без `cert_thumbprint`), чужой ключ `/etcd/instances/etcd-node-9` =
+      `{"url":"https://etcd-node-9:8080","instance":"etcd-node-9","since_unix":1}`
+      (валидная запись discovery, чтобы её отсекал именно фильтр префикса
+      `/etcd/api/`); `GET /api/discovery/nodes` → `200`; parse array:
+      длина 2, порядок `etcd-node-1`, `etcd-node-2`; `etcd-node-9` в ответе
+      отсутствует; у первого нет свойства `cert_thumbprint`,
+      `url`/`since_unix` совпадают; у второго `cert_thumbprint` — тот же;
+      `/etcd/instances/*` в ответ не попал; в `finally` удалить точные ключи
+      `/etcd/api/etcd-node-2`, `/etcd/api/etcd-node-1` и
+      `/etcd/instances/etcd-node-9`.
    2. `Discovery_EmptyPrefix_Returns200_EmptyArray`: при отсутствии ключей
       `/etcd/api/*` (класс — единственный писатель префикса в общей
       `EtcdApiFixture`; свои ключи удаляются в `finally` каждого теста)
       `GET /api/discovery/nodes` → `200`, `RootElement` — массив длины 0
       (`[]`), не `404`/`503`.
    3. `Discovery_MalformedEntriesSkipped_ValidReturned`: положить ключи
-      `/etcd/api/` (валидный объект), `/etcd/api/broken` = `"{not-json"`,
+      `/etcd/api/` =
+      `{"url":"https://etcd-empty:8080","instance":"etcd-empty","since_unix":1}`
+      (валидная запись узла; пустой `<id>` должен быть пропущен проверкой
+      длины ключа), `/etcd/api/broken` = `"{not-json"`,
       `/etcd/api/array` = `"[1,2]"`, `/etcd/api/no-url` =
       `{"instance":"x"}`, `/etcd/api/http` =
       `{"url":"http://etcd-node-1:8080","instance":"x"}`, `/etcd/api/good` =
       `{"url":"https://etcd-node-good:8080","instance":"etcd-node-good","since_unix":1}`;
-      `GET` → `200`, массив длины 1, `instance == "etcd-node-good"`; в
+      `GET` → `200`, массив длины 1, его `instance == "etcd-node-good"`;
+      `etcd-empty` в ответе отсутствует (без проверки длины ключа валидная
+      запись `/etcd/api/` прошла бы фильтр значения и попала в массив); в
       `finally` удалить все свои ключи (в т.ч. `/etcd/api/` и `good`).
    4. `Discovery_LeaseExpiry_DropsDeadNode_NoCache`: `LeaseGrantAsync(
       fx.Env.Endpoint, 3, ct)` (TTL 3 с — тестовый lease, не менять
