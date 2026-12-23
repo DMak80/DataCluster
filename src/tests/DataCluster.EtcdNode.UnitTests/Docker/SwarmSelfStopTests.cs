@@ -16,6 +16,7 @@ public class SwarmSelfStopTests
     {
         public IReadOnlyList<DockerContainer> Containers { get; set; } = [];
         public List<string> StoppedContainers { get; } = [];
+        public Dictionary<string, string> Hostnames { get; } = [];
 
         public Task<Result<IReadOnlyList<DockerContainer>>> ListContainersAsync(
             string namePrefix, bool all, CancellationToken ct)
@@ -32,7 +33,10 @@ public class SwarmSelfStopTests
         private static Task<Result<T>> Ns<T>() => Task.FromResult(Result<T>.Failed(new NotSupportedException()));
         public Task<Result> PingAsync(CancellationToken ct) => Ns();
         public Task<Result<DockerServerVersion>> GetVersionAsync(CancellationToken ct) => Ns<DockerServerVersion>();
-        public Task<Result<DockerContainerInspect>> InspectContainerAsync(string id, CancellationToken ct) => Ns<DockerContainerInspect>();
+        public Task<Result<DockerContainerInspect>> InspectContainerAsync(string id, CancellationToken ct)
+            => Hostnames.TryGetValue(id, out var hostname)
+                ? Task.FromResult(Result<DockerContainerInspect>.Success(new DockerContainerInspect(id, hostname, [], [], [])))
+                : Ns<DockerContainerInspect>();
         public Task<Result<string>> GetContainerLogsAsync(string idOrName, int tail, CancellationToken ct) => Ns<string>();
         public Task<Result> CreateContainerAsync(ContainerSpec spec, string name, CancellationToken ct) => Ns();
         public Task<Result> StartContainerAsync(string idOrName, CancellationToken ct) => Ns();
@@ -84,5 +88,18 @@ public class SwarmSelfStopTests
         var driver = new SwarmEtcdNodeDriver("tcp://mgr:2376", new FakeFactory(engine), null);
         (await driver.StopSelfAsync("etcd-seed", CancellationToken.None)).IsSuccess.Should().BeTrue();
         engine.StoppedContainers.Should().Equal("etcd-seed");
+    }
+
+    [Fact]
+    public async Task StopSelf_SwarmTaskContainer_DifferentName_ResolvedByHostname()
+    {
+        var engine = new FakeEngine
+        {
+            Containers = [new DockerContainer("id2", ["etcd-node-1.1.abc"], "running", "img", new Dictionary<string, string>())],
+        };
+        engine.Hostnames["id2"] = "etcd-node-1";
+        var driver = new SwarmEtcdNodeDriver("tcp://mgr:2376", new FakeFactory(engine), null);
+        (await driver.StopSelfAsync("etcd-node-1", CancellationToken.None)).IsSuccess.Should().BeTrue();
+        engine.StoppedContainers.Should().Equal("id2");
     }
 }

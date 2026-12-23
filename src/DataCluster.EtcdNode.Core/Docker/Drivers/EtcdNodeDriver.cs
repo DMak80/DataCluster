@@ -25,9 +25,9 @@ public sealed record EtcdNodeInspection(string? PlacedOn, bool Running);
 // сети контура. Идемпотентность: существующий объект сверяется по имени и
 // не пересоздаётся (решение о сверке/замене — у процессов); 404 на удалении /
 // 409 на создании — успех (движок).
-/// <summary>Явный self-stop контейнера своего узла для seed STOPPING
-/// (d-seed-lifecycle): docker stop; идемпотентен (304/404 — успех).
-/// POST /api/restart использует НЕ этот интерфейс, а IContainerShutdown.</summary>
+/// <summary>Явный self-stop контейнера своего узла: docker stop; идемпотентен
+/// (304/404 — успех). Используется seed STOPPING (`d-seed-lifecycle`) и
+/// операцией `POST /api/etcd/stop` (`h-node-stop`).</summary>
 public interface IContainerSelfStop
 {
     Task<Result> StopSelfAsync(string nodeName, CancellationToken ct);
@@ -364,10 +364,23 @@ public sealed class SwarmEtcdNodeDriver(
         var containers = await _engine.ListContainersAsync(nodeName, all: true, ct);
         if (!containers.IsSuccess)
             return Result.Failed(containers.Error!);
-        if (!containers.Value.Any(c => c.Names.Contains(nodeName, StringComparer.Ordinal)))
-            return Result.Failed(new ApplicationException(
-                $"container {nodeName} not found on swarm manager — seed self-stop requires Plain docker transport"));
-        return await _engine.StopContainerAsync(nodeName, timeoutSec: 10, ct);
+
+        // Точное имя контейнера (seed/external, прежний контракт) — как раньше.
+        if (containers.Value.Any(c => c.Names.Contains(nodeName, StringComparer.Ordinal)))
+            return await _engine.StopContainerAsync(nodeName, timeoutSec: 10, ct);
+
+        // Swarm-задача managed-узла: имя контейнера <сервис>.<слот>.<id>,
+        // hostname = имени узла (ContainerSpec.Hostname = etcd-node-<k>).
+        foreach (var candidate in containers.Value)
+        {
+            var inspect = await _engine.InspectContainerAsync(candidate.Id, ct);
+            if (inspect.IsSuccess
+                && string.Equals(inspect.Value.Hostname, nodeName, StringComparison.Ordinal))
+                return await _engine.StopContainerAsync(candidate.Id, timeoutSec: 10, ct);
+        }
+
+        return Result.Failed(new ApplicationException(
+            $"container {nodeName} not found on swarm manager (by name or hostname)"));
     }
 
     public async Task<Result<EtcdNodeInspection?>> InspectNodeAsync(int k, CancellationToken ct)
