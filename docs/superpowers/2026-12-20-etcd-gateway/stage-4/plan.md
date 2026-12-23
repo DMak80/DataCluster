@@ -1367,9 +1367,10 @@ slash `/api/discovery/nodes/`); `POST /api/discovery/nodes` без серта �
    полностью в файлы `/tmp/datacluster-stage4-checks/gate-*.log`, env-префикс
    при команде).
 3. Проверить счётчики: EtcdNode unit 462, EtcdNode integration 71, прочие
-   серии — базовые 126/70/82/28/96/110; в каждом логе `Test Run Successful.`,
-   `Total tests`/`Passed` равны ожидаемым счётчикам, строк `Failed:`/
-   `Skipped:` нет, `EXIT=0` (см. §6 пп. 5, 7, 10).
+   серии — базовые 126/70/82/28/96/110; в каждом логе одна компактная
+   строка результата `Passed! - Failed: 0, Passed: N, Skipped: 0, Total: N`
+   (N — ожидаемый счётчик серии; `Failed` и `Skipped` — по 0),
+   `EXIT=0` (см. §6 пп. 5, 7, 10).
 4. Проверить зачистку: после интеграционной серии `docker ps -a` — без
    контейнеров прогона; сети/тома прогона удалены; телеметрия
    `/tmp/datacluster-etcdn-it-*`, `/tmp/datacluster-etcdl-it-*`,
@@ -1384,9 +1385,9 @@ slash `/api/discovery/nodes/`); `POST /api/discovery/nodes` без серта �
 
 **Проверка:** результаты команд §6 в логах; критерий готовности/провала:
 готово — все гейты `EXIT=0`, счётчики совпали, зачистка чистая, границы
-соблюдены; провал — любой ненулевой код, `Failed`/`Skipped`, расхождение
-счётчиков, остатки контейнеров/сетей/томов или выход за границы диффа
-(остановиться и доложить лиду).
+соблюдены; провал — любой ненулевой код, ненулевые `Failed`/`Skipped`,
+расхождение счётчиков, остатки контейнеров/сетей/томов или выход за границы
+диффа (остановиться и доложить лиду).
 
 ## 6. Проверки (гейты)
 
@@ -1452,12 +1453,16 @@ slash `/api/discovery/nodes/`); `POST /api/discovery/nodes` без серта �
    ```
    Ожидаемые счётчики: Shared.Etcd 126, EtcdNode 462, Shared.Core 70,
    Shared.Docker 82, Shared.Metrics 28, AdminPanel 96, StartupPanel 110.
-   В каждом логе — `Test Run Successful.`, `Total tests: N`, `Passed: N`
-   (N — ожидаемый счётчик серии; `Total tests` = `Passed` = 126/462/70/82/
-   28/96/110), `EXIT=0`; строк, начинающихся после
-   ведущих пробелов с `Failed:` или `Skipped:`, нет:
-   `grep -nE '^[[:space:]]*(Failed|Skipped):' /tmp/datacluster-stage4-checks/gate-unit-*.log`
-   — пусто. `dotnet test` при успехе не печатает `Failed: 0`/`Skipped: 0`;
+   Фактический вывод .NET 10 (MTP) — одна компактная строка результата
+   `Passed!  - Failed:     0, Passed: N, Skipped:     0, Total: N, Duration: ... - <dll> (net10.0)`
+   (например, `Passed!  - Failed:     0, Passed:   462, Skipped:     0, Total:   462, Duration: 17 s - DataCluster.EtcdNode.UnitTests.dll (net10.0)`)
+   и `EXIT=0` в последней строке лога. В каждом логе ровно одна строка
+   результата `Passed! - Failed: 0, Passed: N, Skipped: 0, Total: N`
+   (N — ожидаемый счётчик серии; `Passed` = `Total` = 126/462/70/82/
+   28/96/110, `Failed: 0`, `Skipped: 0`); строк `Failed!`/`Passed!` с
+   иными числами нет:
+   `grep -nE '^(Passed|Failed)!' /tmp/datacluster-stage4-checks/gate-unit-*.log`
+   — ровно по одной строке `Passed!` на лог с ожидаемыми счётчиками;
    при расхождении — разбор до исправления, не «подгонка» (§3.5).
 6. **E2ePrepare:**
    ```
@@ -1470,9 +1475,12 @@ slash `/api/discovery/nodes/`); `POST /api/discovery/nodes` без серта �
    ```
    NUGET_HTTP_CACHE_PATH=/tmp/datacluster-stage4-checks/nuget-http-cache NUGET_PLUGINS_CACHE_PATH=/tmp/datacluster-stage4-checks/nuget-plugins-cache NUGET_SCRATCH=/tmp/datacluster-stage4-checks/nuget-scratch DOCKER_CONFIG=/tmp/datacluster-stage4-checks/docker-config DOCKER_HOST=unix:///Users/demakaev/.docker/run/docker.sock dotnet test src/tests/DataCluster.EtcdNode.IntegrationTests/DataCluster.EtcdNode.IntegrationTests.csproj -c Release --no-build > /tmp/datacluster-stage4-checks/gate-integration-etcdnode.log 2>&1; echo EXIT=$? >> /tmp/datacluster-stage4-checks/gate-integration-etcdnode.log
    ```
-   — `Test Run Successful.`, `Total tests: 71`, `Passed: 71`, `EXIT=0`;
-   `grep -nE '^[[:space:]]*(Failed|Skipped):' /tmp/datacluster-stage4-checks/gate-integration-etcdnode.log`
-   — пусто (при успехе `dotnet test` не печатает `Failed: 0`/`Skipped: 0`);
+   — одна компактная строка результата
+   `Passed!  - Failed:     0, Passed:    71, Skipped:     0, Total:    71, Duration: 4 m 40 s - DataCluster.EtcdNode.IntegrationTests.dll (net10.0)`
+   (`Failed: 0`, `Passed: 71`, `Skipped: 0`, `Total: 71`), `EXIT=0`;
+   `grep -nE '^(Passed|Failed)!' /tmp/datacluster-stage4-checks/gate-integration-etcdnode.log`
+   — ровно одна строка `Passed!` с этими числами, строк `Failed!`/`Passed!`
+   с иными числами нет;
    база — 4,73 мин; новые тесты — быстрые HTTP-проверки и один stop-тест
    вместо restart-теста; при длительности > 5 мин — онлайн-анализ логов по
    TESTS.md §2, не перезапуск.
@@ -1493,11 +1501,13 @@ slash `/api/discovery/nodes/`); `POST /api/discovery/nodes` без серта �
    (новых фикстур нет: `ApiSectionsTests` использует общую
    `EtcdNodeCollection`).
 10. **Скипы/секреты:** во всех логах прогонов (`gate-unit-*.log`,
-    `gate-integration-etcdnode.log`) нет строк, начинающихся после ведущих
-    пробелов с `Failed:`/`Skipped:`:
-    `grep -nE '^[[:space:]]*(Failed|Skipped):' /tmp/datacluster-stage4-checks/gate-unit-*.log /tmp/datacluster-stage4-checks/gate-integration-etcdnode.log`
-    — пусто; в каждом логе `Test Run Successful.`, `Total tests`/`Passed`
-    равны ожидаемым счётчикам пп. 5, 7, `EXIT=0`; `grep -rn
+    `gate-integration-etcdnode.log`) — одна компактная строка результата
+    `Passed! - Failed: 0, Passed: N, Skipped: 0, Total: N` с `Failed: 0`,
+    `Skipped: 0`, `Passed` = `Total` = ожидаемому счётчику пп. 5, 7
+    (126/462/70/82/28/96/110; 71), `EXIT=0`; строк `Failed!`/`Passed!` с
+    иными числами нет:
+    `grep -nE '^(Passed|Failed)!' /tmp/datacluster-stage4-checks/gate-unit-*.log /tmp/datacluster-stage4-checks/gate-integration-etcdnode.log`
+    — ровно одна строка `Passed!` на лог с ожидаемыми числами; `grep -rn
     'ETCDNODE_ETCD_PASSWORD' src/` — пусто; пароль в новых логах/ответах/
     тестах не появляется (`PasswordHandlerTests` — без изменений сценариев);
     `grep -rn 'TODO\|FIXME'` по изменённым файлам `src/**` — пусто.
@@ -1576,6 +1586,16 @@ slash `/api/discovery/nodes/`); `POST /api/discovery/nodes` без серта �
     restart-теста и 6 быстрых HTTP-тестов `ApiSectionsTests`; бюджетов не
     добавляем, фазы > 60 с логируются фикстурами; при превышении 5 мин —
     онлайн-анализ по TESTS.md §2 без перезапуска.
+11. **Замечания первого код-ревью (N1–N3):** N1 — канон
+    `arch/etcdnode/07-api.md` §2: у `GET /api/etcd/config` код `200`, без
+    `503`; обработчик читает in-memory снапшот и etcd не запрашивает. N3 —
+    комментарии `EffectiveConfig.cs`/`EffectiveConfigTests.cs`: ссылка
+    `07-api.md §2` вместо `§1`. Закрыты точечными правками документации/
+    комментариев без изменения поведения; поведение и тесты не менялись,
+    гейты §6 от `c723600` остаются в силе (Release-сборка после правок —
+    см. журнал `/tmp/datacluster-stage4-impl-6.log`). N2 — описание
+    ожидаемого формата вывода `dotnet test` в задаче 5 и §6 пп. 5, 7, 10
+    исправлено на фактический компактный формат.
 
 ## 8. Открытые вопросы
 
