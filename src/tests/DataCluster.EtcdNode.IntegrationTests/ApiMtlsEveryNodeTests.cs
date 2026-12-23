@@ -14,12 +14,12 @@ public sealed class ApiMtlsEveryNodeTests(EtcdNodeEnvironment env)
     {
         var ct = TestContext.Current.CancellationToken;
         using var anon = env.CreateApiClient(node, withClientCert: false);
-        using var panel = env.CreateApiClient(node, withClientCert: true);
+        using var agent = env.CreateEtcdNodeApiClient(node);
 
         // /api без серта — 401 (TLS-хендшейк проходит: AllowCertificate).
-        (await anon.GetAsync("/api/config", ct)).StatusCode.Should().Be(HttpStatusCode.Unauthorized);
-        // /api с сертом API-CA — 200, группы эффективного конфига, без секретов.
-        using var cfg = await panel.GetAsync("/api/config", ct);
+        (await anon.GetAsync("/api/etcd/config", ct)).StatusCode.Should().Be(HttpStatusCode.Unauthorized);
+        // /api/etcd/config с сертом CN etcdnode — 200, группы эффективного конфига, без секретов.
+        using var cfg = await agent.GetAsync("/api/etcd/config", ct);
         cfg.StatusCode.Should().Be(HttpStatusCode.OK);
         var cfgText = await cfg.Content.ReadAsStringAsync(ct);
         cfgText.Should().Contain("\"source\":\"env-fallback\"", "contour has no /settings/** keys — env fallback");

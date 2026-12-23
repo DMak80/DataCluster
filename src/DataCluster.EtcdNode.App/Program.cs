@@ -261,11 +261,11 @@ builder.Services.AddSingleton(sp => new ManagedServiceProcess(
     () => sp.GetRequiredService<EtcdProvisioningOptions>().Mode,
     sp.GetRequiredService<ILoggerFactory>().CreateLogger<ManagedServiceProcess>()));
 builder.Services.AddSingleton<IContainerSelfStop>(sp => sp.GetRequiredService<IEtcdNodeDriver>());
-
-builder.Services.AddSingleton<IContainerShutdown, SupervisordShutdown>();
-builder.Services.AddSingleton(sp => new RestartHandler(
-    sp.GetRequiredService<IContainerShutdown>(), options.NodeName,
-    sp.GetRequiredService<ILoggerFactory>().CreateLogger<RestartHandler>()));
+builder.Services.AddSingleton(sp => new NodeStopProcess(
+    sp.GetRequiredService<IContainerSelfStop>(),
+    options.NodeName,
+    tickInterval: () => TimeSpan.FromSeconds(Math.Max(1, optionsProvider.Current.Loops.ScanIntervalSec)),
+    logger: sp.GetRequiredService<ILoggerFactory>().CreateLogger<NodeStopProcess>()));
 
 builder.Services.AddSingleton(new EtcdProvisioningOptions(
     options.Docker.Mode, options.Docker.Network, options.Docker.Images.EtcdNode,
@@ -374,6 +374,19 @@ app.MapWorkerApi();
 // SettingsPollerHost), затем EtcdAuthGate.Open() (циклы/поллер стартуют). Ошибки
 // auth-процесса не роняют хост (повтор на тике автомата g).
 await app.StartAsync();
+
+_ = Task.Run(async () =>
+{
+    try
+    {
+        await app.Services.GetRequiredService<NodeStopProcess>()
+            .RunAsync(app.Lifetime.ApplicationStopping);
+    }
+    catch (OperationCanceledException)
+    {
+        // штатная остановка хоста
+    }
+});
 
 _ = Task.Run(async () =>
 {

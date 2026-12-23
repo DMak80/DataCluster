@@ -3,14 +3,16 @@ using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Routing;
 using Microsoft.Extensions.DependencyInjection;
 using DataCluster.EtcdNode.App.Api.Operations;
+using DataCluster.EtcdNode.Core.Provisioning.Processes;
 
 namespace DataCluster.EtcdNode.App.Api;
 
-// HTTP API воркера etcd-домена (arch/etcdnode/07-api.md §1, фаза 5): мутации состава
-// принимает исполнитель. PUT /api/etcd/config и GET /api/config в финале
-// инкрементируют etcdnode_api_operations_total фактическим кодом
-// (EtcdApiMetrics.Track — успех и ошибки); POST /api/restart счётчик
-// не инкрементирует (self-stop — вне диагностики операций API).
+// HTTP API воркера etcd-домена (arch/etcdnode/07-api.md §1–§2, фаза 5):
+// маршруты PUT /api/etcd/config, GET /api/etcd/config, POST /api/etcd/stop,
+// POST /api/etcd/password. Метрики etcdnode_api_operations_total — метки
+// put-etcd-config, get-config, password (EtcdApiMetrics.Track — фактический
+// код, успех и ошибки); POST /api/etcd/stop счётчик не инкрементирует
+// (self-stop — вне диагностики операций API).
 public static class ApiModule
 {
     public static IEndpointRouteBuilder MapWorkerApi(this IEndpointRouteBuilder endpoints)
@@ -41,24 +43,23 @@ public static class ApiModule
             return response;
         });
 
-        // GET /api/config — эффективный конфиг установки (arch/etcdnode/07-api.md §1):
+        // GET /api/etcd/config — эффективный конфиг (07-api.md §2):
         // read-only, mTLS-зона /api, без etcd-чтений и секретов. Источник —
         // ТЕКУЩИЙ снапшот настроек (live-обновления видны без рестарта).
-        endpoints.MapGet("/api/config", (EtcdNodeOptionsProvider provider)
+        endpoints.MapGet("/api/etcd/config", (EtcdNodeOptionsProvider provider)
             => {
                 var response = Results.Ok(EtcdNodeEffectiveConfig.From(provider.Current));
                 metrics.Track("get-config", GetStatusCode(response));
                 return response;
             });
 
-        // POST /api/restart — 202 graceful self-stop (arch/etcdnode/07-api.md §1).
-        endpoints.MapPost("/api/restart", (HttpRequest http, RestartHandler handler) =>
+        // POST /api/etcd/stop — 202 до останова (07-api.md §2; h-node-stop.md):
+        // только переводит процесс останова в STOP_REQUESTED и отдаёт 202;
+        // docker-stop выполняет тик процесса; повтор — 202 (идемпотентно).
+        endpoints.MapPost("/api/etcd/stop", (NodeStopProcess stop) =>
         {
-            var dto = handler.Handle(RequestedBy(http));
+            stop.RequestStop();
             return Results.Accepted();
-            // Оператор панели (fallback "api" — заголовок X-Requested-By).
-            static string? RequestedBy(HttpRequest r)
-                => r.Headers.TryGetValue("X-Requested-By", out var v) && v.Count > 0 ? v[0] : null;
         });
 
         // POST /api/etcd/password (10-etcd-auth.md §5): 200 принят / 400 пустая

@@ -5,6 +5,7 @@ using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Hosting;
+using DataCluster.EtcdNode.Core.Docker.Drivers;
 using DataCluster.Shared.Etcd.Client;
 using Xunit;
 
@@ -25,10 +26,9 @@ public class EtcdNodeApiFactory(Action<IServiceCollection>? decorate = null) : W
         builder.ConfigureServices(services =>
         {
             services.RemoveAll<IHostedService>(); // циклы не стартуют
-            // WAF-тесты в процессе хоста: НЕ запускать реальный SIGTERM PID1 (SupervisordShutdown);
-            // POST /api/restart в WAF проверяет только 202/логику, сигнал — fake IContainerShutdown (N40).
-            services.RemoveAll<IContainerShutdown>();
-            services.AddSingleton<IContainerShutdown>(new NoopContainerShutdown());
+            // WAF-заглушка self-stop: не останавливать реальный контейнер; NodeStopProcess получает NoopSelfStop.
+            services.RemoveAll<IContainerSelfStop>();
+            services.AddSingleton<IContainerSelfStop>(new NoopSelfStop());
             services.RemoveAll<IEtcdGateway>();
             services.AddSingleton<IEtcdGateway>(_ => new LocalhostRewritingGateway(
                 new EtcdGateway(new HttpClient { Timeout = TimeSpan.FromSeconds(7.5) }),
@@ -38,10 +38,10 @@ public class EtcdNodeApiFactory(Action<IServiceCollection>? decorate = null) : W
     }
 }
 
-// WAF-заглушка graceful-stop: не сигналит PID1 хоста теста (N40).
-internal sealed class NoopContainerShutdown : IContainerShutdown
+// WAF-заглушка self-stop: не останавливать реальный контейнер.
+internal sealed class NoopSelfStop : IContainerSelfStop
 {
-    public Task<Result> StopContainerFromInsideAsync(CancellationToken ct) => Task.FromResult(Result.Success());
+    public Task<Result> StopSelfAsync(string nodeName, CancellationToken ct) => Task.FromResult(Result.Success());
 }
 
 // Декоратор: любой endpoint http://localhost:2379 перенаправляется на текущее

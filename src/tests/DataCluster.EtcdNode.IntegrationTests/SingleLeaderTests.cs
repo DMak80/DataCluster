@@ -124,50 +124,61 @@ public sealed class SingleLeaderTests(EtcdNodeLiveLeaderEnvironment env)
         }
     }
 
+    // POST /api/etcd/stop (h-node-stop.md): внешний узел (external) —
+    // docker-stop своего контейнера агента; политика перезапуска у
+    // external-контейнера не ставится — останов терминальный, авто-подъёма
+    // нет. В finally возвращаем узел в контур для остальных тестов коллекции.
     [Fact]
-    public async Task RestartApi_ExternalNode_Returns202_GracefullyStopsAndPolicyRestartsContainer()
+    public async Task StopApi_ExternalNode_Returns202_StopsContainer_NoAutoRestart()
     {
         var ct = TestContext.Current.CancellationToken;
-        var node = env.NodeName(1);
-        using var client = env.CreateApiClient(node);
-        // Plain-политика как у поставки: контейнер должен перезапускаться при
-        // естественном выходе PID1 (supervisord), но НЕ при явном docker stop.
-        await env.DockerCliAsync($"update --restart unless-stopped {node}");
+        var node = env.NodeName(3);
         var beforeId = (await env.DockerCliAsync($"inspect --format \"{{{{.Id}}}}\" {node}")).Trim();
-        var beforeStarted = (await env.DockerCliAsync($"inspect --format \"{{{{.State.StartedAt}}}}\" {node}")).Trim();
-
-        using var response = await client.PostAsync("/api/restart", content: null, ct);
-
-        response.StatusCode.Should().Be(HttpStatusCode.Accepted);
-        // Агент шлёт SIGTERM PID1 supervisord (IContainerShutdown) → supervisord
-        // штатно гасит etcd и агента → контейнер выходит сам → политика
-        // unless-stopped поднимает тот же контейнер; новый запуск и снова живой /healthz.
-        var deadline = DateTimeOffset.UtcNow.AddSeconds(30);
-        var restarted = false;
-        while (DateTimeOffset.UtcNow < deadline)
+        try
         {
-            var started = (await env.DockerCliAsync($"inspect --format \"{{{{.State.StartedAt}}}}\" {node}")).Trim();
+            using var client = env.CreateEtcdNodeApiClient(node);
+            using var response = await client.PostAsync("/api/etcd/stop", content: null, ct);
+
+            response.StatusCode.Should().Be(HttpStatusCode.Accepted);
+            // Агент переводит процесс останова в STOP_REQUESTED и отдаёт 202;
+            // docker-stop выполняет тик процесса (ScanIntervalSec) — контейнер
+            // останавливается и с той же политикой не поднимается сам.
+            var deadline = DateTimeOffset.UtcNow.AddSeconds(30);
+            var running = "";
+            while (DateTimeOffset.UtcNow < deadline)
+            {
+                running = (await env.DockerCliAsync($"inspect --format \"{{{{.State.Running}}}}\" {node}")).Trim();
+                if (running == "false") break;
+                await Task.Delay(500, ct);
+            }
+            running.Should().Be("false", "POST /api/etcd/stop must docker-stop the container of the external node");
+
+            var policy = (await env.DockerCliAsync($"inspect --format \"{{{{.HostConfig.RestartPolicy.Name}}}}\" {node}")).Trim();
+            policy.Should().BeOneOf("", "no", "external container has no restart policy — no auto-restart after stop");
+            var sameId = (await env.DockerCliAsync($"inspect --format \"{{{{.Id}}}}\" {node}")).Trim();
+            sameId.Should().Be(beforeId, "docker stop does not recreate the container");
+        }
+        finally
+        {
+            var stopped = CancellationToken.None;
             var running = (await env.DockerCliAsync($"inspect --format \"{{{{.State.Running}}}}\" {node}")).Trim();
-            if (started != beforeStarted && running == "true") { restarted = true; break; }
-            await Task.Delay(500, ct);
+            if (running != "true")
+                await env.DockerCliAsync($"start {node}");
+            // Docker Desktop после останова/старта может выделить новые host-порты —
+            // клиент и endpoint'ы пересобираются по фактическому маппингу.
+            await env.RefreshNodePortsAsync(node, stopped);
+            using var fresh = env.CreateEtcdNodeApiClient(node);
+            using var health = await EtcdNodeLiveLeaderEnvironment.WaitHealthReadyAsync(fresh, stopped);
+            health.StatusCode.Should().Be(HttpStatusCode.OK);
+            var etcdDeadline = DateTimeOffset.UtcNow.AddSeconds(30);
+            while (DateTimeOffset.UtcNow < etcdDeadline)
+            {
+                var status = await env.Gateway.StatusAsync(env.EndpointOf(node), stopped);
+                if (status.IsSuccess) break;
+                await Task.Delay(500, stopped);
+            }
+            (await env.Gateway.StatusAsync(env.EndpointOf(node), stopped)).IsSuccess
+                .Should().BeTrue("etcd of the stopped-then-restarted external node is reachable again on the fresh mapped port");
         }
-        restarted.Should().BeTrue("POST /api/restart must gracefully stop the container so Docker policy restarts it (N40)");
-        var sameId = (await env.DockerCliAsync($"inspect --format \"{{{{.Id}}}}\" {node}")).Trim();
-        sameId.Should().Be(beforeId, "restart policy starts the same container (agent and etcd) again");
-        // Docker Desktop после policy-рестарта может выделить новые host-порты —
-        // клиент и endpoint'ы пересобираются по фактическому маппингу.
-        await env.RefreshNodePortsAsync(node, ct);
-        using var fresh = env.CreateApiClient(node);
-        using var health = await EtcdNodeLiveLeaderEnvironment.WaitHealthReadyAsync(fresh, ct);
-        health.StatusCode.Should().Be(HttpStatusCode.OK);
-        var etcdDeadline = DateTimeOffset.UtcNow.AddSeconds(30);
-        while (DateTimeOffset.UtcNow < etcdDeadline)
-        {
-            var status = await env.Gateway.StatusAsync(env.Endpoint, ct);
-            if (status.IsSuccess) break;
-            await Task.Delay(500, ct);
-        }
-        (await env.Gateway.StatusAsync(env.Endpoint, ct)).IsSuccess
-            .Should().BeTrue("etcd of the restarted container is reachable again on the fresh mapped port");
     }
 }

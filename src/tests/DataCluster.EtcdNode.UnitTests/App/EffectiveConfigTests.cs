@@ -6,7 +6,7 @@ using Xunit;
 
 namespace DataCluster.EtcdNode.UnitTests.App;
 
-// Эффективный конфиг (arch/etcdnode/07-api.md §1 GET /api/config): состав групп ровно по
+// Эффективный конфиг (arch/etcdnode/07-api.md §1 GET /api/etcd/config): состав групп ровно по
 // канону, значения — из EtcdNodeOptions; секретные секции (Etcd-endpoints,
 // Api/TLS, Docker Tls/Ssh, S3 CA-бандл/Hosts) в тело НЕ попадают.
 public class EtcdNodeEffectiveConfigTests

@@ -174,7 +174,7 @@ public sealed class ApiTlsLiveTests(EtcdNodeServicesEnvironment env)
             var material = await WaitClientMaterialAsync(name);
             using var client = CreateMtlsHttpClient(material);
 
-            using var response = await client.GetAsync("/api/config", TestContext.Current.CancellationToken);
+            using var response = await client.GetAsync("/api/etcd/config", TestContext.Current.CancellationToken);
 
             ((int)response.StatusCode).Should().Be(200, "a client cert issued from etcd is accepted by mTLS API");
         }
@@ -203,7 +203,7 @@ public sealed class ApiTlsLiveTests(EtcdNodeServicesEnvironment env)
                 foreignCert.CertPem, foreignCert.KeyPem, 1, "foreign");
             using var client = CreateMtlsHttpClient(material);
 
-            using var response = await client.GetAsync("/api/config", TestContext.Current.CancellationToken);
+            using var response = await client.GetAsync("/api/etcd/config", TestContext.Current.CancellationToken);
 
             ((int)response.StatusCode).Should().Be(401, "a foreign CA client cert is rejected");
         }

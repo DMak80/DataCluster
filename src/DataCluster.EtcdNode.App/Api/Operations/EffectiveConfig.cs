@@ -1,6 +1,6 @@
 namespace DataCluster.EtcdNode.App.Api.Operations;
 
-// Эффективный конфиг установки (arch/etcdnode/07-api.md §1 GET /api/config): read-only,
+// Эффективный конфиг установки (arch/etcdnode/07-api.md §1 GET /api/etcd/config): read-only,
 // БЕЗ секретов/TLS/endpoints (секция Api/TLS, Docker Tls/Ssh,
 // S3 CA-бандл наружу не выходит); source различает etcd (значения из
 // /settings/**) и env-fallback (arch/etcdnode/07-api.md §2,

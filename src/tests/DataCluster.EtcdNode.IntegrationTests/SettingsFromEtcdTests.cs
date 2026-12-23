@@ -241,7 +241,7 @@ public sealed class EtcdSettingsEnvironment : IAsyncLifetime
             $"\"updated_unix\":{DateTimeOffset.UtcNow.ToUnixTimeSeconds()},\"updated_by\":\"it-settings\"}}", null, ct);
     }
 
-    public HttpClient CreateApiClient()
+    public HttpClient CreateEtcdNodeApiClient()
     {
         var handler = new SocketsHttpHandler
         {
@@ -253,7 +253,8 @@ public sealed class EtcdSettingsEnvironment : IAsyncLifetime
                     && DataCluster.Shared.Tls.TlsChain.ValidateChain(c, DataCluster.Shared.Tls.TlsMaterial.LoadPem(ApiCaPem)),
             },
         };
-        var pem = System.Security.Cryptography.X509Certificates.X509Certificate2.CreateFromPem(ClientCertPem, ClientKeyPem);
+        var pem = System.Security.Cryptography.X509Certificates.X509Certificate2.CreateFromPem(
+            EtcdNodeClientCertPem, EtcdNodeClientKeyPem);
         handler.SslOptions.ClientCertificates =
         [
             System.Security.Cryptography.X509Certificates.X509CertificateLoader.LoadPkcs12(
@@ -430,8 +431,8 @@ public sealed class SettingsFromEtcdTests(EtcdSettingsEnvironment env)
         await env.WaitApiReadyAsync();
 
         // mTLS работает: серверный серт + клиентский CA — из ключа.
-        using var client = env.CreateApiClient();
-        using var cfg = await client.GetAsync("/api/config", ct);
+        using var client = env.CreateEtcdNodeApiClient();
+        using var cfg = await client.GetAsync("/api/etcd/config", ct);
         cfg.StatusCode.Should().Be(HttpStatusCode.OK);
         var body = await cfg.Content.ReadAsStringAsync(ct);
         body.Should().Contain("\"source\":\"etcd\"", "configuration comes from /settings/**");
@@ -463,8 +464,8 @@ public sealed class SettingsFromEtcdTests(EtcdSettingsEnvironment env)
         await env.SeedSettingsAsync(withClientCa: false);
         await env.WaitApiReadyAsync();
 
-        using var client = env.CreateApiClient();
-        using var cfg = await client.GetAsync("/api/config", ct);
+        using var client = env.CreateEtcdNodeApiClient();
+        using var cfg = await client.GetAsync("/api/etcd/config", ct);
         cfg.StatusCode.Should().Be(HttpStatusCode.OK, "mTLS works with client CA from env fallback");
     }
 
@@ -483,12 +484,12 @@ public sealed class SettingsFromEtcdTests(EtcdSettingsEnvironment env)
         // 1) Невалидный набор (retentionFiles=1 < 3) — отвергается.
         await env.Gateway.PutAsync(env.Endpoint,
             "/settings/etcdnode/snapshots/retentionFiles", "1", null, ct);
-        using var client = env.CreateApiClient();
+        using var client = env.CreateEtcdNodeApiClient();
         var deadline = DateTimeOffset.UtcNow.AddSeconds(15);
         string? body = null;
         while (DateTimeOffset.UtcNow < deadline)
         {
-            using var cfg = await client.GetAsync("/api/config", ct);
+            using var cfg = await client.GetAsync("/api/etcd/config", ct);
             body = await cfg.Content.ReadAsStringAsync(ct);
             if (body.Contains("\"retentionFiles\":3")) break;
             await Task.Delay(1000, ct);
@@ -506,7 +507,7 @@ public sealed class SettingsFromEtcdTests(EtcdSettingsEnvironment env)
         deadline = DateTimeOffset.UtcNow.AddSeconds(15);
         while (DateTimeOffset.UtcNow < deadline)
         {
-            using var cfg = await client.GetAsync("/api/config", ct);
+            using var cfg = await client.GetAsync("/api/etcd/config", ct);
             body = await cfg.Content.ReadAsStringAsync(ct);
             if (body.Contains("\"nodeBootSec\":15")) break;
             await Task.Delay(1000, ct);

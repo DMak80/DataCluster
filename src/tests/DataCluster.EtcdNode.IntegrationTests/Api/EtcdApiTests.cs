@@ -10,8 +10,10 @@ using Xunit;
 namespace DataCluster.EtcdNode.IntegrationTests.Api;
 
 // WAF-интеграции API EtcdNode (spec §7.2-API): PUT /api/etcd/config —
-// 200/400/409/503 (RMW-гонка), POST /api/restart — 202. Окружение — свой etcd
-// (EtcdApiFixture), фоновые циклы выключены.
+// 200/400/409/503 (RMW-гонка), GET /api/etcd/config — 200, POST /api/etcd/stop —
+// 202 (в т.ч. повтор и недоступный etcd); POST /api/restart и GET /api/config
+// отсутствуют (404). Окружение — свой etcd (EtcdApiFixture), фоновые циклы
+// выключены.
 [Collection(EtcdApiCollection.Name)]
 public sealed class EtcdApiTests(EtcdApiFixture fx)
 {
@@ -120,23 +122,38 @@ public sealed class EtcdApiTests(EtcdApiFixture fx)
         response.StatusCode.Should().Be(HttpStatusCode.ServiceUnavailable);
     }
 
-    // AAA: POST /api/restart — 202 (graceful self-stop; отдельная фабрика —
-    // рестарт не мешает остальным кейсам)
     [Fact]
-    public async Task Restart_202()
+    public async Task Stop_202_AndRepeat_202()
     {
-        using var restartable = new EtcdNodeApiFactory { EtcdEndpoint = fx.Env.Endpoint };
-        using var client = restartable.CreateClient();
-
-        // Act
-        var response = await client.PostAsync("/api/restart", content: null,
-            TestContext.Current.CancellationToken);
-
-        // Assert
-        response.StatusCode.Should().Be(HttpStatusCode.Accepted);
+        using var stoppable = new EtcdNodeApiFactory { EtcdEndpoint = fx.Env.Endpoint };
+        using var client = stoppable.CreateClient();
+        var first = await client.PostAsync("/api/etcd/stop", content: null, TestContext.Current.CancellationToken);
+        var second = await client.PostAsync("/api/etcd/stop", content: null, TestContext.Current.CancellationToken);
+        first.StatusCode.Should().Be(HttpStatusCode.Accepted);
+        second.StatusCode.Should().Be(HttpStatusCode.Accepted, "repeat stop is idempotent — 202");
     }
 
-    // AAA: GET /api/config — 200 в mTLS-зоне /api (arch/etcdnode/07-api.md §1): JSON
+    [Fact]
+    public async Task Stop_EtcdDown_Still202()
+    {
+        using var dead = new EtcdNodeApiFactory { EtcdEndpoint = "http://localhost:1" };
+        using var client = dead.CreateClient();
+        var response = await client.PostAsync("/api/etcd/stop", content: null, TestContext.Current.CancellationToken);
+        response.StatusCode.Should().Be(HttpStatusCode.Accepted, "stop does not depend on etcd and never returns 503");
+    }
+
+    [Theory]
+    [InlineData("POST", "/api/restart")]
+    [InlineData("GET", "/api/config")]
+    public async Task LegacyRoutes_Removed_404(string method, string path)
+    {
+        using var client = fx.Factory.CreateClient();
+        using var request = new HttpRequestMessage(new HttpMethod(method), path);
+        using var response = await client.SendAsync(request, TestContext.Current.CancellationToken);
+        response.StatusCode.Should().Be(HttpStatusCode.NotFound, "old routes are removed without replacement");
+    }
+
+    // AAA: GET /api/etcd/config — 200 в mTLS-зоне /api (arch/etcdnode/07-api.md §1): JSON
     // эффективного конфига с source:"env-fallback"; секретных секций в теле нет.
     [Fact]
     public async Task GetConfig_200_WithSourceAndNoSecrets()
@@ -144,7 +161,7 @@ public sealed class EtcdApiTests(EtcdApiFixture fx)
         using var client = fx.Factory.CreateClient();
 
         // Act
-        using var response = await client.GetAsync("/api/config", TestContext.Current.CancellationToken);
+        using var response = await client.GetAsync("/api/etcd/config", TestContext.Current.CancellationToken);
         var text = await response.Content.ReadAsStringAsync(TestContext.Current.CancellationToken);
 
         // Assert — маршрутизация/mTLS-группа залочены; тело read-only без секретов

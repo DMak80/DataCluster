@@ -8,6 +8,7 @@ using System.Text;
 using DataCluster.EtcdNode.App;
 using DataCluster.EtcdNode.App.Api;
 using DataCluster.EtcdNode.App.Api.Operations;
+using DataCluster.EtcdNode.Core.Docker.Drivers;
 using DataCluster.EtcdNode.Core.Provisioning.Processes;
 using DataCluster.EtcdNode.UnitTests.Fakes;
 using DataCluster.Shared.Core;
@@ -109,10 +110,9 @@ public class PasswordHandlerTests
         builder.Services.AddSingleton(new PutEtcdConfigHandler(
             new FakeEtcdGateway(new Dictionary<string, string>()),
             ["http://localhost:2379"], TimeProvider.System));
-        builder.Services.AddSingleton<IContainerShutdown>(new NoopContainerShutdown());
-        builder.Services.AddSingleton(sp => new RestartHandler(
-            sp.GetRequiredService<IContainerShutdown>(), "test-node",
-            sp.GetRequiredService<ILoggerFactory>().CreateLogger<RestartHandler>()));
+        builder.Services.AddSingleton<IContainerSelfStop>(new NoopSelfStop());
+        builder.Services.AddSingleton(sp => new NodeStopProcess(
+            sp.GetRequiredService<IContainerSelfStop>(), "test-node"));
 
         var tls = new TlsOptions
         {
@@ -557,11 +557,11 @@ public class PasswordHandlerTests
         }
     }
 
-    // WAF-заглушка graceful-stop (RestartHandler зарегистрирован для вывода
+    // WAF-заглушка self-stop (NodeStopProcess зарегистрирован для вывода
     // параметров эндпоинтов; тесты password его не вызывают).
-    private sealed class NoopContainerShutdown : IContainerShutdown
+    private sealed class NoopSelfStop : IContainerSelfStop
     {
-        public Task<Result> StopContainerFromInsideAsync(CancellationToken ct)
+        public Task<Result> StopSelfAsync(string nodeName, CancellationToken ct)
             => Task.FromResult(Result.Success());
     }
 }
