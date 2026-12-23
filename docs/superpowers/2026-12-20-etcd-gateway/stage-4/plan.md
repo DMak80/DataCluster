@@ -37,10 +37,11 @@
    §1–§2, §6–§7 и [`arch/etcdnode/07-api.md`](../../../../arch/etcdnode/07-api.md)
    §1: открытая зона (`/healthz`, `/metrics`, `GET /api/discovery/nodes`),
    закрытые секции `/api/etcd/*` (CN `etcdnode`), `/api/admin-panel/*`
-   (CN `adminpanel`), зарезервированная `/api/s3worker/*` (операций нет —
-   404 любому CN), неизвестный раздел — 404, чужая секция/чужой/неизвестный
-   CN — 403, закрытый `/api/*` без валидного серта — 401; проверка CN — до
-   обработчика; бутстрап-исключение `09` §4 сохраняется без изменений.
+   (CN `adminpanel`), зарезервированная `/api/s3worker/*` (CN `s3worker`
+   проходит авторизацию и получает 404 — операций нет; чужой CN — 403),
+   неизвестный раздел — 404, чужая секция/чужой/неизвестный CN — 403,
+   закрытый `/api/*` без валидного серта — 401; проверка CN — до обработчика;
+   бутстрап-исключение `09` §4 сохраняется без изменений.
 2. **Переезд операций** — `07-api.md` §2: `GET /api/etcd/config` (ныне
    `GET /api/config`), `PUT /api/etcd/config` (остаётся на месте),
    `POST /api/etcd/stop` (вместо `POST /api/restart`), `POST /api/etcd/password`
@@ -61,9 +62,10 @@
 
 - **Discovery** (`GET /api/discovery/nodes` — агрегация живых EtcdNode,
   формат ответа, обновление списков) — этап 5 спеки §7. Этап 4 лишь
-  распознаёт точный путь `/api/discovery/nodes` как открытую зону в
-  middleware (без серта запрос проходит авторизацию и до появления маршрута
-  получает 404, а не 401/403).
+  распознаёт `GET` точного пути `/api/discovery/nodes` (допустим завершающий
+  `/`) как открытую зону в middleware (без серта запрос проходит авторизацию
+  и до появления маршрута получает 404, а не 401/403; не-GET без серта →
+  401).
 - **Операции панели** (`GET/PUT /api/admin-panel/config`,
   `POST /api/admin-panel/keys`, `GET /api/admin-panel/cluster/*`) — этап 6.
   Этап 4 лишь разрешает секцию CN `adminpanel` в middleware: без маршрутов
@@ -80,7 +82,8 @@
   приёмочный прогон стартовой панели** — этап 13. Код панелей, `deploy/`,
   `docker/` в этапе 4 не меняется.
 - Секции `/api/s3worker/*` как операции — задел задачи `feat-s3worker` /
-  будущих задач; в этапе 4 секция зарезервирована (404 любому CN).
+  будущих задач; в этапе 4 секция зарезервирована: CN `s3worker` проходит
+  авторизацию по CN и получает 404 (операций нет), чужой CN — 403.
 - Новые ключи etcd, новые состояния вне `enums` §8, новые доменные метрики,
   новые численные бюджеты/таймауты, P/Invoke, изменения `Shared.Tls`
   (`ClientCertAuthMiddleware` не трогается), `Shared.Etcd`, `Shared.Docker`,
@@ -99,8 +102,10 @@
 1. Все задачи §5 выполнены в порядке графа (задачи 0 → (1 ∥ 2) → 3 → 4 → 5).
 2. Канон обновлён ДО кода (задача 0): уточнения `07-api.md` §2 (stop не
    отдаёт 503; старые маршруты — 404 с валидным сертом/401 без серта),
-   `09-api-sections.md` §2 (неизвестный раздел — 404 независимо от CN;
-   `/api/s3worker/*` — 404 любому CN, §7), `processes/h-node-stop.md` §1
+   `09-api-sections.md` §2 (неизвестный раздел — 404 независимо от CN; общее
+   правило «чужой CN → 403» сохраняется) и §7 (зарезервированная секция
+   `/api/s3worker/*`: CN `s3worker` проходит авторизацию и получает 404
+   до появления операций; чужой CN — 403), `processes/h-node-stop.md` §1
    (исполнитель/тик процесса H, независимость от etcd/лидерства/auth).
    Остальной канон этапа 4 уже соответствует цели (подготовлен этапами 1–2) —
    эти файлы не меняются.
@@ -112,10 +117,10 @@
    `IContainerShutdown`/`SupervisordShutdown` удалены; `POST /api/etcd/stop`
    реализован через `NodeStopProcess` (`enums` §8) и `IContainerSelfStop`
    (docker-stop своего контейнера, Plain и Swarm).
-4. Тесты: `EtcdNode.UnitTests` — 456 passed / 0 failed / 0 skipped
+4. Тесты: `EtcdNode.UnitTests` — 462 passed / 0 failed / 0 skipped
    (база 425: −2 `RestartHandlerTests`, −2 `SupervisordShutdownTests`,
-   +7 `NodeStopProcessTests`, +1 `SwarmSelfStopTests`,
-   +27 `ApiSectionsMiddlewareTests`); интеграционные
+   +10 `NodeStopProcessTests`, +1 `SwarmSelfStopTests`,
+   +30 `ApiSectionsMiddlewareTests`); интеграционные
    `DataCluster.EtcdNode.IntegrationTests` — 71 passed / 0 failed / 0 skipped
    (база 62: +3 `EtcdApiTests`, +6 `ApiSectionsTests`); остальные юнит-серии
    без изменений счётчиков (Shared.Etcd 126, Shared.Core 70, Shared.Docker 82,
@@ -236,11 +241,11 @@
 | `Program.cs:263-268` | `IContainerShutdown`/`RestartHandler` удаляются; `NodeStopProcess` регистрируется синглтоном и запускается фоновой задачей после `StartAsync` | 3 |
 | `Shared.Core/Hosting/LoopWatchdog.cs:39` (комментарий) | ссылка на удалённый `POST /api/restart` заменяется на фактический путь graceful StopApplication / `POST /api/etcd/stop` | 3 |
 | `PasswordHandlerTests.cs:103-115,560-566` | DI-заглушка restart заменяется на `NodeStopProcess` + fake `IContainerSelfStop` (для вывода параметров `MapWorkerApi`); сценарии 12 тестов не меняются | 3 |
-| `EtcdNodeApiFactory.cs:28-45` | `NoopContainerShutdown` заменяется на `NoopSelfStop` (`IContainerSelfStop`); комментарии про restart → stop | 3 |
+| `EtcdNodeApiFactory.cs:28-45` | строки 30–31: `NoopContainerShutdown` заменяется на `NoopSelfStop` (`IContainerSelfStop`), строка 32 `RemoveAll<IEtcdGateway>` сохраняется; комментарии 28–29 и 41–45 переписываются без старых имён/пути | 3 |
 | `EtcdApiTests.cs` | `GET /api/config` → `/api/etcd/config`; `Restart_202` → `Stop_202_AndRepeat_202`, `Stop_EtcdDown_Still202`, `LegacyRoutes_Removed_404` | 3 |
 | `ApiMtlsEveryNodeTests.cs:17-23` | `/api/config` → `/api/etcd/config`, клиентский серт CN `panel` → CN `etcdnode` | 3 |
 | `SettingsFromEtcdTests.cs:244-263,433,466,486,491,509` | `/api/config` → `/api/etcd/config`, клиент CN `panel` → CN `etcdnode` | 3 |
-| `Services/ApiTlsLiveTests.cs:164-214` | `ClientCertFromEtcd_CallsMtlsApi` → `ClientCertFromEtcd_UnknownCn_403` (серт из etcd проходит цепочку, но неизвестный CN → 403); `ForeignClientCert_Api_401` → `/api/etcd/config` | 3 |
+| `Services/ApiTlsLiveTests.cs:164-214` | задача 3: URL `/api/config` → `/api/etcd/config` в обоих тестах (ожидания 200/401 без изменений); задача 4: `ClientCertFromEtcd_CallsMtlsApi` → `ClientCertFromEtcd_UnknownCn_403` (серт из etcd проходит цепочку, но неизвестный CN → 403) | 3, 4 |
 | `SingleLeaderTests.cs:127-172` | `RestartApi_...` заменяется на `StopApi_ExternalNode_Returns202_StopsContainer_NoAutoRestart` (CN `etcdnode`, `/api/etcd/stop`, docker stop без авто-подъёма, finally — `docker start` и возврат готовности) | 3 |
 | `RestartHandlerTests.cs`, `SupervisordShutdownTests.cs` | удаляются | 3 |
 
@@ -262,12 +267,16 @@
    `10-etcd-auth.md` §5), не дублируя их контракт. Также в абзаце об удалённых
    маршрутах `POST /api/restart`/`GET /api/config` уточнить: 404 — с валидным
    клиентским сертом, без серта — общий 401 (`09-api-sections.md` §1, §6).
-2. `arch/etcdnode/09-api-sections.md` §2: правила «чужой CN, чужой раздел и
-   неизвестный CN — 403; неизвестный раздел — 404» и §7 «`/api/s3worker/*`
-   зарезервирован без операций: 404 для любого CN» допускают разночтение для
-   чужого CN на зарезервированной/неизвестной секции. Исправление в §2:
-   неизвестный раздел `/api/<неизвестный>/*` — 404 независимо от CN;
-   зарезервированная секция `/api/s3worker/*` — 404 любому CN (§7).
+2. `arch/etcdnode/09-api-sections.md` §2 и §7: §2 оставляет общее правило
+   «чужой CN, чужой раздел и неизвестный CN — 403» и уточняет только
+   неизвестный раздел: `/api/<неизвестный>/*` — 404 независимо от CN;
+   правило «s3worker — 404 любому CN» в §2 НЕ добавляется (секция
+   `s3worker` — разрешённая секция с CN-авторизацией, §2 строки 28–30).
+   §7 «`/api/s3worker/*` зарезервирован без операций: 404 для любого CN до
+   появления операций секции» противоречит §2 и спеке §4.1–§4.3 и
+   переформулируется: «`/api/s3worker/*` зарезервирован без операций:
+   CN `s3worker` проходит авторизацию и получает 404 до появления
+   операций; чужой CN — 403».
 3. `arch/etcdnode/processes/h-node-stop.md` §1: не указано, какой тик
    исполняет процесс H и с какого момента он работает. Исправление: процесс
    H исполняется фоновой задачей агента с момента подъёма API, независимо от
@@ -287,7 +296,11 @@
 ### 2.4. Расхождения вне этапа 4 (не дефекты этапа 4)
 
 - `GET /api/discovery/nodes` (этап 5): маршрута ещё нет; middleware этапа 4
-  пропускает точный путь без серта (до маршрута — 404).
+  пропускает без серта только метод `GET` точного пути (допустим завершающий
+  `/`; до маршрута — 404); не-GET без серта → 401.
+- `/api/s3worker/*` (задел `feat-s3worker`): маршрутов нет; middleware этапа
+  4 авторизует секцию по CN `s3worker` (CN `s3worker` проходит и получает
+  404 до появления операций; чужой CN — 403).
 - `/api/admin-panel/*` (этап 6): маршрутов ещё нет; middleware пропускает
   CN `adminpanel` в эту секцию (404 до этапа 6), но запрещает ему
   `/api/etcd/*` (403).
@@ -319,12 +332,12 @@
 | Шаг | Условие | Результат |
 |---|---|---|
 | 1 | путь не `/api` и не `/api/...` (например `/healthz`, `/metrics`) | pass-through (открытая грань) |
-| 2 | точный путь `/api/discovery/nodes` (допустим завершающий `/`) | pass-through без проверки серта (открытая зона; до этапа 5 маршрута нет → 404) |
+| 2 | метод `GET` и точный путь `/api/discovery/nodes` (допустим завершающий `/`) | pass-through без проверки серта (открытая зона; до этапа 5 маршрута нет → 404) |
 | 3 | нет `Connection.ClientCertificate` | 401 без тела |
 | 4 | цепочка к `Trust.CurrentCa` не прошла (`TlsChain.ValidateChain`) | 401 |
 | 5 | `Trust.BootstrapActive`: не (POST и путь `/api/etcd/password` и CN `seed`) | 403 (правило `09` §4 без изменений) |
 | 6 | секция пути: первый сегмент после `/api/`: `etcd`, `admin-panel`, `s3worker`; иначе/нет сегмента | неизвестный раздел → 404 (независимо от CN) |
-| 7 | секция `s3worker` | pass-through (маршрутов нет → 404 любому CN; §7) |
+| 7 | секция `s3worker` | CN ≠ `s3worker` → 403; CN `s3worker` → pass-through к маршрутизации (маршрутов нет → 404; §7) |
 | 8 | секция `etcd` и CN ≠ `etcdnode`, либо секция `admin-panel` и CN ≠ `adminpanel` | 403 |
 | 9 | иначе | pass-through к обработчику |
 
@@ -351,10 +364,12 @@
   под CN `etcdnode`; `PUT /api/etcd/config` логику не меняет.
 - `/api/admin-panel/*` в этапе 4: CN `adminpanel` проходит шаг 9 и получает
   404 (маршрутов этапа 6 ещё нет); CN `etcdnode`/`s3worker`/иной → 403.
-- `/api/s3worker/*`: проходит шаг 7 при любом валидном серте (включая
-  `etcdnode`/`adminpanel`/`s3worker`/иной) → маршрутов нет → 404 (§7).
-- Открытые `/healthz`, `/metrics` не меняются; `/api/discovery/nodes` без
-  серта проходит шаг 2 (404 до этапа 5, не 401/403).
+- `/api/s3worker/*`: CN `s3worker` проходит шаг 7 → маршрутов нет → 404
+  (§7); CN `etcdnode`/`adminpanel`/`panel`/`etcdnode-extra`/иной → 403.
+- Открытые `/healthz`, `/metrics` не меняются; `GET /api/discovery/nodes`
+  (включая завершающий `/`) без серта проходит шаг 2 (404 до этапа 5, не
+  401/403); `POST /api/discovery/nodes` без серта не проходит шаг 2 →
+  шаг 3 → 401.
 - WAF-режим (`AllowInsecureHttp` → `EtcdNodeApiAuthOptions.Enabled=false`)
   остаётся полным pass-through: WAF-тесты (`EtcdApiTests`) не проверяют
   авторизацию; матрица CN проверяется на реальном Kestrel (юнит-тесты) и на
@@ -433,17 +448,17 @@
 | `UnitTests/App/RestartHandlerTests.cs` | удаляется вместе с `RestartHandler` | −2 |
 | `UnitTests/App/SupervisordShutdownTests.cs` | удаляется вместе с `ContainerShutdown` | −2 |
 | `UnitTests/Docker/SwarmSelfStopTests.cs` | +1 тест разрешения контейнера задачи по hostname; существующие 2 без изменения поведения | +1 |
-| `UnitTests/Provisioning/NodeStopProcessTests.cs` (новый) | 7 тестов автомата H | +7 |
+| `UnitTests/Provisioning/NodeStopProcessTests.cs` (новый) | 10 тестов автомата H (7 `RequestStop`/`TickAsync` + 3 `RunAsync`) | +10 |
 | `UnitTests/App/PasswordHandlerTests.cs` | только DI-заглушки в `StartHost`; 12 сценариев без изменения ожиданий | 0 |
-| `UnitTests/App/ApiSectionsMiddlewareTests.cs` (новый) | 27 тест-кейсов матрицы секций/CN/бутстрапа/открытой зоны (реальный Kestrel) | +27 |
-| `IntegrationTests/Api/EtcdNodeApiFactory.cs` | `NoopContainerShutdown` → `NoopSelfStop` (`IContainerSelfStop`); комментарии | 0 |
+| `UnitTests/App/ApiSectionsMiddlewareTests.cs` (новый) | 30 тест-кейсов матрицы секций/CN/бутстрапа/открытой зоны (реальный Kestrel) | +30 |
+| `IntegrationTests/Api/EtcdNodeApiFactory.cs` | строки 30–31: `NoopContainerShutdown` → `NoopSelfStop` (`IContainerSelfStop`); строка 32 сохранена; комментарии 28–29 и 41–45 | 0 |
 | `IntegrationTests/Api/EtcdApiTests.cs` | `Restart_202` (−1) → `Stop_202_AndRepeat_202` (+1), `Stop_EtcdDown_Still202` (+1), `LegacyRoutes_Removed_404` Theory×2 (+2); `GetConfig` URL → `/api/etcd/config` | +3 (8→11) |
 | `IntegrationTests/Api/ApiSectionsTests.cs` (новый) | 6 тестов секций/CN/удалённых маршрутов на живом узле | +6 |
 | `IntegrationTests/Api/PasswordEndpointTests.cs` | не меняется (6; эталон поведения password/CN/бутстрапа) | 0 |
 | `IntegrationTests/Api/MtlsApiTests.cs` | не меняется (4; тестирует `Shared.Tls.ClientCertAuthMiddleware` и TLS-грань, не секции EtcdNode) | 0 |
 | `IntegrationTests/ApiMtlsEveryNodeTests.cs` | URL → `/api/etcd/config`, клиент → CN `etcdnode`; 3 кейса | 0 |
 | `IntegrationTests/SettingsFromEtcdTests.cs` | URL → `/api/etcd/config`, клиент → CN `etcdnode`; 4 теста | 0 |
-| `IntegrationTests/Services/ApiTlsLiveTests.cs` | `ClientCertFromEtcd_CallsMtlsApi` → `ClientCertFromEtcd_UnknownCn_403` (403 вместо 200), `ForeignClientCert_Api_401` → `/api/etcd/config`; 6 тестов | 0 |
+| `IntegrationTests/Services/ApiTlsLiveTests.cs` | задача 3: URL `/api/config` → `/api/etcd/config` в обоих тестах; задача 4: `ClientCertFromEtcd_CallsMtlsApi` → `ClientCertFromEtcd_UnknownCn_403` (403 вместо 200); 6 тестов | 0 |
 | `IntegrationTests/SingleLeaderTests.cs` | `RestartApi_...` заменяется на `StopApi_...`; 2 теста | 0 |
 | Остальные интеграционные тесты (`MembershipProcessTests`, `Snapshot*`, `ManagedServicesLiveTests`, `KeyUnificationTests`, `SharedContourIsolationTests`, `MemberApiBehaviorTests`) | не меняются | 0 |
 
@@ -455,9 +470,9 @@
 |---|---|---|---|
 | База `830d05d` | 425 | 62 | 126 / 70 / 82 / 28 / 96 / 110 |
 | После задачи 1 | 426 | 62 | без изменений |
-| После задачи 2 | 433 | 62 | без изменений |
-| После задачи 3 | 429 | 65 | без изменений |
-| После задачи 4 (итог) | 456 | 71 | без изменений |
+| После задачи 2 | 436 | 62 | без изменений |
+| После задачи 3 | 432 | 65 | без изменений |
+| После задачи 4 (итог) | 462 | 71 | без изменений |
 
 ## 4. Карта «спека → задачи»
 
@@ -467,8 +482,8 @@
 | §3.5 | Операция остановки называется `stop`, а не рестарт; подъём — надзор/владелец | 0 (канон), 1 (docker-stop свой контейнер Plain/Swarm), 2 (процесс H), 3 (маршрут `/api/etcd/stop`, удаление restart) | этап 7 (снятие docker-политики перезапуска у контейнеров EtcdNode) |
 | §4.1 | Модель секций: `/api/admin-panel/*`, `/api/etcd/*`, `/api/s3worker/*`; открыто `/api/discovery/nodes`, `/healthz`, `/metrics` | 4 (секции/CN, открытая зона), 3 (раскладка `/api/etcd/*`) | этап 5 (обработчик discovery), этап 6 (операции `admin-panel`), `feat-s3worker` (операции s3worker) |
 | §4.2 | Авторизация по CN клиентского серта: CN → секция; чужая секция 403; без серта 401; панель только `/api/admin-panel/*` | 4 (middleware + юнит/интеграционные тесты); 3 (существующие тесты переведены на CN `etcdnode` для `/api/etcd/*`) | этап 7 (клиентский серт панели через env), этапы 10–11 (клиент панели ходит в свою секцию) |
-| §4.3 | Раскладка операций: открытая зона; `/api/etcd/config` GET/PUT, `/api/etcd/stop`, `/api/etcd/password`; `/api/admin-panel/*`; `/api/s3worker/*` — задел; `/api/restart` отменяется | 0 (канон-уточнения), 2 (stop), 3 (GET `/api/etcd/config`, PUT без изменений, `/api/etcd/stop`, удаление `/api/restart` и `/api/config`, s3worker 404 через middleware), 4 (CN-секции) | этап 5 (`GET /api/discovery/nodes`), этап 6 (все операции `/api/admin-panel/*`), `feat-s3worker` (операции s3worker) |
-| §4.4 | Discovery `/api/discovery/nodes` без аутентификации; формат, обновление списков, хранение последнего | 4 (точный путь открыт в middleware; до маршрута — 404) | этап 5 (сам эндпоинт и агрегация), этапы 10–11 (клиент панели: входные точки, discovery раз в 5 с), этап 12 (харнесс), этап 13 (приёмка) |
+| §4.3 | Раскладка операций: открытая зона; `/api/etcd/config` GET/PUT, `/api/etcd/stop`, `/api/etcd/password`; `/api/admin-panel/*`; `/api/s3worker/*` — задел; `/api/restart` отменяется | 0 (канон-уточнения), 2 (stop), 3 (GET `/api/etcd/config`, PUT без изменений, `/api/etcd/stop`, удаление `/api/restart` и `/api/config`), 4 (CN-секции; секция `s3worker`: CN `s3worker` → 404, чужой CN → 403) | этап 5 (`GET /api/discovery/nodes`), этап 6 (все операции `/api/admin-panel/*`), `feat-s3worker` (операции s3worker) |
+| §4.4 | Discovery `/api/discovery/nodes` без аутентификации; формат, обновление списков, хранение последнего | 4 (метод `GET` и точный путь открыты в middleware; до маршрута — 404; не-GET без серта → 401) | этап 5 (сам эндпоинт и агрегация), этапы 10–11 (клиент панели: входные точки, discovery раз в 5 с), этап 12 (харнесс), этап 13 (приёмка) |
 | §4.5 | `POST /api/admin-panel/keys`, фильтрация префиксов, redaction, кластерные метаданные | — (секция `adminpanel` разрешена middleware задачей 4; маршрутов нет → 404) | этап 6 (операции `keys` и `cluster/*`, redaction), этап 11 (панель читает через API), этап 13 (приёмка) |
 | §6.2 «Секции и авторизация» | CN=`adminpanel` → `/api/admin-panel/*` разрешена, чужая секция 403; без серта 401; discovery/healthz/metrics открыты | 4 (`ApiSectionsMiddlewareTests`, `ApiSectionsTests`; `PasswordEndpointTests` — регрессия), 3 (CN `etcdnode` для `/api/etcd/*`) | этап 6 (операции admin-panel), этап 5 (discovery-ответ), этап 13 (полная приёмка) |
 | §6.2 «Аутентификация etcd», «Бутстрап пароля» | etcd без кредов отклоняет; seed принимает пароль по временному CA, выдаёт managed; после бутстрапа CA контура | 4 (регрессия `PasswordEndpointTests`, `PasswordHandlerTests`, бутстрап-исключение middleware сохранено) | этап 3 выполнен; этап 13 (полная приёмка), этапы 8–9 (стартовая панель) |
@@ -526,12 +541,20 @@
      получают 404 (без серта — 401, [09-api-sections.md](09-api-sections.md)
      §1, §6).»
 2. `arch/etcdnode/09-api-sections.md`:
-   - §2, строки 31–33: фразу «чужой CN, чужой раздел и неизвестный CN — 403;
-     запрос в закрытый `/api/*` без валидного серта — 401; неизвестный раздел
-     `/api/<неизвестный>/*` — 404;» заменить на: «чужой CN, чужой раздел и
-     неизвестный CN — 403; запрос в закрытый `/api/*` без валидного серта —
-     401; неизвестный раздел `/api/<неизвестный>/*` — 404 независимо от CN;
-     зарезервированная секция `/api/s3worker/*` — 404 любому CN (§7);».
+   - §2, строки 31–33: общее правило «чужой CN, чужой раздел и неизвестный
+     CN — 403; запрос в закрытый `/api/*` без валидного серта — 401;
+     неизвестный раздел `/api/<неизвестный>/*` — 404;» оставить в силе
+     (чужой CN — 403), уточнив только неизвестный раздел: «чужой CN, чужой
+     раздел и неизвестный CN — 403; запрос в закрытый `/api/*` без валидного
+     серта — 401; неизвестный раздел `/api/<неизвестный>/*` — 404
+     независимо от CN;». Правило «s3worker — 404 любому CN» в §2 НЕ
+     добавляется: секция `s3worker` — разрешённая секция с CN-авторизацией
+     (CN `s3worker` → только `/api/s3worker/*`, §2 строки 28–30).
+   - §7, строки 104–105: «`/api/s3worker/*` зарезервирован без операций:
+     404 для любого CN до появления операций секции.» заменить на:
+     «`/api/s3worker/*` зарезервирован без операций: CN `s3worker` проходит
+     авторизацию и получает 404 до появления операций; чужой CN —
+     403.»
 3. `arch/etcdnode/processes/h-node-stop.md`:
    - §1, после строк 14–20, добавить пункт:
      «- Процесс H исполняется фоновой задачей агента с момента подъёма API,
@@ -545,12 +568,16 @@
 
 **TDD-фазы (проверки канона):**
 - Красная (до правок): `grep -n '202, 503' arch/etcdnode/07-api.md` находит
-  строку stop; `grep -n '404 любому CN\|независимо от CN' arch/etcdnode/09-api-sections.md`
-  пуст; `grep -n 'фоновой задачей агента' arch/etcdnode/processes/h-node-stop.md`
-  пуст.
-- Зелёная (после правок): первая команда пуста; вторая находит §2 `09`;
-  третья находит §1 `h-node-stop`; `git diff --stat` — ровно 3 файла
-  `arch/etcdnode/**`.
+  строку stop; `grep -n 'независимо от CN' arch/etcdnode/09-api-sections.md`
+  пуст; `grep -n '404 для любого CN' arch/etcdnode/09-api-sections.md`
+  находит §7 (строка 104); `grep -n 'фоновой задачей агента'
+  arch/etcdnode/processes/h-node-stop.md` пуст.
+- Зелёная (после правок): первая команда пуста;
+  `grep -n 'независимо от CN' arch/etcdnode/09-api-sections.md` находит §2;
+  `grep -n '404 для любого CN\|404 любому CN' arch/etcdnode/09-api-sections.md` пуст;
+  `grep -n 's3worker.*проходит' arch/etcdnode/09-api-sections.md` находит §7;
+  `grep -n 'фоновой задачей агента' arch/etcdnode/processes/h-node-stop.md` находит §1;
+  `git diff --stat` — ровно 3 файла `arch/etcdnode/**`.
 
 **Негативные/граничные:** не менять другие файлы `arch/**`; не дублировать в
 `07` правила 401/403/404 из `09` (ссылки, а не пересказ); ссылки — только
@@ -591,9 +618,10 @@
 **Точный состав изменений:**
 
 1. `EtcdNodeDriver.cs`, комментарий `IContainerSelfStop` (строки 28–30):
-   заменить текст про `POST /api/restart` на: «Явный self-stop контейнера
-   своего узла: docker stop; идемпотентен (304/404 — успех). Используется
-   seed STOPPING (`d-seed-lifecycle`) и операцией `POST /api/etcd/stop`
+   заменить весь комментарий строк 28–30 (старые `POST /api/restart` и
+   `IContainerShutdown` не остаются) на: «Явный self-stop контейнера своего
+   узла: docker stop; идемпотентен (304/404 — успех). Используется seed
+   STOPPING (`d-seed-lifecycle`) и операцией `POST /api/etcd/stop`
    (`h-node-stop`).»
 2. `SwarmEtcdNodeDriver.StopSelfAsync(string nodeName, CancellationToken ct)`
    (строки 362–371):
@@ -778,7 +806,11 @@ auth; состояние только в памяти.
    — 5 с, в `Program.cs` передаётся актуальный `ScanIntervalSec`).
 2. `NodeStopProcessTests.cs` — локальный fake `IContainerSelfStop`
    (очередь результатов/`TaskCompletionSource`, счётчик вызовов, запись
-   `nodeName`), 7 тестов:
+   `nodeName`; для тестов `RunAsync` — `TaskCompletionSource<bool> FirstCall`
+   и `SecondCall`, завершаемые при 1-м/2-м вызове, и хелпер
+   `WaitStateAsync(process, expected, ≤2 с)` — поллинг по факту с шагом
+   10 мс до `State == expected`, без фиксированных sleep; в тестах 8–10 —
+   `using var cts = new CancellationTokenSource()`), 10 тестов:
    1. `RequestStop_FromRunning_BecomesStopRequested_WithoutDockerCall`:
       `process.RequestStop()` → `State == StopRequested`, `Calls == 0`.
    2. `Tick_StopRequested_CallsDockerStopOnce_BecomesStopped`:
@@ -803,6 +835,30 @@ auth; состояние только в памяти.
       `RequestStop()` подряд → `StopRequested`; `TickAsync` → `Stopped`,
       `Calls == 1`; `RequestStop()` в `Stopped` → `Stopped`, повторный
       `TickAsync` → `Calls == 1`.
+   8. `RunAsync_RequestStop_WakesLoop_StopsOnceAndBecomesStopped`: процесс с
+      `tickInterval: () => TimeSpan.FromMilliseconds(20)`, fake возвращает
+      `Success()`; запустить `var run = process.RunAsync(cts.Token)` (не
+      ждать); `process.RequestStop()`; `await fake.FirstCall.Task.WaitAsync(
+      TimeSpan.FromSeconds(2))`; `await WaitStateAsync(process,
+      NodeStopState.Stopped, TimeSpan.FromSeconds(2))`; `fake.Calls == 1`,
+      `fake.LastNodeName == "etcd-node-1"`; `cts.Cancel(); await
+      run.WaitAsync(TimeSpan.FromSeconds(2))` — штатное завершение без
+      исключения, дополнительных вызовов docker нет (`Calls == 1`).
+   9. `RunAsync_StopFailed_RetriesOnNextTick_BecomesStopped`: fake — первый
+      результат `Failed(new ApplicationException("docker stop failed"))`,
+      второй `Success()`; тот же `tickInterval` 20 мс; запустить `RunAsync`,
+      `RequestStop()`; `await fake.SecondCall.Task.WaitAsync(
+      TimeSpan.FromSeconds(2))`; `await WaitStateAsync(process,
+      NodeStopState.Stopped, TimeSpan.FromSeconds(2))`; `fake.Calls == 2`,
+      `State == Stopped`; `cts.Cancel(); await
+      run.WaitAsync(TimeSpan.FromSeconds(2))`; `fake.Calls == 2` (повтор
+      docker-stop на следующем тике, лишних вызовов нет).
+   10. `RunAsync_Cancelled_ExitsWithoutException_NoDockerCall`: процесс с
+       `tickInterval: () => TimeSpan.FromMilliseconds(20)`; запустить
+       `var run = process.RunAsync(cts.Token)`; `cts.Cancel()`; `await
+       run.WaitAsync(TimeSpan.FromSeconds(2))` — завершается без исключения;
+       `State == Running`, `fake.Calls == 0` (отмена `ct` не запускает
+       docker-stop).
    Тесты не спят фиксированное время (ожидания — `TaskCompletionSource`/
    `WaitAsync` ≤ 2 с), не зависят от порядка.
 
@@ -811,19 +867,21 @@ auth; состояние только в памяти.
   `dotnet test src/tests/DataCluster.EtcdNode.UnitTests -c Release --filter "FullyQualifiedName~NodeStopProcessTests"`
   падает компиляцией с `error CS0246: The type or namespace name
   'NodeStopProcess' could not be found` (или `NodeStopState`).
-- Зелёная: создать `NodeStopProcess.cs` по п. 1; тот же фильтр — 7 passed /
-  0 failed / 0 skipped; EtcdNode unit total 433 (425 + 1 из задачи 1 + 7).
+- Зелёная: создать `NodeStopProcess.cs` по п. 1; тот же фильтр — 10 passed /
+  0 failed / 0 skipped; EtcdNode unit total 436 (425 + 1 из задачи 1 + 10).
 
 **Негативные/граничные:** `RequestStop` в `Stopping`/`Stopped`/`StopFailed`
 не меняет состояние и не запускает второй останов; `TickAsync` в `Stopping`
 не дублирует вызов; ошибка docker → `StopFailed` + лог, повтор на следующем
-тике; отмена `ct` — штатный выход `RunAsync`; `IContainerSelfStop` возвращает
-успех и для 304/404 (это гарантирует `DockerEngine.StopContainerAsync`).
+тике; `RunAsync`: пробуждение запросом, повтор при `StopFailed`, выход при
+`Stopped` без лишнего docker-stop, отмена `ct` — штатный выход без
+исключения и без docker-stop; `IContainerSelfStop` возвращает успех и для
+304/404 (это гарантирует `DockerEngine.StopContainerAsync`).
 
-**Проверка:** фильтр выше — 7 passed; `grep -n "enum NodeStopState"` —
+**Проверка:** фильтр выше — 10 passed; `grep -n "enum NodeStopState"` —
 значения совпадают с `enums` §8; `git diff --check`.
 
-**Критерий готовности/провала:** готово — автомат и тесты 7/0/0, значения
+**Критерий готовности/провала:** готово — автомат и тесты 10/0/0, значения
 состояний совпадают с `enums` §8; провал — пропуск перехода/повтора,
 двойной docker-stop или падение тестов.
 
@@ -941,17 +999,27 @@ auth; состояние только в памяти.
      `NoopContainerShutdown` (строки 560–566). 12 тестов и их ожидания не
      менять.
 6. `EtcdNodeApiFactory.cs`:
-   - заменить блок строк 28–32 (`RemoveAll<IContainerShutdown>` +
-     `NoopContainerShutdown`) на:
+   - заменить только строки 30–31 (`services.RemoveAll<IContainerShutdown>();`
+     и `services.AddSingleton<IContainerShutdown>(new NoopContainerShutdown());`)
+     на:
      ```csharp
      services.RemoveAll<IContainerSelfStop>();
      services.AddSingleton<IContainerSelfStop>(new NoopSelfStop());
      ```
      (`using DataCluster.EtcdNode.Core.Docker.Drivers;`);
+   - строку 32 `services.RemoveAll<IEtcdGateway>();` сохранить (нужна для
+     подмены шлюза в WAF; иначе останутся две регистрации `IEtcdGateway`);
+   - комментарий строк 28–29 переписать без старых имён/пути, например:
+     `// WAF-заглушка self-stop: не останавливать реальный контейнер; NodeStopProcess получает NoopSelfStop.`
+     (старые `SupervisordShutdown`, `/api/restart`, `IContainerShutdown` в
+     комментарии не остаются);
    - заменить `NoopContainerShutdown` (строки 41–45) на
-     `internal sealed class NoopSelfStop : IContainerSelfStop { public Task<Result> StopSelfAsync(string nodeName, CancellationToken ct) => Task.FromResult(Result.Success()); }`;
-   - комментарии строк 28–29 и 117–138: `/api/restart` → `/api/etcd/stop`;
-     `EtcdApiFixture` (строки 117–138) не меняет состав etcd/фабрики.
+     `internal sealed class NoopSelfStop : IContainerSelfStop { public Task<Result> StopSelfAsync(string nodeName, CancellationToken ct) => Task.FromResult(Result.Success()); }`,
+     с комментарием «WAF-заглушка self-stop: не останавливать реальный
+     контейнер»;
+   - `EtcdApiFixture` (строки 117–138) не меняет состав etcd/фабрики;
+     `/api/restart` в этих строках нет — ссылка на них как на содержащие
+     `/api/restart` убирается.
 7. `EtcdApiTests.cs`:
    - header-комментарий: `GET /api/etcd/config`, `POST /api/etcd/stop`,
      `POST /api/restart` и `GET /api/config` отсутствуют;
@@ -993,10 +1061,12 @@ auth; состояние только в памяти.
    - `GetConfig_200_WithSourceAndNoSecrets` (строки 139–155): URL
      `/api/config` → `/api/etcd/config`; ожидания те же.
 8. `ApiMtlsEveryNodeTests.cs` (строки 17–23): `panel` заменить на
-   `using var node = env.CreateEtcdNodeApiClient(node);`; `anon.GetAsync("/api/etcd/config")`
-   → 401; `node.GetAsync("/api/etcd/config")` → 200 (те же проверки тела:
-   `source:"env-fallback"`, группы, без `tls`/`secret`). Имя переменной и
-   комментарий — по смыслу CN `etcdnode`.
+   `using var agent = env.CreateEtcdNodeApiClient(node);` (имя локальной
+   переменной не совпадает с параметром метода `node` — иначе CS0136);
+   `anon.GetAsync("/api/etcd/config", ct)` → 401;
+   `agent.GetAsync("/api/etcd/config", ct)` → 200 (те же проверки тела:
+   `source:"env-fallback"`, группы, без `tls`/`secret`). Комментарий — по
+   смыслу CN `etcdnode`.
 9. `SettingsFromEtcdTests.cs`:
    - метод `CreateApiClient` (строки 244–263) переименовать в
      `CreateEtcdNodeApiClient` (или оставить имя, но использовать
@@ -1005,10 +1075,11 @@ auth; состояние только в памяти.
    - вызовы строк 433–434, 466–467, 486–491, 509: путь `/api/config` →
      `/api/etcd/config`.
 10. `Services/ApiTlsLiveTests.cs`:
-    - `ClientCertFromEtcd_CallsMtlsApi` (строки 164–185) переименовать в
-      `ClientCertFromEtcd_UnknownCn_403`; запрос — `GET /api/etcd/config`;
-      ожидание `((int)response.StatusCode).Should().Be(403, "cert issued from
-      etcd passes the CA chain, but its CN is not a section")`;
+    - `ClientCertFromEtcd_CallsMtlsApi` (строки 164–185): путь `/api/config`
+      → `/api/etcd/config`; имя теста и ожидание 200 не меняются (старая
+      middleware пропускает валидный серт к маршруту — тест зелёный);
+      переименование в `ClientCertFromEtcd_UnknownCn_403` и ожидание 403 —
+      задача 4 (п. 4);
     - `ForeignClientCert_Api_401` (строки 187–214): путь `/api/config` →
       `/api/etcd/config`; ожидание 401 без изменения.
 11. `SingleLeaderTests.cs` (строки 127–172): тест
@@ -1049,8 +1120,8 @@ auth; состояние только в памяти.
   `Expected ... NotFound {404}, but found OK {200}` (GET /api/config).
   `PutConfig_*` (6 случаев) зелёные.
 - Зелёная: выполнить п. 1–11; `dotnet build src/DataCluster.slnx -c Release`
-  — 0 ошибок; `EtcdNode.UnitTests` — 429 passed / 0 failed / 0 skipped
-  (433 − 2 `RestartHandlerTests` − 2 `SupervisordShutdownTests`); фильтр
+  — 0 ошибок; `EtcdNode.UnitTests` — 432 passed / 0 failed / 0 skipped
+  (436 − 2 `RestartHandlerTests` − 2 `SupervisordShutdownTests`); фильтр
   `EtcdApiTests` — 11 passed / 0 failed / 0 skipped. Остальные изменённые
   тесты проверяются в задаче 5 (полная интеграционная серия); до неё
   компиляция всех тестовых проектов обязательна (`dotnet build`).
@@ -1067,12 +1138,12 @@ auth; состояние только в памяти.
 **Проверка:**
 - `grep -rn '"/api/restart"\|"/api/config"\|POST /api/restart\|GET /api/config' src/DataCluster.EtcdNode.App src/DataCluster.EtcdNode.Core`
   — пусто;
-- `grep -rn 'RestartHandler\|IContainerShutdown\|SupervisordShutdown' src`
-  — пусто;
+- `grep -rn --include='*.cs' 'RestartHandler\|IContainerShutdown\|SupervisordShutdown' src`
+  — пусто (исходники; сгенерированные `bin/`/`obj/` не входят);
 - `grep -n 'MapPost("/api/etcd/stop"' src/DataCluster.EtcdNode.App/Api/ApiModule.cs`
   и `grep -n 'MapGet("/api/etcd/config"'` — непусты;
 - `dotnet build src/DataCluster.slnx -c Release` — 0 ошибок/0 предупреждений;
-- `EtcdNode.UnitTests --no-build` — 429/0/0; `EtcdApiTests` (фильтр) — 11/0/0;
+- `EtcdNode.UnitTests --no-build` — 432/0/0; `EtcdApiTests` (фильтр) — 11/0/0;
 - `git diff --check`.
 
 **Критерий готовности/провала:** готово — маршруты и типы приведены к
@@ -1092,7 +1163,9 @@ auth; состояние только в памяти.
 - `src/tests/DataCluster.EtcdNode.UnitTests/App/ApiSectionsMiddlewareTests.cs`
   (новый);
 - `src/tests/DataCluster.EtcdNode.IntegrationTests/Api/ApiSectionsTests.cs`
-  (новый).
+  (новый);
+- `src/tests/DataCluster.EtcdNode.IntegrationTests/Services/ApiTlsLiveTests.cs`
+  (п. 4).
 
 **Не менять:** `ApiModule.cs`, `Program.cs`, `TlsEndpoints.cs`,
 `ApiTrustSlot.cs`, `PasswordHandler.cs`, `PutEtcdConfigHandler.cs`,
@@ -1109,9 +1182,11 @@ auth; состояние только в памяти.
    - `IsApiPath(path)` (`path.Equals("/api", OrdinalIgnoreCase) ||
      path.StartsWith("/api/", OrdinalIgnoreCase)`) — если false →
      pass-through;
-   - `IsDiscoveryNodes(path)` — точный путь `/api/discovery/nodes`
-     (допускается завершающий `/`, `OrdinalIgnoreCase`) → pass-through без
-     серта;
+   - открытая зона discovery — только `HttpMethods.IsGet(context.Request.Method)
+     && IsDiscoveryNodes(path)`, где `IsDiscoveryNodes(path)` — точный путь
+     `/api/discovery/nodes` (допускается завершающий `/`, `OrdinalIgnoreCase`)
+     → pass-through без серта; не-GET (например `POST /api/discovery/nodes`)
+     без серта идёт на шаг «нет `ClientCertificate`» → 401;
    - нет `ClientCertificate` → 401; `!TlsChain.ValidateChain(certificate,
      _options.Trust.CurrentCa!)` → 401;
    - `BootstrapActive`: только `POST` + `/api/etcd/password` + CN `seed`
@@ -1119,11 +1194,12 @@ auth; состояние только в памяти.
    - `section = SectionOf(path)`: первый сегмент после `/api/`:
      `"etcd"` → `Etcd`, `"admin-panel"` → `AdminPanel`, `"s3worker"` →
      `S3Worker`, иначе/нет сегмента → `null` → 404;
-   - `S3Worker` → pass-through (маршрутов нет → 404 любому CN);
-   - `requiredCn = section == Etcd ? "etcdnode" : "adminpanel"`; CN из
+   - `requiredCn = section switch { Etcd => "etcdnode", AdminPanel =>
+     "adminpanel", S3Worker => "s3worker", _ => null }`; CN из
      `ClientCertificateSubject.CommonName(certificate)`; не равен
-     (`OrdinalIgnoreCase`) → 403;
-   - иначе pass-through (`await _next(context)`).
+     (`OrdinalIgnoreCase`) → 403 (в т.ч. чужой CN на `/api/s3worker/*`);
+   - иначе pass-through (`await _next(context)`): для `S3Worker` это
+     маршрутов нет → 404 (§7), для `Etcd`/`AdminPanel` — к обработчику.
    Обновить XML-комментарий класса: секции/CN `09` §1–§2, §6–§7;
    бутстрап-исключение `09` §4; WAF pass-through; `Shared.Tls.
    ClientCertAuthMiddleware` не меняется. `ClientCertificateSubject` не
@@ -1135,37 +1211,39 @@ auth; состояние только в памяти.
    → 200, `POST /api/etcd/stop` → 202, `POST /api/etcd/password` → 200,
    `GET /api/admin-panel/config` → 200, `POST /api/admin-panel/keys` → 200,
    `GET /api/discovery/nodes` → 200, `GET /healthz` → 200, `GET /metrics` →
-   200; маршрут `/api/s3worker/*` НЕ маппится). Тесты (27 кейсов):
-   1. `[Theory] SectionMatrix_CnAndPath_ReturnsExpected` — 18 строк
+   200; маршрут `/api/s3worker/*` НЕ маппится). Тесты (30 кейсов):
+   1. `[Theory] SectionMatrix_CnAndPath_ReturnsExpected` — 20 строк
       `(CN, метод, путь, ожидаемый код)`:
       `("etcdnode","GET","/api/etcd/config",200)`,
       `("etcdnode","POST","/api/etcd/stop",202)`,
       `("etcdnode","POST","/api/etcd/password",200)`,
       `("etcdnode","GET","/api/admin-panel/config",403)`,
       `("etcdnode","POST","/api/admin-panel/keys",403)`,
-      `("etcdnode","GET","/api/s3worker/ping",404)`,
+      `("etcdnode","GET","/api/s3worker/ping",403)`,
       `("adminpanel","GET","/api/admin-panel/config",200)`,
       `("adminpanel","POST","/api/admin-panel/keys",200)`,
       `("adminpanel","GET","/api/etcd/config",403)`,
       `("adminpanel","POST","/api/etcd/stop",403)`,
       `("adminpanel","POST","/api/etcd/password",403)`,
-      `("adminpanel","GET","/api/s3worker/ping",404)`,
+      `("adminpanel","GET","/api/s3worker/ping",403)`,
       `("s3worker","GET","/api/s3worker/ping",404)`,
       `("s3worker","GET","/api/etcd/config",403)`,
       `("s3worker","GET","/api/admin-panel/config",403)`,
       `("panel","GET","/api/etcd/config",403)`,
       `("etcdnode-extra","GET","/api/etcd/config",403)`,
-      `("panel","GET","/api/admin-panel/config",403)`.
-   2. `[Theory] NoClientCert_ClosedApi_401` — 5 строк: `GET /api/etcd/config`,
+      `("panel","GET","/api/admin-panel/config",403)`,
+      `("panel","GET","/api/s3worker/ping",403)`,
+      `("etcdnode-extra","GET","/api/s3worker/ping",403)`.
+   2. `[Theory] NoClientCert_ClosedApi_401` — 6 строк: `GET /api/etcd/config`,
       `GET /api/admin-panel/config`, `POST /api/restart`, `GET /api/config`,
-      `GET /api/unknown/x` → все 401.
+      `GET /api/unknown/x`, `POST /api/discovery/nodes` → все 401.
    3. `[Fact] UnknownSection_AndLegacyRoutes_ValidCert_404` — для CN
       `etcdnode`, `adminpanel`, `panel`: `GET /api`, `GET /api/restart`,
       `GET /api/config`, `GET /api/unknown/x` → все 404.
    4. `[Fact] OpenZone_NoCert_Allowed` — без серта `GET /healthz` → 200,
-      `GET /metrics` → 200, `GET /api/discovery/nodes` → 200 (открытая зона
-      middleware; в реальном API этапа 4 маршрута нет → 404, см.
-      `ApiSectionsTests`).
+      `GET /metrics` → 200, `GET /api/discovery/nodes` → 200,
+      `GET /api/discovery/nodes/` → 200 (открытая зона middleware; в
+      реальном API этапа 4 маршрута нет → 404, см. `ApiSectionsTests`).
    5. `[Fact] BootstrapPhase_SeedCert_OnlyPasswordAllowed` — хост с
       `BootstrapCaPem` (временный CA): серт временного CA CN `seed`:
       `POST /api/etcd/password` → 200, `GET /api/etcd/config` → 403;
@@ -1185,8 +1263,11 @@ auth; состояние только в памяти.
    тестов:
    1. `EtcdNodeCert_EtcdSection_200_AdminPanelSection_403`: CN `etcdnode`
       `GET /api/etcd/config` → 200 (тело содержит `"source"`); `GET
-      /api/admin-panel/config` → 403; `POST /api/etcd/stop` → 403 (не
-      останавливать узел!).
+      /api/admin-panel/config` → 403. `POST /api/etcd/stop` в общем
+      `EtcdNodeEnvironment` не вызывать: для CN `etcdnode` он разрешён
+      (202, строка 2 юнит-матрицы) и остановил бы узел; запрет stop для
+      `adminpanel` — тест 2, разрешённый stop — строка 2 юнит-матрицы и
+      живой `SingleLeaderTests.StopApi_ExternalNode_Returns202_StopsContainer_NoAutoRestart`.
    2. `AdminPanelCert_AdminPanelSection_404NoOps_EtcdSection_403`: CN
       `adminpanel` `GET /api/admin-panel/config` → 404 (секция разрешена,
       операций этапа 6 ещё нет); `GET /api/etcd/config` → 403; `POST
@@ -1197,8 +1278,10 @@ auth; состояние только в памяти.
    4. `UnknownCn_403_OnKnownSections`: CN `panel` и CN `intruder` (оба
       подписаны CA контура) — `GET /api/etcd/config` → 403, `GET
       /api/admin-panel/config` → 403.
-   5. `S3WorkerSection_Reserved_404_ForAnyCn`: CN `etcdnode`, `adminpanel`,
-      `s3worker` — `GET /api/s3worker/ping` → 404 (любому CN).
+   5. `S3WorkerSection_Reserved_CnAuthorized_404`: CN `etcdnode` и
+      `adminpanel` — `GET /api/s3worker/ping` → 403 (чужая секция); CN
+      `s3worker` — `GET /api/s3worker/ping` → 404 (CN секции проходит
+      авторизацию, операций нет).
    6. `LegacyRoutes_Removed_404_WithValidCert_401_Without`: CN `etcdnode` —
       `POST /api/restart` → 404, `GET /api/config` → 404, `GET
       /api/unknown/x` → 404; без серта `POST /api/restart` → 401, `GET
@@ -1207,43 +1290,60 @@ auth; состояние только в памяти.
    `/api/etcd/password` 200/409/400, без серта 401, CN `panel` 403, CN
    `adminpanel` 403 — после middleware все ожидания те же (403 теперь от
    middleware).
+4. `Services/ApiTlsLiveTests.cs` (строки 164–185): переименовать
+   `ClientCertFromEtcd_CallsMtlsApi` → `ClientCertFromEtcd_UnknownCn_403`;
+   запрос уже `GET /api/etcd/config` (задача 3); ожидание
+   `((int)response.StatusCode).Should().Be(403, "cert issued from etcd
+   passes the CA chain, but its CN is not a section")` — серт из etcd
+   проходит цепочку, но его CN не совпадает с секцией. Счётчик класса — 6,
+   интеграционной серии — 71 (без изменений).
 
 **TDD-фазы:**
 - Красная: создать `ApiSectionsMiddlewareTests.cs` до правки middleware;
   `dotnet test src/tests/DataCluster.EtcdNode.UnitTests -c Release --filter "FullyQualifiedName~ApiSectionsMiddlewareTests"`
-  — 11 failed / 16 passed: 10 строк матрицы (`etcdnode` на `admin-panel/*`,
-  `adminpanel` на `/api/etcd/*`, `s3worker` и `panel`/`etcdnode-extra` на
-  известных секциях) дают 200/202 вместо 403
-  (`Expected response.StatusCode to be Forbidden {403}, but found OK {200}`
-  и т.п.); `OpenZone_NoCert_Allowed` — `Expected ... OK {200}, but found
-  Unauthorized {401}` для `/api/discovery/nodes`; остальные 16 (включая
-  бутстрап/удалённые маршруты/без серта) проходят.
-- Зелёная: реализовать п. 1; фильтр — 27 passed / 0 failed / 0 skipped;
-  EtcdNode unit total 456 (429 + 27); затем добавить `ApiSectionsTests.cs`
-  (п. 3) и собрать решение; полный интеграционный прогон — задача 5
-  (ожидается 71/0/0).
+  — 15 failed / 15 passed: 14 строк матрицы (`etcdnode`/`adminpanel`/
+  `panel`/`etcdnode-extra` на `/api/s3worker/*` → 404 вместо 403;
+  `etcdnode` на `admin-panel/*`, `adminpanel` на `/api/etcd/*`, `s3worker`
+  и `panel`/`etcdnode-extra` на чужих известных секциях → 200/202 вместо
+  403) и `OpenZone_NoCert_Allowed` (`/api/discovery/nodes` без серта →
+  401 вместо 200); остальные 15 (6 строк `NoClientCert_ClosedApi_401`,
+  `UnknownSection_AndLegacyRoutes_ValidCert_404`, `BootstrapPhase_...`,
+  `AfterTrustSwitch_...` и 6 зелёных строк матрицы: `etcdnode` на своих
+  `/api/etcd/*`, `adminpanel` на своих `/api/admin-panel/*`, `s3worker` на
+  `/api/s3worker/ping`) проходят. `POST /api/discovery/nodes` без серта
+  даёт 401 и в красной фазе (старая middleware не открывает discovery).
+- Зелёная: реализовать п. 1; фильтр — 30 passed / 0 failed / 0 skipped;
+  EtcdNode unit total 462 (432 + 30); затем добавить `ApiSectionsTests.cs`
+  (п. 3), обновить `ApiTlsLiveTests.cs` (п. 4) и собрать решение; полный
+  интеграционный прогон — задача 5 (ожидается 71/0/0).
 
 **Негативные/граничные:** проверка секции — до обработчика (403 не доходит
-до `PasswordHandler`/`PutEtcdConfigHandler`); `s3worker` — 404 даже своему
-CN и чужим; неизвестный раздел — 404 любому валидному CN; без серта любой
-закрытый `/api/*` — 401; временный CA после `SwapToContourCa` — 401; в
-бутстрапе не-password и не-seed — 403; `/api/discovery/nodes` открыт без
-серта; WAF pass-through (`EtcdApiTests`) не затронут; `MtlsApiTests`
-(`Shared.Tls`) не затронут; регистр пути/CN — как в §3.1; trailing slash
-`/api/discovery/nodes/` открыт.
+до `PasswordHandler`/`PutEtcdConfigHandler`); `s3worker` — 404 только своему
+CN `s3worker`, чужим CN (`etcdnode`, `adminpanel`, `panel`,
+`etcdnode-extra`, иной) — 403; неизвестный раздел — 404 любому валидному
+CN; без серта любой закрытый `/api/*` — 401; временный CA после
+`SwapToContourCa` — 401; в бутстрапе не-password и не-seed — 403;
+`/api/discovery/nodes` открыт без серта только для `GET` (включая trailing
+slash `/api/discovery/nodes/`); `POST /api/discovery/nodes` без серта —
+401; WAF pass-through (`EtcdApiTests`) не затронут; `MtlsApiTests`
+(`Shared.Tls`) не затронут; регистр пути/CN — как в §3.1.
 
 **Проверка:**
 - `dotnet build src/DataCluster.slnx -c Release` — 0/0;
 - `dotnet test src/tests/DataCluster.EtcdNode.UnitTests -c Release --no-build`
-  — 456 passed / 0 failed / 0 skipped;
+  — 462 passed / 0 failed / 0 skipped;
 - `grep -n 's3worker\|discovery\|admin-panel\|etcdnode' src/DataCluster.EtcdNode.App/Api/EtcdNodeApiAuthMiddleware.cs`
   — все ветви присутствуют;
+- `grep -n 'ClientCertFromEtcd_UnknownCn_403' src/tests/DataCluster.EtcdNode.IntegrationTests/Services/ApiTlsLiveTests.cs`
+  — непусто; `grep -n 'ClientCertFromEtcd_CallsMtlsApi'` по тому же файлу —
+  пусто;
 - `git diff --check`.
 
 **Критерий готовности/провала:** готово — матрица §3.1 реализована и
-покрыта 27 юнит-кейсами + 6 интеграционными тестами, юнит-серия 456/0/0,
-сборка зелёная; провал — любой неверный код в матрице/бутстрапе/удалённых
-маршрутах, падение `PasswordEndpointTests` или `EtcdApiTests`.
+покрыта 30 юнит-кейсами + 6 интеграционными тестами, `ApiTlsLiveTests`
+обновлён (UnknownCn → 403), юнит-серия 462/0/0, сборка зелёная; провал —
+любой неверный код в матрице/бутстрапе/удалённых маршрутах, падение
+`PasswordEndpointTests` или `EtcdApiTests`.
 
 ### Задача 5 — сквозная сверка, гейты и зачистка (после задачи 4)
 
@@ -1266,9 +1366,10 @@ CN и чужим; неизвестный раздел — 404 любому ва�
 2. Выполнить гейты §6 по порядку (команды — отдельными вызовами, вывод
    полностью в файлы `/tmp/datacluster-stage4-checks/gate-*.log`, env-префикс
    при команде).
-3. Проверить счётчики: EtcdNode unit 456, EtcdNode integration 71, прочие
-   серии — базовые 126/70/82/28/96/110; `0 failed`, `0 skipped` во всех
-   логах; `EXIT=0`.
+3. Проверить счётчики: EtcdNode unit 462, EtcdNode integration 71, прочие
+   серии — базовые 126/70/82/28/96/110; в каждом логе `Test Run Successful.`,
+   `Total tests`/`Passed` равны ожидаемым счётчикам, строк `Failed:`/
+   `Skipped:` нет, `EXIT=0` (см. §6 пп. 5, 7, 10).
 4. Проверить зачистку: после интеграционной серии `docker ps -a` — без
    контейнеров прогона; сети/тома прогона удалены; телеметрия
    `/tmp/datacluster-etcdn-it-*`, `/tmp/datacluster-etcdl-it-*`,
@@ -1309,14 +1410,26 @@ CN и чужим; неизвестный раздел — 404 любому ва�
    `arch/etcdnode/07-api.md`, `arch/etcdnode/09-api-sections.md`,
    `arch/etcdnode/processes/h-node-stop.md`; `Shared.Core` — только
    `Hosting/LoopWatchdog.cs` (комментарий). Проверка:
-   `git diff --name-status 830d05d -- arch/ src/ deploy/ docker/` (в выводе
-   только перечисленные файлы и `stage-4/{plan,review}.md` вне `arch`/`src`).
+   `git diff --name-status 830d05d -- arch/ src/ deploy/ docker/` — в выводе
+   только перечисленные файлы `arch/`/`src/` (документы
+   `stage-4/{plan,review}.md` лежат вне этих путей и в этот вывод не
+   входят); отдельно
+   `git diff --name-status 830d05d -- docs/superpowers/2026-12-20-etcd-gateway/stage-4`
+   — ровно `A .../stage-4/plan.md` и `A .../stage-4/review.md`.
 2. **Старые маршруты/типы:**
-   `grep -rn '"/api/restart"\|"/api/config"\|POST /api/restart\|GET /api/config' src/DataCluster.EtcdNode.App src/DataCluster.EtcdNode.Core src/tests/DataCluster.EtcdNode.UnitTests src/tests/DataCluster.EtcdNode.IntegrationTests`
-   — пусто (в `src/DataCluster.AdminPanel.*` старые пути законны до этапов
-   6/10–11 и в этот grep не входят);
-   `grep -rn 'RestartHandler\|IContainerShutdown\|SupervisordShutdown' src`
-   — пусто; `grep -n 'MapGet("/api/etcd/config"\|MapPost("/api/etcd/stop"\|MapPut("/api/etcd/config"\|MapPost("/api/etcd/password"' src/DataCluster.EtcdNode.App/Api/ApiModule.cs`
+   `grep -rn '"/api/restart"\|"/api/config"\|POST /api/restart\|GET /api/config' src/DataCluster.EtcdNode.App src/DataCluster.EtcdNode.Core`
+   — пусто (только продуктовый код EtcdNode; в `src/DataCluster.AdminPanel.*`
+   старые пути законны до этапов 6/10–11 и в этот grep не входят); для
+   тестов отдельно:
+   `grep -rn '"/api/restart"\|"/api/config"\|POST /api/restart\|GET /api/config' src/tests/DataCluster.EtcdNode.UnitTests src/tests/DataCluster.EtcdNode.IntegrationTests`
+   — вхождения только в явных негативных тестах (включая их комментарии):
+   `EtcdApiTests` (`LegacyRoutes_Removed_404`), `ApiSectionsMiddlewareTests`
+   (`NoClientCert_ClosedApi_401`, `UnknownSection_AndLegacyRoutes_ValidCert_404`)
+   и `ApiSectionsTests` (`LegacyRoutes_Removed_404_WithValidCert_401_Without`)
+   (продуктовый гейт с тестовыми данными не смешивается);
+   `grep -rn --include='*.cs' 'RestartHandler\|IContainerShutdown\|SupervisordShutdown' src`
+   — пусто (исходники; сгенерированные `bin/`/`obj/` не входят);
+   `grep -n 'MapGet("/api/etcd/config"\|MapPost("/api/etcd/stop"\|MapPut("/api/etcd/config"\|MapPost("/api/etcd/password"' src/DataCluster.EtcdNode.App/Api/ApiModule.cs`
    — 4 совпадения.
 3. **Секции/CN:** `grep -n 'api/discovery/nodes\|s3worker\|admin-panel\|etcdnode' src/DataCluster.EtcdNode.App/Api/EtcdNodeApiAuthMiddleware.cs`
    — все ветви; `grep -rn 'ClientCertAuthMiddleware' src/DataCluster.Shared.Tls`
@@ -1337,10 +1450,15 @@ CN и чужим; неизвестный раздел — 404 любому ва�
    NUGET_HTTP_CACHE_PATH=/tmp/datacluster-stage4-checks/nuget-http-cache NUGET_PLUGINS_CACHE_PATH=/tmp/datacluster-stage4-checks/nuget-plugins-cache NUGET_SCRATCH=/tmp/datacluster-stage4-checks/nuget-scratch DOCKER_CONFIG=/tmp/datacluster-stage4-checks/docker-config DOCKER_HOST=unix:///Users/demakaev/.docker/run/docker.sock dotnet test src/tests/DataCluster.AdminPanel.UnitTests/DataCluster.AdminPanel.UnitTests.csproj -c Release --no-build > /tmp/datacluster-stage4-checks/gate-unit-DataCluster.AdminPanel.UnitTests.log 2>&1; echo EXIT=$? >> /tmp/datacluster-stage4-checks/gate-unit-DataCluster.AdminPanel.UnitTests.log
    NUGET_HTTP_CACHE_PATH=/tmp/datacluster-stage4-checks/nuget-http-cache NUGET_PLUGINS_CACHE_PATH=/tmp/datacluster-stage4-checks/nuget-plugins-cache NUGET_SCRATCH=/tmp/datacluster-stage4-checks/nuget-scratch DOCKER_CONFIG=/tmp/datacluster-stage4-checks/docker-config DOCKER_HOST=unix:///Users/demakaev/.docker/run/docker.sock dotnet test src/tests/DataCluster.StartupPanel.UnitTests/DataCluster.StartupPanel.UnitTests.csproj -c Release --no-build > /tmp/datacluster-stage4-checks/gate-unit-DataCluster.StartupPanel.UnitTests.log 2>&1; echo EXIT=$? >> /tmp/datacluster-stage4-checks/gate-unit-DataCluster.StartupPanel.UnitTests.log
    ```
-   Ожидаемые счётчики: Shared.Etcd 126, EtcdNode 456, Shared.Core 70,
+   Ожидаемые счётчики: Shared.Etcd 126, EtcdNode 462, Shared.Core 70,
    Shared.Docker 82, Shared.Metrics 28, AdminPanel 96, StartupPanel 110.
-   Во всех — `Failed: 0`, `Skipped: 0`, `EXIT=0` (ожидаемые счётчики — §3.5;
-   при расхождении — разбор до исправления, не «подгонка»).
+   В каждом логе — `Test Run Successful.`, `Total tests: N`, `Passed: N`
+   (N — ожидаемый счётчик серии; `Total tests` = `Passed` = 126/462/70/82/
+   28/96/110), `EXIT=0`; строк, начинающихся после
+   ведущих пробелов с `Failed:` или `Skipped:`, нет:
+   `grep -nE '^[[:space:]]*(Failed|Skipped):' /tmp/datacluster-stage4-checks/gate-unit-*.log`
+   — пусто. `dotnet test` при успехе не печатает `Failed: 0`/`Skipped: 0`;
+   при расхождении — разбор до исправления, не «подгонка» (§3.5).
 6. **E2ePrepare:**
    ```
    NUGET_HTTP_CACHE_PATH=/tmp/datacluster-stage4-checks/nuget-http-cache NUGET_PLUGINS_CACHE_PATH=/tmp/datacluster-stage4-checks/nuget-plugins-cache NUGET_SCRATCH=/tmp/datacluster-stage4-checks/nuget-scratch DOCKER_CONFIG=/tmp/datacluster-stage4-checks/docker-config DOCKER_HOST=unix:///Users/demakaev/.docker/run/docker.sock dotnet run --project src/tests/DataCluster.E2ePrepare -c Release > /tmp/datacluster-stage4-checks/gate-e2eprepare.log 2>&1; echo EXIT=$? >> /tmp/datacluster-stage4-checks/gate-e2eprepare.log
@@ -1352,9 +1470,12 @@ CN и чужим; неизвестный раздел — 404 любому ва�
    ```
    NUGET_HTTP_CACHE_PATH=/tmp/datacluster-stage4-checks/nuget-http-cache NUGET_PLUGINS_CACHE_PATH=/tmp/datacluster-stage4-checks/nuget-plugins-cache NUGET_SCRATCH=/tmp/datacluster-stage4-checks/nuget-scratch DOCKER_CONFIG=/tmp/datacluster-stage4-checks/docker-config DOCKER_HOST=unix:///Users/demakaev/.docker/run/docker.sock dotnet test src/tests/DataCluster.EtcdNode.IntegrationTests/DataCluster.EtcdNode.IntegrationTests.csproj -c Release --no-build > /tmp/datacluster-stage4-checks/gate-integration-etcdnode.log 2>&1; echo EXIT=$? >> /tmp/datacluster-stage4-checks/gate-integration-etcdnode.log
    ```
-   — Passed 71, Failed 0, Skipped 0, `EXIT=0` (база — 4,73 мин; новые тесты —
-   быстрые HTTP-проверки и один stop-тест вместо restart-теста; при
-   длительности > 5 мин — онлайн-анализ логов по TESTS.md §2, не перезапуск).
+   — `Test Run Successful.`, `Total tests: 71`, `Passed: 71`, `EXIT=0`;
+   `grep -nE '^[[:space:]]*(Failed|Skipped):' /tmp/datacluster-stage4-checks/gate-integration-etcdnode.log`
+   — пусто (при успехе `dotnet test` не печатает `Failed: 0`/`Skipped: 0`);
+   база — 4,73 мин; новые тесты — быстрые HTTP-проверки и один stop-тест
+   вместо restart-теста; при длительности > 5 мин — онлайн-анализ логов по
+   TESTS.md §2, не перезапуск.
    Телеметрия: артефакты фикстур в `/tmp/datacluster-etcdn-it-*`,
    `/tmp/datacluster-etcdl-it-*`, `/tmp/datacluster-etcds-it-*`,
    `/tmp/datacluster-etcdn-services-*`; зачистка контейнеров/сетей/томов
@@ -1371,7 +1492,12 @@ CN и чужим; неизвестный раздел — 404 любому ва�
    существующие окна 30 с; фикстуры/бюджеты этапа 3 не перерабатываются
    (новых фикстур нет: `ApiSectionsTests` использует общую
    `EtcdNodeCollection`).
-10. **Скипы/секреты:** `grep -n 'Skipped: 0'` во всех логах; `grep -rn
+10. **Скипы/секреты:** во всех логах прогонов (`gate-unit-*.log`,
+    `gate-integration-etcdnode.log`) нет строк, начинающихся после ведущих
+    пробелов с `Failed:`/`Skipped:`:
+    `grep -nE '^[[:space:]]*(Failed|Skipped):' /tmp/datacluster-stage4-checks/gate-unit-*.log /tmp/datacluster-stage4-checks/gate-integration-etcdnode.log`
+    — пусто; в каждом логе `Test Run Successful.`, `Total tests`/`Passed`
+    равны ожидаемым счётчикам пп. 5, 7, `EXIT=0`; `grep -rn
     'ETCDNODE_ETCD_PASSWORD' src/` — пусто; пароль в новых логах/ответах/
     тестах не появляется (`PasswordHandlerTests` — без изменений сценариев);
     `grep -rn 'TODO\|FIXME'` по изменённым файлам `src/**` — пусто.
@@ -1435,11 +1561,13 @@ CN и чужим; неизвестный раздел — 404 любому ва�
 8. **Канон-уточнения задачи 0:** если ревью сочтёт формулировки `07`/`09`/`h`
    неверными, правка канона — до кода (spec-first); альтернативы: для stop
    503 не возвращается (подтверждено `h` §1/§4 и аналогией с `password`);
-   s3worker — 404 любому CN (`09` §7 прямо); тик H — фоновая задача с момента
-   API (нужно, чтобы stop работал до auth/без лидерства). Непроверенное —
-   только фактические ответы живого docker/агента, они покрыты тестами
-   задач 1–4 и интеграционной серией задачи 5.
-9. **Счётчики тестов:** ожидаемые 456/71 выведены из §3.4–§3.5; если
+   `/api/s3worker/*` — разрешённая секция с CN-авторизацией: CN `s3worker`
+   проходит авторизацию и получает 404 (операций нет), чужой CN — 403
+   (`09` §2, спека §4.1–§4.3; §7 исправляется в задаче 0); тик H — фоновая
+   задача с момента API (нужно, чтобы stop работал до auth/без лидерства).
+   Непроверенное — только фактические ответы живого docker/агента, они
+   покрыты тестами задач 1–4 и интеграционной серией задачи 5.
+9. **Счётчики тестов:** ожидаемые 462/71 выведены из §3.4–§3.5; если
    реализатор добавляет/удаляет тесты вне плана — это отклонение, требует
    правки плана лидом; при фактическом расхождении без изменения состава
    тестов — разбор (не подгонка).
@@ -1454,15 +1582,17 @@ CN и чужим; неизвестный раздел — 404 любому ва�
 Нет. Все решения этапа 4 выводятся из спеки §4/§7 и канона `arch/etcdnode/**`;
 три неточности/недосказанности канона закрываются задачей 0 (spec-first) в
 соответствии с уже зафиксированными `h-node-stop.md` §1/§4, `09-api-sections.md`
-§7, `10-etcd-auth.md` §5 и `07-api.md` §2. Если ревью плана не согласится с
+§2 и исправляемым §7, `10-etcd-auth.md` §5 и `07-api.md` §2. Если ревью
+плана не согласится с
 трактовкой какого-либо из трёх уточнений задачи 0 — это вопрос к лиду до
 кода, но реализация задач 1–4 от этих формулировок не зависит (кроме
 тестовых ожиданий 404/202/403).
 
 ## 9. Передача этапам 5–7
 
-- **Этап 5 (Discovery):** middleware уже открывает точный путь
-  `/api/discovery/nodes` без серта; этапу 5 достаточно добавить маршрут
+- **Этап 5 (Discovery):** middleware уже открывает без серта только метод
+  `GET` точного пути `/api/discovery/nodes` (допустим завершающий `/`);
+  не-GET без серта → 401; этапу 5 достаточно добавить маршрут
   `GET /api/discovery/nodes` (обработчик, агрегация `/etcd/api/*`, 200/503) —
   менять `EtcdNodeApiAuthMiddleware` не потребуется; `ApiSectionsTests`
   (ожидает 404 на `/api/discovery/nodes` в этапе 4) на этапе 5 обновляется
