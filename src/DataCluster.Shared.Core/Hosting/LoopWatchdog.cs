@@ -36,8 +36,8 @@ public sealed class WatchdogOptions
 /// <summary>
 /// Watchdog зависших циклов: отсутствие активности (ни тика, ни
 /// прогресс-отметки) сверх порога → журнал (critical) + маркер метрики
-/// (колбэк) + graceful StopApplication (graceful StopApplication; HTTP-операция
-/// останова узла — POST /api/etcd/stop).
+/// (колбэк) + graceful StopApplication (HTTP-операция останова узла —
+/// POST /api/etcd/stop).
 /// Без сетевых вызовов и etcd; за собой не следит (его собственное зависание —
 /// деградация всего процесса, зона docker HEALTHCHECK).
 /// </summary>
