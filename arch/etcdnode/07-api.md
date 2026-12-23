@@ -30,7 +30,10 @@ seed, external) на `:8080`; URL — `https://<имя узла>:8080`
 
 Общие коды: 401/403 применяются до обработчика для всех закрытых строк
 ([09-api-sections.md](09-api-sections.md) §6); 503 — etcd недоступен или
-агент не аутентифицирован в etcd.
+агент не аутентифицирован в etcd (для операций, обращающихся к etcd;
+`POST /api/etcd/stop` и `POST /api/etcd/password` к etcd не обращаются и
+503 не отдают — [processes/h-node-stop.md](processes/h-node-stop.md) §1, §4,
+[10-etcd-auth.md](10-etcd-auth.md) §5).
 
 | Метод+путь | Тело/ответ | Коды |
 |---|---|---|
@@ -39,7 +42,7 @@ seed, external) на `:8080`; URL — `https://<имя узла>:8080`
 | `GET /api/discovery/nodes` | массив живых EtcdNode | 200, 503 |
 | `GET /api/etcd/config` | эффективный конфиг (подраздел «Эффективный конфиг») | 200, 503 |
 | `PUT /api/etcd/config` | `{"nodes":N}` (подраздел «Декларация состава») | 200, 400, 409, 503 |
-| `POST /api/etcd/stop` | пусто; 202 до останова | 202, 503 |
+| `POST /api/etcd/stop` | пусто; 202 до останова | 202 |
 | `POST /api/etcd/password` | `{"password":"<строка>"}` | 200, 400, 409 |
 | `GET /api/admin-panel/config` | эффективный конфиг (подраздел «Эффективный конфиг») | 200, 503 |
 | `PUT /api/admin-panel/config` | `{"nodes":N}` (подраздел «Декларация состава») | 200, 400, 409, 503 |
@@ -50,8 +53,9 @@ seed, external) на `:8080`; URL — `https://<имя узла>:8080`
 | `/api/s3worker/*` | зарезервировано; операций нет | 404 |
 
 Прежние маршруты операции рестарта и публичного чтения конфига удалены без
-замены: обращения к ним получают 404. Замена операции рестарта —
-`POST /api/etcd/stop` плюс подъём владельцем
+замены: с валидным клиентским сертом обращения к ним получают 404 (без
+серта — 401, [09-api-sections.md](09-api-sections.md) §1, §6). Замена
+операции рестарта — `POST /api/etcd/stop` плюс подъём владельцем
 ([06-node-supervision.md](06-node-supervision.md) §5,
 [processes/h-node-stop.md](processes/h-node-stop.md)).
 
