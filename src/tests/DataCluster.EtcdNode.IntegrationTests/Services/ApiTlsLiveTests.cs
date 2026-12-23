@@ -162,7 +162,7 @@ public sealed class ApiTlsLiveTests(EtcdNodeServicesEnvironment env)
     }
 
     [Fact]
-    public async Task ClientCertFromEtcd_CallsMtlsApi()
+    public async Task ClientCertFromEtcd_UnknownCn_403()
     {
         await env.ResetScenarioAsync("mtls");
         var name = env.ServiceName("mtls");
@@ -176,7 +176,8 @@ public sealed class ApiTlsLiveTests(EtcdNodeServicesEnvironment env)
 
             using var response = await client.GetAsync("/api/etcd/config", TestContext.Current.CancellationToken);
 
-            ((int)response.StatusCode).Should().Be(200, "a client cert issued from etcd is accepted by mTLS API");
+            ((int)response.StatusCode).Should().Be(403,
+                "cert issued from etcd passes the CA chain, but its CN is not a section");
         }
         finally
         {
