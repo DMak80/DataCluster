@@ -16,14 +16,17 @@ namespace DataCluster.AdminPanel.IntegrationTests;
 
 /// <summary>
 /// Изолированный etcd на сценарий: GUID во всех именах, динамический host-порт,
-/// артефакты до удаления, own-only teardown и ассерт чистоты. Успешный teardown
+/// артефакты до удаления, own-only teardown и ассерт чистоты. Харнесс исполняет
+/// роль seed: создаёт учётку root с тестовым паролем, включает auth ДО записи
+/// ключей конфигурации и дальше работает credentialed-шлюзом. Успешный teardown
 /// сначала сверяет множество ключей с <see cref="WrittenKeys"/>, затем один раз
 /// удаляет только свой контейнер; при падении окружение сохраняется.
 /// </summary>
 public sealed class EtcdContainerFixture : IAsyncLifetime
 {
+    private const string EtcdTestPassword = "it-adminpanel-etcd-pw-4b7d92";
     private readonly IContainer _container;
-    private readonly EtcdGateway _gateway = new(new HttpClient { Timeout = TimeSpan.FromSeconds(3) });
+    private readonly EtcdGateway _gateway = CreateGateway();
     private readonly Dictionary<string, string> _keys = new(StringComparer.Ordinal);
     private bool _failed;
 
@@ -101,6 +104,7 @@ public sealed class EtcdContainerFixture : IAsyncLifetime
 
         sw.Restart();
         await WaitReadyAsync();
+        await EnableAuthAsync(CancellationToken.None);
         await SeedAsync();
         Phase("etcd seed", sw);
     }
@@ -121,7 +125,14 @@ public sealed class EtcdContainerFixture : IAsyncLifetime
         WrittenKeys.Remove(key);
     }
 
-    public EtcdGateway NewGateway() => new(new HttpClient { Timeout = TimeSpan.FromSeconds(3) });
+    public EtcdGateway NewGateway() => CreateGateway();
+
+    private static EtcdGateway CreateGateway()
+    {
+        var credentials = new EtcdCredentialStore();
+        credentials.Set("root", EtcdTestPassword);
+        return new EtcdGateway(new HttpClient { Timeout = TimeSpan.FromSeconds(3) }, credentials);
+    }
 
     public async ValueTask DisposeAsync()
     {
@@ -173,6 +184,18 @@ public sealed class EtcdContainerFixture : IAsyncLifetime
 
         throw new InvalidOperationException(
             $"etcd at {Endpoint} did not become ready; artifacts: {ArtifactsDir}");
+    }
+
+    // Харнесс в роли seed (спека §6.1): root с тестовым паролем, роль root
+    // ДО включения auth (10-etcd-auth.md §6), затем все ключи конфигурации.
+    private async Task EnableAuthAsync(CancellationToken ct)
+    {
+        var add = await _gateway.AuthUserAddAsync(Endpoint, "root", EtcdTestPassword, ct);
+        add.IsSuccess.Should().BeTrue(add.Error?.Message);
+        var grant = await _gateway.AuthUserGrantRoleAsync(Endpoint, "root", "root", ct);
+        grant.IsSuccess.Should().BeTrue(grant.Error?.Message);
+        var enable = await _gateway.AuthEnableAsync(Endpoint, ct);
+        enable.IsSuccess.Should().BeTrue(enable.Error?.Message);
     }
 
     private async Task SeedAsync()
