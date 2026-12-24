@@ -720,6 +720,10 @@ ephemeral-джобов (`ContainerSpecTests.cs:28–41`) и принимает
   DTO фикстуры.
 - **Задача 4** — после задачи 3: сквозная сверка, гейты §6, зачистка,
   телеметрия.
+- **Задача 5** — после задачи 4: исправление нестабильного теста
+  `ManagedServicesLiveTests.RemovingDeclaration_KeepsServiceAndClientCert`
+  (внесено лидом по TESTS.md §5 отдельным субагентом — не автором плана и не
+  автором кода).
 
 Строки указаны по базовому коммиту `b81e26c`; для изменяемых файлов —
 текстовые якоря. Каждая задача исполняется своим субагентом; после зелёной
@@ -1873,6 +1877,94 @@ PEM-значения в env сравниваются как есть (docker ins
 соблюдены; провал — любой ненулевой код, ненулевые `Failed`/`Skipped`,
 расхождение счётчиков, остатки контейнеров/сетей/томов или выход за
 границы диффа (остановиться и доложить лиду).
+
+### Задача 5 — исправление нестабильного теста `ManagedServicesLiveTests.RemovingDeclaration_KeepsServiceAndClientCert` (после задачи 4)
+
+Пункт внесён лидом после гейта задачи 4 по TESTS.md §5; вносит его отдельный
+субагент — не автор плана и не автор кода.
+
+**Файл (единственный изменяемый):**
+`src/tests/DataCluster.EtcdNode.IntegrationTests/Services/ManagedServicesLiveTests.cs`
+— существующий тест `RemovingDeclaration_KeepsServiceAndClientCert` (строки
+220–250; ассерт `containerAfterDelete.State.Running.Should().BeTrue(...)` —
+строка 243).
+
+**Причина (гонка теста, не флак рантайма и не дефект продукта).** На первом
+тике лидера e-services создаёт контейнер сервиса с `api-client=true` без
+клиентского серта; на следующем тике `f-api-tls` выпускает серт, и e-services
+по правилу `injected-env` задачи 2 штатно заменяет контейнер
+(`remove force` → `create` → `start`). Удаление декларации контейнер не
+удаляет, а `replace` по `injected-env` — штатное поведение канона
+(`arch/etcdnode/processes/e-services.md` §4–§5). Тест после
+`DeleteServiceDeclarationAsync` (строка 238) сразу делает одиночный
+`InspectServiceAsync` (строка 239) без ожидания и попадает в окно замены:
+контейнер уже создан, но ещё не запущен → `State.Running == false`.
+На базе этапа 6 такого `Replace` не было, поэтому тест был стабилен; гонка
+проявилась из-за нового поведения инжекта/`injected-env`, а не из-за
+нестабильности рантайма.
+
+**Доказательство из логов/телеметрии (полный анализ без перезапуска,
+отчёт `task-4-report.md`):**
+- прогон гейта: `/tmp/datacluster-stage7-checks/gate-integration-etcdnode.log`
+  — `Failed! - Failed: 1, Passed: 92, Skipped: 0, Total: 93`, `EXIT=1`;
+  упал `ManagedServicesLiveTests.RemovingDeclaration_KeepsServiceAndClientCert`:
+  `Expected containerAfterDelete.State.Running to be True because declaration removal is not a destructive action, but found False.`
+  (строка 243, длительность 2 с);
+- лог лидера `/tmp/datacluster-etcdn-services-55a6776a/etcdn-svc-55a6776a-node1.log`:
+  строка 4366 `service=etcdn-svc-55a6776a-svc-removal state=ABSENT` — первый
+  тик e-services по новой декларации; строка 4376
+  `warn: … ManagedServiceProcess … service=etcdn-svc-55a6776a-svc-removal operation=client-cert-read reason=/workers/api_tls/clients/etcdn-svc-55a6776a-svc-removal is missing`
+  — контейнер создан **без** клиентского серта;
+- на следующем тике лидера `f-api-tls` выпускает серт (тест ждёт его появления
+  в etcd, строки 231–236), затем e-services видит доступный материал и
+  отсутствие инжектированного env → `ServiceDecision` `DRIFTED` с причиной
+  `injected-env` → `Replace` (`remove force` → `create` → `start`,
+  `ManagedServiceProcess.cs:123–133`); в логе node1 других `warn/fail/crit` в
+  окне 4300–4700 нет — docker-отказа нет;
+- косвенно: в том же прогоне у сценария `inject` предупреждения
+  `client-cert-read … is missing` нет (строка 4204 только `state=ABSENT`),
+  а у `removal` — есть.
+
+**Суть правки.** После `DeleteServiceDeclarationAsync(name)` (строка 238)
+вместо одиночного `InspectServiceAsync(name)` (строка 239) дождаться
+завершения возможной замены/стабилизации контейнера поллингом существующим
+`EtcdNodeServicesEnvironment.PollUntilAsync` (дедлайн 30 с — существующий
+бюджет, `EtcdNodeServicesEnvironment.cs:403–413`; новых численных бюджетов не
+вводить): предикат — docker-inspect этого же контейнера (`env.ServiceRunningAsync(name)`
+или `env.TryInspectServiceAsync(name)` с проверкой `State.Running == true`;
+отсутствие контейнера в окне `remove`→`create` даёт `false`, не исключение).
+После поллинга — повторный `InspectServiceAsync(name)` и прежние проверки
+строк 243–244 без ослабления:
+`containerAfterDelete.State.Running.Should().BeTrue("declaration removal is not a destructive action")`
+и `certAfterDelete.Value.Should().NotBeNull("client cert outlives its declaration")`.
+Никакого фиксированного `Task.Delay`/
+`Thread.Sleep`; тест не удаляется, не ослабляется, `skip`/`Ignore`/ретраи
+вместо исправления запрещены.
+
+**Счётчики.** Число тестов не меняется: `ManagedServicesLiveTests` остаётся 7,
+интеграционная серия EtcdNode — 93; юнит-серии не затрагиваются (511/111 и
+прочие базовые).
+
+**TDD-фазы:** не применимо (исправление гонки существующего теста);
+подтверждение — зелёный прогон ниже.
+
+**Проверка (после правки):** свежая Release-сборка
+(`dotnet build src/DataCluster.slnx -c Release`, 0 ошибок / 0 предупреждений,
+`EXIT=0`), затем полный интеграционный прогон EtcdNode `--no-build`
+(команда §6 п.6, лог `/tmp/datacluster-stage7-checks/gate-integration-etcdnode.log`)
+— ровно `Failed: 0, Passed: 93, Skipped: 0, Total: 93`, `EXIT=0`; телеметрия и
+зачистка по §6 п.6–7; `git diff --check`.
+
+**Ревью:** после исправления нестабильного теста — ПОЛНОЕ код-ревью этапа 7
+заново: весь дифф задачи, а не только правка теста (REVIEW.md §5.6); отчёт —
+`stage-7/review.md` (перезаписывается).
+
+**Критерий готовности/провала:** готово — тест ждёт стабилизации контейнера
+поллингом без фиксированного sleep, проверки «контейнер и клиентский серт
+сохраняются» не ослаблены, счётчик 93 неизменен, полный интеграционный прогон
+93/0/0, полное код-ревью этапа 7 пройдено; провал — удаление/ослабление
+теста, `skip`/`Ignore`/ретраи, фиксированный sleep, изменение бюджетов,
+провал прогона 93/0/0 или отсутствие полного ревью этапа.
 
 ## 6. Проверки (гейты)
 
