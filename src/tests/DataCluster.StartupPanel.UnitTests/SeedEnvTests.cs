@@ -1,5 +1,5 @@
 // Env seed-контейнера: все ключи ETCDNODE_*, N, TLS PEM; спека контейнера —
-// без host-портов, сеть из формы, docker.sock bind (arch/startup-panel/03 §3 шаг 6).
+// единственная host-публикация — API seed 8080 только на `127.0.0.1` с эфемерным портом, сеть из формы, docker.sock bind (arch/startup-panel/03 §3 шаг 6).
 public class SeedEnvTests
 {
     private static readonly TlsPackage Tls = new(

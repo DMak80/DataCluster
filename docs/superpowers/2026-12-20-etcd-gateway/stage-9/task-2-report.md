@@ -74,3 +74,17 @@ NUGET_HTTP_CACHE_PATH=/tmp/datacluster-stage9-checks/nuget-http-cache NUGET_PLUG
 - Не проверено (вне задачи 2 / по плану — задача 4): живой Docker/фактическое выделение эфемерного порта, живой mTLS-вызов `POST /api/etcd/password`, интеграционные/E2E/compose/приёмочный прогон, `DataCluster.E2ePrepare`; тяжёлые прогоны не запускались.
 - Базовые счётчики до правок (131/85) взяты из плана §3.4 и коммитов задач 0–1; после правок фактически подтверждены 137/0/0 (StartupPanel) и 85/0/0 (Shared.Docker), Release-сборка 0 ошибок/0 предупреждений.
 - Промежуточная заглушка для красной фазы не создавалась: красная фаза — 29 ошибок компиляции из-за отсутствующих типов/методов/сигнатур (подробно в §2).
+
+## Правка по ревью N1
+
+N1 [Низкая]: устаревший заголовочный комментарий `SeedEnvTests.cs:1-2` утверждал «без host-портов», что противоречило спеке seed с единственной loopback-публикацией `PortMap(8080, 0, "127.0.0.1")` и тесту в том же файле.
+
+Что сделано: в `src/tests/DataCluster.StartupPanel.UnitTests/SeedEnvTests.cs` изменена ровно одна строка комментария (строка 2): фрагмент «без host-портов» заменён на «единственная host-публикация — API seed 8080 только на `127.0.0.1` с эфемерным портом»; остальной текст строки (сеть из формы, docker.sock bind, ссылка на шаг 6) сохранён. Код тестов, продакшн-код и прочие файлы не менялись; коммит не делался.
+
+Проверка: затронутая юнит-серия `StartupPanel.UnitTests` перезапущена фоном, полный вывод в файл; собрана/запущена на существующем Release-бинаре worktree (в нём параллельно присутствуют изменения задачи 3, поэтому фактический счётчик — 154, не 137).
+Команда:
+```
+NUGET_HTTP_CACHE_PATH=/tmp/datacluster-stage9-checks/nuget-http-cache NUGET_PLUGINS_CACHE_PATH=/tmp/datacluster-stage9-checks/nuget-plugins-cache NUGET_SCRATCH=/tmp/datacluster-stage9-checks/nuget-scratch DOCKER_CONFIG=/tmp/datacluster-stage9-checks/docker-config DOCKER_HOST=unix:///Users/demakaev/.docker/run/docker.sock dotnet test src/tests/DataCluster.StartupPanel.UnitTests/DataCluster.StartupPanel.UnitTests.csproj -c Release --no-build > /tmp/datacluster-stage9-checks/task2-n1-unit-DataCluster.StartupPanel.UnitTests.log 2>&1; echo EXIT=$? >> /tmp/datacluster-stage9-checks/task2-n1-unit-DataCluster.StartupPanel.UnitTests.log
+```
+Фактический вывод: `Passed!  - Failed:     0, Passed:   154, Skipped:     0, Total:   154, Duration: 37 s - DataCluster.StartupPanel.UnitTests.dll (net11.0)`, **EXIT=0** (лог `/tmp/datacluster-stage9-checks/task2-n1-unit-DataCluster.StartupPanel.UnitTests.log`).
+`git diff --check` — без ошибок, `DIFF_CHECK_EXIT=0`; `git diff` по `SeedEnvTests.cs` содержит ровно одну заменённую строку комментария (лог `/tmp/datacluster-stage9-checks/task2-n1-verify.log`). Тестовый код и поведение не менялись — правка комментария покрыта повторным прогоном затронутого тестового проекта; существующие тесты env/`Spec_HasOnlyLoopbackBootstrapPublication_...` остаются зелёными.
