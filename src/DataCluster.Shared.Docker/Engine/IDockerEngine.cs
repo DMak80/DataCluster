@@ -135,8 +135,12 @@ public sealed record DockerSwarmNode(
 public sealed record DockerTask(string Id, string NodeId, string State, string? Host, int? PublishedPort,
     string? ContainerId = null);
 
-// Пара портов контейнер→хост (tcp).
-public sealed record PortMap(int ContainerPort, int HostPort);
+// Пара портов контейнер→хост (tcp). HostIp=null — адрес по умолчанию
+// (все интерфейсы; поле HostIp не пишется); "127.0.0.1" — публикация
+// только на host loopback. HostPort=0 — эфемерный свободный порт:
+// в PortBindings пишется HostPort="", фактический порт — из inspect.
+// В inspect HostIp нормализован: null/""/"0.0.0.0"/"::" → null.
+public sealed record PortMap(int ContainerPort, int HostPort, string? HostIp = null);
 
 // docker-факт лимитов (0 = без лимита); доменные конверсии — у потребителей (документ pg вне скоупа).
 public sealed record NodeLimits(long NanoCpus, long MemoryBytes);

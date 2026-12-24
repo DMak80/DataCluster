@@ -102,7 +102,7 @@ public sealed class DockerEngine(HttpClient httpClient, string? hostAlias) : IDo
                     continue;
                 foreach (var binding in bindings ?? [])
                     if (int.TryParse(binding.HostPort, out var hostPort))
-                        ports.Add(new PortMap(containerPort, hostPort));
+                        ports.Add(new PortMap(containerPort, hostPort, NormalizeHostIp(binding.HostIp)));
             }
 
             var networksMap = dto.NetworkSettings?.Networks ?? new Dictionary<string, NetworkDto>();
@@ -912,6 +912,11 @@ public sealed class DockerEngine(HttpClient httpClient, string? hostAlias) : IDo
                 : null;
     }
 
+    private static string? NormalizeHostIp(string? hostIp)
+        => string.IsNullOrWhiteSpace(hostIp) || hostIp is "0.0.0.0" or "::"
+            ? null
+            : hostIp;
+
     // (hostname ноды, published порт) по services×running tasks.
     private async Task<List<(string Host, int Port)>> CollectSwarmPortsAsync(CancellationToken ct)
     {
@@ -1028,7 +1033,18 @@ public sealed class DockerEngine(HttpClient httpClient, string? hostAlias) : IDo
         {
             var bindings = spec.Ports.ToDictionary(
                 p => $"{p.ContainerPort}/tcp",
-                p => new[] { new { HostPort = p.HostPort.ToString(CultureInfo.InvariantCulture) } });
+                p =>
+                {
+                    var binding = new Dictionary<string, string>
+                    {
+                        ["HostPort"] = p.HostPort > 0
+                            ? p.HostPort.ToString(CultureInfo.InvariantCulture)
+                            : string.Empty,
+                    };
+                    if (p.HostIp is not null)
+                        binding["HostIp"] = p.HostIp;
+                    return new[] { binding };
+                });
             hostConfig["PortBindings"] = bindings;
         }
 
