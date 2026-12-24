@@ -110,6 +110,8 @@ public class PasswordHandlerTests
         builder.Services.AddSingleton(new PutEtcdConfigHandler(
             new FakeEtcdGateway(new Dictionary<string, string>()),
             ["http://localhost:2379"], TimeProvider.System));
+        builder.Services.AddSingleton(new DiscoveryHandler(
+            new FakeEtcdGateway(new Dictionary<string, string>())));
         builder.Services.AddSingleton<IContainerSelfStop>(new NoopSelfStop());
         builder.Services.AddSingleton(sp => new NodeStopProcess(
             sp.GetRequiredService<IContainerSelfStop>(), "test-node"));

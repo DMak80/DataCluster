@@ -7,12 +7,13 @@ using DataCluster.EtcdNode.Core.Provisioning.Processes;
 
 namespace DataCluster.EtcdNode.App.Api;
 
-// HTTP API воркера etcd-домена (arch/etcdnode/07-api.md §1–§2, фаза 5):
+// HTTP API воркера etcd-домена (arch/etcdnode/07-api.md §1–§3, фаза 5):
 // маршруты PUT /api/etcd/config, GET /api/etcd/config, POST /api/etcd/stop,
-// POST /api/etcd/password. Метрики etcdnode_api_operations_total — метки
-// put-etcd-config, get-config, password (EtcdApiMetrics.Track — фактический
-// код, успех и ошибки); POST /api/etcd/stop счётчик не инкрементирует
-// (self-stop — вне диагностики операций API).
+// POST /api/etcd/password, GET /api/discovery/nodes (открытая зона discovery).
+// Метрики etcdnode_api_operations_total — метки put-etcd-config, get-config,
+// password, discovery-nodes (EtcdApiMetrics.Track — фактический код, успех и
+// ошибки); POST /api/etcd/stop счётчик не инкрементирует (self-stop — вне
+// диагностики операций API).
 public static class ApiModule
 {
     public static IEndpointRouteBuilder MapWorkerApi(this IEndpointRouteBuilder endpoints)
@@ -52,6 +53,23 @@ public static class ApiModule
                 metrics.Track("get-config", GetStatusCode(response));
                 return response;
             });
+
+        // GET /api/discovery/nodes — открытая зона discovery (07-api.md §3,
+        // 09-api-sections.md §1): массив живых EtcdNode из lease-ключей
+        // /etcd/api/* локального etcd агента; 200 / 503, без кэша; метрика —
+        // операция discovery-nodes (фактический код 200/503).
+        endpoints.MapGet("/api/discovery/nodes", async (
+            DiscoveryHandler handler, CancellationToken ct) =>
+        {
+            var result = await handler.HandleAsync(ct);
+            var response = result.IsSuccess
+                ? Results.Ok(result.Value)
+                : Results.Problem(
+                    statusCode: StatusCodes.Status503ServiceUnavailable,
+                    title: "Etcd unavailable", detail: result.Error!.Message);
+            metrics.Track("discovery-nodes", GetStatusCode(response));
+            return response;
+        });
 
         // POST /api/etcd/stop — 202 до останова (07-api.md §2; h-node-stop.md):
         // только переводит процесс останова в STOP_REQUESTED и отдаёт 202;

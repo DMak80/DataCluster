@@ -1,5 +1,6 @@
 using System.Net;
 using System.Text;
+using System.Text.Json;
 using Xunit;
 
 namespace DataCluster.EtcdNode.IntegrationTests.Api;
@@ -63,7 +64,7 @@ public sealed class ApiSectionsTests(EtcdNodeEnvironment env)
     }
 
     // 3. Без серта закрытый /api/* → 401; /metrics открыт → 200; discovery
-    // открыт (не 401/403), но маршрута до этапа 5 нет → 404.
+    // открыт без серта (этап 5: маршрут GET /api/discovery/nodes) → 200.
     [Fact]
     public async Task NoClientCert_ClosedApi_401_OpenZone_Not401_403()
     {
@@ -78,8 +79,8 @@ public sealed class ApiSectionsTests(EtcdNodeEnvironment env)
         config.StatusCode.Should().Be(HttpStatusCode.Unauthorized, "closed /api/* requires a client certificate");
         admin.StatusCode.Should().Be(HttpStatusCode.Unauthorized, "closed /api/* requires a client certificate");
         metrics.StatusCode.Should().Be(HttpStatusCode.OK, "/metrics is in the open zone");
-        discovery.StatusCode.Should().Be(HttpStatusCode.NotFound,
-            "GET /api/discovery/nodes is open without a cert and has no route until stage 5");
+        discovery.StatusCode.Should().Be(HttpStatusCode.OK,
+            "GET /api/discovery/nodes is open without a client certificate and is implemented by stage 5");
         ((int)discovery.StatusCode).Should().NotBe(401).And.NotBe(403);
     }
 
@@ -141,5 +142,39 @@ public sealed class ApiSectionsTests(EtcdNodeEnvironment env)
 
         anonRestart.StatusCode.Should().Be(HttpStatusCode.Unauthorized, "closed /api/* without a cert is 401 before the section check");
         anonConfig.StatusCode.Should().Be(HttpStatusCode.Unauthorized, "closed /api/* without a cert is 401 before the section check");
+    }
+
+    // 7. Дискавери на живом контуре (07-api.md §3, 09-api-sections.md §1):
+    // без клиентского серта GET возвращает все живые узлы из /etcd/api/* в
+    // порядке ключей; POST в открытую зону не входит → 401.
+    [Fact]
+    public async Task Discovery_OpenWithoutCert_ReturnsAllLiveNodes()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        using var anon = env.CreateApiClient(Node, withClientCert: false);
+
+        using var discovery = await anon.GetAsync("/api/discovery/nodes", ct);
+        discovery.StatusCode.Should().Be(HttpStatusCode.OK,
+            "GET /api/discovery/nodes is open without a client certificate");
+        using var doc = JsonDocument.Parse(await discovery.Content.ReadAsStringAsync(ct));
+        var root = doc.RootElement;
+        root.ValueKind.Should().Be(JsonValueKind.Array);
+        var nodes = root.EnumerateArray().ToArray();
+        nodes.Should().HaveCount(3);
+        nodes.Select(e => e.GetProperty("instance").GetString())
+            .Should().Equal("node1", "node2", "node3");
+        foreach (var node in nodes)
+        {
+            var instance = node.GetProperty("instance").GetString();
+            node.GetProperty("url").GetString().Should().Be($"https://{instance}:8080");
+            node.GetProperty("since_unix").GetInt64().Should().BeGreaterThan(0);
+            var thumbprint = node.GetProperty("cert_thumbprint").GetString();
+            thumbprint.Should().NotBeNull();
+            thumbprint.Should().MatchRegex("^[0-9a-f]{64}$");
+        }
+
+        using var post = await anon.PostAsync("/api/discovery/nodes", null, ct);
+        post.StatusCode.Should().Be(HttpStatusCode.Unauthorized,
+            "only GET /api/discovery/nodes is open; other methods require a client certificate");
     }
 }
