@@ -2,7 +2,6 @@ using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
 using System.Text.Json;
 using DataCluster.AdminPanel.Core;
-using DataCluster.Shared.Etcd.Client;
 
 namespace DataCluster.AdminPanel.Etcd.Parsing;
 
@@ -14,13 +13,13 @@ public sealed record WorkerCertParseResult(
     byte[]? RawData);
 
 /// <summary>
-/// Kv ключа /workers/api_tls/&lt;name&gt; → публичные метаданные серта.
+/// PanelKey ключа /workers/api_tls/&lt;name&gt; → публичные метаданные серта.
 /// Собственный key_pem здесь не читается; client_ca_pem выделяется только
 /// для серверного ключа /workers/api_tls/etcdnode.
 /// </summary>
 public static class WorkerCertParser
 {
-    public static WorkerCertParseResult Parse(string key, Kv? kv, bool extractClientCa = false)
+    public static WorkerCertParseResult Parse(string key, PanelKey? kv, bool extractClientCa = false)
     {
         if (kv is null)
             return new(null, null, null, null);

@@ -18,7 +18,7 @@ public class EtcdConfigCommandsTests
         result.Value.Nodes.Should().Be(3);
         gateway.SendCalls.Should().ContainSingle();
         gateway.SendCalls[0].Method.Should().Be(HttpMethod.Put);
-        gateway.SendCalls[0].Path.Should().Be("/api/etcd/config");
+        gateway.SendCalls[0].Path.Should().Be("/api/admin-panel/config");
         JsonSerializer.Serialize(gateway.SendCalls[0].Body).Should().Be("""{"nodes":3}""");
     }
 
@@ -52,10 +52,8 @@ public class EtcdConfigCommandsTests
 internal sealed class RecordingGateway : IWorkerApiGateway
 {
     public sealed record SendCall(HttpMethod Method, string Path, object? Body, string? RequestedBy);
-    public sealed record SendToCall(string Instance, HttpMethod Method, string Path, object? Body);
 
     public List<SendCall> SendCalls { get; } = [];
-    public List<SendToCall> SendToCalls { get; } = [];
     public WorkerApiResult? Result { get; set; }
     public Exception? Throw { get; set; }
 
@@ -66,14 +64,5 @@ internal sealed class RecordingGateway : IWorkerApiGateway
         if (Throw is not null)
             throw Throw;
         return Task.FromResult(Result ?? new WorkerApiResult(200, "{}"));
-    }
-
-    public Task<WorkerApiResult> SendToAsync(
-        string instanceId, HttpMethod method, string path, object? body, string? requestedBy, CancellationToken ct)
-    {
-        SendToCalls.Add(new(instanceId, method, path, body));
-        if (Throw is not null)
-            throw Throw;
-        return Task.FromResult(Result ?? new WorkerApiResult(202, null));
     }
 }

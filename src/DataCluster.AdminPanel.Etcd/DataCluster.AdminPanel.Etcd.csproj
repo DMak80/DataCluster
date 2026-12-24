@@ -1,11 +1,11 @@
 <Project Sdk="Microsoft.NET.Sdk">
 
-    <!-- etcd-слой панели: gateway /v3/*, парсеры, снапшот, настройки панели,
-         mTLS-грань к агентам EtcdNode (arch/adminpanel/01-architecture.md §2). -->
+    <!-- слой данных панели: клиент API EtcdNode (keys/cluster/config), парсеры,
+         снапшот, настройки панели, mTLS-грань к агентам EtcdNode
+         (arch/adminpanel/01-architecture.md §2). -->
 
     <ItemGroup>
         <ProjectReference Include="..\DataCluster.AdminPanel.Core\DataCluster.AdminPanel.Core.csproj"/>
-        <ProjectReference Include="..\DataCluster.Shared.Etcd\DataCluster.Shared.Etcd.csproj"/>
         <ProjectReference Include="..\DataCluster.Shared.Tls\DataCluster.Shared.Tls.csproj"/>
     </ItemGroup>
 

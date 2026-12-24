@@ -1,6 +1,5 @@
 using DataCluster.AdminPanel.Core;
 using DataCluster.AdminPanel.Etcd.Parsing;
-using DataCluster.Shared.Etcd.Client;
 
 namespace DataCluster.AdminPanel.UnitTests;
 
@@ -9,12 +8,12 @@ public class EtcdDomainParserTests
     [Fact]
     public void Parses_Config_And_ManagedNodes()
     {
-        var config = new Kv("/etcd/config", """{"nodes":3,"created_unix":1759330000}""", 1);
+        var config = new PanelKey("/etcd/config", """{"nodes":3,"created_unix":1759330000}""", 1);
         var nodes = new[]
         {
-            new Kv("/etcd/nodes/1/state", "RUNNING", 1),
-            new Kv("/etcd/nodes/1/placed_on", "local", 1),
-            new Kv("/etcd/nodes/2/state", "PROVISIONING", 1),
+            new PanelKey("/etcd/nodes/1/state", "RUNNING", 1),
+            new PanelKey("/etcd/nodes/1/placed_on", "local", 1),
+            new PanelKey("/etcd/nodes/2/state", "PROVISIONING", 1),
         };
 
         var (domain, errors) = EtcdDomainParser.Parse(config, nodes);
@@ -31,7 +30,7 @@ public class EtcdDomainParserTests
     public void MissingConfig_OnlyNodes()
     {
         var (domain, errors) = EtcdDomainParser.Parse(null,
-            [new Kv("/etcd/nodes/1/state", "RUNNING", 1)]);
+            [new PanelKey("/etcd/nodes/1/state", "RUNNING", 1)]);
 
         errors.Should().BeEmpty();
         domain!.DeclaredNodes.Should().BeNull();
@@ -42,8 +41,8 @@ public class EtcdDomainParserTests
     public void BrokenConfig_IsParseError_AndNodesSurvive()
     {
         var (domain, errors) = EtcdDomainParser.Parse(
-            new Kv("/etcd/config", "not-json", 1),
-            [new Kv("/etcd/nodes/1/state", "RUNNING", 1)]);
+            new PanelKey("/etcd/config", "not-json", 1),
+            [new PanelKey("/etcd/nodes/1/state", "RUNNING", 1)]);
 
         domain!.DeclaredNodes.Should().BeNull();
         domain.Nodes.Should().ContainSingle();
@@ -55,8 +54,8 @@ public class EtcdDomainParserTests
     {
         var (domain, errors) = EtcdDomainParser.Parse(null,
         [
-            new Kv("/etcd/nodes/abc/state", "RUNNING", 1),
-            new Kv("/etcd/nodes/1/usage", "5", 1),
+            new PanelKey("/etcd/nodes/abc/state", "RUNNING", 1),
+            new PanelKey("/etcd/nodes/1/usage", "5", 1),
         ]);
 
         errors.Should().BeEmpty();

@@ -1,5 +1,4 @@
 using DataCluster.AdminPanel.Core;
-using DataCluster.Shared.Etcd.Client;
 
 namespace DataCluster.AdminPanel.Etcd.Parsing;
 
@@ -9,7 +8,7 @@ namespace DataCluster.AdminPanel.Etcd.Parsing;
 /// </summary>
 public static class EtcdSnapshotsParser
 {
-    public static (EtcdSnapshotExportInfo? Info, IReadOnlyList<KeyParseError> Errors) Parse(Kv? kv)
+    public static (EtcdSnapshotExportInfo? Info, IReadOnlyList<KeyParseError> Errors) Parse(PanelKey? kv)
     {
         if (kv is null)
             return (null, []);

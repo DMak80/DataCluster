@@ -4,9 +4,9 @@ using Microsoft.Extensions.Configuration;
 namespace DataCluster.AdminPanel.Api.Configuration;
 
 /// <summary>
-/// Env-источник панели: ADMINPANEL_ETCD__ENDPOINTS__0 →
-/// AdminPanel:Etcd:Endpoints:0 и ADMINPANEL_&lt;NAME__...&gt; →
-/// AdminPanel:&lt;Name&gt;:... Наивный AddEnvironmentVariables("ADMINPANEL_")
+/// Env-источник панели: ADMINPANEL_API__ENDPOINTS__0 →
+/// AdminPanel:Api:Endpoints:0 и ADMINPANEL_&lt;NAME__...&gt; →
+/// AdminPanel:&lt;Name&gt;:...; наивный AddEnvironmentVariables("ADMINPANEL_")
 /// терял бы корень AdminPanel:.
 /// </summary>
 public static class AdminPanelEnvironmentSource

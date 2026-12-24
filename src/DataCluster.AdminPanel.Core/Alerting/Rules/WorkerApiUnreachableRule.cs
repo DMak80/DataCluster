@@ -17,7 +17,7 @@ public sealed class WorkerApiUnreachableRule : IAlertRule
             AlertSeverity.Critical,
             KindName,
             "etcdnode",
-            "EtcdNode API unreachable: discovery list is empty — contour membership mutations return 503; data reads are unaffected",
+            "EtcdNode API unreachable: discovery list is empty — data reads (keys/cluster) and contour membership mutations/config proxy return 503; snapshot stays previous",
             null,
             null,
             Hint: "no live EtcdNode API endpoints in discovery list — all entry points unanswered",

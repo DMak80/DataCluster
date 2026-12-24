@@ -1,5 +1,4 @@
 using DataCluster.AdminPanel.Core;
-using DataCluster.Shared.Etcd.Client;
 
 namespace DataCluster.AdminPanel.Etcd;
 

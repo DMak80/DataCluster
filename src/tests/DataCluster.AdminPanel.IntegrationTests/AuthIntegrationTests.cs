@@ -11,7 +11,9 @@ public class AuthIntegrationTests(EtcdContainerFixture fixture) : IClassFixture<
     {
         try
         {
-            await using var factory = new PanelFactory(fixture.Endpoint);
+            await using var agent = await FakeEtcdNodeAgent.StartAsync(
+                fixture.ServerCertPem, fixture.ServerKeyPem, fixture.CaPem, new FakeAdminPanelBackend(fixture.Keys));
+            await using var factory = new PanelFactory(agent.Url, fixture);
             await factory.EnsureRefreshedAsync(TestContext.Current.CancellationToken);
             using var client = factory.CreateClient(new Microsoft.AspNetCore.Mvc.Testing.WebApplicationFactoryClientOptions
             {
@@ -29,7 +31,7 @@ public class AuthIntegrationTests(EtcdContainerFixture fixture) : IClassFixture<
             using var meJson = JsonDocument.Parse(await me.Content.ReadAsStringAsync(TestContext.Current.CancellationToken));
             meJson.RootElement.GetProperty("authenticated").GetBoolean().Should().BeTrue();
 
-            await using var limitedFactory = new PanelFactory(fixture.Endpoint);
+            await using var limitedFactory = new PanelFactory(agent.Url, fixture);
             await limitedFactory.EnsureRefreshedAsync(TestContext.Current.CancellationToken);
             using var limited = limitedFactory.CreateClient(new Microsoft.AspNetCore.Mvc.Testing.WebApplicationFactoryClientOptions
             {

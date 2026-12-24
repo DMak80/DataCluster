@@ -68,7 +68,7 @@
 |---|---|---|
 | `etcd-unreachable` | critical | EtcdNode API недоступен ≥ 2 тиков refresher |
 | `etcd-no-quorum` | critical | raft-признаки отсутствия лидера или ошибки статуса |
-| `etcd-endpoint-down` | warning | endpoint из настроек недоступен |
+| `etcd-endpoint-down` | warning | endpoint из cluster/maintenance (EtcdStatus.Endpoints) недоступен |
 | `etcd-alarm` | critical | есть alarms etcd |
 | `snapshot-stale` | warning | снапшот старше 3×интервала refresher |
 | `etcd-snapshot-export-failed` | critical | статус DR-выгрузки `FAILED`; текст — `error` |

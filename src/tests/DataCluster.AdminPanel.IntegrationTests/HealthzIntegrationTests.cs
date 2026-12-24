@@ -9,7 +9,9 @@ public class HealthzIntegrationTests(EtcdContainerFixture fixture) : IClassFixtu
     {
         try
         {
-            await using var factory = new PanelFactory(fixture.Endpoint);
+            await using var agent = await FakeEtcdNodeAgent.StartAsync(
+                fixture.ServerCertPem, fixture.ServerKeyPem, fixture.CaPem, new FakeAdminPanelBackend(fixture.Keys));
+            await using var factory = new PanelFactory(agent.Url, fixture);
             using var client = factory.CreateClient(new Microsoft.AspNetCore.Mvc.Testing.WebApplicationFactoryClientOptions
             {
                 AllowAutoRedirect = false,

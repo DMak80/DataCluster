@@ -1,5 +1,3 @@
-using DataCluster.AdminPanel.Etcd;
-using DataCluster.AdminPanel.Etcd.Settings;
 using DataCluster.Shared.Tls;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
@@ -8,35 +6,26 @@ using Microsoft.Extensions.Options;
 namespace DataCluster.AdminPanel.Api.Https;
 
 /// <summary>
-/// Загружает серверный серт панели из /settings/adminpanel/tls/{cert,key}
-/// и публикует в PanelTlsStore. Повторная загрузка — при смене материала,
-/// а не по значению обновления etcd.
+/// Загружает серверный серт панели из env контейнера (`PanelTlsOptions`:
+/// `ADMINPANEL_TLS__CERT/KEY`) один раз при старте и публикует в `PanelTlsStore`;
+/// битая пара не публикуется.
 /// </summary>
 public sealed class PanelTlsLoader(
-    PanelSettingsStore settings,
+    IOptions<PanelTlsOptions> tls,
     PanelTlsStore store,
-    IOptions<EtcdOptions> options,
     ILogger<PanelTlsLoader> logger) : BackgroundService
 {
-    protected override async Task ExecuteAsync(CancellationToken stoppingToken)
+    protected override Task ExecuteAsync(CancellationToken stoppingToken)
     {
-        var seconds = options.Value.RefreshIntervalSeconds;
-        if (seconds <= 0)
-            seconds = 3;
-        using var timer = new PeriodicTimer(TimeSpan.FromSeconds(seconds));
-        do
-        {
-            LoadOnce();
-        }
-        while (await timer.WaitForNextTickAsync(stoppingToken));
+        LoadOnce();
+        return Task.CompletedTask;
     }
 
-    /// <summary>Публикует материал текущих настроек; битая пара не публикуется.</summary>
+    /// <summary>Публикует материал из env; битая пара не публикуется.</summary>
     public void LoadOnce()
     {
-        var current = settings.Current;
-        var certPem = current?.PanelCertPem;
-        var keyPem = current?.PanelKeyPem;
+        var certPem = tls.Value.Cert;
+        var keyPem = tls.Value.Key;
         if (string.IsNullOrWhiteSpace(certPem) || string.IsNullOrWhiteSpace(keyPem))
         {
             store.Publish(null, "missing");

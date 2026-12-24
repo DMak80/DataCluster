@@ -23,15 +23,6 @@ public static class OperationsModule
                 : Error(result.Error!);
         });
 
-        endpoints.MapPost("/api/workers/etcdnode/{id}/restart", async (
-            string id, System.Security.Claims.ClaimsPrincipal user, WorkerCommands commands, CancellationToken ct) =>
-        {
-            var result = await commands.RestartAsync(id, user.Identity?.Name ?? "adminpanel", ct);
-            return result.IsSuccess
-                ? Results.Accepted((string?)null, new { restarting = true })
-                : Error(result.Error!);
-        });
-
         endpoints.MapGet("/api/workers/etcdnode/effective-config", async (
             WorkerCommands commands, CancellationToken ct) =>
         {

@@ -1,7 +1,6 @@
 using DataCluster.AdminPanel.Core;
 using DataCluster.AdminPanel.Core.Alerting;
 using DataCluster.AdminPanel.Core.Alerting.Rules;
-using DataCluster.Shared.Etcd.Client;
 
 namespace DataCluster.AdminPanel.UnitTests;
 
@@ -15,7 +14,7 @@ public class EtcdAlarmRuleTests
         {
             EtcdStatus = TestSnapshots.HealthyEtcd(at) with
             {
-                Alarms = [new EtcdAlarm(42, EtcdAlarmType.NoSpace)],
+                Alarms = [new PanelAlarm(42, PanelAlarmType.NoSpace)],
             },
         };
 

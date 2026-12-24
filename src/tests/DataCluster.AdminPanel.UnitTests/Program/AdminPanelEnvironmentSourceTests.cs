@@ -10,20 +10,26 @@ public sealed class AdminPanelEnvironmentCollection;
 public class AdminPanelEnvironmentSourceTests
 {
     [Fact]
-    public void Maps_EndpointsArray()
+    public void Maps_AuthPasswordHashAndPanelTls()
     {
-        Environment.SetEnvironmentVariable("ADMINPANEL_ETCD__ENDPOINTS__0", "http://etcd-node-1:2379");
+        Environment.SetEnvironmentVariable("ADMINPANEL_AUTH__PASSWORD_HASH", "$sha256$x");
+        Environment.SetEnvironmentVariable("ADMINPANEL_TLS__CERT", "CERT");
+        Environment.SetEnvironmentVariable("ADMINPANEL_TLS__KEY", "KEY");
         try
         {
             var config = new ConfigurationBuilder()
                 .AddAdminPanelEnvironment()
                 .Build();
 
-            config["AdminPanel:Etcd:Endpoints:0"].Should().Be("http://etcd-node-1:2379");
+            config["AdminPanel:auth:password_hash"].Should().Be("$sha256$x");
+            config["AdminPanel:tls:cert"].Should().Be("CERT");
+            config["AdminPanel:tls:key"].Should().Be("KEY");
         }
         finally
         {
-            Environment.SetEnvironmentVariable("ADMINPANEL_ETCD__ENDPOINTS__0", null);
+            Environment.SetEnvironmentVariable("ADMINPANEL_AUTH__PASSWORD_HASH", null);
+            Environment.SetEnvironmentVariable("ADMINPANEL_TLS__CERT", null);
+            Environment.SetEnvironmentVariable("ADMINPANEL_TLS__KEY", null);
         }
     }
 

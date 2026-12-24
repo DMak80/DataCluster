@@ -2,7 +2,6 @@ using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
 using DataCluster.AdminPanel.Core;
 using DataCluster.AdminPanel.Etcd.Parsing;
-using DataCluster.Shared.Etcd.Client;
 
 namespace DataCluster.AdminPanel.UnitTests;
 
@@ -26,7 +25,7 @@ public class WorkerCertParserTests
         var (certPem, keyPem) = TestPki.Issue(Ca.CaPem, Ca.CaKeyPem, "etcdnode-api", TestPki.ServerAuth);
         var json = $$"""{"cert_pem":{{System.Text.Json.JsonSerializer.Serialize(certPem)}},"key_pem":{{System.Text.Json.JsonSerializer.Serialize(keyPem)}},"client_ca_pem":{{System.Text.Json.JsonSerializer.Serialize(Ca.CaPem)}},"updated_unix":1757000000,"updated_by":"etcdnode"}""";
 
-        var result = WorkerCertParser.Parse("/workers/api_tls/etcdnode", new Kv("/workers/api_tls/etcdnode", json, 1), extractClientCa: true);
+        var result = WorkerCertParser.Parse("/workers/api_tls/etcdnode", new PanelKey("/workers/api_tls/etcdnode", json, 1), extractClientCa: true);
 
         result.Error.Should().BeNull();
         result.Cert!.Thumbprint.Should().HaveLength(64);
@@ -39,9 +38,9 @@ public class WorkerCertParserTests
     [Fact]
     public void BrokenJsonAndPem_AreParseErrors()
     {
-        var brokenJson = WorkerCertParser.Parse("/workers/api_tls/etcdnode", new Kv("k", "{not-json", 1));
+        var brokenJson = WorkerCertParser.Parse("/workers/api_tls/etcdnode", new PanelKey("k", "{not-json", 1));
         var brokenPem = WorkerCertParser.Parse("/workers/api_tls/etcdnode",
-            new Kv("k", """{"cert_pem":"-----BEGIN CERTIFICATE-----\nZZ\n-----END CERTIFICATE-----"}""", 1));
+            new PanelKey("k", """{"cert_pem":"-----BEGIN CERTIFICATE-----\nZZ\n-----END CERTIFICATE-----"}""", 1));
 
         brokenJson.Cert.Should().BeNull();
         brokenJson.Error.Should().NotBeNull();

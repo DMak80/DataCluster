@@ -1,5 +1,4 @@
 using DataCluster.AdminPanel.Core;
-using DataCluster.Shared.Etcd.Client;
 
 namespace DataCluster.AdminPanel.UnitTests;
 
@@ -66,7 +65,7 @@ internal static class TestSnapshots
                 1,
                 1,
                 i < alive ? [] : ["connection refused"]))],
-            [new EtcdMember(leader, "etcd1", ["http://peer"], ["http://client"])],
+            [new PanelMember(leader, "etcd1", ["http://peer"], ["http://client"])],
             [],
             "http://etcd1:2379",
             false,

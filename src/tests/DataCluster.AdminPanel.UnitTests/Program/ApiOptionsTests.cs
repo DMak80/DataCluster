@@ -1,4 +1,6 @@
+using DataCluster.AdminPanel.Api.Auth;
 using DataCluster.AdminPanel.Api.Configuration;
+using DataCluster.AdminPanel.Api.Https;
 using DataCluster.AdminPanel.Etcd;
 using Microsoft.Extensions.Configuration;
 
@@ -38,6 +40,35 @@ public class ApiOptionsTests
             tls!.ClientCert.Should().Be("CERT-PEM");
             tls.ClientKey.Should().Be("KEY-PEM");
             tls.ClientCaPem.Should().Be("CA-PEM");
+        }
+        finally
+        {
+            foreach (var name in names)
+                Environment.SetEnvironmentVariable(name, null);
+        }
+    }
+
+    [Fact]
+    public void AuthPasswordHashAndPanelTls_BindFromAdminPanelEnvironment()
+    {
+        var names = new[]
+        {
+            "ADMINPANEL_AUTH__PASSWORD_HASH",
+            "ADMINPANEL_TLS__CERT",
+            "ADMINPANEL_TLS__KEY",
+        };
+        var values = new[] { "$sha256$x", "CERT", "KEY" };
+        for (var i = 0; i < names.Length; i++)
+            Environment.SetEnvironmentVariable(names[i], values[i]);
+        try
+        {
+            var config = new ConfigurationBuilder().AddAdminPanelEnvironment().Build();
+            var auth = config.GetSection("AdminPanel:Auth").Get<AuthOptions>();
+            var tls = config.GetSection("AdminPanel:Tls").Get<PanelTlsOptions>();
+
+            auth!.PasswordHash.Should().Be("$sha256$x");
+            tls!.Cert.Should().Be("CERT");
+            tls.Key.Should().Be("KEY");
         }
         finally
         {

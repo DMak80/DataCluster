@@ -1,6 +1,6 @@
 import { useState } from 'react';
-import { Alert, Badge, Button, Card, Code, Group, Modal, Stack, Table, Text, Title } from '@mantine/core';
-import { effectiveConfig, restartEtcdNode, useWorkers } from '../api/queries';
+import { Alert, Badge, Button, Card, Code, Group, Stack, Table, Text, Title } from '@mantine/core';
+import { effectiveConfig, useWorkers } from '../api/queries';
 import { LoadState } from '../components/LoadState';
 import { formatUnix, formatUptime } from '../utils/format';
 import { applyStatus } from '../utils/workerApplyStatus';
@@ -8,23 +8,12 @@ import { applyStatus } from '../utils/workerApplyStatus';
 export function WorkersPage() {
   const query = useWorkers();
   const [config, setConfig] = useState<string | null>(null);
-  const [pendingRestart, setPendingRestart] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   async function loadConfig() {
     setError(null);
     try {
       setConfig(JSON.stringify(await effectiveConfig(), null, 2));
-    } catch (e) {
-      setError(e instanceof Error ? e.message : 'Ошибка');
-    }
-  }
-
-  async function restart(id: string) {
-    setError(null);
-    try {
-      await restartEtcdNode(id);
-      await query.refetch();
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Ошибка');
     }
@@ -55,7 +44,7 @@ export function WorkersPage() {
             <Title order={4}>{worker.worker}</Title>
             {gate.reason && <Alert color="yellow" mt="sm">{gate.reason} — мутации недоступны</Alert>}
             <Table mt="sm">
-              <Table.Thead><Table.Tr><Table.Th>Инстанс</Table.Th><Table.Th>URL</Table.Th><Table.Th>Uptime</Table.Th><Table.Th>Health</Table.Th><Table.Th>Серт</Table.Th><Table.Th /></Table.Tr></Table.Thead>
+              <Table.Thead><Table.Tr><Table.Th>Инстанс</Table.Th><Table.Th>URL</Table.Th><Table.Th>Uptime</Table.Th><Table.Th>Health</Table.Th><Table.Th>Серт</Table.Th></Table.Tr></Table.Thead>
               <Table.Tbody>
                 {worker.instances.map((instance) => {
                   const status = applyStatus(worker.targetCert?.thumbprint ?? null, instance.certThumbprint);
@@ -69,11 +58,6 @@ export function WorkersPage() {
                         <Badge color={status === 'applied' ? 'green' : status === 'pending-restart' ? 'yellow' : 'gray'}>
                           {status === 'pending-restart' ? 'требуется перезапуск' : status}
                         </Badge>
-                      </Table.Td>
-                      <Table.Td>
-                        <Button size="xs" variant="light" disabled={!gate.enabled} onClick={() => setPendingRestart(instance.instance)}>
-                          Рестарт
-                        </Button>
                       </Table.Td>
                     </Table.Tr>
                   );
@@ -107,25 +91,6 @@ export function WorkersPage() {
           </Card>
         );
       })}
-
-      <Modal opened={pendingRestart !== null} onClose={() => setPendingRestart(null)} title="Подтвердите рестарт">
-        <Stack>
-          <Text>Перезапустить агент {pendingRestart}? Контейнер EtcdNode будет остановлен и поднят docker-политикой.</Text>
-          <Group justify="flex-end">
-            <Button variant="default" onClick={() => setPendingRestart(null)}>Отмена</Button>
-            <Button
-              color="red"
-              onClick={() => {
-                const id = pendingRestart;
-                setPendingRestart(null);
-                if (id) void restart(id);
-              }}
-            >
-              Рестарт
-            </Button>
-          </Group>
-        </Stack>
-      </Modal>
     </Stack>
   );
 }
