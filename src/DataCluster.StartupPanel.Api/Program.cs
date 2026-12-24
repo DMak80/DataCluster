@@ -149,3 +149,5 @@ app.Run();
 // Тело POST /api/check (arch/startup-panel/02-api.md §2.1): docker-подключение;
 // null-секции — без TLS/SSH (дефолт endpoint — локальный сокет).
 public sealed record DockerCheckRequest(DockerSettings? Docker);
+
+public partial class Program;

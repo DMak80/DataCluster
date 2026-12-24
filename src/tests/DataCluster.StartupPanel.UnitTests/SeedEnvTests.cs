@@ -3,7 +3,7 @@
 public class SeedEnvTests
 {
     private static readonly TlsPackage Tls = new("CA-PEM", "SERVER-CRT", "SERVER-KEY", "CLIENT-CRT", "CLIENT-KEY", "CA-KEY", "PANEL-CRT", "PANEL-KEY");
-    private static readonly StartupParameters PasswordParameters = new() { Network = "dc-net", NodeCount = 5, Password = "secret" };
+    private static readonly StartupParameters PasswordParameters = new() { Network = "dc-net", NodeCount = 5, Password = "secret", EtcdPassword = "etcd-secret" };
     private static readonly StartupParameters Parameters = new() { Network = "dc-net", NodeCount = 5 };
 
     [Fact]
@@ -86,6 +86,8 @@ public class SeedEnvTests
         var env = SeedSpecBuilder.BuildEnv(PasswordParameters, Tls);
         env.Values.Should().NotContain("secret");
         env.Keys.Should().NotContain("ETCDNODE_ADMINPANEL__AUTH__PASSWORD");
+        env.Values.Should().NotContain("etcd-secret");
+        env.Keys.Should().NotContain(k => k.Contains("ETCD_PASSWORD", StringComparison.OrdinalIgnoreCase));
     }
 
     [Fact]

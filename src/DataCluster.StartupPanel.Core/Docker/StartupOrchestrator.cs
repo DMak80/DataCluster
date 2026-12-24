@@ -266,6 +266,8 @@ public sealed class StartupOrchestrator
         _state.MarkRunning(step);
         if (string.IsNullOrEmpty(parameters.Password))
             throw new ApplicationException("пароль обязателен");
+        if (string.IsNullOrEmpty(parameters.EtcdPassword))
+            throw new ApplicationException("пароль etcd обязателен");
 
         var tls = parameters.TlsMode == StartupTlsMode.Import
             ? _store.Tls

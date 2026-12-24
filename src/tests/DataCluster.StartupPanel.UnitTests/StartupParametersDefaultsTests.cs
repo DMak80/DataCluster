@@ -10,6 +10,7 @@ public class StartupParametersDefaultsTests
         parameters.NodeCount.Should().Be(3);
         parameters.TlsMode.Should().Be(StartupTlsMode.Generate);
         parameters.Password.Should().BeEmpty();
+        parameters.EtcdPassword.Should().BeEmpty();
     }
 
     [Fact]

@@ -6,6 +6,7 @@ public class AdminPanelRepairTests
     private static StartupParameters Valid() => new()
     {
         Network = "dc-net", NodeCount = 3, TlsMode = StartupTlsMode.Generate, Password = "secret",
+        EtcdPassword = "etcd-secret",
     };
 
     private static (FakeStartupDocker Docker, StartupOrchestrator Orchestrator, StartupRunState State) Build(

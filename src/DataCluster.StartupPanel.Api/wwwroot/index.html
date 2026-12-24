@@ -75,7 +75,7 @@
 <body>
     <div class="header">
         <h1>Панель старта — DataCluster</h1>
-        <p>Параметры старта контура (сеть, N managed-узлов, пароль панели, TLS),
+        <p>Параметры старта контура (сеть, N managed-узлов, пароль панели, пароль etcd, TLS),
            прогон старта с online-статусами 12 шагов, self-stop и перенос
            настроек ZIP.</p>
     </div>
@@ -102,6 +102,10 @@
                 <div>
                     <label for="password">Пароль панели</label>
                     <input id="password" type="password" autocomplete="new-password" />
+                </div>
+                <div>
+                    <label for="etcd-password">Пароль etcd</label>
+                    <input id="etcd-password" type="password" autocomplete="new-password" />
                 </div>
                 <div>
                     <label for="tls-file">ZIP-архив настроек (для импорта)</label>
@@ -261,6 +265,7 @@
             $('node-count').value = p.nodeCount ?? 3;
             $('tls-mode').value = p.tlsMode ?? 'Generate';
             $('password').value = p.password ?? '';
+            $('etcd-password').value = p.etcdPassword ?? '';
             fillDocker(p.docker);
         };
 
@@ -270,6 +275,7 @@
                 nodeCount: parseInt($('node-count').value, 10),
                 tlsMode: $('tls-mode').value,
                 password: $('password').value,
+                etcdPassword: $('etcd-password').value,
                 docker: collectDocker(),
             };
             const response = await fetch('/api/startup', {

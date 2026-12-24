@@ -6,6 +6,7 @@ public class PanelReadyTests
     private static StartupParameters Valid(int nodeCount = 3) => new()
     {
         Network = "dc-net", NodeCount = nodeCount, TlsMode = StartupTlsMode.Generate, Password = "secret",
+        EtcdPassword = "etcd-secret",
     };
 
     private static (FakeStartupDocker Docker, StartupOrchestrator Orchestrator, StartupRunState State) Build(
@@ -52,6 +53,58 @@ public class PanelReadyTests
         await WaitFinishedAsync(orchestrator);
 
         Step(state, StepIds.TlsSettings).Detail.Should().NotContain("secret");
+    }
+
+    [Fact]
+    public async Task TlsSettings_EmptyEtcdPassword_FailsWithDetailEtcdPasswordRequired()
+    {
+        var parameters = Valid();
+        parameters.EtcdPassword = string.Empty;
+        var store = new StartupParametersStore();
+        var docker = new FakeStartupDocker { Images = { StartupDefaults.Image, FakeStartupDocker.AdminPanelImage } };
+        var state = new StartupRunState();
+        var orchestrator = new StartupOrchestrator(store, state, _ => docker);
+
+        orchestrator.TryStart(parameters).Should().BeTrue();
+        await WaitFinishedAsync(orchestrator);
+
+        Step(state, StepIds.TlsSettings).State.Should().Be(StartupStepState.Failed);
+        Step(state, StepIds.TlsSettings).Detail.Should().Be("пароль etcd обязателен");
+        state.Snapshot().Run.Should().Be(StartupRunStatus.Failed);
+        store.Tls.Should().BeNull();
+        docker.Created.Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task TlsSettings_DetailDoesNotContainEtcdPassword()
+    {
+        var (_, orchestrator, state) = Build();
+        orchestrator.TryStart(Valid()).Should().BeTrue();
+        await WaitFinishedAsync(orchestrator);
+
+        Step(state, StepIds.TlsSettings).Detail.Should().NotContain("etcd-secret");
+    }
+
+    [Fact]
+    public async Task AlreadyRunning_EmptyEtcdPassword_IsNotValidated()
+    {
+        var docker = new FakeStartupDocker { Images = { StartupDefaults.Image, FakeStartupDocker.AdminPanelImage } };
+        docker.Networks.Add("dc-net");
+        for (var k = 1; k <= 3; k++)
+            docker.Containers[$"etcd-node-{k}"] =
+                new FakeStartupDocker.ContainerRecord($"etcd-node-{k}", "running", ["dc-net"]);
+        docker.Containers[FakeStartupDocker.AdminPanelName] = new FakeStartupDocker.ContainerRecord(
+            FakeStartupDocker.AdminPanelName, "running", ["dc-net"], HealthStatus: "healthy");
+        var parameters = Valid();
+        parameters.Password = string.Empty;
+        parameters.EtcdPassword = string.Empty;
+        var (_, orchestrator, state) = Build(docker);
+
+        orchestrator.TryStart(parameters).Should().BeTrue();
+        await WaitFinishedAsync(orchestrator);
+
+        state.Snapshot().Run.Should().Be(StartupRunStatus.Completed);
+        Step(state, StepIds.AlreadyRunning).Detail.Should().Contain("уже запущен");
     }
 
     [Fact]

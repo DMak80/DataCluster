@@ -61,6 +61,33 @@ public class StartupZipCodecTests
     }
 
     [Fact]
+    public void Export_SettingsJson_ContainsEtcdPassword()
+    {
+        var parameters = new StartupParameters { EtcdPassword = "etcd-secret" };
+        ReadSettingsJson(StartupZipCodec.Export(parameters, Tls))
+            .Should().Contain("\"etcdPassword\":\"etcd-secret\"");
+    }
+
+    [Fact]
+    public void Roundtrip_KeepsEtcdPassword()
+    {
+        var parameters = new StartupParameters { Network = "dc-net", EtcdPassword = "etcd-secret" };
+        var (imported, _) = StartupZipCodec.Import(
+            new MemoryStream(StartupZipCodec.Export(parameters, Tls)));
+        imported.EtcdPassword.Should().Be("etcd-secret");
+    }
+
+    [Fact]
+    public void Import_ArchiveWithoutEtcdPassword_DefaultsToEmpty()
+    {
+        const string legacy = "{\"Network\":\"legacy-net\",\"NodeCount\":5,"
+            + "\"TlsMode\":\"Generate\",\"Password\":\"secret\","
+            + "\"Docker\":{\"ConnectionType\":\"Unix\",\"Endpoint\":\"unix:///var/run/docker.sock\"}}";
+        var (imported, _) = StartupZipCodec.Import(new MemoryStream(BuildZipWithSettings(legacy)));
+        imported.EtcdPassword.Should().BeEmpty();
+    }
+
+    [Fact]
     public void Import_WithoutCaKey_IsRejected()
     {
         var archive = StartupZipCodec.Export(new StartupParameters(), Tls);

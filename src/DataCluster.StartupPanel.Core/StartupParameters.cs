@@ -21,6 +21,11 @@ public sealed class StartupParameters
     /// settings.json ZIP; в логи и detail не пишется.</summary>
     public string Password { get; set; } = string.Empty;
 
+    /// <summary>Пароль etcd (root) — задаёт оператор; только память панели;
+    /// открытое значение — settings.json ZIP; в логи, detail и env не пишется
+    /// (arch/startup-panel/02-api.md §2, 04-tls-zip.md §2).</summary>
+    public string EtcdPassword { get; set; } = string.Empty;
+
     /// <summary>Режим TLS: генерация пакета панелью или импортированный ZIP.</summary>
     [JsonConverter(typeof(JsonStringEnumConverter))]
     public StartupTlsMode TlsMode { get; set; } = StartupTlsMode.Generate;

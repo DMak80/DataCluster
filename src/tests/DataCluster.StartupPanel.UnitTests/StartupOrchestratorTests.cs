@@ -6,6 +6,7 @@ public class StartupOrchestratorTests
     private static StartupParameters Valid(int nodeCount = 3) => new()
     {
         Network = "dc-net", NodeCount = nodeCount, TlsMode = StartupTlsMode.Generate, Password = "secret",
+        EtcdPassword = "etcd-secret",
     };
 
     private static (FakeStartupDocker Docker, StartupOrchestrator Orchestrator, StartupRunState State)
