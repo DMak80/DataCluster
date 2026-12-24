@@ -34,7 +34,7 @@ maintenance). [→ 4]», раскрытой в спеке §4.1–§4.5, §5.2, 
 [`arch/etcdnode/09-api-sections.md`](../../../../arch/etcdnode/09-api-sections.md)
 §2, §5–§6,
 [`arch/adminpanel/02-etcd-contract.md`](../../../../arch/adminpanel/02-etcd-contract.md)
-§1–§3, §6, с опорой на существующий код
+§1–§3, §6–§7, с опорой на существующий код
 `src/DataCluster.EtcdNode.App/Api/**`, `Program.cs`,
 `src/DataCluster.Shared.Etcd/**` и тесты EtcdNode.
 
@@ -98,8 +98,11 @@ maintenance). [→ 4]», раскрытой в спеке §4.1–§4.5, §5.2, 
 9. **Канон до кода** — задача 0 уточняет `07-api.md` §2 (тела операций,
    коды `GET /api/admin-panel/config`, форматы `keys`/`cluster/*`),
    `09-api-sections.md` §5 (точные правила redaction и сериализации),
-   `08-operability.md` §4 (метки операций счётчика). Остальной канон этапа 6
-   уже соответствует цели и не меняется.
+   `08-operability.md` §4 (метки операций счётчика) и строку 111
+   `arch/adminpanel/02-etcd-contract.md` §7 (согласовать «битый JSON» с
+   правилом `09` §5: `{"key","error"}` только для секретного значения,
+   несекретный битый JSON — raw base64). Остальной канон этапа 6 уже
+   соответствует цели и не меняется.
 
 ### 1.2. Что НЕ делается (вне этапа 6)
 
@@ -114,8 +117,10 @@ maintenance). [→ 4]», раскрытой в спеке §4.1–§4.5, §5.2, 
   discovery раз в 5 с и хранение последнего списка, клиентский серт из env,
   чтение ключей и кластерных метаданных через API, удаление etcd-клиента
   панели — не входят. Код `src/DataCluster.AdminPanel.*`,
-  `src/DataCluster.StartupPanel.*`, `arch/adminpanel/**` не меняется; канон
-  панели только читается для сверки форматов.
+  `src/DataCluster.StartupPanel.*`, `arch/adminpanel/**` не меняется (кроме
+  строки 111 `arch/adminpanel/02-etcd-contract.md` §7, согласуемой задачей
+  0 с `09` §5); канон панели в остальном только читается для сверки
+  форматов.
 - **Этап 12** — харнесс в роли seed целиком; **этап 13** — интеграционная
   приёмка по всем покрытиям §6.2 и приёмочный прогон стартовой панели — не
   входят. В этапе 6 переиспользуются существующие фикстуры
@@ -142,8 +147,8 @@ maintenance). [→ 4]», раскрытой в спеке §4.1–§4.5, §5.2, 
 1. Все задачи §5 выполнены в порядке графа (задача 0 → 1 → 2 → 3 → 4 → 5).
 2. Канон обновлён ДО кода (задача 0): `arch/etcdnode/07-api.md` §2,
    `arch/etcdnode/09-api-sections.md` §5, `arch/etcdnode/08-operability.md`
-   §4 дополнены ровно в объёме задачи 0; остальные документы `arch/**` не
-   меняются.
+   §4 и строка 111 `arch/adminpanel/02-etcd-contract.md` §7 обновлены ровно
+   в объёме задачи 0; остальные документы `arch/**` не меняются.
 3. В коде: все 6 маршрутов `/api/admin-panel/*` реализованы в `ApiModule`
    с кодами и телами §3; обработчики `AdminPanelKeysHandler`,
    `AdminPanelClusterHandler`, `AdminPanelKeyPolicy` созданы;
@@ -156,8 +161,8 @@ maintenance). [→ 4]», раскрытой в спеке §4.1–§4.5, §5.2, 
    `DataCluster.EtcdNode.UnitTests` — 491 passed / 0 failed / 0 skipped
    (база 469: +9 `AdminPanelKeysHandlerTests`, +6
    `AdminPanelClusterHandlerTests`, +7 `AdminPanelRouteTests`);
-   `DataCluster.EtcdNode.IntegrationTests` — 91 passed / 0 failed / 0 skipped
-   (база 77: +4 `AdminPanelConfigEndpointTests`, +6
+   `DataCluster.EtcdNode.IntegrationTests` — 92 passed / 0 failed / 0 skipped
+   (база 77: +5 `AdminPanelConfigEndpointTests`, +6
    `AdminPanelKeysEndpointTests`, +4 `AdminPanelClusterEndpointTests`;
    `ApiSectionsTests` 7 тестов обновлены без изменения счётчика); остальные
    юнит-серии без изменений счётчиков (Shared.Core 70, Shared.Docker 82,
@@ -169,7 +174,7 @@ maintenance). [→ 4]», раскрытой в спеке §4.1–§4.5, §5.2, 
    `--no-build` — отдельными командами, env-префикс при команде, полные
    логи в файлы `/tmp/datacluster-stage6-checks`, зачистка и телеметрия по
    AGENTS.md/TESTS.md, скипов нет.
-6. Границы диффа: ровно пути из §6 п.1 (3 файла `arch/`, 8 файлов
+6. Границы диффа: ровно пути из §6 п.1 (4 файла `arch/`, 8 файлов
    `src/`-продакшна, 11 тестовых файлов, план этапа и отчёт ревью).
    `src/DataCluster.EtcdNode.Core/**`, `src/DataCluster.AdminPanel.*/**`,
    `src/DataCluster.StartupPanel.*/**`, `deploy/**`, `docker/**`,
@@ -338,6 +343,7 @@ maintenance). [→ 4]», раскрытой в спеке §4.1–§4.5, §5.2, 
 | `arch/etcdnode/07-api.md` §2 (строки 47–52, 94–116) | строка 47: `GET /api/admin-panel/config` — код `200` (без 503); тела `keys`, `members`, `alarms`, `maintenance` дополняются точными правилами валидации/форматов/порядка/503 | 0 |
 | `arch/etcdnode/09-api-sections.md` §5 (строки 73–88) | точные правила redaction: какие поля вырезаются по ключам, компактная JSON-сериализация, не-JSON-объект → `error` без значения, фиксированный текст ошибки | 0 |
 | `arch/etcdnode/08-operability.md` §4 (строки 95–100) | перечень меток `operation` счётчика, включая 6 новых меток панели | 0 |
+| `arch/adminpanel/02-etcd-contract.md` §7 (строка 111) | строка «битый JSON»: `{"key","error"}` только для секретного значения, не являющегося JSON-объектом; несекретный битый JSON — raw base64 и ошибка парсинга панели | 0 |
 | `src/DataCluster.Shared.Etcd/Client/Kv.cs` | `Kv` получает `ulong Version = 0` (необязательный параметр, обратная совместимость) | 1 |
 | `src/DataCluster.Shared.Etcd/Client/EtcdGateway.cs` | `RangeAsync`/`GetAsync` читают и маппят `version` из ответа etcd; `RangeKv` получает `Version` | 1 |
 | `src/tests/DataCluster.Shared.Etcd.UnitTests/EtcdGatewayTests.cs` | существующие `Range_DecodesBase64Kvs`/`Get_SingleKey_DecodesKvOrNull` расширяются полем `version` (без изменения числа тестов) | 1 |
@@ -353,7 +359,7 @@ maintenance). [→ 4]», раскрытой в спеке §4.1–§4.5, §5.2, 
 | `src/tests/DataCluster.EtcdNode.UnitTests/App/PasswordHandlerTests.cs` | только регистрация новых зависимостей в `StartHost`; 12 сценариев без изменений | 4 |
 | `src/tests/DataCluster.EtcdNode.UnitTests/App/DiscoveryRouteTests.cs` | только регистрация новых зависимостей в `StartHostAsync`; 2 сценария без изменений | 4 |
 | `src/tests/DataCluster.EtcdNode.UnitTests/App/AdminPanelRouteTests.cs` | создаётся: 7 юнит-тестов маршрутов/метрик на Kestrel-хосте | 4 |
-| `src/tests/DataCluster.EtcdNode.IntegrationTests/Api/AdminPanelConfigEndpointTests.cs` | создаётся: 4 WAF-теста config | 4 |
+| `src/tests/DataCluster.EtcdNode.IntegrationTests/Api/AdminPanelConfigEndpointTests.cs` | создаётся: 5 WAF-тестов config (включая `GET` при мёртвом etcd → 200) | 4 |
 | `src/tests/DataCluster.EtcdNode.IntegrationTests/Api/AdminPanelKeysEndpointTests.cs` | создаётся: 6 WAF-тестов keys/redaction | 4 |
 | `src/tests/DataCluster.EtcdNode.IntegrationTests/Api/AdminPanelClusterEndpointTests.cs` | создаётся: 4 WAF-теста cluster | 4 |
 | `src/tests/DataCluster.EtcdNode.IntegrationTests/Api/ApiSectionsTests.cs` | тесты 1–3: CN `adminpanel` на всех операциях панели, CN `etcdnode` → 403, без серта → 401; счётчик 7 без изменений | 4 |
@@ -364,8 +370,8 @@ maintenance). [→ 4]», раскрытой в спеке §4.1–§4.5, §5.2, 
 Канон этапа 6 в основном уже приведён к итоговому состоянию этапами 1–2
 (секция панели и CN `adminpanel` — `09` §2; маршруты и тела — `07` §2;
 redaction — `09` §5; контракт потребителя — `arch/adminpanel/02-etcd-contract.md`
-§1–§3, §6). При сверке на HEAD `b81e26c` выявлены недомолвки и одно
-противоречие, которые задача 0 фиксирует в каноне **до кода** (spec-first):
+§1–§3, §6–§7). При сверке на HEAD `b81e26c` выявлены недомолвки и
+противоречия, которые задача 0 фиксирует в каноне **до кода** (spec-first):
 
 1. **`GET /api/admin-panel/config` и код 503.** Таблица `07-api.md` §2
    (строка 47) перечисляет для `GET /api/admin-panel/config` коды `200, 503`,
@@ -413,10 +419,22 @@ redaction — `09` §5; контракт потребителя — `arch/adminp
    `discovery-nodes`; `code` — фактический код ответа обработчика; `POST
    /api/etcd/stop` не учитывается. `EtcdApiMetrics.Track` не меняет
    сигнатуру.
+5. **`arch/adminpanel/02-etcd-contract.md` §7 — «битый JSON».** Строка 111
+   (`| битый JSON | элемент {"key","error"} в ответе keys ... |`) без
+   оговорки относит любой битый JSON к `{"key","error"}`, тогда как новое
+   правило `09` §5 и `07` §2 (п. 2) отдаёт `{"key","error"}` только для
+   значения, которое обязательно редактировать (секретный ключ), и не
+   является JSON-объектом; несекретный битый JSON возвращается как есть
+   (raw base64). Задача 0 уточняет строку 111: `{"key","error"}` — только
+   для редактируемого секретного значения, не являющегося JSON-объектом;
+   несекретный битый JSON приходит raw base64 и разбирается панелью как
+   ошибка парсинга. Это устраняет противоречие канона потребителя с `09`
+   §5; код панели этапов 10–11 не меняется.
 
 Остальной канон этапа 6 (`07` §1, §3–§4; `09` §1–§4, §6–§7; `00` §1, §7;
-`08` §5, §7; `10` §2, §5, §8; `arch/adminpanel/**`) уже соответствует цели
-и в этапе 6 НЕ меняется. В `docs/**` этап 6 меняет только этот план
+`08` §5, §7; `10` §2, §5, §8; `arch/adminpanel/**`, кроме строки 111
+`02-etcd-contract.md` §7, которая правится задачей 0) уже соответствует
+цели и в этапе 6 НЕ меняется. В `docs/**` этап 6 меняет только этот план
 (`stage-6/plan.md`; отчёт ревью `stage-6/review.md` пишет ревьюер); спека,
 черновик и планы этапов 1–5 не правятся.
 
@@ -427,7 +445,7 @@ redaction — `09` §5; контракт потребителя — `arch/adminp
   панели, который ведёт в секцию `etcd` — путь панели меняется на этапе
   11): по спеке §5.2/§7 переход панели на API — этапы 10–11. Код и тесты
   AdminPanel (96) в этапе 6 не меняются; серверные форматы сверяются с
-  `arch/adminpanel/02-etcd-contract.md` §1–§3, §6.
+  `arch/adminpanel/02-etcd-contract.md` §1–§3, §6–§7.
 - Этап 7 (политика контейнеров и серт) не входит; этап 6 не меняет
   выпуск/передачу сертов, только редактирует их значения в `keys`.
 - Этапы 8–9, 12–13 не входят; харнесс/фикстуры этапа 6 переиспользуют
@@ -584,7 +602,7 @@ redaction — `09` §5; контракт потребителя — `arch/adminp
 | `UnitTests/App/DiscoveryRouteTests.cs` | только регистрация тех же зависимостей в `StartHostAsync`; 2 сценария без изменений | 0 |
 | `UnitTests/App/ApiSectionsMiddlewareTests.cs` | не меняется (заглушки секции уже есть) | 0 (30) |
 | `UnitTests/Fakes/FakeEtcdGateway.cs` | аддитивное расширение (см. задачи 2–3) | 0 |
-| `IntegrationTests/Api/AdminPanelConfigEndpointTests.cs` (новый, WAF `EtcdApiFixture`) | 4 факта config | +4 |
+| `IntegrationTests/Api/AdminPanelConfigEndpointTests.cs` (новый, WAF `EtcdApiFixture`) | 5 фактов config | +5 |
 | `IntegrationTests/Api/AdminPanelKeysEndpointTests.cs` (новый, WAF `EtcdApiFixture`) | 6 фактов keys/redaction | +6 |
 | `IntegrationTests/Api/AdminPanelClusterEndpointTests.cs` (новый, WAF `EtcdApiFixture`) | 4 факта cluster | +4 |
 | `IntegrationTests/Api/ApiSectionsTests.cs` | тесты 1–3 расширены на все операции панели; тест 2: 404 → 200/400/200 | 0 (7) |
@@ -600,10 +618,10 @@ redaction — `09` §5; контракт потребителя — `arch/adminp
 | После задачи 1 | 469 | 77 | 126 (2 существующих теста расширены) | без изменений |
 | После задачи 2 | 478 (469 + 9) | 77 | 126 | без изменений |
 | После задачи 3 | 484 (478 + 6) | 77 | 126 | без изменений |
-| После задачи 4 | 491 (484 + 7) | 91 (77 + 4 + 6 + 4) — полный прогон в задаче 5 | 126 | без изменений |
-| После задачи 5 | 491 | 91 | 126 | 70 / 82 / 28 / 96 / 110 |
+| После задачи 4 | 491 (484 + 7) | 92 (77 + 5 + 6 + 4) — полный прогон в задаче 5 | 126 | без изменений |
+| После задачи 5 | 491 | 92 | 126 | 70 / 82 / 28 / 96 / 110 |
 
-Арифметика: `469 + 9 + 6 + 7 = 491`; `77 + 4 + 6 + 4 = 91`;
+Арифметика: `469 + 9 + 6 + 7 = 491`; `77 + 5 + 6 + 4 = 92`;
 `ApiSectionsTests`: 7 без изменения счётчика; `PasswordHandlerTests`: 12;
 `DiscoveryRouteTests`: 2; `ApiSectionsMiddlewareTests`: 30; `EtcdApiTests`:
 11.
@@ -621,11 +639,11 @@ redaction — `09` §5; контракт потребителя — `arch/adminp
 | §5.2 | Чтение панели через `keys` и `/cluster/*`; запись config через `PUT /api/admin-panel/config`; эффективный конфиг — `GET /api/admin-panel/config`; панель не вызывает старт/стоп | 0, 4 (серверные маршруты config/keys/cluster) | этапы 10–11 (перевод AdminPanel на API, удаление etcd-клиента), 13 |
 | §6.2 «Секции и авторизация» | CN `adminpanel` → `/api/admin-panel/*` разрешена, чужая секция — 403, без серта — 401; открытые зоны не меняются | 4 (обновление `ApiSectionsTests` тесты 1–3; `ApiSectionsMiddlewareTests` без изменений) | этап 13 (общая приёмка) |
 | §6.2 «Чтение ключей панелью» | Фильтрация по префиксам (пока список = все ключи); кластерные метаданные | 0, 1, 2, 3, 4, 5 (юниты, WAF, живой CN; redaction §09 §5) | этапы 10–11 (потребитель), 13 |
-| §6.3 | Юнит-серии EtcdNode/панелей; `E2ePrepare` три образа → интеграция на свежем Release | 5 (Release 0/0, юниты 126/491/70/82/28/96/110, E2ePrepare, интеграция 91/0/0, зачистка) | этап 13 (приёмочный прогон стартовой панели) |
+| §6.3 | Юнит-серии EtcdNode/панелей; `E2ePrepare` три образа → интеграция на свежем Release | 5 (Release 0/0, юниты 126/491/70/82/28/96/110, E2ePrepare, интеграция 92/0/0, зачистка) | этап 13 (приёмочный прогон стартовой панели) |
 | `07-api.md` §2 (строки 47–52, 94–116) | Коды и тела 6 операций панели; redaction-ссылка | 0 (уточнения/исправление кода GET config), 2, 3, 4 | — |
 | `09-api-sections.md` §2, §5–§6 | CN `adminpanel`; redaction секретов; коды/запреты | 0 (точные правила redaction), 2 (redaction), 4 (CN-тесты, 401/403/404 не меняются) | — |
 | `08-operability.md` §4 | Счётчик `etcdnode_api_operations_total{operation,code}` — операции API по эндпоинтам и фактическим кодам | 0 (перечень меток), 4 (`ApiModule`, комментарий `EtcdApiMetrics`, `AdminPanelRouteTests`) | — |
-| `arch/adminpanel/02-etcd-contract.md` §1–§3, §6 | Транспорт панели — только API; читаемые ключи через `keys`; кластерные метаданные через `/cluster/*`; мутации config через `PUT /api/admin-panel/config` | 0 (сверка форматов), 2, 3, 4 (серверная сторона контракта) | этапы 10–11 (реализация потребителя в AdminPanel), 13 |
+| `arch/adminpanel/02-etcd-contract.md` §1–§3, §6–§7 | Транспорт панели — только API; читаемые ключи через `keys`; кластерные метаданные через `/cluster/*`; мутации config через `PUT /api/admin-panel/config`; «битый JSON» согласован с `09` §5 | 0 (сверка форматов и строка 111), 2, 3, 4 (серверная сторона контракта) | этапы 10–11 (реализация потребителя в AdminPanel), 13 |
 | `00-etcd-contract.md` §1, §7 | Форматы ключей `/etcd/*`, `/workers/api_tls/**`, `/settings/**`; redaction серверного/клиентского сертов | 0, 2 (redaction по ключам), 4 (WAF на реальном etcd) | этап 7 (передача серта через env), 10–11 |
 | `10-etcd-auth.md` §2, §5, §8 | Вызовы etcd агента с кредами root; maintenance status — без auth; пароль не логируется/не возвращается | 2, 3, 4 (gateway с кредами; `StatusAsync` анонимный), 5 (проверка секретов) | — |
 | `07-api.md` §3 | Discovery не меняется | — | этап 5 принят |
@@ -647,7 +665,7 @@ redaction — `09` §5; контракт потребителя — `arch/adminp
   status).
 - **Задача 4** — после задачи 3: маршруты `/api/admin-panel/*` в
   `ApiModule`, DI в `Program.cs` и двух тест-хостах, метрики, 7 юнит-тестов
-  маршрутов, 14 WAF-интеграционных тестов, обновление `ApiSectionsTests`.
+  маршрутов, 15 WAF-интеграционных тестов, обновление `ApiSectionsTests`.
 - **Задача 5** — после задачи 4: сквозная сверка, гейты §6, зачистка.
 
 Параллельных задач нет: задачи 2 и 3 обе расширяют `FakeEtcdGateway` и
@@ -663,18 +681,21 @@ redaction — `09` §5; контракт потребителя — `arch/adminp
 
 ### Задача 0 — уточнения канона операций панели (spec-first), первой
 
-**Цель:** зафиксировать в каноне до кода недомолвки и противоречие контракта
+**Цель:** зафиксировать в каноне до кода недомолвки и противоречия контракта
 операций `/api/admin-panel/*` (код `GET /api/admin-panel/config`, валидация и
 формат `keys`, правила redaction, форматы/порядок/частичный отказ
-`cluster/*`, метки счётчика), не меняя остальной канон.
+`cluster/*`, метки счётчика, согласование «битого JSON» в контракте
+потребителя), не меняя остальной канон.
 
 **Файлы:**
 - `arch/etcdnode/07-api.md` (строки 47, 104–116);
 - `arch/etcdnode/09-api-sections.md` (строки 75–88);
-- `arch/etcdnode/08-operability.md` (строки 95–100).
+- `arch/etcdnode/08-operability.md` (строки 95–100);
+- `arch/adminpanel/02-etcd-contract.md` (строка 111, §7).
 
 **Не менять:** `arch/etcdnode/{00-etcd-contract.md,01-agent.md,06-node-supervision.md,10-etcd-auth.md}`,
-`arch/adminpanel/**`, `arch/startup-panel/**`, `docs/superpowers/**/spec.md`,
+`arch/adminpanel/{01-architecture.md,03-panels.md,README.md}`,
+`arch/startup-panel/**`, `docs/superpowers/**/spec.md`,
 `docs/superpowers/**/draft.md`, планы этапов 1–5, любой код `src/**`.
 
 **Точный состав изменений:**
@@ -789,6 +810,21 @@ redaction — `09` §5; контракт потребителя — `arch/adminp
    ```
    Остальные факты `08` §4 не дублировать; метки новых операций — только
    здесь (и в комментарии `EtcdApiMetrics.cs`, задача 4).
+6. В `arch/adminpanel/02-etcd-contract.md` §7 (строка 111 таблицы «Обработка
+   сбоев») заменить строку
+   ```
+   | битый JSON | элемент `{"key","error"}` в ответе `keys` ([../etcdnode/09-api-sections.md](../etcdnode/09-api-sections.md) §5) |
+   ```
+   на
+   ```
+   | битый JSON | только для редактируемого секретного значения (ключа, требующего redaction), не являющегося JSON-объектом, — элемент `{"key","error"}` без `value_b64`; несекретный битый JSON приходит как есть (raw base64) и разбирается панелью как ошибка парсинга ([../etcdnode/09-api-sections.md](../etcdnode/09-api-sections.md) §5) |
+   ```
+   Ссылка на `09` §5 сохраняется (соседний уровень: `arch/adminpanel` →
+   `../etcdnode/09-api-sections.md`), остальные строки таблицы и §1–§6
+   `02-etcd-contract.md` не меняются. Это согласует канон потребителя с
+   правилом `09` §5 и `07` §2: `{"key","error"}` — только для секретного
+   значения, не являющегося JSON-объектом; несекретный битый JSON — raw
+   base64.
 
 **TDD-фазы (проверки канона):**
 - Красная (до правок):
@@ -799,7 +835,9 @@ redaction — `09` §5; контракт потребителя — `arch/adminp
   - `grep -n 'любой другой ключ под\|фиксированный' arch/etcdnode/09-api-sections.md`
     — пусто (exit 1);
   - `grep -n 'admin-cluster-members' arch/etcdnode/08-operability.md` —
-    пусто (exit 1).
+    пусто (exit 1);
+  - `grep -n 'секретного значения' arch/adminpanel/02-etcd-contract.md` —
+    пусто (exit 1; старая строка 111 «битый JSON» без оговорки).
 - Зелёная (после правок):
   - `grep -n 'GET /api/admin-panel/config.*200, 503' arch/etcdnode/07-api.md`
     — пусто;
@@ -809,22 +847,30 @@ redaction — `09` §5; контракт потребителя — `arch/adminp
     — обе фразы;
   - `grep -n 'admin-cluster-members\|admin-keys\|admin-put-config' arch/etcdnode/08-operability.md`
     — все три в §4;
+  - `grep -n 'секретного значения' arch/adminpanel/02-etcd-contract.md` —
+    строка 111 §7 (и/или новые строки таблицы) с оговоркой «только для
+    редактируемого секретного значения»; `grep -n 'raw base64'
+    arch/adminpanel/02-etcd-contract.md` — строка 111;
   - `git diff --check` — без ошибок; `git diff --stat -- arch/` — ровно
-    3 файла: `07-api.md`, `08-operability.md`, `09-api-sections.md`.
+    4 файла: `arch/etcdnode/{07-api.md,08-operability.md,09-api-sections.md}`
+    и `arch/adminpanel/02-etcd-contract.md`.
 
 **Негативные/граничные:** не менять `07` §1/§3/§4, `09` §1–§4/§6–§7,
-`00`/`01`/`10`, `arch/adminpanel/**`; не дублировать таблицу redaction и
-формат ответа в двух местах (форма `keys` — в `07`, правила redaction — в
-`09`); не вводить новые коды/маршруты/метрики, не описанные спекой; не
-менять строку `PUT /api/admin-panel/config` (`200, 400, 409, 503`).
+`00`/`01`/`10`, `arch/adminpanel/{01-architecture.md,03-panels.md,README.md}`
+и другие строки `02-etcd-contract.md` кроме строки 111; не дублировать
+таблицу redaction и формат ответа в двух местах (форма `keys` — в `07`,
+правила redaction — в `09`); не вводить новые коды/маршруты/метрики, не
+описанные спекой; не менять строку `PUT /api/admin-panel/config` (`200, 400,
+409, 503`).
 
-**Проверка:** команды выше; `git status --short` — изменены только три
-документа `arch/etcdnode/{07-api.md,08-operability.md,09-api-sections.md}`
-(плюс план `stage-6/plan.md`, который ведёт субагент плана).
+**Проверка:** команды выше; `git status --short` — изменены только четыре
+документа `arch/etcdnode/{07-api.md,08-operability.md,09-api-sections.md}` и
+`arch/adminpanel/02-etcd-contract.md` (плюс план `stage-6/plan.md`, который
+ведёт субагент плана).
 
-**Критерий готовности/провала:** готово — правки внесены в 3 файла канона,
+**Критерий готовности/провала:** готово — правки внесены в 4 файла канона,
 grep-проверки зелёные, ссылки иерархичны, дублирования нет; провал — любая
-правка вне трёх документов, противоречие `07`/`09`/`08`/спеке или
+правка вне четырёх документов, противоречие `07`/`09`/`08`/`02`/спеке или
 неоднозначная формулировка.
 
 ### Задача 1 — `Kv.Version` и маппинг `version` в `EtcdGateway` (после задачи 0)
@@ -880,10 +926,13 @@ grep-проверки зелёные, ссылки иерархичны, дуб�
      `present.Value!.Version.Should().Be(5);`.
 
 **TDD-фазы:**
-- Красная: сначала внести п. 3 (тесты), `Kv.Version` ещё нет;
-  `dotnet test src/tests/DataCluster.Shared.Etcd.UnitTests/DataCluster.Shared.Etcd.UnitTests.csproj -c Release --filter "FullyQualifiedName~EtcdGatewayTests"`
-  падает компиляцией `error CS1061: 'Kv' does not contain a definition for
-  'Version'` (ожидается ненулевой `EXIT`).
+- Красная: сначала внести п. 3 (тесты), `Kv.Version` ещё нет; отдельной
+  командой `dotnet build src/tests/DataCluster.Shared.Etcd.UnitTests/DataCluster.Shared.Etcd.UnitTests.csproj -c Release`
+  (env-префикс §6, лог `/tmp/datacluster-stage6-checks/red-task1-build.log`)
+  — сборка падает компиляцией `error CS1061: 'Kv' does not contain a
+  definition for 'Version'`, ожидается ненулевой `EXIT`; `dotnet test` в
+  красной фазе не запускается (сборка и тесты — отдельными командами,
+  тесты только с `--no-build`).
 - Зелёная: внести пп. 1–2; Release-сборка (см. §6, отдельная команда) —
   0 ошибок/0 предупреждений; затем `dotnet test
   src/tests/DataCluster.Shared.Etcd.UnitTests/DataCluster.Shared.Etcd.UnitTests.csproj -c Release --no-build`
@@ -1130,6 +1179,7 @@ unit 469/0/0, AdminPanel 96/0/0; провал — сломанная сборк�
 4. `AdminPanelKeysHandlerTests.cs` (namespace
    `DataCluster.EtcdNode.UnitTests.App`; `using System.Text; using
    System.Text.Json; using DataCluster.EtcdNode.App.Api.Operations; using
+   DataCluster.EtcdNode.Core.Etcd; using
    DataCluster.EtcdNode.UnitTests.Fakes; using DataCluster.Shared.Core;
    using DataCluster.Shared.Etcd.Client;` + глобальные `FluentAssertions`,
    `Xunit`) — 9 фактов:
@@ -1168,13 +1218,18 @@ unit 469/0/0, AdminPanel 96/0/0; провал — сломанная сборк�
    4. `Handle_RedactsOtherClientKey_ButNotAdminPanelOwn`: store
       `/workers/api_tls/clients/adminpanel` =
       `{"cert_pem":"PANEL-CERT","key_pem":"PANEL-KEY"}`,
+      `/workers/api_tls/clients/adminpanel-extra` =
+      `{"cert_pem":"EXTRA-CERT","key_pem":"EXTRA-KEY"}`,
       `/workers/api_tls/clients/etcdnode` =
       `{"cert_pem":"NODE-CERT","key_pem":"NODE-KEY"}`,
       `/workers/api_tls/clients/other` =
       `{"cert_pem":"OTHER-CERT","key_pem":"OTHER-KEY"}`; запрос
-      `Req("/workers/api_tls/clients/")`; декодировать все три: у `adminpanel`
-      `key_pem == "PANEL-KEY"` и `cert_pem == "PANEL-CERT"`; у `etcdnode` и
-      `other` свойство `key_pem` отсутствует, `cert_pem` сохранён.
+      `Req("/workers/api_tls/clients/")`; декодировать все четыре: у
+      `adminpanel` `key_pem == "PANEL-KEY"` и `cert_pem == "PANEL-CERT"`; у
+      `adminpanel-extra`, `etcdnode` и `other` свойство `key_pem`
+      отсутствует, `cert_pem` сохранён (`"EXTRA-CERT"`, `"NODE-CERT"`,
+      `"OTHER-CERT"`). Это ловит ошибочный `StartsWith(".../clients/adminpanel")`:
+      `adminpanel-extra` обязан редактироваться.
    5. `Handle_MalformedSecretBearingValue_ReturnsErrorItem_WithoutValue`:
       store `/workers/api_tls/etcdnode` = `{not-json`,
       `/workers/api_tls/clients/other` = `[1,2]`; запрос
@@ -1203,10 +1258,11 @@ unit 469/0/0, AdminPanel 96/0/0; провал — сломанная сборк�
 **TDD-фазы:**
 - Красная: создать `AdminPanelKeysHandlerTests.cs` и расширить
   `FakeEtcdGateway.cs` (п. 3) до `AdminPanelKeysHandler.cs`/политики;
-  `dotnet test src/tests/DataCluster.EtcdNode.UnitTests -c Release --filter "FullyQualifiedName~AdminPanelKeysHandlerTests"`
-  падает компиляцией `error CS0246: The type or namespace name
-  'AdminPanelKeysHandler' could not be found` (и/или `AdminPanelKeyPolicy`)
-  — ожидается ненулевой `EXIT`.
+  отдельной командой `dotnet build src/tests/DataCluster.EtcdNode.UnitTests/DataCluster.EtcdNode.UnitTests.csproj -c Release`
+  (env-префикс §6, лог `/tmp/datacluster-stage6-checks/red-task2-build.log`)
+  — сборка падает компиляцией `error CS0246: The type or namespace name
+  'AdminPanelKeysHandler' could not be found` (и/или `AdminPanelKeyPolicy`),
+  ожидается ненулевой `EXIT`; `dotnet test` в красной фазе не запускается.
 - Зелёная: создать `AdminPanelKeyPolicy.cs` и `AdminPanelKeysHandler.cs` по
   пп. 1–2; Release-сборка (отдельная команда) 0/0; фильтр
   `AdminPanelKeysHandlerTests` — 9 passed / 0 failed / 0 skipped; полный
@@ -1430,6 +1486,7 @@ unit 478/0/0, Shared.Etcd 126/0/0; провал — утечка секрета 
    список членов/тревог, успешный пустой статус).
 3. `AdminPanelClusterHandlerTests.cs` (namespace
    `DataCluster.EtcdNode.UnitTests.App`; `using DataCluster.EtcdNode.App.Api.Operations;
+   using DataCluster.EtcdNode.Core.Etcd;
    using DataCluster.EtcdNode.UnitTests.Fakes; using DataCluster.Shared.Core;
    using DataCluster.Shared.Etcd.Client;` + глобальные `FluentAssertions`,
    `Xunit`) — 6 фактов:
@@ -1457,9 +1514,9 @@ unit 478/0/0, Shared.Etcd 126/0/0; провал — утечка секрета 
       `fake.Members` = `(Id=2, Name="node2", ...)`, `(Id=1, Name="node1",
       ...)`, `(Id=3, Name="", ...)`, `(Id=4, Name="node4", ...)`;
       `fake.StatusHandler = endpoint => endpoint switch { "http://node1:2379"
-      => Success(new EtcdStatusPayload("3.5.21", 2048, 1, 10, 5, 7)),
-      "http://node2:2379" => Failed(new EtcdUnreachableException("down")),
-      "http://node4:2379" => Success(new EtcdStatusPayload("3.5.21", 1024,
+      => Result<EtcdStatusPayload>.Success(new EtcdStatusPayload("3.5.21", 2048, 1, 10, 5, 7)),
+      "http://node2:2379" => Result<EtcdStatusPayload>.Failed(new EtcdUnreachableException("down")),
+      "http://node4:2379" => Result<EtcdStatusPayload>.Success(new EtcdStatusPayload("3.5.21", 1024,
       1, 11, 5, 8)), _ => throw new InvalidOperationException(endpoint) }`;
       `MaintenanceAsync` успешен; `Members` в порядке id 1,2,3,4:
       - id1: `Endpoint=="http://node1:2379"`, `Reachable==true`, `Version=="3.5.21"`,
@@ -1482,9 +1539,11 @@ unit 478/0/0, Shared.Etcd 126/0/0; провал — утечка секрета 
 **TDD-фазы:**
 - Красная: создать `AdminPanelClusterHandlerTests.cs` и расширить
   `FakeEtcdGateway.cs` (п. 2) до `AdminPanelClusterHandler.cs`;
-  `dotnet test src/tests/DataCluster.EtcdNode.UnitTests -c Release --filter "FullyQualifiedName~AdminPanelClusterHandlerTests"`
-  падает компиляцией `error CS0246: The type or namespace name
-  'AdminPanelClusterHandler' could not be found` (ненулевой `EXIT`).
+  отдельной командой `dotnet build src/tests/DataCluster.EtcdNode.UnitTests/DataCluster.EtcdNode.UnitTests.csproj -c Release`
+  (env-префикс §6, лог `/tmp/datacluster-stage6-checks/red-task3-build.log`)
+  — сборка падает компиляцией `error CS0246: The type or namespace name
+  'AdminPanelClusterHandler' could not be found`, ожидается ненулевой `EXIT`;
+  `dotnet test` в красной фазе не запускается.
 - Зелёная: создать `AdminPanelClusterHandler.cs` по п. 1; Release-сборка
   0/0; фильтр — 6 passed / 0 failed / 0 skipped; полный EtcdNode unit —
   484 passed / 0 failed / 0 skipped (469 + 9 + 6).
@@ -1510,7 +1569,7 @@ unit 484/0/0; провал — неверный порядок/hex/leader, па�
 
 **Цель:** подключить обработчики к HTTP API: 6 маршрутов в `ApiModule` с
 кодами/телами §3 и метками §3.4; регистрация в `Program.cs` и тест-хостах;
-7 юнит-фактов маршрутов/метрик; 14 WAF-интеграционных фактов; обновление
+7 юнит-фактов маршрутов/метрик; 15 WAF-интеграционных фактов; обновление
 живого `ApiSectionsTests` (404 → 200/400/200, CN/401 на всех операциях
 панели). Middleware не меняется.
 
@@ -1773,7 +1832,7 @@ unit 484/0/0; провал — неверный порядок/hex/leader, па�
    фикстура `EtcdApiFixture`; namespace
    `DataCluster.EtcdNode.IntegrationTests.Api`; `using System.Net; using
    System.Net.Http.Json; using System.Text.Json; using
-   DataCluster.EtcdNode.Core.Etcd; using Xunit;` + глобальные) — 4 факта на
+   DataCluster.EtcdNode.Core.Etcd; using Xunit;` + глобальные) — 5 фактов на
    WAF `fx.Factory.CreateClient()` (без TLS middleware; `LocalhostRewritingGateway`
    рерайтят localhost на `fx.Env.Endpoint`):
    1. `GetConfig_ReturnsEffectiveConfig_SameAsEtcdConfig`: `GET
@@ -1795,6 +1854,12 @@ unit 484/0/0; провал — неверный порядок/hex/leader, па�
    4. `PutConfig_EtcdDown_503`: `using var dead = new EtcdNodeApiFactory {
       EtcdEndpoint = "http://localhost:1" }; using var client =
       dead.CreateClient();` `PUT {"nodes":3}` → 503 (ProblemDetails, не 500).
+   5. `GetConfig_EtcdDown_Still200_WithSource`: `using var dead = new
+      EtcdNodeApiFactory { EtcdEndpoint = "http://localhost:1" }; using var
+      client = dead.CreateClient();` `GET /api/admin-panel/config` → 200 (не
+      503/500); тело — JSON с `source == "env-fallback"`; это закрепляет
+      исправление канона `07-api.md` §2 (`200` вместо `200, 503`) и
+      отсутствие etcd-обращения в маршруте.
 8. `AdminPanelKeysEndpointTests.cs` (IntegrationTests, `[Collection(EtcdApiCollection.Name)]`,
    фикстура `EtcdApiFixture`; namespace
    `DataCluster.EtcdNode.IntegrationTests.Api`; `using System.Net; using
@@ -1818,15 +1883,19 @@ unit 484/0/0; провал — неверный порядок/hex/leader, па�
       `{"cert_pem":"PANEL-CERT","key_pem":"PANEL-KEY","updated_unix":1}`,
       `/workers/api_tls/clients/etcdnode` =
       `{"cert_pem":"NODE-CERT","key_pem":"NODE-KEY","updated_unix":1}`,
+      `/workers/api_tls/clients/adminpanel-extra` =
+      `{"cert_pem":"EXTRA-CERT","key_pem":"EXTRA-KEY","updated_unix":1}`,
       `/workers/api_tls/clients/it-other-<guid>` =
       `{"cert_pem":"OTHER-CERT","key_pem":"OTHER-KEY","updated_unix":1}`;
-      `POST keys` с точными префиксами всех четырёх ключей → 200; для каждого
+      `POST keys` с точными префиксами всех пяти ключей → 200; для каждого
       элемента декодировать `value_b64` из base64 UTF-8 и распарсить JSON:
       у `etcdnode` (серверного) нет `key_pem`/`client_ca_key_pem`, есть
       `cert_pem == "CERT"` и `client_ca_pem == "CA"`; у
       `clients/adminpanel` `key_pem == "PANEL-KEY"` и `cert_pem ==
-      "PANEL-CERT"`; у `clients/etcdnode` и `it-other-*` нет `key_pem`,
-      `cert_pem` сохранён; в `finally` удалить все четыре точных ключа.
+      "PANEL-CERT"`; у `clients/etcdnode`, `clients/adminpanel-extra` и
+      `it-other-*` нет `key_pem`, `cert_pem` сохранён (`"NODE-CERT"`,
+      `"EXTRA-CERT"`, `"OTHER-CERT"`); в `finally` удалить все пять точных
+      ключей.
    3. `Keys_MalformedRedactedValue_ReturnsErrorItem_MalformedPlainValueRaw`:
       ключи `/workers/api_tls/etcdnode` = `{not-json`,
       `/workers/api_tls/clients/it-bad-<guid>` = `[1,2]`, `<prefix>plain` =
@@ -1904,11 +1973,15 @@ unit 484/0/0; провал — неверный порядок/hex/leader, па�
 - Красная (после задач 1–3, до изменений `ApiModule`/`Program`/тест-хостов):
   1. создать `AdminPanelRouteTests.cs`, три WAF-файла и обновить
      `ApiSectionsTests.cs` по пп. 6–10;
-  2. `dotnet test src/tests/DataCluster.EtcdNode.UnitTests -c Release --filter "FullyQualifiedName~AdminPanelRouteTests"`
+  2. отдельной командой `dotnet build src/DataCluster.slnx -c Release`
+     (env-префикс §6, лог `/tmp/datacluster-stage6-checks/red-task4-build.log`)
+     — сборка проходит 0 ошибок/0 предупреждений (типы задач 1–3 есть,
+     маршрутов панели ещё нет); затем тесты только с `--no-build`:
+     `dotnet test src/tests/DataCluster.EtcdNode.UnitTests -c Release --no-build --filter "FullyQualifiedName~AdminPanelRouteTests"`
      → 0 passed / 7 failed: каждый запрос получает `404 NotFound` (маршрутов
      панели ещё нет) вместо ожидаемого 200/400/409/503;
-  3. `dotnet test src/tests/DataCluster.EtcdNode.IntegrationTests -c Release --filter "FullyQualifiedName~AdminPanelConfigEndpointTests"`
-     → 0 passed / 4 failed (все `404`); `...~AdminPanelKeysEndpointTests` →
+  3. `dotnet test src/tests/DataCluster.EtcdNode.IntegrationTests -c Release --no-build --filter "FullyQualifiedName~AdminPanelConfigEndpointTests"`
+     → 0 passed / 5 failed (все `404`); `...~AdminPanelKeysEndpointTests` →
      0 passed / 6 failed (все `404`); `...~AdminPanelClusterEndpointTests`
      → 0 passed / 4 failed (все `404`); `...~ApiSectionsTests` → 6 passed /
      1 failed: обновлённый тест 2 получает `404` на `GET
@@ -1924,18 +1997,29 @@ unit 484/0/0; провал — неверный порядок/hex/leader, па�
   - `...~PasswordHandlerTests` → 12 passed / 0 failed / 0 skipped;
   - `...~DiscoveryRouteTests` → 2 passed / 0 failed / 0 skipped;
   - полный EtcdNode unit → 491 passed / 0 failed / 0 skipped;
-  - `...~AdminPanelConfigEndpointTests` → 4 passed / 0 failed / 0 skipped;
+  - `...~AdminPanelConfigEndpointTests` → 5 passed / 0 failed / 0 skipped;
   - `...~AdminPanelKeysEndpointTests` → 6 passed / 0 failed / 0 skipped;
   - `...~AdminPanelClusterEndpointTests` → 4 passed / 0 failed / 0 skipped;
+  - **перед живым тестом — пересборка образа:** выполнить
+    `DataCluster.E2ePrepare` (команда §6 п.5, лог
+    `/tmp/datacluster-stage6-checks/gate-e2eprepare.log`; env-префикс §6;
+    ожидаются три образа, строки `[PHASE]`, `EXIT=0`). Живой
+    `ApiSectionsTests` поднимает узлы из образа `datacluster/etcdnode:dev`
+    (`EtcdNodeEnvironment.cs:104`), а `EnsureEtcdNodeImageAsync` только
+    проверяет наличие образа (`EtcdNodeEnvironment.cs:488–499`) и сам его
+    не пересобирает; без пересборки остаётся образ этапа 5 без маршрутов
+    панели → `GET /api/admin-panel/config` вернёт 404 и тест 2 упадёт.
   - `...~ApiSectionsTests` → 7 passed / 0 failed / 0 skipped;
-  - полная интеграционная серия — задача 5 (ожидается 91/0/0).
+  - полная интеграционная серия — задача 5 (ожидается 92/0/0).
   (Перед `--no-build`-командами — Release-сборка `dotnet build
-  src/DataCluster.slnx -c Release`, 0/0.)
+  src/DataCluster.slnx -c Release`, 0/0; `dotnet test` — только с
+  `--no-build`.)
 
 **Негативные/граничные:** middleware не меняется — CN-проверки живого
 `ApiSectionsTests` проходят через существующую секцию `admin-panel`;
-`GET /api/admin-panel/config` не обращается к etcd (200 даже при мёртвом
-etcd — отдельно не тестируется, т.к. код маршрута не вызывает gateway);
+`GET /api/admin-panel/config` не обращается к etcd — подтверждается
+WAF-фактом 5 `AdminPanelConfigEndpointTests` (мёртвый etcd → 200,
+`source == "env-fallback"`), поэтому 503 у этого GET недостижим;
 `PUT /api/admin-panel/config` с невалидным N не трогает etcd; `keys` с
 невалидным телом не вызывает gateway; WAF-тесты config восстанавливают
 исходный `/etcd/config` в `finally`; WAF-тесты keys удаляют только свои
@@ -1955,7 +2039,9 @@ WAF-тесты не меняют `EtcdApiTests` (11) и `EtcdApiFixture`; жив
 — пусто; `git diff --check`.
 
 **Критерий готовности/провала:** готово — все 6 маршрутов и метки
-реализованы, фильтры 7/12/2/4/6/4/7 зелёные, полный unit 491/0/0, WAF-тесты
+реализованы, фильтры 7/12/2/5/6/4/7 зелёные, полный unit 491/0/0, образ
+`datacluster/etcdnode:dev` пересобран `DataCluster.E2ePrepare` перед живым
+`ApiSectionsTests`, WAF-тесты
 не оставляют своих ключей/контейнеров; провал — 500 на существующих
 маршрутах из-за DI, неверный код/тело/метка, утечка секрета, падение
 `ApiSectionsTests`, изменение файлов вне списка.
@@ -1979,13 +2065,14 @@ WAF-тесты не меняют `EtcdApiTests` (11) и `EtcdApiFixture`; жив
    `AdminPanelKeysHandler`/тестах; `08-operability.md` §4 ↔ `EtcdApiMetrics`
    и `Track` в маршрутах; `00` §1 ↔ `EtcdDomainKeys`/форматы ключей;
    `10` §2 ↔ `StatusAsync` (анонимный) и gateway с кредами; формат ответов
-   ↔ `arch/adminpanel/02-etcd-contract.md` §1–§3, §6 (только чтение).
+   ↔ `arch/adminpanel/02-etcd-contract.md` §1–§3, §6–§7 (только чтение;
+   строка 111 согласована задачей 0).
 2. Выполнить гейты §6 по порядку (команды — отдельными вызовами, вывод
    полностью в файлы `/tmp/datacluster-stage6-checks/gate-*.log`,
    env-префикс литерально при команде, не `export`).
 3. Проверить счётчики: Shared.Etcd 126, EtcdNode unit 491, Shared.Core 70,
    Shared.Docker 82, Shared.Metrics 28, AdminPanel 96, StartupPanel 110,
-   EtcdNode integration 91; в каждом логе одна компактная строка результата
+   EtcdNode integration 92; в каждом логе одна компактная строка результата
    `Passed! - Failed: 0, Passed: N, Skipped: 0, Total: N` (N — ожидаемый
    счётчик) и `EXIT=0` (см. §6 пп. 4, 6, 9).
 4. Проверить зачистку: после интеграционной серии `docker ps -a` — без
@@ -2023,10 +2110,11 @@ Env-префикс (в каждой команде ниже записан ли�
 `NUGET_HTTP_CACHE_PATH=/tmp/datacluster-stage6-checks/nuget-http-cache NUGET_PLUGINS_CACHE_PATH=/tmp/datacluster-stage6-checks/nuget-plugins-cache NUGET_SCRATCH=/tmp/datacluster-stage6-checks/nuget-scratch DOCKER_CONFIG=/tmp/datacluster-stage6-checks/docker-config DOCKER_HOST=unix:///Users/demakaev/.docker/run/docker.sock`.
 
 1. **Границы:** `git diff --name-status b81e26c -- arch/ src/ deploy/ docker/`
-   — ровно 22 пути (M/A):
-   - `arch/` (3): `arch/etcdnode/07-api.md` (M),
+   — ровно 23 пути (M/A):
+   - `arch/` (4): `arch/etcdnode/07-api.md` (M),
      `arch/etcdnode/08-operability.md` (M),
-     `arch/etcdnode/09-api-sections.md` (M);
+     `arch/etcdnode/09-api-sections.md` (M),
+     `arch/adminpanel/02-etcd-contract.md` (M);
    - `src/` продакшн (8): `src/DataCluster.Shared.Etcd/Client/Kv.cs` (M),
      `src/DataCluster.Shared.Etcd/Client/EtcdGateway.cs` (M),
      `src/DataCluster.EtcdNode.App/Api/Operations/AdminPanelKeyPolicy.cs` (A),
@@ -2052,7 +2140,7 @@ Env-префикс (в каждой команде ниже записан ли�
    — ровно `A .../stage-6/plan.md` и `A .../stage-6/review.md` (либо в
    `git status --short` — дополнительно только эти документы). Проверка
    неизменности чужих областей:
-   `git diff --name-only b81e26c -- src/DataCluster.EtcdNode.Core src/DataCluster.AdminPanel.* src/DataCluster.StartupPanel.* deploy docker arch/adminpanel arch/startup-panel`
+   `git diff --name-only b81e26c -- src/DataCluster.EtcdNode.Core src/DataCluster.AdminPanel.* src/DataCluster.StartupPanel.* deploy docker arch/adminpanel/01-architecture.md arch/adminpanel/03-panels.md arch/adminpanel/README.md arch/startup-panel arch/etcdnode/00-etcd-contract.md arch/etcdnode/01-agent.md arch/etcdnode/10-etcd-auth.md`
    — пусто;
    `git diff --name-only b81e26c -- src/DataCluster.EtcdNode.App/Api/EtcdNodeApiAuthMiddleware.cs src/DataCluster.EtcdNode.App/Options.cs src/tests/DataCluster.EtcdNode.IntegrationTests/Api/EtcdNodeApiFactory.cs src/tests/DataCluster.EtcdNode.IntegrationTests/Api/EtcdApiTests.cs src/tests/DataCluster.EtcdNode.IntegrationTests/EtcdNodeEnvironment.cs src/tests/DataCluster.EtcdNode.IntegrationTests/Docker/EtcdMembershipEnvironment.cs src/tests/DataCluster.EtcdNode.UnitTests/App/ApiSectionsMiddlewareTests.cs`
    — пусто.
@@ -2065,6 +2153,9 @@ Env-префикс (в каждой команде ниже записан ли�
      — обе фразы;
    - `grep -n 'admin-cluster-members\|admin-keys\|admin-put-config' arch/etcdnode/08-operability.md`
      — все три в §4;
+   - `grep -n 'секретного значения' arch/adminpanel/02-etcd-contract.md` —
+     строка 111 §7; `grep -n 'raw base64' arch/adminpanel/02-etcd-contract.md`
+     — строка 111;
    - `grep -n 'MapGet("/api/admin-panel/config"\|MapPut("/api/admin-panel/config"\|MapPost("/api/admin-panel/keys"\|MapGet("/api/admin-panel/cluster/members"\|MapGet("/api/admin-panel/cluster/alarms"\|MapGet("/api/admin-panel/cluster/maintenance"' src/DataCluster.EtcdNode.App/Api/ApiModule.cs`
      — по 1 совпадению каждого;
    - `grep -n 'metrics.Track("admin-' src/DataCluster.EtcdNode.App/Api/ApiModule.cs`
@@ -2131,13 +2222,13 @@ Env-префикс (в каждой команде ниже записан ли�
    NUGET_HTTP_CACHE_PATH=/tmp/datacluster-stage6-checks/nuget-http-cache NUGET_PLUGINS_CACHE_PATH=/tmp/datacluster-stage6-checks/nuget-plugins-cache NUGET_SCRATCH=/tmp/datacluster-stage6-checks/nuget-scratch DOCKER_CONFIG=/tmp/datacluster-stage6-checks/docker-config DOCKER_HOST=unix:///Users/demakaev/.docker/run/docker.sock dotnet test src/tests/DataCluster.EtcdNode.IntegrationTests/DataCluster.EtcdNode.IntegrationTests.csproj -c Release --no-build > /tmp/datacluster-stage6-checks/gate-integration-etcdnode.log 2>&1; echo EXIT=$? >> /tmp/datacluster-stage6-checks/gate-integration-etcdnode.log
    ```
    — одна компактная строка результата
-   `Passed!  - Failed:     0, Passed:    91, Skipped:     0, Total:    91, Duration: ... - DataCluster.EtcdNode.IntegrationTests.dll (net11.0)`
-   (`Failed: 0`, `Passed: 91`, `Skipped: 0`, `Total: 91`), `EXIT=0`;
+   `Passed!  - Failed:     0, Passed:    92, Skipped:     0, Total:    92, Duration: ... - DataCluster.EtcdNode.IntegrationTests.dll (net11.0)`
+   (`Failed: 0`, `Passed: 92`, `Skipped: 0`, `Total: 92`), `EXIT=0`;
    `grep -nE '^(Passed|Failed)!' /tmp/datacluster-stage6-checks/gate-integration-etcdnode.log`
    — ровно одна строка `Passed!` с этими числами, строк `Failed!`/`Passed!`
-   с иными числами нет; база — 4 м 42 с (77 тестов); новые 14 WAF-тестов
-   быстрые (HTTP к уже поднятому etcd фикстуры; без ожиданий/снов) + живые
-   проверки в `ApiSectionsTests` (несколько HTTP-вызовов, включая
+   с иными числами нет; база — 4 м 42 с (77 тестов); новые 15 WAF-тестов
+   (5 config + 6 keys + 4 cluster) быстрые (HTTP к уже поднятому etcd
+   фикстуры; без ожиданий/снов) + живые проверки в `ApiSectionsTests` (несколько HTTP-вызовов, включая
    maintenance по 3 членам); ожидаемая длительность ~4 м 45–50 с, в пределах
    5 мин; при длительности > 5 мин — онлайн-анализ логов по TESTS.md §2, не
    перезапуск. Телеметрия: артефакты фикстур в `/tmp/datacluster-etcdn-it-*`,
@@ -2160,7 +2251,7 @@ Env-префикс (в каждой команде ниже записан ли�
    `gate-integration-etcdnode.log`) — одна компактная строка результата
    `Passed! - Failed: 0, Passed: N, Skipped: 0, Total: N` с `Failed: 0`,
    `Skipped: 0`, `Passed` = `Total` = ожидаемому счётчику пп. 4, 6
-   (126/491/70/82/28/96/110; 91), `EXIT=0`; строк `Failed!`/`Passed!` с
+   (126/491/70/82/28/96/110; 92), `EXIT=0`; строк `Failed!`/`Passed!` с
    иными числами нет:
    `grep -nE '^(Passed|Failed)!' /tmp/datacluster-stage6-checks/gate-unit-*.log /tmp/datacluster-stage6-checks/gate-integration-etcdnode.log`
    — ровно одна строка `Passed!` на лог с ожидаемыми числами;
@@ -2210,10 +2301,12 @@ Env-префикс (в каждой команде ниже записан ли�
    исключение (свой серт/ключ панели, `09` §5).
 5. **`clients/adminpanel` и граница матчинга.** Последствие: если
    редактировать по `StartsWith("/workers/api_tls/clients/adminpanel")`, то
-   `clients/adminpanel-other` ошибочно получит свой ключ. Обнаружение:
-   юнит-факт 4 (точные `adminpanel`, `etcdnode`, `other`) и WAF-факт 2;
-   митигация: точное равенство для `adminpanel` и `etcdnode`, для остальных
-   — `StartsWith("/workers/api_tls/clients/")`; зафиксировано в `09` §5
+   `clients/adminpanel-extra` ошибочно получит свой ключ. Обнаружение:
+   юнит-факт 4 (точные `adminpanel`, `adminpanel-extra`, `etcdnode`,
+   `other`; у `adminpanel-extra` `key_pem` отсутствует) и WAF-факт 2 (тот
+   же ключ `adminpanel-extra` редактируется); митигация: точное равенство
+   для `adminpanel` и `etcdnode`, для остальных —
+   `StartsWith("/workers/api_tls/clients/")`; зафиксировано в `09` §5
    задачей 0.
 6. **`GET /api/admin-panel/config` и код 503 в каноне.** Последствие: если
    оставить `200, 503` в `07` §2 строке 47, код (in-memory снапшот,
@@ -2245,7 +2338,7 @@ Env-префикс (в каждой команде ниже записан ли�
    митигация: точные имена из §3.4, зафиксированные задачей 0 в `08` §4 и
    комментарии `EtcdApiMetrics.cs`; тест собирает теги `operation`/`code`
    как `DiscoveryRouteTests`. Новых серий метрик нет.
-10. **Счётчики тестов.** Ожидаемые 491/91/126 выведены из §3.6; база
+10. **Счётчики тестов.** Ожидаемые 491/92/126 выведены из §3.6; база
     469/77/126 — из принятого этапа 5 (лог
     `/tmp/datacluster-stage5-checks`, .NET 10); `b81e26c` — перевод на
     .NET 11 без изменения состава тестов. Если фактический базовый счётчик
@@ -2259,12 +2352,13 @@ Env-префикс (в каждой команде ниже записан ли�
 12. **Откат.** Необратимых шагов (миграций данных, удаления ключей etcd,
     изменения формата существующих ключей, удаления маршрутов/типов) нет:
     этап добавляет 6 маршрутов, 3 типа обработчиков, аддитивное поле
-    `Kv.Version` и тесты, уточняет 3 документа канона. Откат — `git revert`
+    `Kv.Version` и тесты, уточняет 4 документа канона. Откат — `git revert`
     коммитов задач (или удаление новых файлов/возврат изменённых
     `ApiModule.cs`, `EtcdApiMetrics.cs`, `Program.cs`, `Kv.cs`,
     `EtcdGateway.cs`, `FakeEtcdGateway.cs`, `PasswordHandlerTests.cs`,
     `DiscoveryRouteTests.cs`, `EtcdGatewayTests.cs`, `ApiSectionsTests.cs`,
-    трёх документов `arch/etcdnode/`); данные etcd и контракт существующих
+    трёх документов `arch/etcdnode/` и `arch/adminpanel/02-etcd-contract.md`);
+    данные etcd и контракт существующих
     потребителей не мигрируются, откат не требует действий в
     рантайме/томах.
 
@@ -2272,9 +2366,10 @@ Env-префикс (в каждой команде ниже записан ли�
 
 Нет. Все решения этапа 6 выводятся из спеки §4.1–§4.5, §5.2, §6.2, §7 и
 канона `arch/etcdnode/{07-api.md,08-operability.md,09-api-sections.md,00-etcd-contract.md,10-etcd-auth.md}`,
-`arch/adminpanel/02-etcd-contract.md` §1–§3, §6. Недомолвки и противоречие
+`arch/adminpanel/02-etcd-contract.md` §1–§3, §6–§7. Недомолвки и противоречия
 канона (код `GET /api/admin-panel/config`, правила `keys`/redaction,
-форматы/порядок/частичный отказ `cluster/*`, метки счётчика) фиксируются
+форматы/порядок/частичный отказ `cluster/*`, метки счётчика, строка 111
+`02-etcd-contract.md` §7) фиксируются
 задачей 0 до кода (spec-first). Если ревью плана не согласится с
 исправлением кода `GET /api/admin-panel/config` на `200` или с какой-либо
 из формулировок задачи 0 — это вопрос к лиду до кода; поведение задач 1–4
