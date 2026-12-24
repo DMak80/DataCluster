@@ -1257,6 +1257,8 @@ IOptions<EtcdOptions> options, TimeProvider time, ILogger<SnapshotRefresher> log
    - новый `FakeAdminPanelBackend.cs` (namespace
      `DataCluster.AdminPanel.IntegrationTests`):
      ```csharp
+     using System.Collections.Concurrent;
+
      public sealed class FakeAdminPanelBackend
      {
          public FakeAdminPanelBackend(IReadOnlyDictionary<string, string>? keys = null) { ... }
@@ -1270,13 +1272,16 @@ IOptions<EtcdOptions> options, TimeProvider time, ILogger<SnapshotRefresher> log
          public int AlarmsStatus { get; set; } = 200;
          public int MaintenanceStatus { get; set; } = 200;
          public int ConfigPutStatus { get; set; } = 200;
-         public List<string[]> KeyRequests { get; } = [];
-         public List<string> Routes { get; } = [];
+         public ConcurrentBag<string[]> KeyRequests { get; } = new();
+         public ConcurrentBag<string> Routes { get; } = new();
          public string? LastConfigBody { get; set; }
      }
      ```
      (конструктор копирует `keys` в `Keys`; для каждого запроса маршрут
-     добавляется в `Routes`; `KeyRequests` хранит копию массива `prefixes`).
+     добавляется в потокобезопасную `Routes`; `KeyRequests` хранит копию
+     массива `prefixes`; обе коллекции — `ConcurrentBag<T>`, т. к. панель шлёт
+     keys/members/alarms параллельно (`SnapshotRefresher`); `Keys` и статусы
+     между тиками во время запроса не меняются).
    - `FakeEtcdNodeAgent.cs`: `StartAsync(string serverCertPem, string
      serverKeyPem, string clientCaPem, FakeAdminPanelBackend? adminPanel = null)`
      (по умолчанию `new FakeAdminPanelBackend()`); свойство
