@@ -248,9 +248,9 @@ seed.
 
 | Ключ | Формат | Пишет | Читает |
 |---|---|---|---|
-| `/settings/adminpanel/auth/passwordHash` | `$sha256$<hex>`, где `hex = SHA-256(UTF8(пароль + имя сети из /settings/docker/network))` | seed (bootstrap) | API-обработчик `admin-panel` (`keys`) |
-| `/settings/adminpanel/tls/cert` | PEM самоподписанного серта панели | seed (bootstrap) | API-обработчик `admin-panel` (`keys`) |
-| `/settings/adminpanel/tls/key` | PEM ключа (PKCS#8) | seed (bootstrap) | API-обработчик `admin-panel` (`keys`) |
+| `/settings/adminpanel/auth/passwordHash` | `$sha256$<hex>`, где `hex = SHA-256(UTF8(пароль + имя сети из /settings/docker/network))` | seed (bootstrap) | API-обработчик `admin-panel` (`keys`); лидер EtcdNode (процесс e-services — чтение для инжекта env, [processes/e-services.md](processes/e-services.md) §3) |
+| `/settings/adminpanel/tls/cert` | PEM самоподписанного серта панели | seed (bootstrap) | API-обработчик `admin-panel` (`keys`); лидер EtcdNode (процесс e-services — чтение для инжекта env, [processes/e-services.md](processes/e-services.md) §3) |
+| `/settings/adminpanel/tls/key` | PEM ключа (PKCS#8) | seed (bootstrap) | API-обработчик `admin-panel` (`keys`); лидер EtcdNode (процесс e-services — чтение для инжекта env, [processes/e-services.md](processes/e-services.md) §3) |
 
 Форматы ключей не меняются; меняются только читатели и способ доставки:
 значения доставляются панели через env контейнера при создании/пересоздании

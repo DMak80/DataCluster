@@ -99,8 +99,8 @@
 |---|---|---|---|
 | `ABSENT` | контейнер не найден (404) | если `api-client=true`, сначала попытка выпуска клиентского серта (фаза `f-api-tls` до `e-services` в том же лидерском тике; выпуск — `f-api-tls.md`), затем чтение текущего ключа и `create` → `start` | `RUNNING`; ошибка docker-операции → `FAILED` |
 | `STOPPED` | контейнер есть, но не Running | `start` | `RUNNING`; ошибка docker-операции → `FAILED` |
-| `DRIFTED` | Running, но image ID, env или порты не совпадают с декларацией | `remove force` → `create` → `start` | `RUNNING`; ошибка docker-операции → `FAILED` |
-| `RUNNING` | Running и конфигурация совпадает | ничего | `RUNNING` |
+| `DRIFTED` | Running, но image ID, env или порты не совпадают с декларацией, либо при доступном актуальном материале инжектированные значения отсутствуют/устарели в env (причина `injected-env`) | `remove force` → `create` → `start` | `RUNNING`; ошибка docker-операции → `FAILED` |
+| `RUNNING` | Running и конфигурация совпадает (декларация, а при доступном актуальном материале — и фактические инжектированные значения с актуальным материалом) | ничего | `RUNNING` |
 | `FAILED` | docker-операция не удалась | лог «сервис, операция, причина»; повтор на следующем тике | `ABSENT`/`STOPPED`/`DRIFTED` по факту следующего тика |
 
 Попытка выпуска серта при `api-client=true` не блокирует `create`/`start`:

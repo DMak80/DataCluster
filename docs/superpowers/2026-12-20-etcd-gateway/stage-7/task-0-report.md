@@ -19,6 +19,7 @@
 - [x] Зелёная фаза: все grep-проверки плана (полные логи в `/tmp`).
 - [x] `git diff --check`; `git diff --stat -- arch/` — ровно 6 файлов; `git status --short` — изменены только 6 файлов `arch/**` (+ этот отчёт).
 - [x] Итог и непроверенное зафиксированы.
+- [x] Правки по ревью задачи 0 (N1, N2) внесены и проверены; отчёт ревью не трогался.
 
 ## Исходное состояние
 
@@ -101,9 +102,30 @@
 
 Примечание: `arch/adminpanel/02-etcd-contract.md` до правок не имел перевода строки в конце файла; после правки перевод строки в конце добавлен (без изменения текста последней строки). `git diff --check` — 0.
 
+## Правки по ревью задачи 0 (N1, N2)
+
+Ревью: `stage-7/review.md` (первое код-ревью задачи 0) — «правки нужны, блокеров нет»; открыты 2 Средние (N1, N2). Отчёт ревью не изменялся. Правки внесены после коммита лида `04fc144` («Этап 7, задача 0: уточнения канона (seed restart, инжект env серта/настроек панели, injected-env, читатели сертов)»); на момент правок HEAD = `04fc144fb2ac200be3db53166f7dc1203300dc72` (лог `review-fix-git-state.log`).
+
+- **N1 (`arch/etcdnode/00-etcd-contract.md:251–253`)** — в колонке «Читает» таблицы §7 для всех трёх ключей `/settings/adminpanel/**` добавлен второй читатель: «лидер EtcdNode (процесс e-services — чтение для инжекта env, [processes/e-services.md](processes/e-services.md) §3)». Теперь таблица согласована с абзацем §7 (строки 256–258) и `e-services.md` §3.
+- **N2 (`arch/etcdnode/processes/e-services.md:102–103`)** — в условии строки `DRIFTED` таблицы §4 добавлено второе основание: «…либо при доступном актуальном материале инжектированные значения отсутствуют/устарели в env (причина `injected-env`)»; в строке `RUNNING` условие уточнено: конфигурация совпадает с декларацией, а при доступном актуальном материале — и фактические инжектированные значения с актуальным материалом. Согласовано с §5 (строки 126–134).
+- Остальные 4 файла канона не менялись; новых правок вне N1/N2 нет.
+
+Проверки после правок (логи в `/tmp/datacluster-stage7-checks/task0/`):
+
+| Команда | Лог | Факт | EXIT |
+|---|---|---|---|
+| `grep -n 'лидер EtcdNode (процесс e-services — чтение для инжекта env' arch/etcdnode/00-etcd-contract.md` | `review-fix-n1-readers.log` | 3 совпадения: строки 251, 252, 253 | 0 |
+| `grep -n 'DRIFTED\|RUNNING' arch/etcdnode/processes/e-services.md` | `review-fix-n2-states.log` | строка 102 (`DRIFTED`) содержит `injected-env`; строка 103 (`RUNNING`) содержит условие про фактические инжектированные значения | 0 |
+| `grep -n 'injected-env' arch/etcdnode/processes/e-services.md` | `review-fix-n2-injected.log` | 2 совпадения: строки 102 (§4 `DRIFTED`) и 130 (§5) | 0 |
+| `git diff --check` | `review-fix-diff-check.log` | пусто | 0 |
+| `git diff --stat -- arch/` | `review-fix-diff-stat-arch.log` | относительно HEAD `04fc144`: 2 файла (`00-etcd-contract.md`, `e-services.md`), `5 insertions(+), 5 deletions(-)` | 0 |
+| `git status --short` | `review-fix-status.log` | `M` 2 файла `arch/**`; `M` `review.md` (изменён ревьюером, не трогался); `?? src/.idea/`; этот отчёт — `M` после обновления | 0 |
+| `git diff --name-only` | `review-fix-diff-names.log` | 2 файла `arch/**` + `review.md` (не наш) | 0 |
+| `git diff -- arch/` | `review-fix-diff-arch.patch.log` | полный diff правок N1/N2 (2 файла) | 0 |
+
 ## Границы диффа и гигиена
 
-- Изменены только 6 файлов `arch/**` из списка задачи 0; `git diff --name-only` подтверждает отсутствие иных изменённых файлов.
+- Вся задача 0 меняет только 6 файлов `arch/**` из списка задачи 0 (закоммичены лидом в `04fc144`); правки по ревью N1/N2 меняют 2 из них (`00-etcd-contract.md`, `e-services.md`), новых файлов вне списка нет.
 - Не менялись: `arch/etcdnode/06-node-supervision.md`, `07-api.md`, `09-api-sections.md`, `04-placement.md`, `README.md`, `arch/startup-panel/**`, `docs/superpowers/**/spec.md`, `draft.md`, планы этапов 1–6, любой код `src/**` (включая тесты и `deploy/**`).
 - Создан/ведётся только отчёт `docs/superpowers/2026-12-20-etcd-gateway/stage-7/task-0-report.md`; чужой untracked `src/.idea/` не трогался.
 - Коммит не делался (по заданию лида; закоммитит лид).
@@ -111,7 +133,7 @@
 
 ## Итог
 
-**Задача 0 выполнена.** Все 6 файлов канона обновлены строго по «Точному составу изменений» плана: снято противоречие `01-agent.md` §2 о читателях клиентских сертов; зафиксированы точные имена env (`ADMINPANEL_API__TLS__CLIENT_CERT/KEY/CLIENT_CA_PEM`, `<PREFIX>_API__TLS__CLIENT_CERT/KEY/CLIENT_CA_PEM`, `ADMINPANEL_AUTH__PASSWORD_HASH`, `ADMINPANEL_TLS__CERT`, `ADMINPANEL_TLS__KEY`), доставка лидером EtcdNode через e-services, поведение при отсутствии/битом ключе/ошибке чтения, правило сверки/пересоздания `injected-env` и перекрытие декларации; убраны пометки «вопрос 8.1/8.2». Красная фаза подтверждена до правок, зелёная — после; `git diff --check` чист, `git diff --stat -- arch/` — ровно 6 файлов.
+**Задача 0 выполнена; замечания ревью N1 и N2 исправлены точечно.** Все 6 файлов канона обновлены строго по «Точному составу изменений» плана: снято противоречие `01-agent.md` §2 о читателях клиентских сертов; зафиксированы точные имена env (`ADMINPANEL_API__TLS__CLIENT_CERT/KEY/CLIENT_CA_PEM`, `<PREFIX>_API__TLS__CLIENT_CERT/KEY/CLIENT_CA_PEM`, `ADMINPANEL_AUTH__PASSWORD_HASH`, `ADMINPANEL_TLS__CERT`, `ADMINPANEL_TLS__KEY`), доставка лидером EtcdNode через e-services, поведение при отсутствии/битом ключе/ошибке чтения, правило сверки/пересоздания `injected-env` и перекрытие декларации; убраны пометки «вопрос 8.1/8.2». Красная фаза подтверждена до правок, зелёная — после; `git diff --check` чист. По ревью: N1 — колонка «Читает» таблицы `/settings/adminpanel/**` теперь указывает и лидера EtcdNode (e-services); N2 — таблица состояний §4 относит отсутствие/устаревание инжектированного env при доступном актуальном материале к `DRIFTED` с причиной `injected-env` и уточняет условие `RUNNING`. Отчёт ревью не изменялся, коммит правок не делался.
 
 ## Не проверено
 
