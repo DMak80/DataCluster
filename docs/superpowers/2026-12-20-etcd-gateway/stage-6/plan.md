@@ -497,11 +497,15 @@ redaction — `09` §5; контракт потребителя — `arch/adminp
 
 ### 3.2. `POST /api/admin-panel/keys`: валидация, чтение, redaction
 
-- **Запрос**: `{"prefixes":["..."]}`; тип `AdminPanelKeysRequest(string?[]
-  ? Prefixes)`. Валидация в обработчике до любых обращений к etcd:
-  `Prefixes` отсутствует/`null`/пустой массив → 400; любой элемент `null`,
-  пустая строка или строка без ведущего `/` → 400. Дубликаты запрошенных
-  префиксов схлопываются; порядок чтения — порядок первого появления.
+- **Запрос**: `{"prefixes":["..."]}`; тип `AdminPanelKeysRequest(JsonElement[]?
+  Prefixes)` (как в сниппете задачи 2: `JsonElement[]?` позволяет отличить
+  нестроковый/`null` элемент от строки и вернуть 400 из обработчика, а не
+  полагаться на привязку модели minimal API). Валидация в обработчике до
+  любых обращений к etcd: `Prefixes` отсутствует/`null`/пустой массив →
+  400; любой элемент не строкового JSON-типа (`null`, число, объект, массив
+  и т. п.), пустая строка или строка без ведущего `/` → 400. Дубликаты
+  запрошенных префиксов схлопываются; порядок чтения — порядок первого
+  появления.
 - **Список разрешённых**: `AdminPanelKeyPolicy` хранит список префиксов
   разрешения; `AllowAll` = `["/"]`. Префикс запроса разрешён, если
   начинается с любого разрешённого (`StartsWith(..., Ordinal)`). На этапе 6
@@ -950,7 +954,7 @@ grep-проверки зелёные, ссылки иерархичны, дуб�
 **Проверка:** команды выше; `grep -n 'ulong Version' src/DataCluster.Shared.Etcd/Client/Kv.cs`;
 `grep -n 'k.Version' src/DataCluster.Shared.Etcd/Client/EtcdGateway.cs` — 2
 совпадения; `grep -n 'JsonPropertyName("version")' src/DataCluster.Shared.Etcd/Client/EtcdGateway.cs`
-— 1; `git diff --check`.
+— 2 (существующий `StatusResponse` + новый `RangeKv`); `git diff --check`.
 
 **Критерий готовности/провала:** готово — `Kv` имеет `Version = 0`,
 gateway маппит `version` в обоих чтениях, Shared.Etcd unit 126/0/0, EtcdNode
@@ -2172,7 +2176,9 @@ Env-префикс (в каждой команде ниже записан ли�
      — все элементы;
    - `grep -n 'ulong Version' src/DataCluster.Shared.Etcd/Client/Kv.cs`
      — 1; `grep -n 'k.Version\|JsonPropertyName("version")' src/DataCluster.Shared.Etcd/Client/EtcdGateway.cs`
-     — 3 (два маппинга + DTO);
+     — 4 (два маппинга `k.Version` в `RangeAsync`/`GetAsync` + два
+     `JsonPropertyName("version")`: существующий `StatusResponse` и новый
+     `RangeKv`);
    - `grep -n '404NoOps\|stage 4 has no admin-panel operations\|admin-panel.*NotFound' src/tests/DataCluster.EtcdNode.IntegrationTests/Api/ApiSectionsTests.cs`
      — пусто (старое ожидание 404 убрано);
    - `grep -n 'api/admin-panel' src/DataCluster.EtcdNode.App/Api/EtcdNodeApiAuthMiddleware.cs`
