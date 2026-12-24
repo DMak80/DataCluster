@@ -49,10 +49,11 @@ untracked `src/.idea/` и планы этапов 6/7, HEAD
    - устранить противоречие `arch/etcdnode/01-agent.md` §2 («клиентские серты
      сервисов агент не читает») с `00` §1, `07` §3, `e-services.md` §3/§5,
      `arch/adminpanel/01-architecture.md` §8 и `f-api-tls.md`: клиентские
-     серты сервисов читает **только лидер EtcdNode** в процессе e-services
-     (через аутентифицированный gateway) и инжектирует их в env контейнера
-     сервиса с `api-client=true`; агент API читает ключи только для redaction
-     (09 §5), свой внутренний серт `clients/etcdnode` читает каждый агент;
+     серты сервисов читают **только лидерские процессы EtcdNode** — `f-api-tls`
+     (проверка/выпуск/перевыпуск) и `e-services` (инжект в env контейнера);
+     не-лидеры их не читают; API-обработчик секции `admin-panel` читает ключи
+     для redaction (09 §5); свой внутренний серт `clients/etcdnode` читает
+     каждый агент;
    - зафиксировать точные имена env, инжектируемых лидером:
      `ADMINPANEL_API__TLS__CLIENT_CERT`, `ADMINPANEL_API__TLS__CLIENT_KEY`,
      `ADMINPANEL_API__TLS__CLIENT_CA_PEM` (для `adminpanel` — канон
@@ -60,26 +61,32 @@ untracked `src/.idea/` и планы этапов 6/7, HEAD
      `<name>` с `api-client=true` — правило
      `<NAME>_API__TLS__CLIENT_CERT/KEY/CLIENT_CA_PEM`, где `<NAME>` — имя
      сервиса в верхнем регистре, `-` → `_`);
-   - зафиксировать доставку значений `/settings/adminpanel/**` в env панели:
-     канон `00` §7 и `adminpanel/01` §4–§5, §8 требуют доставку через env
-     контейнера; спека §5.2 прямо называет через env только клиентский
-     сертификат и ключ панели, но цель §5.1–§5.2 («панель полностью
-     перестаёт подключаться к etcd») требует, чтобы и хэш пароля, и TLS-серт/
-     ключ панели приходили не из etcd; единственный производитель env панели —
-     лидер EtcdNode (e-services), поэтому этап 7 инжектирует и их. Имена env
-     для этих трёх значений в каноне не названы — задача 0 фиксирует их
-     однозначно: `ADMINPANEL_AUTH__PASSWORD_HASH`,
-     `ADMINPANEL_TLS__CERT`, `ADMINPANEL_TLS__KEY` (зеркало имён env seed'а
-     `ETCDNODE_ADMINPANEL__AUTH__PASSWORD_HASH`, `ETCDNODE_ADMINPANEL__TLS__CERT`,
-     `ETCDNODE_ADMINPANEL__TLS__KEY` без префикса `ETCDNODE_`; см. §8);
+   - зафиксировать доставку значений `/settings/adminpanel/**` в env панели
+     (решение лида от 2026-12-24): канон `00` §7 и `adminpanel/01` §4–§5, §8
+     требуют доставку через env контейнера; спека §5.2 прямо называет через env
+     только клиентский сертификат и ключ панели, а §4.5 и `adminpanel/02` §2
+     оставляют `/settings/adminpanel/**` в списке ключей, читаемых панелью
+     через `POST /api/admin-panel/keys`; по решению лида этап 7 следует канону
+     (`00` §7, `adminpanel/01` §4–§5, §8): этап 7 инжектирует и хэш пароля, и
+     TLS-серт/ключ панели; единственный производитель env панели — лидер
+     EtcdNode (e-services). Имена env приняты по существующей конвенции
+     `AdminPanelEnvironmentSource` (`ADMINPANEL_<NAME__...>` →
+     `AdminPanel:<Name>:...`, `AdminPanelEnvironmentSource.cs:7–14,48–52`):
+     префикс `ADMINPANEL_` + секция `AUTH__`/`TLS__`:
+     `ADMINPANEL_AUTH__PASSWORD_HASH`, `ADMINPANEL_TLS__CERT`,
+     `ADMINPANEL_TLS__KEY`; задача 0 фиксирует их в каноне, открытого вопроса
+     нет;
    - уточнить в `e-services.md` §3–§5 поведение при отсутствии/битом ключе,
      инжект при create/replace, правило сверки инжектированных env (не дрифт
      по декларации; несовпадение актуального инжектированного значения с
      фактическим env — повод пересоздания с причиной `injected-env`, чтобы
      серт/настройки, появившиеся на следующем тике, применились, а
      совпадающий инжект не вызывал зацикленного пересоздания).
-2. **Отсутствие docker-политики перезапуска у managed-контейнеров EtcdNode
-   Plain.** `PlainEtcdNodeDriver.EnsureNodeAsync` сейчас передаёт
+2. **Отсутствие docker-политики перезапуска у ВСЕХ контейнеров EtcdNode
+   (managed Plain/Swarm и seed), кроме управляемых сервисов.** Решение лида
+   от 2026-12-24: этап 7 покрывает и seed (`SeedSpecBuilder` StartupPanel и
+   `deploy/etcd/docker-compose.yml`). `PlainEtcdNodeDriver.EnsureNodeAsync`
+   сейчас передаёт
    `RestartPolicy: "unless-stopped"` (`EtcdNodeDriver.cs:129`); при этом
    `DockerEngine.BuildContainerBody` (`DockerEngine.cs:1013`) трактует `null`
    как `unless-stopped`, поэтому нужно явно `"no"` (Docker-политика
@@ -89,10 +96,15 @@ untracked `src/.idea/` и планы этапов 6/7, HEAD
    `DockerEngine.BuildServiceBody` (`DockerEngine.cs:1093–1192`) вообще не
    сериализует `RestartPolicy` — код Swarm не меняется, тест фиксирует
    отсутствие политики в шаблоне. Управляемые сервисы (`adminpanel`)
-   сохраняют `RestartPolicy: "unless-stopped"` (`ManagedServiceProcess.cs:162`,
-   `AdminPanelSpecBuilder.cs:30`), это проверяется тестами. Контейнеры
-   seed/external создаются вне агента (StartupPanel/deploy/поставка) — их
-   политика передаётся треку A (этапы 8–9/13), см. §9.
+   сохраняют `RestartPolicy: "unless-stopped"` (`ManagedServiceProcess.cs`,
+   текстовый якорь `RestartPolicy: "unless-stopped"`; на базе — строка 162,
+   `AdminPanelSpecBuilder.cs:30`), это проверяется тестами. Seed-контейнер
+   создаётся `SeedSpecBuilder.BuildSpec` (StartupPanel) — оба `BuildSpec`
+   получают `RestartPolicy: "no"`, добавляется юнит-тест StartupPanel;
+   `deploy/etcd/docker-compose.yml:25` (`restart: unless-stopped` у
+   `etcd-seed`) — строка `restart` удаляется. External-контейнеры создаются
+   поставкой/оператором/тестами без docker restart-политики (Testcontainers по
+   умолчанию; `SingleLeaderTests.cs:156–157` уже проверяет `""`/`"no"`).
 3. **Инжект клиентского серта (cert/key) и CA, а также настроек панели, в env
    контейнера сервиса `api-client=true` в e-services** при create/replace:
    - лидер читает из etcd через `IEtcdGateway` с кредами (тот же singleton с
@@ -117,12 +129,16 @@ untracked `src/.idea/` и планы этапов 6/7, HEAD
    - юнит: `EtcdNodeDriverContainerSpecTests` — Plain managed без
      docker-restart-политики (`"no"`), Swarm-шаблон без политики; сохранение
      `"unless-stopped"` у управляемых сервисов (`ManagedServiceProcessTests`
-     уже проверяет — остаётся зелёным);
+     уже проверяет — остаётся зелёным); StartupPanel `SeedSpecBuilder` — seed
+     `RestartPolicy == "no"` (новый юнит-тест StartupPanel, +1);
    - юнит `ManagedServiceProcessTests` с фейковым docker (`FakeServiceDocker`)
      и фейковым etcd (`FakeEtcdGateway`): инжект cert/key/CA, инжект настроек
-     `adminpanel`, отсутствие ключа, битый JSON/PEM, отсутствие/битый CA,
-     ошибка чтения etcd, повтор на следующем тике, отсутствие утечки секретов
-     в лог, не-`api-client` сервис без инжекта;
+     `adminpanel` (включая независимый инжект при `api-client=false` и при
+     недоступной TLS-тройке), отсутствие клиентского ключа, битый JSON/PEM
+     клиентского ключа, отсутствие/битый JSON серверного ключа,
+     отсутствие/битый `client_ca_pem`, ошибка чтения etcd, повтор на следующем
+     тике, отсутствие утечки секретов в лог, не-`api-client` сервис без
+     инжекта;
    - юнит `ServiceDecisionTests`: совпадающий инжект — не дрифт, лишний
      инжектированный env не дрифт, отсутствующий/устаревший инжект — replace
      с причиной `injected-env`, инжект перекрывает одноимённый декларативный
@@ -131,7 +147,8 @@ untracked `src/.idea/` и планы этапов 6/7, HEAD
      (`ManagedServicesLiveTests`, +1 тест) и политика managed-узлов
      (`SingleLeaderTests` — существующий тест дополняется проверкой
      `HostConfig.RestartPolicy.Name` ∈ `{"", "no"}`; у managed-сервиса —
-     `"unless-stopped"` в существующем тесте).
+     `"unless-stopped"` в существующем тесте); красная и зелёная фазы задачи 3
+     выполняются в её порядке (см. задачу 3).
 5. **Гейты** (AGENTS.md, EtcdNode-код): Release-сборка 0/0 → юнит-серии
    `--no-build` → `DataCluster.E2ePrepare` (три образа) → интеграционная серия
    EtcdNode `--no-build`; полные логи в `/tmp/datacluster-stage7-checks/`,
@@ -145,8 +162,10 @@ untracked `src/.idea/` и планы этапов 6/7, HEAD
   Пересечение по файлу `Program.cs` (DI-регистрации обоих этапов) — см. §9.
 - **Этапы 8–9** — StartupPanel: пароль оператора, временный CA, публикация
   API seed на host loopback, env seed (`ETCDNODE_ADMINPANEL__*` остаются как
-  есть) — не входят. Исправление `SeedSpecBuilder`/`deploy/etcd` по
-  restart-политике seed — передаётся треку A (§9), в этапе 7 не правится.
+  есть) — не входят. В этап 7 входит только restart-политика seed:
+  `SeedSpecBuilder.BuildSpec` (`RestartPolicy: "no"`), юнит-тест StartupPanel
+  и удаление `restart: unless-stopped` из `deploy/etcd/docker-compose.yml:25`;
+  прочий код StartupPanel/deploy не меняется.
 - **Этапы 10–11** — AdminPanel: чтение env `ADMINPANEL_API__*` и
   `ADMINPANEL_AUTH__*`/`ADMINPANEL_TLS__*` в коде панели, discovery,
   `/api/admin-panel/*`, удаление etcd-клиента — не входят; этап 7 только
@@ -159,8 +178,9 @@ untracked `src/.idea/` и планы этапов 6/7, HEAD
   ключ), `EtcdNodeProvisioner`/`EtcdNodeSpecBuilder` (env managed-узлов не
   меняется), `Shared.Docker` поведение и его тесты (только комментарий в
   `DockerEngine.cs`, если задача 1 его включает), `ServiceCatalog.cs`
-  (декларации/env не меняются), `deploy/**`, `docker/**`,
-  `src/DataCluster.StartupPanel.*/**`, `src/DataCluster.AdminPanel.*/**`,
+  (декларации/env не меняются), `docker/**`, остальной
+  `src/DataCluster.StartupPanel.*/**` (кроме `SeedSpecBuilder.cs` и нового
+  юнит-теста), `src/DataCluster.AdminPanel.*/**`,
   `src/DataCluster.EtcdNode.App/Api/**`.
 - Не вводятся: новые ключи etcd, новые фоновые циклы, новые численные
   бюджеты/таймауты, новые доменные метрики, P/Invoke, redaction новых полей,
@@ -175,31 +195,35 @@ untracked `src/.idea/` и планы этапов 6/7, HEAD
    `arch/adminpanel/01-architecture.md`, `02-etcd-contract.md`); остальной
    канон этапа 7 уже соответствует и не меняется.
 2. В коде: `PlainEtcdNodeDriver` создаёт managed-контейнер с
-   `RestartPolicy: "no"`; Swarm-шаблон без `RestartPolicy`; управляемые
-   сервисы по-прежнему `"unless-stopped"`; `ManagedServiceProcess` читает
+   `RestartPolicy: "no"`; Swarm-шаблон без `RestartPolicy`; `SeedSpecBuilder`
+   (оба `BuildSpec`) создаёт seed с `RestartPolicy: "no"`;
+   `deploy/etcd/docker-compose.yml` не содержит `restart` у `etcd-seed`;
+   управляемые сервисы по-прежнему `"unless-stopped"`; `ManagedServiceProcess` читает
    etcd-материал через `IEtcdGateway` с кредами и инжектирует env при
    create/replace; `ServiceDecision` учитывает актуальные инжектированные
    значения (не считая их лишними/декларированными) и возвращает replace с
    причиной `injected-env` при отсутствии/устаревании; `Program.cs`
    регистрирует `ManagedServiceProcess` с `IEtcdGateway` и `localEndpoints`.
-3. Тесты: `DataCluster.EtcdNode.UnitTests` — 486 passed / 0 failed / 0
-   skipped (база 469: +1 `EtcdNodeDriverContainerSpecTests`, +11
+3. Тесты: `DataCluster.EtcdNode.UnitTests` — 489 passed / 0 failed / 0
+   skipped (база 469: +1 `EtcdNodeDriverContainerSpecTests`, +14
    `ManagedServiceProcessTests`, +5 `ServiceDecisionTests`);
    `DataCluster.EtcdNode.IntegrationTests` — 78 passed / 0 failed / 0 skipped
    (база 77: +1 живой тест `ManagedServicesLiveTests`; существующие тесты
    `ManagedServicesLiveTests.Leader_CreatesAndStartsService` и
    `SingleLeaderTests.OneLeaderAgent_...` дополнены проверками без изменения
-   счётчика); остальные юнит-серии без изменений счётчиков (Shared.Etcd 126,
-   Shared.Core 70, Shared.Docker 82, Shared.Metrics 28, AdminPanel 96,
-   StartupPanel 110).
+   счётчика); `DataCluster.StartupPanel.UnitTests` — 111 passed / 0 failed / 0
+   skipped (база 110: +1 `SeedSpecBuilderTests`); остальные юнит-серии без
+   изменений счётчиков (Shared.Etcd 126, Shared.Core 70, Shared.Docker 82,
+   Shared.Metrics 28, AdminPanel 96).
 4. Гейт EtcdNode-кода пройден на свежем Release: Release-сборка
    (`dotnet build src/DataCluster.slnx -c Release`) — 0 ошибок / 0
    предупреждений (`TreatWarningsAsErrors`) → юнит-серии `--no-build` →
    `DataCluster.E2ePrepare` (три образа) → интеграционная серия EtcdNode
    `--no-build` — отдельными командами, env-префикс при команде, полные
    логи в файлы, зачистка и телеметрия, скипов нет.
-5. Границы диффа: ровно пути §6 п.1 (19 путей `arch/`, `src/` + план/отчёт
-   ревью); `StartupPanel.*`, `AdminPanel.*`, `deploy/**`, `docker/**`,
+5. Границы диффа: ровно пути §6 п.1 (22 пути `arch/`, `src/`, `deploy/` +
+   план/отчёт ревью); остальной `StartupPanel.*` (кроме `SeedSpecBuilder.cs`
+   и нового `SeedSpecBuilderTests.cs`), `AdminPanel.*`, `docker/**`,
    `Options.cs`, `ApiTlsProcess.cs`, `Api/**`, `Shared.Docker` тесты не
    меняются.
 6. Ревью плана принято до правок; после правок — ревью diff; любая правка
@@ -238,11 +262,12 @@ untracked `src/.idea/` и планы этапов 6/7, HEAD
 - `src/DataCluster.StartupPanel.Core/Docker/SeedSpecBuilder.cs`:
   `BuildSpec` строки 123–143 и 146–163 не передают `RestartPolicy` → `null` →
   `DockerEngine` ставит `unless-stopped`. Это **расхождение с §3.5/06 §5 для
-  seed**, но файл относится к треку A (StartupPanel); в этапе 7 не правится,
-  передаётся этапам 8–9/13 (§9).
+  seed**; по решению лида от 2026-12-24 исправляется в этапе 7 (задача 1):
+  оба `BuildSpec` получают `RestartPolicy: "no"`, добавляется юнит-тест
+  StartupPanel.
 - `deploy/etcd/docker-compose.yml:25`: `restart: unless-stopped` у сервиса
-  `etcd-seed` — тоже расхождение для seed-поставки, вне этапа 7 (передаётся
-  треку A/этапу 13, §9).
+  `etcd-seed` — тоже расхождение для seed-поставки; по решению лида
+  исправляется в этапе 7 (задача 1): строка `restart` удаляется.
 - `src/DataCluster.StartupPanel.Core/Docker/AdminPanelSpecBuilder.cs:30`:
   `RestartPolicy: "unless-stopped"` для ремонта `adminpanel` — корректно, не
   меняется.
@@ -301,8 +326,8 @@ untracked `src/.idea/` и планы этапов 6/7, HEAD
   UpdatedBy)` строки 17–21; `ApiTlsServerMaterial(..., ClientCaPem,
   ClientCaKeyPem, ...)` строки 7–13.
 - `src/DataCluster.EtcdNode.Core/Etcd/SettingsKeys.cs`: `CertKey` нет (в
-  `EtcdDomainKeys.cs:15`), `ClientCertKey = "/workers/api_tls/clients/etcdnode"`
-  строка 20, `LocalEndpoint = "http://localhost:2379"` строка 21;
+  `EtcdDomainKeys.cs:13`), `ClientCertKey = "/workers/api_tls/clients/etcdnode"`
+  строка 18, `LocalEndpoint = "http://localhost:2379"` строка 19;
   `AdminPanelPasswordHash`/`AdminPanelTlsCert`/`AdminPanelTlsKey` строки
   16–18; `SettingsKeys.AdminPanelPrefix` строка 15.
 - `src/DataCluster.EtcdNode.App/Program.cs`:
@@ -313,7 +338,7 @@ untracked `src/.idea/` и планы этапов 6/7, HEAD
   - `ApiTlsProcess` регистрация строки 253–258; `ManagedServiceProcess`
     регистрация строки 259–264 (без `IEtcdGateway`/`localEndpoints`);
     `ReconcileLoop` получает оба — строки 330–331; `LeaderTick` внутри
-    `ReconcileLoop.cs` строки 122–136.
+    `ReconcileLoop.cs` строки 157–168.
 - `src/DataCluster.EtcdNode.Core/Etcd/ServiceCatalog.cs`: `ServiceDeclaration`
   строки 12–18 (`ApiClient` строка 18), `ServiceCatalogParser.Parse` строки
   48–82, env `env/<KEY>` строки 144–152, `api-client` строки 154–160.
@@ -329,7 +354,8 @@ untracked `src/.idea/` и планы этапов 6/7, HEAD
     seed'а (строки 589–594) и декларацию `adminpanel` (строки 596–609, env
     `ADMINPANEL_API__ENDPOINTS__*`); не меняется.
 - `src/DataCluster.EtcdNode.Core/Etcd/EtcdDomainKeys.cs`: `CertKey =
-  "/workers/api_tls/etcdnode"` строка 15; `LocalEndpoint` строка 21.
+  "/workers/api_tls/etcdnode"` строка 13; `ClientCertKey` строка 18;
+  `LocalEndpoint` строка 19.
 - `src/DataCluster.EtcdNode.Core/Services/ApiTlsProcess.cs:74–94` — образец
   чтения `/workers/api_tls/etcdnode` через `IEtcdGateway` с перебором
   `endpoints`; `:218–235` — чтение клиентского ключа с `ParseClient`.
@@ -405,7 +431,8 @@ untracked `src/.idea/` и планы этапов 6/7, HEAD
   (108 строк): 10 фактов строки 24–107; `Declaration` строки 10–14,
   `Running` строки 16–22.
 - `src/tests/DataCluster.EtcdNode.UnitTests/Fakes/FakeEtcdGateway.cs`:
-  `Store` строка 19, `RangeAsync` строки 37–47, `GetAsync` строки 49–51
+  `Store` строка 18, `RangeError` строка 33, `RangeAsync` строки 35–47,
+  `GetAsync` строки 49–51
   (сейчас не имеет управляемого отказа чтения); `FakeEtcdGateway` используется
   `ApiTlsProcessTests`, `DiscoveryHandlerTests` и др. — добавление
   `GetError`/`GetCalls` обратно совместимо.
@@ -447,8 +474,8 @@ untracked `src/.idea/` и планы этапов 6/7, HEAD
 
 | Объект на базе `b81e26c` | Действие этапа 7 | Задача |
 |---|---|---|
-| `arch/etcdnode/01-agent.md` §2 (строки 62–64) | убрать противоречие: клиентские серты сервисов читает лидер в e-services и инжектирует env; API-обработчик — для redaction; свой `clients/etcdnode` — каждый агент | 0 |
-| `arch/etcdnode/00-etcd-contract.md` §7 (строки 255–256) | уточнить доставку `/settings/adminpanel/**` через env контейнера панели лидером (e-services), ссылки на имена/процесс | 0 |
+| `arch/etcdnode/01-agent.md` §2 (строки 62–64) | убрать противоречие: клиентские серты сервисов читают только лидерские процессы EtcdNode — `f-api-tls` (проверка/выпуск/перевыпуск) и `e-services` (инжект в env); не-лидеры не читают; API-обработчик — для redaction; свой `clients/etcdnode` — каждый агент | 0 |
+| `arch/etcdnode/00-etcd-contract.md` §7 (строки 255–256) | уточнить доставку `/settings/adminpanel/**` через env контейнера панели лидером (e-services), имена по конвенции `AdminPanelEnvironmentSource`, ссылки на имена/процесс | 0 |
 | `arch/etcdnode/processes/e-services.md` §3–§5 (строки 61–96) | зафиксировать точные имена инжектируемых env (TLS-тройка, настройки adminpanel), правило `<PREFIX>`, источник/чтение, поведение при отсутствии/битом ключе, правило сверки/пересоздания `injected-env`, перекрытие декларации | 0 |
 | `arch/etcdnode/processes/f-api-tls.md` §4, §6 (строки 73–76, 90–99) | согласовать «перестройка по `updated_unix`» со ссылкой на e-services §5 (пересоздание с `injected-env`) | 0 |
 | `arch/adminpanel/01-architecture.md` §4–§6, §8 (строки 48–52, 62–66, 75–87, 98–112) | снять пометки «вопрос 8.1/8.2», вписать точные env `ADMINPANEL_API__TLS__CLIENT_CERT/KEY/CLIENT_CA_PEM`, `ADMINPANEL_AUTH__PASSWORD_HASH`, `ADMINPANEL_TLS__CERT`, `ADMINPANEL_TLS__KEY`, источник — лидер e-services | 0 |
@@ -456,17 +483,20 @@ untracked `src/.idea/` и планы этапов 6/7, HEAD
 | `src/DataCluster.EtcdNode.Core/Docker/Drivers/EtcdNodeDriver.cs:129` | `RestartPolicy: "no"` (вместо `"unless-stopped"`), комментарий почему не `null` | 1 |
 | `src/DataCluster.Shared.Docker/Engine/DockerEngine.cs:1009–1012` | только комментарий: default `unless-stopped` для pg/kfw/vwk; etcd managed явно `"no"` | 1 |
 | `src/tests/DataCluster.EtcdNode.UnitTests/Docker/EtcdNodeDriverContainerSpecTests.cs` | +1 факт: Plain managed `RestartPolicy == "no"`; в Swarm-факте проверка `Template.RestartPolicy == null` | 1 |
+| `src/DataCluster.StartupPanel.Core/Docker/SeedSpecBuilder.cs` | оба `BuildSpec` передают `RestartPolicy: "no"` (seed без docker restart-политики) | 1 |
+| `src/tests/DataCluster.StartupPanel.UnitTests/SeedSpecBuilderTests.cs` | создаётся: +1 факт `SeedSpec_HasNoDockerRestartPolicy` для обоих `BuildSpec` | 1 |
+| `deploy/etcd/docker-compose.yml:25` | удалить `restart: unless-stopped` у `etcd-seed` | 1 |
 | `src/DataCluster.EtcdNode.Core/Services/ServiceClientEnv.cs` | создаётся: имена инжектируемых env (`ServiceClientEnv`) + чтение etcd-материала (`ServiceClientEnvReader`) с логом без значений | 2 |
 | `src/DataCluster.EtcdNode.Core/Services/ManagedServiceProcess.cs` | конструктор + `IEtcdGateway etcd`, `string[] endpoints`; чтение инжектируемого env перед `Decide`; `Spec` объединяет `declaration.Env` + инжект; create/replace с инжектом; `RestartPolicy: "unless-stopped"` сохраняется | 2 |
 | `src/DataCluster.EtcdNode.Core/Services/ServiceDecision.cs` | `Decide(..., injectedEnv = null)`: декларативные ключи, перекрытые инжектом, пропускаются; актуальные инжектированные значения должны присутствовать ровно один раз; несовпадение → `Replace`, reason `injected-env`; лишний инжект без ожидания — не дрифт | 2 |
 | `src/DataCluster.EtcdNode.App/Program.cs:259–264` | передать в `ManagedServiceProcess` `sp.GetRequiredService<IEtcdGateway>()` и `localEndpoints` | 2 |
 | `src/tests/DataCluster.EtcdNode.UnitTests/Fakes/FakeEtcdGateway.cs` | добавить `GetError` и `GetCalls`; `GetAsync` учитывает отказ и считает чтения | 2 |
-| `src/tests/DataCluster.EtcdNode.UnitTests/Services/ManagedServiceProcessTests.cs` | обновить конструктор/`NewProcess`/фейк ImageId; +11 фактов инжекта/отсутствий/логов/adminpanel | 2 |
+| `src/tests/DataCluster.EtcdNode.UnitTests/Services/ManagedServiceProcessTests.cs` | обновить конструктор/`NewProcess`/фейк ImageId; +14 фактов инжекта/отсутствий/логов/adminpanel (включая независимый инжект настроек и отсутствие/битый JSON серверного ключа) | 2 |
 | `src/tests/DataCluster.EtcdNode.UnitTests/Services/ServiceDecisionTests.cs` | +5 фактов инжектированного env | 2 |
 | `src/tests/DataCluster.EtcdNode.IntegrationTests/Services/EtcdNodeServicesEnvironment.cs` | в `DockerInspectDto` добавить `HostConfig.RestartPolicy.Name` | 3 |
 | `src/tests/DataCluster.EtcdNode.IntegrationTests/Services/ManagedServicesLiveTests.cs` | +1 живой тест инжекта cert/key/CA в env сервиса `api-client=true`; в существующем `Leader_CreatesAndStartsService` проверка `RestartPolicy.Name == "unless-stopped"` | 3 |
 | `src/tests/DataCluster.EtcdNode.IntegrationTests/SingleLeaderTests.cs` | в существующем живом тесте managed-узлов проверка `HostConfig.RestartPolicy.Name` ∈ `{"", "no"}` | 3 |
-| `Options.cs`, `ApiTlsProcess.cs`, `Api/**`, `ServiceCatalog.cs`, `StartupPanel.*`, `AdminPanel.*`, `deploy/**`, `docker/**`, `Shared.Docker` тесты | не меняются | — |
+| `Options.cs`, `ApiTlsProcess.cs`, `Api/**`, `ServiceCatalog.cs`, остальной `StartupPanel.*`, `AdminPanel.*`, `docker/**`, `Shared.Docker` тесты | не меняются | — |
 
 ### 2.3. Расхождения канона, закрываемые задачей 0
 
@@ -478,19 +508,23 @@ untracked `src/.idea/` и планы этапов 6/7, HEAD
    — что лидер инжектирует клиентский серт, `adminpanel/01:103–104` —
    что лидер инжектирует `ADMINPANEL_API__TLS__*`, а `f-api-tls.md:54–76`
    — что лидер выпускает клиентские серты. Задача 0 переформулирует §2:
-   «клиентские серты сервисов читает только лидер EtcdNode (процесс
-   e-services) и инжектирует их в env; API-обработчик секции admin-panel
+   «клиентские серты сервисов читают только лидерские процессы EtcdNode —
+   `f-api-tls` (проверка/выпуск/перевыпуск) и `e-services` (инжект в env
+   контейнера); не-лидеры их не читают; API-обработчик секции admin-panel
    читает ключи для redaction; свой внутренний серт `clients/etcdnode`
    читает каждый агент».
-2. **Имена env для `/settings/adminpanel/**` не зафиксированы.** Спека §5.2
-   прямо требует через env только клиентский серт и ключ панели; канон
-   `00` §7 (`:255–256`) и `adminpanel/01` §4, §5, §8 требуют через env также
-   хэш пароля и TLS-серт/ключ панели, но имён не даёт. Задача 0 фиксирует
-   `ADMINPANEL_AUTH__PASSWORD_HASH`, `ADMINPANEL_TLS__CERT`,
-   `ADMINPANEL_TLS__KEY` (зеркало имён env seed'а без `ETCDNODE_`) и
-   доставку лидером EtcdNode в e-services (чтение `/settings/adminpanel/**`
-   из etcd при create/replace). Это решение плана, требующее подтверждения
-   ревью/лида (§8).
+2. **Имена env для `/settings/adminpanel/**` — решение лида (2026-12-24).**
+   Спека §5.2 прямо требует через env только клиентский серт и ключ панели;
+   канон `00` §7 (`:255–256`) и `adminpanel/01` §4, §5, §8 требуют через env
+   также хэш пароля и TLS-серт/ключ панели. По решению лида этап 7 следует
+   канону и фиксирует имена по конвенции `AdminPanelEnvironmentSource`
+   (`ADMINPANEL_<NAME__...>` → `AdminPanel:<Name>:...`,
+   `AdminPanelEnvironmentSource.cs:7–14,48–52`): префикс `ADMINPANEL_` +
+   секция `AUTH__`/`TLS__`: `ADMINPANEL_AUTH__PASSWORD_HASH`,
+   `ADMINPANEL_TLS__CERT`, `ADMINPANEL_TLS__KEY`. Задача 0 фиксирует их в
+   каноне; доставка — лидер EtcdNode в e-services (чтение
+   `/settings/adminpanel/**` из etcd при create/replace). Открытого вопроса
+   нет.
 3. **Поведение при отсутствии/битом ключе и «повтор на следующем тике».**
    Канон `e-services.md` §4 говорит, что отказ выпуска не блокирует
    create/start, §5 — что инжектированный серт не дрифт; `f-api-tls.md:76`
@@ -505,9 +539,11 @@ untracked `src/.idea/` и планы этапов 6/7, HEAD
 4. **Swarm/seed.** Канон `06` §5 и `01` §1 уже требуют отсутствия Docker
    `restart` у всех EtcdNode-контейнеров; код managed Plain нарушает
    (`unless-stopped`), Swarm-шаблон политику не задаёт; seed
-   (`SeedSpecBuilder`, `deploy/etcd`) нарушает, но относится к треку A.
-   Задача 1 чинит managed Plain и фиксирует Swarm тестом; seed/external
-   передаются этапам 8–9/13 (§9).
+   (`SeedSpecBuilder`, `deploy/etcd`) нарушает. Задача 1 чинит managed Plain
+   (`RestartPolicy: "no"`), фиксирует Swarm тестом, чинит оба `BuildSpec`
+   `SeedSpecBuilder` (`RestartPolicy: "no"` + юнит-тест StartupPanel) и
+   удаляет `restart` из `deploy/etcd/docker-compose.yml`; external-контейнеры
+   поставки/тестов уже без политики (Testcontainers).
 
 ## 3. Контрактные решения плана
 
@@ -517,10 +553,10 @@ untracked `src/.idea/` и планы этапов 6/7, HEAD
 |---|---|---|---|
 | managed `etcd-node-<k>` Plain | `PlainEtcdNodeDriver.EnsureNodeAsync` | `"no"` (вместо `"unless-stopped"`) | `EtcdNodeDriver.cs:129`: `RestartPolicy: "no"`; тест `EtcdNodeDriverContainerSpecTests` |
 | managed `etcd-node-<k>` Swarm | `SwarmEtcdNodeDriver.EnsureNodeAsync` (сервис) | поле не задаётся (`Template.RestartPolicy == null`); `BuildServiceBody` `RestartPolicy` не сериализует | кода нет; тест фиксирует `Template.RestartPolicy == null` |
-| управляемый сервис `adminpanel`/другой | `ManagedServiceProcess` (e-services) | `"unless-stopped"` | без изменений (`ManagedServiceProcess.cs:162`); тест `ManagedServiceProcessTests.cs:48` и живой `Leader_CreatesAndStartsService` |
+| управляемый сервис `adminpanel`/другой | `ManagedServiceProcess` (e-services) | `"unless-stopped"` | без изменений (текстовый якорь `RestartPolicy: "unless-stopped"`; на базе — строка 162); тест `ManagedServiceProcessTests.cs` (якорь `spec.RestartPolicy.Should().Be("unless-stopped")`; на базе — строка 48) и живой `Leader_CreatesAndStartsService` |
 | `adminpanel` repair стартовой панелью | `AdminPanelSpecBuilder` | `"unless-stopped"` | вне этапа 7, не меняется |
-| seed `etcd-seed` (StartupPanel) | `SeedSpecBuilder.BuildSpec` | сейчас `null` → `unless-stopped` (дефект) | вне этапа 7; трек A (этапы 8–9) передать `RestartPolicy: "no"` + тест StartupPanel; §9 |
-| seed `etcd-seed` (deploy/etcd compose) | `deploy/etcd/docker-compose.yml:25` | `restart: unless-stopped` (дефект) | вне этапа 7; трек A/этап 13 убрать `restart` (или `"no"`); §9 |
+| seed `etcd-seed` (StartupPanel) | `SeedSpecBuilder.BuildSpec` | сейчас `null` → `unless-stopped` (дефект) | задача 1: оба `BuildSpec` получают `RestartPolicy: "no"`, +1 юнит-тест StartupPanel |
+| seed `etcd-seed` (deploy/etcd compose) | `deploy/etcd/docker-compose.yml:25` | `restart: unless-stopped` (дефект) | задача 1: удалить строку `restart` у `etcd-seed` |
 | external `etcd1/2/3` | поставка/оператор/тесты | `"no"`/отсутствует (Testcontainers по умолчанию) | код не меняется; `SingleLeaderTests.cs:156–157` уже проверяет `""`/`"no"` |
 | supervisord внутри контейнера | образ | не docker-политика; `autorestart=true` | без изменений (`06` §5) |
 
@@ -535,7 +571,15 @@ ephemeral-джобов (`ContainerSpecTests.cs:28–41`) и принимает
 
 ### 3.2. Инжектируемые env и источник
 
-Имена (канон задачи 0: `e-services.md` §3, `adminpanel/01-architecture.md` §8):
+Имена (канон задачи 0: `e-services.md` §3, `adminpanel/01-architecture.md` §8;
+решение лида 2026-12-24): имена env панели для `/settings/adminpanel/**`
+приняты по конвенции `AdminPanelEnvironmentSource`
+(`ADMINPANEL_<NAME__...>` → `AdminPanel:<Name>:...`,
+`AdminPanelEnvironmentSource.cs:7–14,48–52`): префикс `ADMINPANEL_` + секция
+`AUTH__`/`TLS__` — `ADMINPANEL_AUTH__PASSWORD_HASH`,
+`ADMINPANEL_TLS__CERT`, `ADMINPANEL_TLS__KEY`. Это не «снятие `ETCDNODE_`» с
+имён env seed'а (`ETCDNODE_ADMINPANEL__*` — другой контракт), а общая
+конвенция env панели, как у `ADMINPANEL_API__*`.
 
 | Сервис | Env | Источник в etcd | Примечание |
 |---|---|---|---|
@@ -617,7 +661,8 @@ ephemeral-джобов (`ContainerSpecTests.cs:28–41`) и принимает
 | Файл тестов | Изменение | Счётчик |
 |---|---|---|
 | `UnitTests/Docker/EtcdNodeDriverContainerSpecTests.cs` | +1 факт `PlainEnsureNode_HasNoDockerRestartPolicy`; в Swarm-факте `Template.RestartPolicy == null` | +1 |
-| `UnitTests/Services/ManagedServiceProcessTests.cs` | обновление конструктора/`NewProcess`/`FakeServiceDocker.ImageId`; +11 фактов (см. задачу 2) | +11 |
+| `StartupPanel.UnitTests/SeedSpecBuilderTests.cs` (новый) | +1 факт `SeedSpec_HasNoDockerRestartPolicy` для обоих `BuildSpec` | +1 (StartupPanel 110→111) |
+| `UnitTests/Services/ManagedServiceProcessTests.cs` | обновление конструктора/`NewProcess` (включая `logger`)/`FakeServiceDocker.ImageId`; +14 фактов (см. задачу 2) | +14 |
 | `UnitTests/Services/ServiceDecisionTests.cs` | +5 фактов (см. задачу 2) | +5 |
 | `UnitTests/Fakes/FakeEtcdGateway.cs` | `GetError`/`GetCalls`; существующие тесты не меняют ожиданий | 0 |
 | `UnitTests/Services/ApiTlsProcessTests.cs` | не меняется | 0 |
@@ -633,22 +678,22 @@ ephemeral-джобов (`ContainerSpecTests.cs:28–41`) и принимает
 |---|---|---|---|
 | База `b81e26c` | 469 | 77 | 126 / 70 / 82 / 28 / 96 / 110 |
 | После задачи 0 (канон) | 469 | 77 | без изменений |
-| После задачи 1 (restart) | 470 (469 + 1) | 77 | без изменений |
-| После задачи 2 (инжект + юниты) | 486 (470 + 11 + 5) | 77 | без изменений |
-| После задачи 3 (живой тест) | 486 | 78 (77 + 1) | без изменений |
-| После задачи 4 (гейты) | 486 | 78 | без изменений |
+| После задачи 1 (restart, включая seed) | 470 (469 + 1) | 77 | StartupPanel 111 (110 + 1), остальные без изменений |
+| После задачи 2 (инжект + юниты) | 489 (470 + 14 + 5) | 77 | StartupPanel 111 |
+| После задачи 3 (живой тест) | 489 | 78 (77 + 1) | StartupPanel 111 |
+| После задачи 4 (гейты) | 489 | 78 | StartupPanel 111 |
 
 ## 4. Карта «спека → задачи»
 
 | Пункт спеки / канона | Требование | Задачи этапа 7 | Вне этапа 7 |
 |---|---|---|---|
-| §3.5 | У контейнеров EtcdNode (seed и managed) нет docker restart-политики; остановленный managed поднимает repair лидера | 0 (канон уже соответствует; уточнения e-services), 1 (managed Plain `"no"`, Swarm тест, сервисы `"unless-stopped"`), 3 (живой managed-ассерт) | seed: `SeedSpecBuilder`/`deploy/etcd` — трек A (этапы 8–9/13); §9 |
+| §3.5 | У контейнеров EtcdNode (seed и managed) нет docker restart-политики; остановленный managed поднимает repair лидера | 0 (канон уже соответствует; уточнения e-services), 1 (managed Plain `"no"`, Swarm тест, сервисы `"unless-stopped"`, seed `SeedSpecBuilder` `"no"` + юнит-тест StartupPanel, удаление `restart` из `deploy/etcd/docker-compose.yml`), 3 (живой managed-ассерт) | — (seed-часть закрыта задачей 1) |
 | §4.2 | Авторизация по CN; панель ходит только в `/api/admin-panel/*`; клиентский серт панели — существующий механизм `clients/<name>` | 0 (канон: кто читает серты и инжектирует env), 2 (инжект cert/key/CA), 3 (живой тест env) | маршруты/авторизация — этапы 4/6; потребитель панели — 10–11 |
 | §5.2 | Панель не читает etcd; mTLS-серт и ключ передаются через env при создании контейнера (лидер читает из etcd и подставляет через e-services) | 0 (канон, точные env), 2 (инжект `ADMINPANEL_API__TLS__*`), 3 (живой тест generic `api-client=true`) | код панели, discovery, `/api/admin-panel/*` — 6/10–11 |
 | §5.1–§5.2 / `00` §7 / `adminpanel/01` §4–§5,§8 | Значения `/settings/adminpanel/**` доставляются панели через env контейнера; панель теряет etcd-клиент | 0 (фиксация имён `ADMINPANEL_AUTH__PASSWORD_HASH`, `ADMINPANEL_TLS__CERT`, `ADMINPANEL_TLS__KEY` и доставки лидером), 2 (чтение ключей и инжект для `adminpanel`, юнит-тест) | чтение env в панели и удаление etcd-клиента — этапы 10–11; приёмочный прогон — 13 |
 | §6.2 «Политика перезапуска» | У контейнеров EtcdNode нет `restart`; остановленный managed поднимает надзор лидера | 1 (Plain `"no"`, тест), 3 (живой ассерт политики managed; существующий тест остановки external — регрессия) | живой сценарий stop+repair managed — этап 13 (или отдельный живой тест вне бюджета этапа 7) |
 | §6.2 / `e-services.md` §3–§5 | e-services: создание/замена, дрифт, идемпотентность/takeover; клиентский серт в env при создании | 2 (инжект при create/replace, drift `injected-env`, отсутствие/битый ключ, лог без секретов), 3 (живой тест) | takeover-живой сценарий уже есть (`ManagedServicesLiveTests.LeaderTakenOver_FinishesServiceOperation`), не меняется; общий харнесс — этап 12 |
-| §6.3 | Юнит-серии EtcdNode/панелей; `E2ePrepare` три образа → интеграция на свежем Release | 4 (гейты этапа 7: Release 0/0, юниты 126/486/70/82/28/96/110, `E2ePrepare`, интеграция 78/0/0, зачистка) | приёмочный прогон стартовой панели — этап 13 |
+| §6.3 | Юнит-серии EtcdNode/панелей; `E2ePrepare` три образа → интеграция на свежем Release | 4 (гейты этапа 7: Release 0/0, юниты 126/489/70/82/28/96/111, `E2ePrepare`, интеграция 78/0/0, зачистка) | приёмочный прогон стартовой панели — этап 13 |
 | §7 «Этап 7» | Политика контейнеров и сертификат: отсутствие docker restart у EtcdNode; клиентский серт панели через env (e-services) `[→ 3]` | 0, 1, 2, 3, 4 (весь объём) | — |
 | §7 «Этапы 6, 8–13» | Операции панели, StartupPanel, AdminPanel, харнесс, приёмка | — | этапы 6, 8–13 |
 | §1.3 «Вне объёма» | s3worker/pg, `/settings/**` из UI, утилизация, сужение префиксов, восстановление из бэкапа | — | roadmap `t04`–`t06`, `feat-s3worker`, будущие задачи |
@@ -658,7 +703,9 @@ ephemeral-джобов (`ContainerSpecTests.cs:28–41`) и принимает
 Порядок и параллельность:
 
 - **Задача 0** — первой, последовательно (канон до кода, spec-first).
-- **Задача 1** — после задачи 0: restart-политика managed Plain, тесты.
+- **Задача 1** — после задачи 0: restart-политика managed Plain + Swarm-тест +
+  seed (`SeedSpecBuilder`, `deploy/etcd/docker-compose.yml`), юнит-тесты
+  EtcdNode и StartupPanel.
 - **Задача 2** — после задачи 0: инжект env в e-services, `ServiceDecision`,
   `Program.cs`, юнит-тесты. По файлам не пересекается с задачей 1 (кроме
   общего каталога `Core/Services` и сборок), поэтому **может идти
@@ -682,9 +729,12 @@ ephemeral-джобов (`ContainerSpecTests.cs:28–41`) и принимает
 ### Задача 0 — канон: политика контейнеров, кто читает серты, точные env и поведение инжекта (первой)
 
 **Цель:** зафиксировать в каноне до кода: (а) клиентские серты сервисов
-читает только лидер в e-services и инжектирует env; (б) точные имена env
-(включая `/settings/adminpanel/**`); (в) поведение при отсутствии/битом
-ключе и правило сверки инжекта; (г) снять пометки «вопрос 8.1/8.2».
+читают только лидерские процессы EtcdNode — `f-api-tls` (проверка/выпуск/
+перевыпуск) и `e-services` (инжект env); не-лидеры не читают; API-обработчик
+`admin-panel` — для redaction; (б) точные имена env (включая
+`/settings/adminpanel/**` по конвенции `AdminPanelEnvironmentSource`, решение
+лида 2026-12-24); (в) поведение при отсутствии/битом ключе и правило сверки
+инжекта; (г) снять пометки «вопрос 8.1/8.2».
 Остальной канон этапа 7 (`00` §1–§2, §6; `06` §5; `07` §3;
 `09` §3; `01` §1, §3) уже соответствует и не меняется.
 
@@ -709,17 +759,19 @@ managed/seed/external — «не ставится», managed-сервис — `u
 
 **Точный состав изменений:**
 
-1. `arch/etcdnode/01-agent.md` §2: в абзаце строк 54–64 заменить фразу
-   «клиентские серты сервисов агент не читает.» на:
+1. `arch/etcdnode/01-agent.md` §2: в абзаце строк 54–64 заменить текст,
+   разорванный между строками 62–63 («…клиентские\nсерты сервисов агент не
+   читает. Клиентский серт обязателен для закрытых…»), сохранив фразу
+   «серты сервисов читают только лидерские процессы» на одной строке:
    ```
-   клиентские серты сервисов (`/workers/api_tls/clients/<name>`) читает
-   только лидер EtcdNode в процессе e-services и подставляет их вместе с
-   `client_ca_pem` серверного ключа `/workers/api_tls/etcdnode` в env
-   контейнера сервиса с `api-client=true` при создании/пересоздании
-   ([processes/e-services.md](processes/e-services.md) §3, §5;
-   [00-etcd-contract.md](00-etcd-contract.md) §1); API-обработчик секции
-   `admin-panel` читает ключи для redaction
-   ([09-api-sections.md](09-api-sections.md) §5).
+   `/api/etcd/*` ([09-api-sections.md](09-api-sections.md) §3); клиентские
+   серты сервисов читают только лидерские процессы EtcdNode — `f-api-tls`
+   (проверка/выпуск/перевыпуск) и `e-services` (инжект в env контейнера
+   сервиса с `api-client=true` при создании/пересоздании вместе с
+   `client_ca_pem` ключа `/workers/api_tls/etcdnode`); не-лидеры их не
+   читают; API-обработчик секции `admin-panel` читает ключи для redaction
+   ([09-api-sections.md](09-api-sections.md) §5). Клиентский серт обязателен
+   для закрытых `/api/*` (открытая зона — [09-api-sections.md](09-api-sections.md) §1).
    ```
    Сохранить следующие предложения абзаца о `ETCDNODE_API_TLS_CLIENT_CERT/KEY`
    и обязательности клиентского серта для закрытых `/api/*`.
@@ -733,7 +785,9 @@ managed/seed/external — «не ставится», managed-сервис — `u
    эти ключи из etcd через аутентифицированный gateway и инжектирует env;
    имена и правило сверки — [processes/e-services.md](processes/e-services.md)
    §3, §5; имена env панели — канон
-   `arch/adminpanel/01-architecture.md` §8; при отсутствии/битом ключе — лог
+   `arch/adminpanel/01-architecture.md` §8 (приняты по конвенции
+   `AdminPanelEnvironmentSource`: `ADMINPANEL_<NAME__...>` →
+   `AdminPanel:<Name>:...`); при отсутствии/битом ключе — лог
    без значений, контейнер создаётся без этой переменной, повтор на следующем
    тике).
    ```
@@ -763,7 +817,9 @@ managed/seed/external — «не ставится», managed-сервис — `u
      `/settings/adminpanel/auth/passwordHash`), `ADMINPANEL_TLS__CERT` (из
      `/settings/adminpanel/tls/cert`), `ADMINPANEL_TLS__KEY` (из
      `/settings/adminpanel/tls/key`) — каждая доступная непустая строка
-     отдельно.
+     отдельно; имена следуют конвенции `AdminPanelEnvironmentSource`
+     (`ADMINPANEL_<NAME__...>` → `AdminPanel:<Name>:...`: `ADMINPANEL_` +
+     секция `AUTH__`/`TLS__`, решение лида 2026-12-24).
    Инжектированные значения перекрывают одноимённые `env/<KEY>` декларации.
    Отсутствие/битый ключ/CA или отказ чтения etcd — лог без значений (имя
    сервиса, операция, причина), контейнер создаётся/пересоздаётся без
@@ -811,7 +867,9 @@ managed/seed/external — «не ставится», managed-сервис — `u
    - §4 строки 51–52: «Источник хэша пароля и TLS-сертов панели — env
      контейнера (`ADMINPANEL_AUTH__PASSWORD_HASH`, `ADMINPANEL_TLS__CERT`,
      `ADMINPANEL_TLS__KEY`; доставка — [../etcdnode/00-etcd-contract.md](../etcdnode/00-etcd-contract.md)
-     §7; инжектирует лидер EtcdNode — процесс e-services).»
+     §7; инжектирует лидер EtcdNode — процесс e-services; имена по
+     конвенции `AdminPanelEnvironmentSource`: `ADMINPANEL_<NAME__...>` →
+     `AdminPanel:<Name>:...`).»
    - §5 строки 64–66: «Серт и ключ панели читаются из env контейнера при
      старте (доставка — [../etcdnode/00-etcd-contract.md](../etcdnode/00-etcd-contract.md)
      §7; имена — `ADMINPANEL_TLS__CERT`, `ADMINPANEL_TLS__KEY`).»
@@ -828,8 +886,9 @@ managed/seed/external — «не ставится», managed-сервис — `u
      `ADMINPANEL_TLS__KEY` | инжектирует лидер EtcdNode при
      создании/пересоздании контейнера из `/settings/adminpanel/**`
      ([../etcdnode/00-etcd-contract.md](../etcdnode/00-etcd-contract.md) §7) |
-     login fail-closed, HTTPS». Пометки «(вопрос 8.1)»/«(вопрос 8.2)» в §5,
-     §6, §8 удалить.
+     login fail-closed, HTTPS (имена по конвенции
+     `AdminPanelEnvironmentSource`, решение лида 2026-12-24)». Пометки
+     «(вопрос 8.1)»/«(вопрос 8.2)» в §5, §6, §8 удалить.
 8. `arch/adminpanel/02-etcd-contract.md` §1 строки 18–20: «Клиентский серт —
    из env (`ADMINPANEL_API__TLS__CLIENT_CERT`, `ADMINPANEL_API__TLS__CLIENT_KEY`;
    §2 «Читаемые ключи», строка `/workers/api_tls/clients/<name>`); доверие
@@ -839,13 +898,17 @@ managed/seed/external — «не ставится», managed-сервис — `u
    `ADMINPANEL_TLS__CERT`, `ADMINPANEL_TLS__KEY`»; остальное не менять.
 
 **TDD-фазы (проверки канона):**
-- Красная (до правок): `grep -n 'клиентские серты сервисов агент не читает'
-  arch/etcdnode/01-agent.md` — находит строку 63; `grep -n
+- Красная (до правок): `grep -n 'серты сервисов агент не читает'
+  arch/etcdnode/01-agent.md` — находит строку 63 (фраза разорвана между
+  строками 62–63; длинный grep с «клиентские» не используется); `grep -n
   'ADMINPANEL_AUTH__PASSWORD_HASH\|ADMINPANEL_TLS__CERT\|ADMINPANEL_TLS__KEY\|injected-env'
   arch/etcdnode/processes/e-services.md arch/adminpanel/01-architecture.md`
   — пусто; `grep -n 'вопрос 8\.1\|вопрос 8\.2' arch/adminpanel/01-architecture.md
   arch/adminpanel/02-etcd-contract.md` — находит пометки.
-- Зелёная (после правок): первая команда пуста (exit 1); вторая находит
+- Зелёная (после правок): `grep -n 'серты сервисов агент не читает'
+  arch/etcdnode/01-agent.md` пуста (exit 1); `grep -n 'серты сервисов читают
+  только лидерские процессы' arch/etcdnode/01-agent.md` — 1 (фраза на одной
+  строке); вторая находит
   `ADMINPANEL_AUTH__PASSWORD_HASH`, `ADMINPANEL_TLS__CERT`,
   `ADMINPANEL_TLS__KEY`, `injected-env` в `e-services.md` и/или
   `adminpanel/01-architecture.md`; третья пуста; `grep -n
@@ -869,42 +932,49 @@ managed/seed/external — «не ставится», managed-сервис — `u
 однозначны; провал — любая правка вне `arch/**`, противоречие `00`/`07`/
 `06`/`adminpanel`/спеке или неоднозначная формулировка.
 
-### Задача 1 — docker restart-политика managed EtcdNode Plain (после задачи 0)
+### Задача 1 — docker restart-политика всех EtcdNode-контейнеров: managed Plain и seed (после задачи 0)
 
-**Цель:** managed-контейнер EtcdNode Plain создаётся без docker-политики
-перезапуска (`RestartPolicy: "no"`); Swarm-шаблон политику не задаёт;
-управляемые сервисы сохраняют `"unless-stopped"`.
+**Цель:** managed-контейнер EtcdNode Plain и seed-контейнер создаются без
+docker-политики перезапуска (`RestartPolicy: "no"`); Swarm-шаблон политику
+не задаёт; `deploy/etcd/docker-compose.yml` не задаёт `restart` у
+`etcd-seed`; управляемые сервисы сохраняют `"unless-stopped"`.
 
 **Файлы:**
 - `src/DataCluster.EtcdNode.Core/Docker/Drivers/EtcdNodeDriver.cs`;
 - `src/DataCluster.Shared.Docker/Engine/DockerEngine.cs` (только
   комментарий строк 1009–1012);
-- `src/tests/DataCluster.EtcdNode.UnitTests/Docker/EtcdNodeDriverContainerSpecTests.cs`.
+- `src/tests/DataCluster.EtcdNode.UnitTests/Docker/EtcdNodeDriverContainerSpecTests.cs`;
+- `src/DataCluster.StartupPanel.Core/Docker/SeedSpecBuilder.cs` (оба
+  `BuildSpec`, строки 123–143 и 146–163);
+- `src/tests/DataCluster.StartupPanel.UnitTests/SeedSpecBuilderTests.cs`
+  (новый);
+- `deploy/etcd/docker-compose.yml` (строка 25).
 
 **Не менять:** `SwarmEtcdNodeDriver` (код не нужен), `ManagedServiceProcess.cs`
 (политика сервисов остаётся `"unless-stopped"`), `Shared.Docker` тесты,
-`StartupPanel.*`, `deploy/**`, `docker/**`, `Options.cs`, `Program.cs`.
+`AdminPanelSpecBuilder.cs` (`adminpanel` repair остаётся `"unless-stopped"`),
+остальной `StartupPanel.*`, `deploy/**` (кроме `deploy/etcd/docker-compose.yml`),
+`docker/**`, `Options.cs`, `Program.cs`.
 
 **Точный состав изменений:**
 
 1. `EtcdNodeDriver.cs` строка 129: заменить
-   `RestartPolicy: "unless-stopped",` на
+   `RestartPolicy: "unless-stopped",` на однострочник (строка остаётся 129,
+   без сдвига последующих строк):
    ```csharp
-   // Docker restart-политика не ставится (arch/etcdnode/06-node-supervision.md
-   // §5): BuildContainerBody трактует null как unless-stopped, поэтому явно "no".
-   RestartPolicy: "no",
+   RestartPolicy: "no", // Docker restart-политика не ставится (06-node-supervision.md §5): null = unless-stopped
    ```
    Остальные аргументы `ContainerSpec` (строки 118–132) не менять.
 2. `DockerEngine.cs` строки 1009–1012: обновить только комментарий:
    ```csharp
-   // RestartPolicy: по умолчанию — unless-stopped (pg/kfw/vwk-узлы и
-   // управляемые сервисы); etcd managed передаёт явно "no" (docker-политика
-   // перезапуска не ставится), ephemeral-джобы бэкапов — "no"
-   // (перезапуск служебного контейнера docker'ом в обход супервизии
-   // воркера запрещён / не нужен).
+   // RestartPolicy: по умолчанию — unless-stopped (pg/kfw/vwk-узлы);
+   // etcd managed/seed передают явно "no" (docker-политика не ставится);
+   // ephemeral-джобы бэкапов — "no" (перезапуск служебного контейнера
+   // docker'ом в обход супервизии воркера запрещён / не нужен).
    ```
-   Строку 1013 (`spec.RestartPolicy ?? "unless-stopped"`) и остальное тело не
-   менять.
+   Ровно 4 строки комментария (как было), поэтому строка 1013
+   (`spec.RestartPolicy ?? "unless-stopped"`) и остальное тело не меняют
+   номер и текст.
 3. `EtcdNodeDriverContainerSpecTests.cs`:
    - после факта `PlainEnsureNode_ContainerSpecWithoutPortMapAndExtraHosts`
      (строки 87–101) добавить факт:
@@ -934,6 +1004,40 @@ managed/seed/external — «не ставится», managed-сервис — `u
      не менять — это регрессия сохранения политики у управляемых сервисов;
      живая проверка `Leader_CreatesAndStartsService` (политика
      `"unless-stopped"` у managed-сервиса) — задача 3.
+4. `SeedSpecBuilder.cs`: в обоих `BuildSpec` — строки 123–143
+   (`BuildSpec(parameters, tls, env)`) и 146–163 (`BuildSpec(parameters,
+   tls)`) — в `new ContainerSpec(...)` добавить именованный аргумент
+   `RestartPolicy: "no",` (рядом с `NetworkAliases: [SeedName]`); остальные
+   аргументы/строки не менять. `BuildEnv` и `SeedSpecBuilder` константы не
+   менять.
+5. `deploy/etcd/docker-compose.yml:25`: удалить строку
+   `restart: unless-stopped` у сервиса `etcd-seed` (без замены на другую
+   политику; комментарий/остальные ключи не менять).
+6. Создать `src/tests/DataCluster.StartupPanel.UnitTests/SeedSpecBuilderTests.cs`
+   (namespace не нужен — как в `SeedEnvTests.cs`/`AdminPanelRepairTests.cs`;
+   глобальные `using` проекта дают `Xunit`, `FluentAssertions`,
+   `DataCluster.Shared.Docker`, `DataCluster.StartupPanel.Core.Docker`):
+   ```csharp
+   // Спека seed-контейнера: без docker-политики перезапуска (spec §3.5,
+   // arch/etcdnode/06-node-supervision.md §5).
+   public class SeedSpecBuilderTests
+   {
+       private static readonly TlsPackage Tls = new(
+           "CA-PEM", "SERVER-CRT", "SERVER-KEY", "CLIENT-CRT", "CLIENT-KEY",
+           "CA-KEY", "PANEL-CRT", "PANEL-KEY");
+       private static readonly StartupParameters Parameters =
+           new() { Network = "dc-net", NodeCount = 5 };
+
+       [Fact]
+       public void SeedSpec_HasNoDockerRestartPolicy()
+       {
+           SeedSpecBuilder.BuildSpec(Parameters, Tls).RestartPolicy.Should().Be("no",
+               "seed etcd-seed must not have a docker restart policy (06-node-supervision.md §5)");
+           var env = SeedSpecBuilder.BuildEnv(Parameters, Tls);
+           SeedSpecBuilder.BuildSpec(Parameters, Tls, env).RestartPolicy.Should().Be("no");
+       }
+   }
+   ```
 
 **TDD-фазы:**
 - Красная (до правки `EtcdNodeDriver.cs`):
@@ -943,24 +1047,36 @@ managed/seed/external — «не ставится», managed-сервис — `u
   (1 failed, 2 passed; `EXIT=1`). Swarm-факт с `BeNull()` проходит и до
   правки (он фиксирует уже отсутствующую политику; красным его делать не
   нужно).
-- Зелёная: после правки п. 1–2 тот же фильтр — 3 passed / 0 failed / 0
-  skipped; полный `EtcdNode.UnitTests` после сборки Release — 470 passed
-  (469 + 1) / 0 failed / 0 skipped. `ManagedServiceProcessTests` (12) и
+- Красная (seed, до правки `SeedSpecBuilder.cs`/compose):
+  `dotnet test src/tests/DataCluster.StartupPanel.UnitTests/DataCluster.StartupPanel.UnitTests.csproj -c Release --filter "FullyQualifiedName~SeedSpecBuilderTests" > /tmp/datacluster-stage7-red-seed.log 2>&1; echo EXIT=$? >> /tmp/datacluster-stage7-red-seed.log`
+  — ожидается `SeedSpec_HasNoDockerRestartPolicy` падает:
+  `Expected SeedSpecBuilder.BuildSpec(Parameters, Tls).RestartPolicy to be "no", but found <null>`
+  (1 failed, 0 passed; `EXIT=1`).
+- Зелёная: после правки пп. 1–2 тот же фильтр EtcdNode — 3 passed / 0
+  failed / 0 skipped; полный `EtcdNode.UnitTests` после сборки Release — 470
+  passed (469 + 1) / 0 failed / 0 skipped. После правки пп. 4–6 фильтр
+  StartupPanel `SeedSpecBuilderTests` — 1 passed / 0 failed / 0 skipped;
+  полный `StartupPanel.UnitTests` после Release-сборки — 111 passed
+  (110 + 1) / 0 failed / 0 skipped. `ManagedServiceProcessTests` (12) и
   `Shared.Docker.UnitTests` (82) — без изменений счётчиков, зелёные.
 
 **Негативные/граничные:** не передавать `null` (иначе снова
 `unless-stopped`); не менять default `Shared.Docker` (сломает pg/kfw/vwk);
 Swarm `BuildServiceBody` не сериализует `RestartPolicy` — не добавлять поле
 в тело сервиса; `ManagedServiceProcess.Spec` и `AdminPanelSpecBuilder`
-сохраняют `"unless-stopped"`; `SeedSpecBuilder`/`deploy/etcd` — вне задачи
-(§9).
+сохраняют `"unless-stopped"`; seed-политика снимается только у обоих
+`BuildSpec` и в `deploy/etcd/docker-compose.yml`; `restart: unless-stopped`
+у других compose-сервисов (startup-panel и т. п.) не трогать; внешние
+контейнеры поставки/тестов не меняются.
 
-**Проверка:** команды выше; `grep -n 'RestartPolicy: "no"' src/DataCluster.EtcdNode.Core/Docker/Drivers/EtcdNodeDriver.cs` — 1; `grep -n 'RestartPolicy: "unless-stopped"' src/DataCluster.EtcdNode.Core/Services/ManagedServiceProcess.cs` — 1; `git diff --check`.
+**Проверка:** команды выше; `grep -n 'RestartPolicy: "no"' src/DataCluster.EtcdNode.Core/Docker/Drivers/EtcdNodeDriver.cs` — 1; `grep -n 'RestartPolicy: "no"' src/DataCluster.StartupPanel.Core/Docker/SeedSpecBuilder.cs` — 2; `grep -n 'restart:' deploy/etcd/docker-compose.yml` — пусто; `grep -n 'RestartPolicy: "unless-stopped"' src/DataCluster.EtcdNode.Core/Services/ManagedServiceProcess.cs` — 1; `git diff --check`.
 
 **Критерий готовности/провала:** готово — managed Plain `"no"`, Swarm null,
-сервисы `"unless-stopped"`, тест 3/0/0, полный unit 470; провал — политика
-`"no"` не доехала до `ContainerSpec`/`DockerEngine` тела, сервисы потеряли
-`unless-stopped` или изменены файлы вне списка.
+seed `"no"` в обоих `BuildSpec`, `restart` в `deploy/etcd` отсутствует,
+сервисы `"unless-stopped"`, EtcdNode-тест 3/0/0, StartupPanel-тест 1/0/0,
+полные unit 470 и 111; провал — политика `"no"` не доехала до
+`ContainerSpec`/`DockerEngine` тела, seed остался `unless-stopped`/`restart`,
+сервисы потеряли `unless-stopped` или изменены файлы вне списка.
 
 ### Задача 2 — инжект клиентского серта/CA и настроек панели в env сервиса (после задачи 0; файлы не пересекаются с задачей 1)
 
@@ -971,7 +1087,8 @@ Swarm `BuildServiceBody` не сериализует `RestartPolicy` — не д
 их лишними/декларированными, но пересоздавая контейнер при
 отсутствии/устаревании с причиной `injected-env`); ошибки/отсутствие —
 лог без секретов, контейнер без недоступной части, повтор на следующем
-тике; покрыть 16 юнит-фактами.
+тике; покрыть 19 юнит-фактами (14 `ManagedServiceProcessTests` + 5
+`ServiceDecisionTests`).
 
 **Файлы:**
 - `src/DataCluster.EtcdNode.Core/Services/ServiceClientEnv.cs` (новый);
@@ -1278,7 +1395,8 @@ Swarm `BuildServiceBody` не сериализует `RestartPolicy` — не д
    104–108). Остальные регистрации не трогать (пересечение с этапом 6 —
    см. §9).
 
-5. `FakeEtcdGateway.cs`: после `RangeError` (строка 35) добавить:
+5. `FakeEtcdGateway.cs`: после `RangeError` (строка 33, текстовый якорь
+   `RangeError`) добавить:
    ```csharp
    // Управляемый отказ GetAsync (юниты e-services: ошибка чтения ключа/CA).
    public Exception? GetError { get; set; }
@@ -1304,17 +1422,22 @@ Swarm `BuildServiceBody` не сериализует `RestartPolicy` — не д
    - обновить прямые вызовы конструктора (строки 156–161, 208–213,
      236–241): перед `logger` добавить
      `new FakeEtcdGateway(new Dictionary<string, string>()), ["http://localhost:2379"],`;
-   - `NewProcess` (строки 256–266) добавить необязательный параметр
-     `FakeEtcdGateway? etcd = null` и передать
-     `etcd ?? new FakeEtcdGateway(new Dictionary<string, string>()), ["http://localhost:2379"],`
-     перед `NullLogger`; существующие вызовы без `etcd` не менять;
+   - `NewProcess` (строки 256–266) добавить необязательные параметры
+     `FakeEtcdGateway? etcd = null, ILogger<ManagedServiceProcess>? logger = null`
+     и передать
+     `etcd ?? new FakeEtcdGateway(new Dictionary<string, string>()), ["http://localhost:2379"], logger ?? NullLogger<ManagedServiceProcess>.Instance`;
+     существующие вызовы без `etcd`/`logger` не менять; факты 4, 5, 11, 13,
+     14, проверяющие лог, передают `logger: logger` (иначе
+     `CapturingLogger` не попадёт в процесс и `Entries` будет пуст — N2);
    - в `FakeServiceDocker.CreateContainerAsync` (строка 336) заменить
      `ImageId: "probe:dev"` на `ImageId: "sha256:image-id"` (как
      `GetImageIdAsync` и `Running`), чтобы повторный тик не давал ложный
      дрифт `image-id`;
-   - добавить `using DataCluster.EtcdNode.Core.Tls;` и
+   - добавить `using DataCluster.EtcdNode.Core.Tls;`,
      `using DataCluster.EtcdNode.IntegrationTests.Api;` (TestPki
-     компилируется в UnitTests link'ом `TestPki.cs`);
+     компилируется в UnitTests link'ом `TestPki.cs`) и
+     `using DataCluster.Shared.Etcd.Client;` (для `EtcdUnreachableException` в
+     факте 7; глобальные using тестового проекта его не содержат — N3);
    - добавить локальный helper валидного TLS:
      ```csharp
      private static (FakeEtcdGateway Gateway, string CertPem, string KeyPem, string CaPem)
@@ -1333,7 +1456,9 @@ Swarm `BuildServiceBody` не сериализует `RestartPolicy` — не д
          return (gateway, clientCert, clientKey, ca.CaPem);
      }
      ```
-   - добавить 11 фактов (каждый использует `NewProcess(docker, [declaration], etcd: gateway)`):
+   - добавить 14 фактов (каждый использует `NewProcess(docker, [declaration],
+     etcd: gateway)`; факты 4, 5, 11, 13, 14 дополнительно передают
+     `logger: logger`):
      1. `AbsentApiClientService_InjectsClientCertKeyAndCaEnv`:
         `var (gateway, cert, key, ca) = ValidApiTls();` декларация
         `Declaration(apiClient: true)`; `docker.InspectError = NotFound()`;
@@ -1396,7 +1521,13 @@ Swarm `BuildServiceBody` не сериализует `RestartPolicy` — не д
         `ADMINPANEL_API__TLS__CLIENT_CERT/KEY/CLIENT_CA_PEM` с значениями
         cert/key/ca и `ADMINPANEL_AUTH__PASSWORD_HASH == "$sha256$abc"`,
         `ADMINPANEL_TLS__CERT == "PANEL-CERT"`,
-        `ADMINPANEL_TLS__KEY == "PANEL-KEY"`.
+        `ADMINPANEL_TLS__KEY == "PANEL-KEY"`; дополнительно явные ассерты
+        констант: `ServiceClientEnv.ClientCert("adminpanel").Should().Be(
+        "ADMINPANEL_API__TLS__CLIENT_CERT")`,
+        `ServiceClientEnv.ClientKey("adminpanel").Should().Be(
+        "ADMINPANEL_API__TLS__CLIENT_KEY")`,
+        `ServiceClientEnv.ClientCa("adminpanel").Should().Be(
+        "ADMINPANEL_API__TLS__CLIENT_CA_PEM")` (N10).
      10. `NonApiClientService_DoesNotReadCertKeys_AndHasNoInjectedEnv`:
          декларация `Declaration(apiClient: false)` (имя `app`);
          `gateway = ValidApiTls()` (ключи есть, но сервису не нужны);
@@ -1409,6 +1540,35 @@ Swarm `BuildServiceBody` не сериализует `RestartPolicy` — не д
          "{\"cert_pem\":\"SECRET-CERT\",\"key_pem\":\"SECRET-KEY\"}"` (битая
          PEM-пара) и `logger` — Warning есть, но сообщения не содержат
          `SECRET-CERT`/`SECRET-KEY`.
+     12. `AdminPanelService_ApiClientFalse_InjectsSettingsWithoutTlsEnv`
+         (N11a): декларация `new ServiceDeclaration("adminpanel",
+         "probe:dev", 1, ..., env, ApiClient: false)`; `gateway = new
+         FakeEtcdGateway(...)` с тремя ключами `SettingsKeys.AdminPanel*`
+         (`$sha256$abc`, `PANEL-CERT`, `PANEL-KEY`) и без клиентского ключа;
+         `TickAsync` success; `Created.Single().Spec.Env` содержит
+         `ADMINPANEL_AUTH__PASSWORD_HASH`, `ADMINPANEL_TLS__CERT`,
+         `ADMINPANEL_TLS__KEY` с этими значениями, не содержит ни одного
+         ключа `ADMINPANEL_API__TLS__*`; `gateway.GetCalls == 3` (только
+         настройки; TLS-тройка не читается при `api-client=false`).
+     13. `AdminPanelService_ApiClientTrue_TlsUnavailable_StillInjectsSettings`
+         (N11b): декларация `adminpanel` с `ApiClient: true`; в `gateway`
+         только три ключа `SettingsKeys.AdminPanel*` (нет
+         `/workers/api_tls/clients/adminpanel` и `/workers/api_tls/etcdnode`);
+         `logger = new CapturingLogger<ManagedServiceProcess>()`; `TickAsync`
+         success; `Created.Single().Spec.Env` содержит все три
+         `ADMINPANEL_AUTH__*`/`ADMINPANEL_TLS__*`, не содержит
+         `ADMINPANEL_API__TLS__*`; в `logger.Entries` есть Warning
+         `operation=client-cert-read` (`is missing`).
+     14. `AbsentApiClientService_ServerKeyMissingOrBroken_CreatesWithoutCertAndLogs`
+         (N12): `ValidApiTls()` даёт валидный клиентский ключ; в первом
+         подслучае удалить `gateway.Store[EtcdDomainKeys.CertKey]` — ожидать
+         Warning `operation=client-ca-read` с причиной
+         `/workers/api_tls/etcdnode is missing`; во втором подслучае положить
+         `gateway.Store[EtcdDomainKeys.CertKey] = "{broken"` — ожидать
+         Warning `operation=client-ca-read` с причиной
+         `server API TLS JSON is broken`; в обоих: `Created` один, env без
+         `APP_API__TLS__*`, `TickAsync` success, лог без секретов (для
+         второго подслучая использовать отдельный `logger`/`gateway`).
 
 7. `ServiceDecisionTests.cs` — добавить 5 фактов:
    1. `InjectedEnvMatching_IsNotDrift`: `Running(env: ["FLAG=on", "APP_API__TLS__CLIENT_CERT=cert"])`;
@@ -1433,7 +1593,7 @@ Swarm `BuildServiceBody` не сериализует `RestartPolicy` — не д
 **TDD-фазы:**
 - Красная (после задачи 0, до изменений кода задачи 2):
   - добавить 5 фактов `ServiceDecisionTests` (с 4-м аргументом `injectedEnv`)
-    и 11 фактов `ManagedServiceProcessTests` (с конструктором, принимающим
+    и 14 фактов `ManagedServiceProcessTests` (с конструктором, принимающим
     `IEtcdGateway`/`endpoints`, и ожидаемыми env-ключами `APP_API__TLS__*`)
     до изменения `ServiceDecision.cs`/`ManagedServiceProcess.cs`/создания
     `ServiceClientEnv.cs`;
@@ -1452,12 +1612,12 @@ Swarm `BuildServiceBody` не сериализует `RestartPolicy` — не д
     после обновления конструктора должны оставаться зелёными (кроме новых
     фактов).
 - Зелёная: после пп. 1–6:
-  - фильтр `ManagedServiceProcessTests` — 23 passed / 0 failed / 0 skipped
-    (12 + 11);
+  - фильтр `ManagedServiceProcessTests` — 26 passed / 0 failed / 0 skipped
+    (12 + 14);
   - фильтр `ServiceDecisionTests` — 15 passed / 0 failed / 0 skipped
     (10 + 5);
-  - полный `EtcdNode.UnitTests` после Release-сборки — 486 passed / 0 failed
-    / 0 skipped (470 + 11 + 5);
+  - полный `EtcdNode.UnitTests` после Release-сборки — 489 passed / 0 failed
+    / 0 skipped (470 + 14 + 5);
   - `ApiTlsProcessTests` 11 без изменений; `DiscoveryHandlerTests` 5,
     `PasswordHandlerTests` 12 без изменений.
 
@@ -1471,9 +1631,9 @@ Swarm `BuildServiceBody` не сериализует `RestartPolicy` — не д
 отсутствии/битом ключе возвращает успех (docker-операция выполнена),
 предупреждения в логе; секреты не попадают в `CapturingLogger`.
 
-**Проверка:** команды выше; `grep -n 'ADMINPANEL_API__TLS\|ADMINPANEL_AUTH__PASSWORD_HASH\|ADMINPANEL_TLS__CERT\|ADMINPANEL_TLS__KEY' src/DataCluster.EtcdNode.Core/Services/ServiceClientEnv.cs` — все имена; `grep -n 'injected-env' src/DataCluster.EtcdNode.Core/Services/ServiceDecision.cs` — 1; `grep -n 'new ManagedServiceProcess' -A 10 src/DataCluster.EtcdNode.App/Program.cs` — есть `IEtcdGateway` и `localEndpoints`; `git diff --check`.
+**Проверка:** команды выше; `grep -n '_API__TLS__CLIENT_' src/DataCluster.EtcdNode.Core/Services/ServiceClientEnv.cs` — 3 метода (`ClientCert`/`ClientKey`/`ClientCa`; литералов `ADMINPANEL_API__TLS*` в этом файле нет — они строятся через `Prefix`); `grep -n 'ADMINPANEL_AUTH__PASSWORD_HASH\|ADMINPANEL_TLS__CERT\|ADMINPANEL_TLS__KEY' src/DataCluster.EtcdNode.Core/Services/ServiceClientEnv.cs` — 3 константы; точные имена `ADMINPANEL_API__TLS__CLIENT_CERT/KEY/CLIENT_CA_PEM` проверяются юнит-ассертами факта 9 в `ManagedServiceProcessTests.cs`; `grep -n 'injected-env' src/DataCluster.EtcdNode.Core/Services/ServiceDecision.cs` — 1; `grep -n 'new ManagedServiceProcess' -A 10 src/DataCluster.EtcdNode.App/Program.cs` — есть `IEtcdGateway` и `localEndpoints`; `git diff --check`.
 
-**Критерий готовности/провала:** готово — 23/15/486 зелёные, инжект при
+**Критерий готовности/провала:** готово — 26/15/489 зелёные, инжект при
 create/replace, отсутствие/битый ключ создаёт без серта с логом и повтором,
 совпадающий/лишний инжект не вызывает replace, отсутствие/устаревание
 вызывает replace `injected-env`, секреты не в логе; провал — зацикленный
@@ -1581,36 +1741,58 @@ restart-политики, managed-сервис сохраняет `unless-stoppe
      и снимает телеметрию `/tmp/datacluster-etcdn-services-<tag>/`.)
 3. `SingleLeaderTests.cs`: в `OneLeaderAgent_...` внутри цикла по
    `managedKs` после проверок портов (строки 65–77) добавить:
-   ```csharp
-   var restartPolicy = (await env.DockerCliAsync(
-       $"inspect --format \"{{{{.HostConfig.RestartPolicy.Name}}}}\" etcd-node-{k}")).Trim();
-   restartPolicy.Should().BeOneOf("", "no",
-       $"managed etcd-node-{k} must have no docker restart policy (06-node-supervision.md §5)");
-   ```
+    ```csharp
+    var restartPolicy = (await env.DockerCliAsync(
+        $"inspect --format \"{{{{.HostConfig.RestartPolicy.Name}}}}\" etcd-node-{k}")).Trim();
+    restartPolicy.Should().BeOneOf(new[] { "", "no" },
+        $"managed etcd-node-{k} must have no docker restart policy (06-node-supervision.md §5)");
+    ```
+   (перегрузка `BeOneOf(IEnumerable<string>, because)`; вызов с тремя
+   строками `BeOneOf("", "no", "because")` в FluentAssertions 7.2.1 трактует
+   третью строку как ещё одно допустимое значение — N14; существующую
+   строку `SingleLeaderTests.cs:157` не менять, чтобы не расширять дифф).
    (managed-узлы создаются живым лидером через `PlainEtcdNodeDriver` в
    тестовом контейнере; после задачи 1 политика `"no"`; external-тест
-   строки 156–157 остаётся регрессией `""`/`"no"`.)
+   (на базе `b81e26c` — строки 156–157) остаётся регрессией `""`/`"no"`.)
 
 **TDD-фазы:**
-- Красная (подтверждается на базе `b81e26c` или до применения кода задач
-  1–2): новый живой тест
-  `Leader_InjectsClientCertKeyAndCaIntoApiClientServiceEnv` на образе
-  `datacluster/etcdnode:dev`, собранном из базового кода, падает по таймауту
-  `TimeoutException: injected client cert/key/CA env in service container was
-  not reached within 30 s` (в `Config.Env` контейнера сервиса нет
-  инжектированных ключей); дополненный ассерт
+- Красная (в начале задачи 3, до `E2ePrepare` задачи 3: локальный образ
+  `datacluster/etcdnode:dev` ещё от предыдущей приёмки/базы `b81e26c`, код
+  задач 1–2 уже в дереве, но в образ не упакован):
+  ```
+  dotnet test src/tests/DataCluster.EtcdNode.IntegrationTests/DataCluster.EtcdNode.IntegrationTests.csproj -c Release --filter "FullyQualifiedName~ManagedServicesLiveTests.Leader_InjectsClientCertKeyAndCaIntoApiClientServiceEnv|FullyQualifiedName~SingleLeaderTests.OneLeaderAgent_RunsMembershipAndSnapshots_NoSecondLeaderClaim" > /tmp/datacluster-stage7-checks/red-task3-live.log 2>&1; echo EXIT=$? >> /tmp/datacluster-stage7-checks/red-task3-live.log
+  ```
+  — ожидается 2 failed / 0 passed (`EXIT=1`): новый тест
+  `Leader_InjectsClientCertKeyAndCaIntoApiClientServiceEnv` падает по
+  таймауту `TimeoutException: injected client cert/key/CA env in service
+  container was not reached within 30 s` (в `Config.Env` контейнера сервиса
+  нет инжектированных ключей); дополненный ассерт
   `SingleLeaderTests.OneLeaderAgent_...` падает:
-  `Expected restartPolicy to be one of {"", "no"}, but found "unless-stopped"`.
-  В порядке плана (задача 3 после задачи 2) эти же проверки уже зелёные;
-  красная фаза фиксируется в журнале задачи 3 ссылкой на красные прогоны
-  задач 1–2/базового образа, без перезапуска упавшего для «выяснения» без
-  анализа (AGENTS.md/TESTS.md §5). При провале после задач 1–2 — разбор
-  логов/телеметрии, не ослабление теста.
-- Зелёная (после Release-сборки и `E2ePrepare` — см. задачу 4):
-  - фильтр `ManagedServicesLiveTests` — 7 passed / 0 failed / 0 skipped
-    (6 + 1); `ApiTlsLiveTests` — 6/0/0 (регрессия); `SingleLeaderTests` —
-    2/0/0 (существующий живой тест с новым ассертом); полная интеграционная
-    серия — 78 passed / 0 failed / 0 skipped.
+  `Expected restartPolicy to be one of {"", "no"}, but found "unless-stopped".`
+  (образ базы ставит `unless-stopped`). Красный лог сохраняется как артефакт;
+  если образ уже был пересобран после задач 1–2, красный прогон выполняется
+  на образе, собранном из `b81e26c` (до `E2ePrepare` задачи 3), иначе
+  зелёная фаза ниже не доказывает изменение.
+- Зелёная (в задаче 3, собственными командами): Release-сборка →
+  `DataCluster.E2ePrepare` (пересобирает образ из кода задач 1–2) → тесты
+  `--no-build`:
+  ```
+  NUGET_HTTP_CACHE_PATH=/tmp/datacluster-stage7-checks/nuget-http-cache NUGET_PLUGINS_CACHE_PATH=/tmp/datacluster-stage7-checks/nuget-plugins-cache NUGET_SCRATCH=/tmp/datacluster-stage7-checks/nuget-scratch DOCKER_CONFIG=/tmp/datacluster-stage7-checks/docker-config DOCKER_HOST=unix:///Users/demakaev/.docker/run/docker.sock dotnet build src/DataCluster.slnx -c Release > /tmp/datacluster-stage7-checks/task3-build-release.log 2>&1; echo EXIT=$? >> /tmp/datacluster-stage7-checks/task3-build-release.log
+  NUGET_HTTP_CACHE_PATH=/tmp/datacluster-stage7-checks/nuget-http-cache NUGET_PLUGINS_CACHE_PATH=/tmp/datacluster-stage7-checks/nuget-plugins-cache NUGET_SCRATCH=/tmp/datacluster-stage7-checks/nuget-scratch DOCKER_CONFIG=/tmp/datacluster-stage7-checks/docker-config DOCKER_HOST=unix:///Users/demakaev/.docker/run/docker.sock dotnet run --project src/tests/DataCluster.E2ePrepare -c Release > /tmp/datacluster-stage7-checks/task3-e2eprepare.log 2>&1; echo EXIT=$? >> /tmp/datacluster-stage7-checks/task3-e2eprepare.log
+  NUGET_HTTP_CACHE_PATH=/tmp/datacluster-stage7-checks/nuget-http-cache NUGET_PLUGINS_CACHE_PATH=/tmp/datacluster-stage7-checks/nuget-plugins-cache NUGET_SCRATCH=/tmp/datacluster-stage7-checks/nuget-scratch DOCKER_CONFIG=/tmp/datacluster-stage7-checks/docker-config DOCKER_HOST=unix:///Users/demakaev/.docker/run/docker.sock dotnet test src/tests/DataCluster.EtcdNode.IntegrationTests/DataCluster.EtcdNode.IntegrationTests.csproj -c Release --no-build --filter "FullyQualifiedName~ManagedServicesLiveTests" > /tmp/datacluster-stage7-checks/task3-managed-services.log 2>&1; echo EXIT=$? >> /tmp/datacluster-stage7-checks/task3-managed-services.log
+  NUGET_HTTP_CACHE_PATH=/tmp/datacluster-stage7-checks/nuget-http-cache NUGET_PLUGINS_CACHE_PATH=/tmp/datacluster-stage7-checks/nuget-plugins-cache NUGET_SCRATCH=/tmp/datacluster-stage7-checks/nuget-scratch DOCKER_CONFIG=/tmp/datacluster-stage7-checks/docker-config DOCKER_HOST=unix:///Users/demakaev/.docker/run/docker.sock dotnet test src/tests/DataCluster.EtcdNode.IntegrationTests/DataCluster.EtcdNode.IntegrationTests.csproj -c Release --no-build --filter "FullyQualifiedName~ApiTlsLiveTests" > /tmp/datacluster-stage7-checks/task3-api-tls.log 2>&1; echo EXIT=$? >> /tmp/datacluster-stage7-checks/task3-api-tls.log
+  NUGET_HTTP_CACHE_PATH=/tmp/datacluster-stage7-checks/nuget-http-cache NUGET_PLUGINS_CACHE_PATH=/tmp/datacluster-stage7-checks/nuget-plugins-cache NUGET_SCRATCH=/tmp/datacluster-stage7-checks/nuget-scratch DOCKER_CONFIG=/tmp/datacluster-stage7-checks/docker-config DOCKER_HOST=unix:///Users/demakaev/.docker/run/docker.sock dotnet test src/tests/DataCluster.EtcdNode.IntegrationTests/DataCluster.EtcdNode.IntegrationTests.csproj -c Release --no-build --filter "FullyQualifiedName~SingleLeaderTests" > /tmp/datacluster-stage7-checks/task3-single-leader.log 2>&1; echo EXIT=$? >> /tmp/datacluster-stage7-checks/task3-single-leader.log
+  ```
+  — `task3-build-release.log`: 0 ошибок/0 предупреждений, `EXIT=0`;
+  `task3-e2eprepare.log`: три образа, `[PHASE]` с таймингом, `EXIT=0`;
+  `task3-managed-services.log`: `ManagedServicesLiveTests` — 7 passed / 0
+  failed / 0 skipped; `task3-api-tls.log`: `ApiTlsLiveTests` — 6/0/0
+  (регрессия); `task3-single-leader.log`: `SingleLeaderTests` — 2/0/0
+  (существующий живой тест с новым ассертом). Полная интеграционная серия —
+  78 passed / 0 failed / 0 skipped — выполняется в задаче 4 после свежих
+  Release-сборки/`E2ePrepare` (повторный гейт, не отменяет зелёную фазу
+  задачи 3). При провале после задач 1–2 — разбор логов/телеметрии, не
+  ослабление теста.
 
 **Негативные/граничные:** тест только читает etcd и docker-inspect, пишет
 декларацию/ключи своим `ObjectPrefix`; `ResetScenarioAsync`/`CleanupScenarioAsync`
@@ -1621,7 +1803,7 @@ PEM-значения в env сравниваются как есть (docker ins
 многострочное значение в одном элементе `KEY=value`); секреты в лог теста
 не печатаются.
 
-**Проверка:** команды выше; `grep -n 'HostConfig' src/tests/DataCluster.EtcdNode.IntegrationTests/Services/EtcdNodeServicesEnvironment.cs` — DTO; `grep -n 'Leader_InjectsClientCertKeyAndCaIntoApiClientServiceEnv' src/tests/DataCluster.EtcdNode.IntegrationTests/Services/ManagedServicesLiveTests.cs` — 1; `grep -n 'RestartPolicy.Name' src/tests/DataCluster.EtcdNode.IntegrationTests/SingleLeaderTests.cs src/tests/DataCluster.EtcdNode.IntegrationTests/Services/ManagedServicesLiveTests.cs` — 2; `git diff --check`.
+**Проверка:** команды выше; `grep -n 'HostConfig' src/tests/DataCluster.EtcdNode.IntegrationTests/Services/EtcdNodeServicesEnvironment.cs` — DTO; `grep -n 'Leader_InjectsClientCertKeyAndCaIntoApiClientServiceEnv' src/tests/DataCluster.EtcdNode.IntegrationTests/Services/ManagedServicesLiveTests.cs` — 1; `grep -n 'RestartPolicy.Name' src/tests/DataCluster.EtcdNode.IntegrationTests/SingleLeaderTests.cs` — 2 (существующая строка на базе — 156 + новая); `grep -n 'RestartPolicy.Name' src/tests/DataCluster.EtcdNode.IntegrationTests/Services/ManagedServicesLiveTests.cs` — 2 (в `Leader_CreatesAndStartsService` и в новом тесте); итого 4, а не 2 (N9); `git diff --check`.
 
 **Критерий готовности/провала:** готово — живой инжект cert/key/CA
 подтверждён, managed-сервис `unless-stopped`, managed EtcdNode `"no"`/`""`,
@@ -1645,13 +1827,19 @@ PEM-значения в env сравниваются как есть (docker ins
    `ManagedServiceProcess`; `e-services.md` §3–§5 ↔ `ManagedServiceProcess`/
    `ServiceDecision`/`Program.cs`; `adminpanel/01` §8 ↔ имена
    `ServiceClientEnv`/`ManagedServiceProcessTests`; `00` §7 ↔ чтение
-   `/settings/adminpanel/**`; `06` §5 ↔ `EtcdNodeDriver.cs:129`,
-   `ManagedServiceProcess.cs:162`, `DockerEngine.cs:1013`/`BuildServiceBody`.
+   `/settings/adminpanel/**`; `06` §5 ↔ `EtcdNodeDriver.cs` (текстовый якорь
+   `RestartPolicy: "no"`), `ManagedServiceProcess.cs` (текстовый якорь
+   `RestartPolicy: "unless-stopped"` — номер строки после задачи 2 не
+   фиксировать), `DockerEngine.cs` (текстовый якорь
+   `spec.RestartPolicy ?? "unless-stopped"`), `SeedSpecBuilder.cs` (оба
+   `BuildSpec`, текстовый якорь `RestartPolicy: "no"`),
+   `deploy/etcd/docker-compose.yml` (отсутствие `restart:`), `BuildServiceBody`.
 2. Выполнить гейты §6 по порядку (команды — отдельными вызовами, вывод
    полностью в файлы `/tmp/datacluster-stage7-checks/gate-*.log`, env-префикс
    литерально при команде, не `export`).
-3. Проверить счётчики: EtcdNode unit 486, EtcdNode integration 78, прочие
-   серии — базовые 126/70/82/28/96/110; в каждом логе одна компактная строка
+3. Проверить счётчики: EtcdNode unit 489, EtcdNode integration 78,
+   StartupPanel unit 111, прочие серии — базовые 126/70/82/28/96; в каждом
+   логе одна компактная строка
    `Passed! - Failed: 0, Passed: N, Skipped: 0, Total: N` и `EXIT=0`.
 4. Проверить зачистку: после интеграционной серии `docker ps -a` — без
    контейнеров прогона; сети/тома прогона удалены; телеметрия
@@ -1687,7 +1875,7 @@ Env-префикс (в каждой команде ниже записан ли�
 `NUGET_HTTP_CACHE_PATH=/tmp/datacluster-stage7-checks/nuget-http-cache NUGET_PLUGINS_CACHE_PATH=/tmp/datacluster-stage7-checks/nuget-plugins-cache NUGET_SCRATCH=/tmp/datacluster-stage7-checks/nuget-scratch DOCKER_CONFIG=/tmp/datacluster-stage7-checks/docker-config DOCKER_HOST=unix:///Users/demakaev/.docker/run/docker.sock`.
 
 1. **Границы:** `git diff --name-status b81e26c -- arch/ src/ deploy/ docker/`
-   — ровно 19 путей (M/A):
+   — ровно 22 пути (M/A):
    - `arch/adminpanel/01-architecture.md` (M)
    - `arch/adminpanel/02-etcd-contract.md` (M)
    - `arch/etcdnode/00-etcd-contract.md` (M)
@@ -1703,6 +1891,9 @@ Env-префикс (в каждой команде ниже записан ли�
    - `src/DataCluster.EtcdNode.App/Program.cs` (M)
    - `src/tests/DataCluster.EtcdNode.UnitTests/Fakes/FakeEtcdGateway.cs` (M)
    - `src/tests/DataCluster.EtcdNode.UnitTests/Docker/EtcdNodeDriverContainerSpecTests.cs` (M)
+   - `src/DataCluster.StartupPanel.Core/Docker/SeedSpecBuilder.cs` (M)
+   - `src/tests/DataCluster.StartupPanel.UnitTests/SeedSpecBuilderTests.cs` (A)
+   - `deploy/etcd/docker-compose.yml` (M)
    - `src/tests/DataCluster.EtcdNode.UnitTests/Services/ManagedServiceProcessTests.cs` (M)
    - `src/tests/DataCluster.EtcdNode.UnitTests/Services/ServiceDecisionTests.cs` (M)
    - `src/tests/DataCluster.EtcdNode.IntegrationTests/Services/EtcdNodeServicesEnvironment.cs` (M)
@@ -1714,13 +1905,15 @@ Env-префикс (в каждой команде ниже записан ли�
    `git status --short` — дополнительно только эти документы; `stage-6/`
    и `src/.idea/` — чужие, не трогать/не коммитить). Проверка неизменности
    чужих областей:
-   `git diff --name-only b81e26c -- src/DataCluster.StartupPanel.* src/DataCluster.AdminPanel.* src/DataCluster.EtcdNode.App/Api src/DataCluster.EtcdNode.Core/Services/ApiTlsProcess.cs src/DataCluster.EtcdNode.Core/Etcd/ServiceCatalog.cs src/DataCluster.EtcdNode.App/Options.cs deploy docker src/tests/DataCluster.Shared.Docker.UnitTests`
+   `git diff --name-only b81e26c -- src/DataCluster.AdminPanel.* src/DataCluster.EtcdNode.App/Api src/DataCluster.EtcdNode.Core/Services/ApiTlsProcess.cs src/DataCluster.EtcdNode.Core/Etcd/ServiceCatalog.cs src/DataCluster.EtcdNode.App/Options.cs docker src/tests/DataCluster.Shared.Docker.UnitTests`
    — пусто; `git diff --name-only b81e26c -- src/tests/DataCluster.EtcdNode.UnitTests/Services/ApiTlsProcessTests.cs src/tests/DataCluster.EtcdNode.UnitTests/App/DiscoveryHandlerTests.cs src/tests/DataCluster.EtcdNode.IntegrationTests/Api src/tests/DataCluster.EtcdNode.IntegrationTests/EtcdNodeEnvironment.cs`
    — пусто.
 2. **Канон и код (grep):**
-   - `grep -n 'клиентские серты сервисов агент не читает' arch/etcdnode/01-agent.md`
-     — пусто (противоречие снято); `grep -n 'читает только лидер EtcdNode'
-     arch/etcdnode/01-agent.md` — 1;
+   - `grep -n 'серты сервисов агент не читает' arch/etcdnode/01-agent.md`
+     — пусто (противоречие снято; фраза разорвана между строками 62–63,
+     поэтому длинный grep с «клиентские» не используется — N6);
+     `grep -n 'серты сервисов читают только лидерские процессы'
+     arch/etcdnode/01-agent.md` — 1 (фраза на одной строке);
    - `grep -n 'ADMINPANEL_API__TLS__CLIENT_CERT\|ADMINPANEL_API__TLS__CLIENT_KEY\|ADMINPANEL_API__TLS__CLIENT_CA_PEM\|ADMINPANEL_AUTH__PASSWORD_HASH\|ADMINPANEL_TLS__CERT\|ADMINPANEL_TLS__KEY'
      arch/adminpanel/01-architecture.md` — все 6 имён; `grep -n 'вопрос 8\.1\|вопрос 8\.2'
      arch/adminpanel/01-architecture.md arch/adminpanel/02-etcd-contract.md`
@@ -1728,20 +1921,30 @@ Env-префикс (в каждой команде ниже записан ли�
    - `grep -n 'injected-env\|ADMINPANEL_AUTH__PASSWORD_HASH\|ADMINPANEL_TLS__CERT\|ADMINPANEL_TLS__KEY'
      arch/etcdnode/processes/e-services.md` — все;
    - `grep -n 'RestartPolicy: "no"' src/DataCluster.EtcdNode.Core/Docker/Drivers/EtcdNodeDriver.cs`
-     — 1; `grep -n 'RestartPolicy: "unless-stopped"' src/DataCluster.EtcdNode.Core/Services/ManagedServiceProcess.cs`
+     — 1; `grep -n 'RestartPolicy: "no"' src/DataCluster.StartupPanel.Core/Docker/SeedSpecBuilder.cs`
+     — 2 (оба `BuildSpec`); `grep -n 'restart:' deploy/etcd/docker-compose.yml`
+     — пусто; `grep -n 'RestartPolicy: "unless-stopped"' src/DataCluster.EtcdNode.Core/Services/ManagedServiceProcess.cs`
      — 1; `grep -n 'RestartPolicy' src/DataCluster.EtcdNode.Core/Docker/Drivers/EtcdNodeDriver.cs`
-     — только строка 129 (в Swarm-шаблоне нет);
-   - `grep -n 'ADMINPANEL_API__TLS\|ADMINPANEL_AUTH__PASSWORD_HASH\|ADMINPANEL_TLS__CERT\|ADMINPANEL_TLS__KEY'
-     src/DataCluster.EtcdNode.Core/Services/ServiceClientEnv.cs` — все имена;
+     — только строка 129 (в Swarm-шаблоне нет; комментарий однострочный,
+     сдвига нет — N8);
+   - `grep -n '_API__TLS__CLIENT_' src/DataCluster.EtcdNode.Core/Services/ServiceClientEnv.cs`
+     — 3 метода (`ClientCert`/`ClientKey`/`ClientCa`); литералов
+     `ADMINPANEL_API__TLS*` в файле нет — имена строятся через `Prefix`;
+     `grep -n 'ADMINPANEL_AUTH__PASSWORD_HASH\|ADMINPANEL_TLS__CERT\|ADMINPANEL_TLS__KEY'
+     src/DataCluster.EtcdNode.Core/Services/ServiceClientEnv.cs` — 3 константы;
+     точные имена `ADMINPANEL_API__TLS__CLIENT_CERT/KEY/CLIENT_CA_PEM`
+     проверяются юнит-ассертами факта 9 `ManagedServiceProcessTests.cs` (N10);
      `grep -n 'injected-env' src/DataCluster.EtcdNode.Core/Services/ServiceDecision.cs`
      — 1; `grep -n 'new ManagedServiceProcess' -A 10 src/DataCluster.EtcdNode.App/Program.cs`
      — есть `IEtcdGateway` и `localEndpoints`;
    - `grep -n 'HostConfig' src/tests/DataCluster.EtcdNode.IntegrationTests/Services/EtcdNodeServicesEnvironment.cs`
      — DTO; `grep -n 'Leader_InjectsClientCertKeyAndCaIntoApiClientServiceEnv'
      src/tests/DataCluster.EtcdNode.IntegrationTests/Services/ManagedServicesLiveTests.cs`
-     — 1; `grep -n 'RestartPolicy.Name' src/tests/DataCluster.EtcdNode.IntegrationTests/SingleLeaderTests.cs
+     — 1; `grep -n 'RestartPolicy.Name' src/tests/DataCluster.EtcdNode.IntegrationTests/SingleLeaderTests.cs`
+     — 2 (существующая строка на базе — 156 + новая); `grep -n 'RestartPolicy.Name'
      src/tests/DataCluster.EtcdNode.IntegrationTests/Services/ManagedServicesLiveTests.cs`
-     — 2.
+     — 2 (в `Leader_CreatesAndStartsService` и в новом тесте); итого 4, а не
+     2 (N9).
 3. **Сборка:**
    ```
    NUGET_HTTP_CACHE_PATH=/tmp/datacluster-stage7-checks/nuget-http-cache NUGET_PLUGINS_CACHE_PATH=/tmp/datacluster-stage7-checks/nuget-plugins-cache NUGET_SCRATCH=/tmp/datacluster-stage7-checks/nuget-scratch DOCKER_CONFIG=/tmp/datacluster-stage7-checks/docker-config DOCKER_HOST=unix:///Users/demakaev/.docker/run/docker.sock dotnet build src/DataCluster.slnx -c Release > /tmp/datacluster-stage7-checks/gate-build-release.log 2>&1; echo EXIT=$? >> /tmp/datacluster-stage7-checks/gate-build-release.log
@@ -1762,13 +1965,13 @@ Env-префикс (в каждой команде ниже записан ли�
    NUGET_HTTP_CACHE_PATH=/tmp/datacluster-stage7-checks/nuget-http-cache NUGET_PLUGINS_CACHE_PATH=/tmp/datacluster-stage7-checks/nuget-plugins-cache NUGET_SCRATCH=/tmp/datacluster-stage7-checks/nuget-scratch DOCKER_CONFIG=/tmp/datacluster-stage7-checks/docker-config DOCKER_HOST=unix:///Users/demakaev/.docker/run/docker.sock dotnet test src/tests/DataCluster.AdminPanel.UnitTests/DataCluster.AdminPanel.UnitTests.csproj -c Release --no-build > /tmp/datacluster-stage7-checks/gate-unit-DataCluster.AdminPanel.UnitTests.log 2>&1; echo EXIT=$? >> /tmp/datacluster-stage7-checks/gate-unit-DataCluster.AdminPanel.UnitTests.log
    NUGET_HTTP_CACHE_PATH=/tmp/datacluster-stage7-checks/nuget-http-cache NUGET_PLUGINS_CACHE_PATH=/tmp/datacluster-stage7-checks/nuget-plugins-cache NUGET_SCRATCH=/tmp/datacluster-stage7-checks/nuget-scratch DOCKER_CONFIG=/tmp/datacluster-stage7-checks/docker-config DOCKER_HOST=unix:///Users/demakaev/.docker/run/docker.sock dotnet test src/tests/DataCluster.StartupPanel.UnitTests/DataCluster.StartupPanel.UnitTests.csproj -c Release --no-build > /tmp/datacluster-stage7-checks/gate-unit-DataCluster.StartupPanel.UnitTests.log 2>&1; echo EXIT=$? >> /tmp/datacluster-stage7-checks/gate-unit-DataCluster.StartupPanel.UnitTests.log
    ```
-   Ожидаемые счётчики: Shared.Etcd 126, EtcdNode 486, Shared.Core 70,
-   Shared.Docker 82, Shared.Metrics 28, AdminPanel 96, StartupPanel 110.
+   Ожидаемые счётчики: Shared.Etcd 126, EtcdNode 489, Shared.Core 70,
+   Shared.Docker 82, Shared.Metrics 28, AdminPanel 96, StartupPanel 111.
    Фактический вывод .NET 11 (MTP) — одна компактная строка
    `Passed!  - Failed:     0, Passed: N, Skipped:     0, Total: N, Duration: ... - <dll> (net11.0)`
    и `EXIT=0` в последней строке лога; в каждом логе ровно одна строка
    результата `Passed! - Failed: 0, Passed: N, Skipped: 0, Total: N`
-   (`Passed` = `Total` = 126/486/70/82/28/96/110, `Failed: 0`,
+   (`Passed` = `Total` = 126/489/70/82/28/96/111, `Failed: 0`,
    `Skipped: 0`); строк `Failed!`/`Passed!` с иными числами нет:
    `grep -nE '^(Passed|Failed)!' /tmp/datacluster-stage7-checks/gate-unit-*.log`
    — ровно по одной строке `Passed!` на лог с ожидаемыми счётчиками.
@@ -1811,8 +2014,8 @@ Env-префикс (в каждой команде ниже записан ли�
    TTL 15 с/keepalive 5 с не менялись.
 9. **Скипы/секреты/TODO:** во всех логах прогонов одна компактная строка
    `Passed! - Failed: 0, Passed: N, Skipped: 0, Total: N` с `Failed: 0`,
-   `Skipped: 0`, `Passed` = `Total` = ожидаемому счётчику (126/486/70/82/
-   28/96/110; 78), `EXIT=0`; строк `Failed!`/`Passed!` с иными числами нет:
+   `Skipped: 0`, `Passed` = `Total` = ожидаемому счётчику (126/489/70/82/
+   28/96/111; 78), `EXIT=0`; строк `Failed!`/`Passed!` с иными числами нет:
    `grep -nE '^(Passed|Failed)!' /tmp/datacluster-stage7-checks/gate-unit-*.log /tmp/datacluster-stage7-checks/gate-integration-etcdnode.log`
    — ровно одна строка `Passed!` на лог; `grep -rn 'ETCDNODE_ETCD_PASSWORD' src/`
    — пусто; в диффе `src/**` нет логирования значений `cert_pem`/`key_pem`/
@@ -1836,20 +2039,29 @@ Env-префикс (в каждой команде ниже записан ли�
    выходе, что не является полем `HostConfig.RestartPolicy`. Этап 7 не
    меняет Swarm-код; тест фиксирует `Template.RestartPolicy == null`.
    Если канон/приёмка потребует иного поведения Swarm — это отдельное
-   решение вне этапа 7 (отметить в §8).
-3. **Seed/external вне этапа 7.** `SeedSpecBuilder` и `deploy/etcd` сейчас
-   дают seed `unless-stopped`, что противоречит §3.5/06 §5. Обнаружение:
-   чтение кода (§2.1), не живой тест этапа 7. Митигация: передача треку A
-   (этапы 8–9/13) с точными правками (§9); если лид решит включить seed в
-   этап 7 — понадобится правка StartupPanel-файлов, пересекающаяся с треком
-   A (см. §8).
-4. **Имена env для `/settings/adminpanel/**` — решение плана.** В спеке
-   §5.2 и каноне имена не названы; план фиксирует
+   решение вне этапа 7.
+3. **Seed/external — решение лида (2026-12-24).** `SeedSpecBuilder` и
+   `deploy/etcd` дают seed `unless-stopped`, что противоречит §3.5/06 §5;
+   по решению лида этап 7 исправляет оба `BuildSpec` (`RestartPolicy: "no"`),
+   добавляет юнит-тест StartupPanel (`SeedSpecBuilderTests`, +1) и удаляет
+   `restart` из `deploy/etcd/docker-compose.yml:25`. Обнаружение: красный
+   `SeedSpecBuilderTests` (до правки) и grep-гейты; живой compose-прогон
+   этапа 7 не выполняет (приёмка панели — этап 13). Правка
+   `SeedSpecBuilder.cs` пересекается с треком A (этапы 8–9 также меняют env
+   seed'а) — трек A идёт после/мержит с учётом этапа 7 (§9). External-
+   контейнеры поставки/тестов уже без политики (Testcontainers; ассерт
+   `SingleLeaderTests.cs:156–157`).
+4. **Имена env для `/settings/adminpanel/**` — решение лида (2026-12-24).**
+   В спеке §5.2 имена не названы, а §4.5/`adminpanel/02` §2 оставляют ключи
+   в чтении через API; по решению лида этап 7 следует канону (`00` §7,
+   `adminpanel/01` §4–§5, §8) и фиксирует имена по конвенции
+   `AdminPanelEnvironmentSource` (`ADMINPANEL_<NAME__...>` →
+   `AdminPanel:<Name>:...`, `AdminPanelEnvironmentSource.cs:7–14,48–52`):
    `ADMINPANEL_AUTH__PASSWORD_HASH`, `ADMINPANEL_TLS__CERT`,
-   `ADMINPANEL_TLS__KEY` в задаче 0. Если ревью/лид выберет иные имена —
-   меняются задача 0, `ServiceClientEnv.cs`, `ManagedServiceProcessTests`
-   (имена в одном месте) без изменения логики. Риск снимается ревью плана
-   до кода.
+   `ADMINPANEL_TLS__KEY`. Имена в одном месте (`ServiceClientEnv`), задача 0
+   фиксирует их в каноне; открытого вопроса нет. Риск для этапов 10–11:
+   панель должна читать именно эти имена из env (контракт зафиксирован
+   задачей 0).
 5. **Инжект и дрифт: зацикливание или потеря серта.** Если сравнивать
    фактические env с декларацией целиком, инжектированные ключи дадут
    вечный `env`-дрифт и пересоздание каждый тик; если не сравнивать
@@ -1880,23 +2092,26 @@ Env-префикс (в каждой команде ниже записан ли�
    всё ещё читает etcd напрямую (`PanelSettingsRefresher`,
    `WorkerTlsMaterial`); этап 7 не меняет панель, но фиксирует env-контракт.
    Реальный переход панели на `ADMINPANEL_API__*`/`ADMINPANEL_AUTH__*`/
-   `ADMINPANEL_TLS__*` — этапы 10–11, связка — этап 13. Риск: если этапы
-   10–11 ожидают иные имена/семантику — вопрос ревью плана (п. 4).
+   `ADMINPANEL_TLS__*` — этапы 10–11, связка — этап 13. Имена и способ
+   доставки зафиксированы решением лида и задачей 0; этапы 10–11 реализуют
+   чтение env по этому контракту.
 9. **Живой тест инжекта и время.** Новый тест `ManagedServicesLiveTests`
    ждёт выпуск серта и появление env через `PollUntilAsync` (30 с);
    первый тик лидера ~1 с (`ScanIntervalSec=1` в фикстуре), ожидаемо
    ~2–5 с. Если таймаут — анализ логов/телеметрии, не увеличение бюджета
    без согласования. Длительность серии может превысить 5 мин — обязателен
    онлайн-анализ (TESTS.md §2).
-10. **Счётчики тестов.** Ожидаемые 486/78 выведены из §3.5; отклонение
+10. **Счётчики тестов.** Ожидаемые 489/78 (EtcdNode unit/integration) и 111
+    (StartupPanel unit) выведены из §3.5; отклонение
     состава тестов — дефект плана/исполнения; расхождение без изменения
-    состава — разбор, не подгонка. `ManagedServiceProcessTests` 12→23,
+    состава — разбор, не подгонка. `ManagedServiceProcessTests` 12→26,
     `ServiceDecisionTests` 10→15, `EtcdNodeDriverContainerSpecTests` 2→3,
-    `ManagedServicesLiveTests` 6→7.
+    `ManagedServicesLiveTests` 6→7, `StartupPanel.UnitTests` 110→111.
 11. **Откат.** Необратимых шагов (миграций данных, удаления ключей etcd,
     изменения форматов существующих ключей, удаления маршрутов/типов) нет:
-    этап меняет `RestartPolicy` managed Plain, добавляет чтение/инжект env
-    в e-services и правит канон/тесты. Откат — `git revert` коммитов задач
+    этап меняет `RestartPolicy` managed Plain и seed (StartupPanel/deploy),
+    добавляет чтение/инжект env в e-services и правит канон/тесты. Откат —
+    `git revert` коммитов задач
     (или возврат изменённых файлов и удаление `ServiceClientEnv.cs`);
     данные etcd и контракт потребителей не мигрируются, откат не требует
     действий в рантайме/на томах. Контейнеры, созданные до отката с
@@ -1905,59 +2120,40 @@ Env-префикс (в каждой команде ниже записан ли�
 
 ## 8. Открытые вопросы
 
-1. **Имена env для `/settings/adminpanel/**`.** Спека §5.2 называет через
-   env только клиентский серт/ключ панели; канон `00` §7 и
-   `adminpanel/01` §4–§5, §8 требуют через env также хэш пароля и TLS-серт/
-   ключ панели, но имён не дают. План фиксирует в задаче 0
-   `ADMINPANEL_AUTH__PASSWORD_HASH`, `ADMINPANEL_TLS__CERT`,
-   `ADMINPANEL_TLS__KEY` (зеркало env seed'а без `ETCDNODE_`) и инжект
-   лидером в e-services. Подтвердить ревью/лиду до кода; при другом
-   решении меняются только имена в задаче 0/`ServiceClientEnv.cs`/тестах.
-2. **Границы seed/external по restart-политике.** Спека §3.5 говорит обо
-   всех контейнерах EtcdNode (seed и managed); этап 7 по графу [→ 3]
-   правит managed Plain в агенте, а `SeedSpecBuilder` (StartupPanel) и
-   `deploy/etcd` относятся к треку A (этапы 8–9/13). План передаёт их
-   треку A (§9). Подтвердить, что это приемлемо, либо разрешить этапу 7
-   править `SeedSpecBuilder`/`deploy/etcd` (тогда — пересечение с треком A
-   и расширение границ диффа).
-3. **Пересоздание при несовпадении инжектированного env.** Канон
-   `e-services.md` §5 буквально говорит, что инжектированный серт не дрифт;
-   план трактует это как «не дрифт по декларации/лишние ключи не дрифт», а
-   отсутствие/устаревание актуального инжекта — отдельный повод `replace`
-   с причиной `injected-env` (иначе серт, появившийся/перевыпущенный после
-   создания контейнера, не применится, и `f-api-tls.md:76` о перестройке по
-   `updated_unix` не выполняется). Задача 0 уточняет канон; подтвердить.
-4. **Параллельность с этапом 6.** Этап 6 (план в
-   `docs/superpowers/2026-12-20-etcd-gateway/stage-6/plan.md` на момент
-   написания — каркас) реализует операции `/api/admin-panel/*` и, вероятно,
-   правит `src/DataCluster.EtcdNode.App/Program.cs` (DI обработчиков) и
-   `ApiModule.cs`/новые файлы операций. Этап 7 правит `Program.cs` в блоке
-   регистрации `ManagedServiceProcess` (строки 259–264). Пересечение по
-   файлу `Program.cs` — конфликт треков по правилу «один файл — один
-   трек»; план этапа 7 не трогает `ApiModule.cs`/`Api/**`. Решение о
-   последовательности/координации — за лидом (§9).
+Открытых вопросов нет. Решения лида от 2026-12-24 учтены:
+- seed входит в этап 7 (задача 1: `SeedSpecBuilder`, `SeedSpecBuilderTests`,
+  `deploy/etcd/docker-compose.yml`);
+- имена env `/settings/adminpanel/**` приняты по конвенции
+  `AdminPanelEnvironmentSource` (`ADMINPANEL_AUTH__PASSWORD_HASH`,
+  `ADMINPANEL_TLS__CERT`, `ADMINPANEL_TLS__KEY`), зафиксированы в каноне
+  задачей 0;
+- правило `injected-env` (отсутствие/устаревание актуального инжекта —
+  `replace` с причиной `injected-env`, совпадающий/лишний инжект — не
+  дрифт) зафиксировано в каноне задачей 0 и §3.3 плана;
+- пересечение с этапом 6 по `Program.cs` решается последовательным
+  выполнением этапов 6 и 7 (правило «один файл — один трек»), §9.
 
 ## 9. Передача этапам 8–13 и пересечения с этапом 6
 
 - **Этап 6 (операции панели):** этап 7 не трогает `ApiModule.cs`,
   middleware, `EtcdNode.App/Api/**` и секцию `/api/admin-panel/*`; новая
   регистрация `ManagedServiceProcess` в `Program.cs` (строки 259–264) может
-  пересечься с DI-регистрациями этапа 6 в том же файле. Рекомендация:
-  выполнять 6 и 7 последовательно либо мержить `Program.cs` вручную после
-  обоих треков; `ManagedServiceProcess`/`ServiceDecision`/`ServiceClientEnv`
+  пересечься с DI-регистрациями этапа 6 в том же файле. По правилу «один
+  файл — один трек» этапы 6 и 7 выполняются последовательно: этап 7
+  стартует после приёмки этапа 6 (или лид явно координирует порядок правки
+  `Program.cs`); `ManagedServiceProcess`/`ServiceDecision`/`ServiceClientEnv`
   и их тесты этап 6 не затрагивает. `IEtcdGateway` singleton с кредами уже
   есть (`Program.cs:104–108`) — этап 6 и этап 7 используют его независимо.
-- **Этапы 8–9 (StartupPanel):** seed-контейнер создаётся `SeedSpecBuilder`
-  (`src/DataCluster.StartupPanel.Core/Docker/SeedSpecBuilder.cs:123–163`) —
-  сейчас `RestartPolicy` не передан → `DockerEngine` ставит
-  `unless-stopped`, что противоречит спеке §3.5 и канону `06` §5. Трек A
-  должен в обоих `BuildSpec` (или в одном общем) передать
-  `RestartPolicy: "no"` и добавить юнит-тест StartupPanel (аналогично
-  `AdminPanelRepairTests.cs:49` для `adminpanel` — там `"unless-stopped"`
-  правильно). `deploy/etcd/docker-compose.yml:25` (`restart: unless-stopped`
-  у `etcd-seed`) — убрать `restart` или `restart: "no"` (трек A/этап 13).
-  `AdminPanelSpecBuilder.cs:30` (`adminpanel` repair) оставить
+- **Этапы 8–9 (StartupPanel):** restart-политика seed уже исправлена этапом
+  7: `SeedSpecBuilder.BuildSpec` (оба, строки 123–163) получают
+  `RestartPolicy: "no"`, добавлен `SeedSpecBuilderTests` (+1 к StartupPanel
+  110→111), `deploy/etcd/docker-compose.yml:25` без `restart`.
+  `AdminPanelSpecBuilder.cs:30` (`adminpanel` repair) остаётся
   `"unless-stopped"`. Env seed'а `ETCDNODE_ADMINPANEL__*` не меняется.
+  Трек A (этапы 8–9) также будет менять `SeedSpecBuilder.cs` (env seed,
+  временный CA, пароль) — пересечение по файлу: трек A стартует после
+  приёмки этапа 7 (или мержит с учётом `RestartPolicy: "no"` в обоих
+  `BuildSpec` и `SeedSpecBuilderTests`).
 - **Этапы 10–11 (AdminPanel):** этап 7 фиксирует и инжектирует env:
   `ADMINPANEL_API__TLS__CLIENT_CERT`, `ADMINPANEL_API__TLS__CLIENT_KEY`,
   `ADMINPANEL_API__TLS__CLIENT_CA_PEM`, `ADMINPANEL_AUTH__PASSWORD_HASH`,
@@ -1965,14 +2161,18 @@ Env-префикс (в каждой команде ниже записан ли�
   `ADMINPANEL_API__ENDPOINTS__0..N` приходят из декларации seed'а как
   раньше. Панель должна читать эти имена из env (этапы 10–11) и не
   обращаться к etcd; при отсутствии/битом значении — fail-closed/«нет
-  данных» по канону `adminpanel/01` §7. Код панели этап 7 не меняет.
+  данных» по канону `adminpanel/01` §7. Имена `/settings/adminpanel/**`
+  приняты по конвенции `AdminPanelEnvironmentSource`
+  (`ADMINPANEL_<NAME__...>` → `AdminPanel:<Name>:...`, решение лида
+  2026-12-24) и зафиксированы задачей 0; код панели этап 7 не меняет.
 - **Этап 12 (харнесс в роли seed):** фикстура `EtcdNodeServicesEnvironment`
   уже пишет `/workers/api_tls/etcdnode` с `client_ca_pem`/`client_ca_key_pem`
   (`SeedSettingsAsync`, строки 263–271) и раздаёт пароль; новых ключей
   этап 7 не ввёл. Новый живой тест использует существующий teardown
   фикстуры и `CleanupScenarioAsync`; харнесс этапа 12 переиспользует это.
 - **Этап 13 (интеграция и приёмка):** покрытия §6.2 «Политика перезапуска»
-  закрыты юнитами/живыми ассертами этапа 7 (managed Plain `"no"`, сервис
+  закрыты юнитами/живыми ассертами этапа 7 (managed Plain `"no"`, seed
+  `SeedSpecBuilder` `"no"` + удаление `restart` из `deploy/etcd`, сервис
   `unless-stopped`); живой сценарий «остановленный managed-узел поднимает
   надзор лидера» (stop+repair) остаётся на этап 13 (или отдельный живой
   тест вне бюджета этапа 7) — код repair уже есть этапа 4, этап 7 его не
