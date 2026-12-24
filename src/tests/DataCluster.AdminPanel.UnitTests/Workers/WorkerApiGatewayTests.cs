@@ -2,7 +2,7 @@ using System.Net;
 using System.Net.Sockets;
 using System.Text;
 using DataCluster.AdminPanel.Core;
-using DataCluster.AdminPanel.Etcd;
+using DataCluster.AdminPanel.Etcd.Discovery;
 using DataCluster.AdminPanel.Etcd.Workers;
 using Microsoft.Extensions.Options;
 
@@ -10,12 +10,6 @@ namespace DataCluster.AdminPanel.UnitTests;
 
 public class WorkerApiGatewayTests
 {
-    private sealed class SettableStore : ISnapshotStore
-    {
-        public EtcdSnapshot? Current { get; set; }
-        public void Replace(EtcdSnapshot snapshot) => Current = snapshot;
-    }
-
     private sealed class StubHandler(int status, string body) : HttpMessageHandler
     {
         public List<(HttpMethod Method, Uri Uri, string? RequestedBy)> Calls { get; } = [];
@@ -38,11 +32,9 @@ public class WorkerApiGatewayTests
     {
         var handler = new StubHandler(status, """{"ok":true}""");
         var factory = new StubHttpClientFactory(new HttpClient(handler));
-        var store = new SettableStore
-        {
-            Current = TestSnapshots.Healthy(DateTimeOffset.UtcNow) with { WorkerEndpoints = [.. endpoints] },
-        };
-        return (new WorkerApiGateway(Options.Create(new WorkerApiOptions()), factory, store), handler);
+        var discovery = new DiscoveryStore();
+        discovery.Replace([.. endpoints]);
+        return (new WorkerApiGateway(Options.Create(new WorkerApiOptions()), factory, discovery), handler);
     }
 
     [Fact]

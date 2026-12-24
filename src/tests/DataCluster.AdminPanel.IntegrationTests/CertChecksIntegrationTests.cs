@@ -2,6 +2,7 @@ using DataCluster.AdminPanel.Api.Certs;
 using DataCluster.AdminPanel.Core;
 using DataCluster.AdminPanel.Core.Alerting;
 using DataCluster.AdminPanel.Etcd;
+using DataCluster.AdminPanel.Etcd.Discovery;
 using DataCluster.AdminPanel.Etcd.Settings;
 using DataCluster.AdminPanel.Etcd.Workers;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -25,7 +26,7 @@ public class CertChecksIntegrationTests(EtcdContainerFixture fixture) : IClassFi
 
             var store = new SnapshotStore();
             var snapshotRefresher = new SnapshotRefresher(
-                fixture.NewGateway(), new AlertEngine([]), store, new EtcdNodeHealthStore(),
+                fixture.NewGateway(), new AlertEngine([]), store, new EtcdNodeHealthStore(), new DiscoveryStore(),
                 Options.Create(new EtcdOptions { Endpoints = [fixture.Endpoint] }),
                 TimeProvider.System, NullLogger<SnapshotRefresher>.Instance);
             (await snapshotRefresher.RefreshOnceAsync(TestContext.Current.CancellationToken)).IsSuccess.Should().BeTrue();
@@ -41,12 +42,13 @@ public class CertChecksIntegrationTests(EtcdContainerFixture fixture) : IClassFi
             var service = new CertificateCheckService(store, material, TimeProvider.System);
             service.Check().Should().OnlyContain(c => c.Valid);
 
-            await fixture.DeleteKeyAsync("/workers/api_tls/clients/adminpanel", TestContext.Current.CancellationToken);
-            (await settingsRefresher.RefreshOnceAsync(TestContext.Current.CancellationToken)).IsSuccess.Should().BeTrue();
-            (await snapshotRefresher.RefreshOnceAsync(TestContext.Current.CancellationToken)).IsSuccess.Should().BeTrue();
-
-            var checks = service.Check();
-            checks.Should().Contain(c => c.Name == "adminpanel" && !c.Valid);
+            var withoutOwn = new WorkerTlsMaterial(
+                Options.Create(new ApiTlsOptions { ClientCaPem = fixture.CaPem }),
+                NullLogger<WorkerTlsMaterial>.Instance);
+            var redService = new CertificateCheckService(store, withoutOwn, TimeProvider.System);
+            var checks = redService.Check();
+            checks.Should().Contain(c => c.Name == "adminpanel" && !c.Valid
+                && c.Reason == "own client certificate is missing in env");
             checks.Should().Contain(c => c.Name == "etcdnode" && c.Valid);
         }
         catch

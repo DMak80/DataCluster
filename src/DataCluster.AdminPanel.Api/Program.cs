@@ -7,6 +7,7 @@ using DataCluster.AdminPanel.Api.Inspection;
 using DataCluster.AdminPanel.Api.Operations;
 using DataCluster.AdminPanel.Core;
 using DataCluster.AdminPanel.Etcd;
+using DataCluster.AdminPanel.Etcd.Discovery;
 using DataCluster.AdminPanel.Etcd.Settings;
 using DataCluster.AdminPanel.Etcd.Workers;
 using DataCluster.Shared.Etcd.Client;
@@ -37,6 +38,10 @@ builder.Services.AddSingleton<PanelSettingsStore>();
 builder.Services.AddSingleton<ISnapshotStore, SnapshotStore>();
 builder.Services.AddSingleton<EtcdNodeHealthStore>();
 builder.Services.AddSingleton<IEtcdNodeHealthStore>(sp => sp.GetRequiredService<EtcdNodeHealthStore>());
+builder.Services.AddSingleton<DiscoveryStore>();
+builder.Services.AddSingleton<IDiscoveryStore>(sp => sp.GetRequiredService<DiscoveryStore>());
+builder.Services.AddSingleton<DiscoveryPoller>();
+builder.Services.AddHostedService(sp => sp.GetRequiredService<DiscoveryPoller>());
 builder.Services.AddSingleton<WorkerTlsMaterial>();
 
 builder.Services

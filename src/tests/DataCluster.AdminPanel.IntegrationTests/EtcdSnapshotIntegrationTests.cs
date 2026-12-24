@@ -1,6 +1,7 @@
 using DataCluster.AdminPanel.Core;
 using DataCluster.AdminPanel.Core.Alerting;
 using DataCluster.AdminPanel.Etcd;
+using DataCluster.AdminPanel.Etcd.Discovery;
 using DataCluster.AdminPanel.Etcd.Workers;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
@@ -14,11 +15,14 @@ public class EtcdSnapshotIntegrationTests(EtcdContainerFixture fixture)
     public async Task Refresher_Reads_SeededEtcd()
     {
         var store = new SnapshotStore();
+        var discovery = new DiscoveryStore();
+        discovery.Replace([new WorkerEndpoint("etcd-node-1", "https://etcd-node-1:8080", 1)]);
         var refresher = new SnapshotRefresher(
             fixture.NewGateway(),
             new AlertEngine([]),
             store,
             new EtcdNodeHealthStore(),
+            discovery,
             Options.Create(new EtcdOptions { Endpoints = [fixture.Endpoint] }),
             TimeProvider.System,
             NullLogger<SnapshotRefresher>.Instance);
