@@ -117,7 +117,7 @@
    - текст алерта `WorkerApiUnreachableRule` приведён к discovery (условие и
      `Id` не меняются).
 5. **Тесты:**
-   - юнит AdminPanel: 96 → 118 (детали и счётчики по задачам — §3.5);
+   - юнит AdminPanel: 96 → 122 (детали и счётчики по задачам — §3.5);
    - интеграция AdminPanel: 7 → 9 (7 существующих обновляются, +2 новых
      `DiscoveryIntegrationTests` на реальном HTTPS fake-агента; `FakeEtcdNodeAgent`
      получает открытый `GET /api/discovery/nodes`).
@@ -156,7 +156,7 @@
   `src/DataCluster.Shared.*`, `deploy/**`, `docker/**`, `frontend/**`,
   `Options.cs`/`appsettings.json` (новых ключей/бюджетов нет),
   `EtcdOptions.cs`, `WorkerApiOptions.cs`, `AdminPanelEnvironmentSource.cs`
-  (существующего преобразования достаточно), `WorkerEndpoint.cs`,
+  (существующего преобразования достаточно),
   `EtcdSnapshot.cs`, `SnapshotBuilder.cs`, `PanelTlsLoader.cs`,
   `AdminAuthenticator.cs`, `AdminLoginService.cs`, `AuthModule.cs`,
   `Inspection/**` (UI-DTO и `/api/*` панели не меняются),
@@ -191,7 +191,7 @@
    - `WorkerApiGateway` и `WorkerHealthPoller` используют `IDiscoveryStore`;
    - `PanelSettingsRefresher` не читает `/workers/api_tls/clients/adminpanel`;
      `OwnClient*` удалены из `PanelSettingsSnapshot`/`PanelSettingsParser`.
-3. Тесты: `DataCluster.AdminPanel.UnitTests` — **118 passed / 0 failed /
+3. Тесты: `DataCluster.AdminPanel.UnitTests` — **122 passed / 0 failed /
    0 skipped**; `DataCluster.AdminPanel.IntegrationTests` — **9 passed / 0
    failed / 0 skipped**; остальные юнит-серии без изменений счётчиков:
    Shared.Etcd 126, EtcdNode 511, Shared.Core 70, Shared.Docker 82,
@@ -202,8 +202,8 @@
    `--no-build` → `DataCluster.E2ePrepare` (три образа) → интеграционные
    серии `--no-build` — отдельными командами, env-префикс при команде,
    полные логи в файлы, зачистка и телеметрия, скипов нет.
-5. Границы диффа: ровно пути §9 п.1 (2 канон + 18 production + 18 unit-тестов
-   + 5 integration-тестов = 43 пути в `arch/`/`src/`), плюс
+5. Границы диффа: ровно пути §9 п.1 (2 канон + 19 production + 18 unit-тестов
+   + 5 integration-тестов = 44 пути в `arch/`/`src/`), плюс
    `docs/superpowers/2026-12-20-etcd-gateway/stage-10/{plan,review,...}.md`;
    чужие области не меняются.
 6. Ревью плана принято до правок; после правок — ревью diff; любая правка
@@ -340,8 +340,11 @@
   (27 строк): условие `snapshot.WorkerEndpoints.Count > 0` строка 12;
   комментарий/сообщение/hint упоминают `/etcd/api/*` (строки 3, 20, 23).
 - `src/DataCluster.AdminPanel.Core/WorkerEndpoint.cs:1–7`: record
-  `WorkerEndpoint(InstanceId, Url, SinceUnix, CertThumbprint = null)` —
-  менять не нужно (источник полей — discovery-ответ, канон 02 §4).
+  `WorkerEndpoint(InstanceId, Url, SinceUnix, CertThumbprint = null)`;
+  сигнатура не меняется, но комментарий строк 3–5 («Живой инстанс API агента
+  EtcdNode: lease-ключ `/etcd/api/<id>`») устаревает — обновляется в задаче 4
+  на элемент последнего списка discovery (`GET /api/discovery/nodes`,
+  `arch/adminpanel/02-etcd-contract.md` §4).
 - `src/DataCluster.AdminPanel.Core/EtcdSnapshot.cs:10–21`: поле
   `WorkerEndpoints` (строка 18), `ServerClientCaPem` (строка 17) — остаются;
   `ServerClientCaPem` продолжает заполняться из etcd
@@ -461,14 +464,15 @@
 | `src/DataCluster.AdminPanel.Etcd/Workers/IWorkerApiGateway.cs` | комментарий о discovery вместо `/etcd/api/*` (строки 6–12) | 4 |
 | `src/DataCluster.AdminPanel.Etcd/SnapshotRefresher.cs` | конструктор `IDiscoveryStore`; убрать чтение `/etcd/api/`/`WorkerEndpointsParser` (строки 90, 100, 115, 171, 195, 207–208); `WorkerEndpoints`/`WorkerHealth` из discovery, в т.ч. в неизменном тике (строки 154–159) | 4 |
 | `src/DataCluster.AdminPanel.Etcd/Parsing/WorkerEndpointsParser.cs` + его тест | удалить (парсер KV `/etcd/api/*` больше не нужен) | 4 |
+| `src/DataCluster.AdminPanel.Core/WorkerEndpoint.cs:3–5` | только комментарий: элемент последнего списка discovery вместо lease-ключа `/etcd/api/<id>` | 4 |
 | `src/DataCluster.AdminPanel.Core/Alerting/Rules/WorkerApiUnreachableRule.cs` | текст сообщения/hint/комментария — про discovery (условие/`Id` те же) | 4 |
 | `src/DataCluster.AdminPanel.Api/Program.cs:33–37, 56–61` | регистрации `DiscoveryStore`/`IDiscoveryStore`, `DiscoveryPoller` + hosted; `using ...Discovery` | 4 |
 | `src/tests/DataCluster.AdminPanel.UnitTests/Workers/WorkerApiGatewayTests.cs` | `DiscoveryStore` вместо снапшота (6 фактов) | 4 |
 | `src/tests/DataCluster.AdminPanel.UnitTests/Workers/WorkerHealthPollerTests.cs` | `DiscoveryStore` вместо снапшота (2 факта) | 4 |
 | `src/tests/DataCluster.AdminPanel.UnitTests/Etcd/SnapshotRefresherTests.cs` | конструктор с `DiscoveryStore`, убрать `/etcd/api/*` из сидов (строки 28, 132), +1 факт изменения discovery на неизменном тике (5→6) | 4 |
 | `src/tests/DataCluster.AdminPanel.UnitTests/Workers/WorkerTlsHandlerTests.cs` | материал из `ApiTlsOptions`; удалить факт про `Update` (3→2); `WorkerTlsMaterialTests` +4 | 2 |
-| `src/tests/DataCluster.AdminPanel.UnitTests/Settings/PanelSettingsParserTests.cs`, `PanelSettingsRefresherTests.cs`, `Certs/CertificateCheckServiceTests.cs` (+1), `Auth/AdminAuthenticatorTests.cs`, `Auth/AdminLoginServiceTests.cs`, `Https/PanelTlsLoaderTests.cs`, `Settings/PanelSettingsStoreTests.cs` | обновить под новые сигнатуры/источник env; счётчики: parser 3→3, refresher 2→2, cert check 5→6 | 2 |
-| `src/tests/DataCluster.AdminPanel.UnitTests/Discovery/*` | создаются: `DiscoveryStoreTests` (2), `DiscoveryResponseParserTests` (5), `DiscoveryPollerTests` (12) | 3 |
+| `src/tests/DataCluster.AdminPanel.UnitTests/Settings/PanelSettingsParserTests.cs`, `PanelSettingsRefresherTests.cs`, `Certs/CertificateCheckServiceTests.cs` (+1), `Auth/AdminAuthenticatorTests.cs`, `Auth/AdminLoginServiceTests.cs`, `Https/PanelTlsLoaderTests.cs`, `Settings/PanelSettingsStoreTests.cs` | обновить под новые сигнатуры/источник env; счётчики: parser 3→3, refresher 2→3 (+1: `DoesNotReadOwnClientKey_FromEtcd`), cert check 5→6 | 2 |
+| `src/tests/DataCluster.AdminPanel.UnitTests/Discovery/*` | создаются: `DiscoveryStoreTests` (2), `DiscoveryResponseParserTests` (5), `DiscoveryPollerTests` (15) | 3 |
 | `src/tests/DataCluster.AdminPanel.IntegrationTests/FakeEtcdNodeAgent.cs` | + открытый `GET /api/discovery/nodes` (код 200/503 и тело — свойства состояния), счётчик вызовов | 5 |
 | `src/tests/DataCluster.AdminPanel.IntegrationTests/DiscoveryIntegrationTests.cs` | создаётся: +2 факта (реальный HTTPS failover/разбор, сохранение последнего списка, env CA) | 5 |
 | `src/tests/DataCluster.AdminPanel.IntegrationTests/WorkerApiIntegrationTests.cs`, `CertChecksIntegrationTests.cs`, `EtcdSnapshotIntegrationTests.cs` | обновить конструкторы/источники: discovery store, env-материал, без own key из etcd; счётчики без изменений | 4 |
@@ -635,7 +639,7 @@ logger)` — разбор в конструкторе один раз (env ко�
 
 | Серия | База `64ca91d` | Задача 1 | Задача 2 | Задача 3 | Задача 4 | Задача 5–6 |
 |---|---:|---:|---:|---:|---:|---:|
-| AdminPanel.UnitTests | 96 | 98 (+2: env source +1, ApiOptions +1) | 102 (+4: handler −1, material +4, cert check +1) | 121 (+19: store 2, parser 5, poller 12) | 118 (−3: refresher +1, удалён parser −4) | 118 |
+| AdminPanel.UnitTests | 96 | 98 (+2: env source +1, ApiOptions +1) | 103 (+5: handler −1, material +4, cert check +1, refresher +1) | 125 (+22: store 2, parser 5, poller 15) | 122 (−3: refresher +1, удалён parser −4) | 122 |
 | AdminPanel.IntegrationTests | 7 | 7 | 7 | 7 | 7 (существующие обновлены) | 9 (+2 discovery) |
 | остальные юнит-серии | 126/511/70/82/28/111 | без изменений | без изменений | без изменений | без изменений | без изменений |
 | EtcdNode.IntegrationTests | 93 | 93 | 93 | 93 | 93 | 93 |
@@ -644,9 +648,9 @@ logger)` — разбор в конструкторе один раз (env ко�
 `WorkerTlsMaterialTests` 4, `CertificateCheckServiceTests` 6,
 `SnapshotRefresherTests` 6, `AdminPanelEnvironmentSourceTests` 3,
 `ApiOptionsTests` 1, `DiscoveryStoreTests` 2, `DiscoveryResponseParserTests`
-5, `DiscoveryPollerTests` 12; `WorkerApiGatewayTests` 6,
+5, `DiscoveryPollerTests` 15; `WorkerApiGatewayTests` 6,
 `WorkerHealthPollerTests` 2, `PanelSettingsParserTests` 3,
-`PanelSettingsRefresherTests` 2; остальные без изменений; сумма 118.
+`PanelSettingsRefresherTests` 3; остальные без изменений; сумма 122.
 
 ## 4. Карта «спека → задачи»
 
@@ -761,16 +765,15 @@ logger)` — разбор в конструкторе один раз (env ко�
 3. `arch/adminpanel/01-architecture.md` §8: после таблицы строк 105–117
    (перед «Пароль и TLS-ключи…» или после него) добавить:
    ```
-   Секции новых параметров панели: `AdminPanel:Api` (`Endpoints` —
-   `ADMINPANEL_API__ENDPOINTS__0..N`) и `AdminPanel:Api:Tls`
-   (`ClientCert`, `ClientKey`, `ClientCaPem` —
-   `ADMINPANEL_API__TLS__CLIENT_CERT/KEY/CLIENT_CA_PEM`); преобразование
-   env — `AdminPanelEnvironmentSource` (`ADMINPANEL_<NAME__...>` →
-   `AdminPanel:<Name>:...`, регистр не важен, `_` в сегменте сохраняется и
-   связывается с полем через `[ConfigurationKeyName]`).
+   Секции новых параметров панели: `AdminPanel:Api` (`ApiOptions.Endpoints`)
+   и `AdminPanel:Api:Tls` (`ApiTlsOptions.ClientCert`, `ClientKey`,
+   `ClientCaPem`); ключи сегмента `client_cert`/`client_key`/`client_ca_pem`
+   сохраняют `_` и связываются с полями через `[ConfigurationKeyName]` (имена
+   env и правило `AdminPanelEnvironmentSource` — §4 и таблица §8 выше, здесь
+   не повторяются).
    ```
-   Заголовок/таблица §8 уже перечисляет env (строки 103–117) — не дублировать
-   значения env заново, только секции/связывание.
+   Имена env (строки 107–109) и правило преобразования (строки 51–56) уже
+   есть в §4/§8 — не дублировать их, только отсутствующие секции/поля/атрибуты.
 
 **TDD-фазы (проверки канона):**
 - Красная (до правок):
@@ -932,14 +935,17 @@ logger)` — разбор в конструкторе один раз (env ко�
    ```
 
 **TDD-фазы:**
-- Красная: `ApiOptionsTests.ApiAndTls_BindFromAdminPanelEnvironment` — не
-  компилируется на базе (`CS0246: Не удалось найти тип или имя пространства
-  имён "ApiOptions"`); запуск `dotnet test
-  src/tests/DataCluster.AdminPanel.UnitTests/... --filter ApiOptionsTests`
-  даёт ошибку сборки. `Maps_ApiEndpointsArray` зелёный (маппинг уже работает)
-  и документирует контракт env.
+- Красная: после добавления `ApiOptionsTests.cs` (и до появления типов
+  `ApiOptions`/`ApiTlsOptions`) проект `DataCluster.AdminPanel.UnitTests` не
+  собирается целиком: `CS0246: Не удалось найти тип или имя пространства имён
+  "ApiOptions"`; поэтому в красной фазе **ни один** тест проекта (включая
+  `AdminPanelEnvironmentSourceTests.Maps_ApiEndpointsArray`) не запускается —
+  `dotnet test ... --filter` падает на ошибке сборки проекта. Статус
+  `Maps_ApiEndpointsArray` (зелёный, маппинг уже работает) проверяется только
+  в зелёной фазе после добавления типов.
 - Зелёная: после добавления типов и `Configure` — 98 passed / 0 failed / 0
-  skipped (`AdminPanel.UnitTests`; +2 к 96); `git diff --check`.
+  skipped (`AdminPanel.UnitTests`; +2 к 96), в т.ч. `Maps_ApiEndpointsArray`
+  и `ApiOptionsTests.ApiAndTls_BindFromAdminPanelEnvironment`; `git diff --check`.
 - `Microsoft.Extensions.Configuration.Binder` входит в
   `Microsoft.AspNetCore.App` shared framework, доступный тестовому проекту
   через транзитивную `FrameworkReference` проекта `DataCluster.AdminPanel.Api`;
@@ -968,16 +974,18 @@ logger)` — разбор в конструкторе один раз (env ко�
 - тесты: `Workers/WorkerTlsHandlerTests.cs` (3→2), новый
   `Workers/WorkerTlsMaterialTests.cs` (+4), `Certs/CertificateCheckServiceTests.cs`
   (5→6), `Settings/PanelSettingsParserTests.cs` (3→3),
-  `Settings/PanelSettingsRefresherTests.cs` (2→2),
+  `Settings/PanelSettingsRefresherTests.cs` (2→3),
   `Auth/AdminAuthenticatorTests.cs`, `Auth/AdminLoginServiceTests.cs`,
   `Https/PanelTlsLoaderTests.cs`, `Settings/PanelSettingsStoreTests.cs`
-  (только аргументы `PanelSettingsSnapshot`).
+  (только аргументы `PanelSettingsSnapshot`), `Etcd/SnapshotRefresherTests.cs`
+  (только helper `StubEtcdGateway.GetCalls`).
 - интеграционные тесты — минимальная компиляционная адаптация под новые
   конструкторы (discovery-адаптация выполняется в задаче 4):
   `src/tests/DataCluster.AdminPanel.IntegrationTests/CertChecksIntegrationTests.cs`,
   `.../WorkerApiIntegrationTests.cs`.
 
-**Не менять:** `EtcdSnapshot.cs`, `SnapshotBuilder.cs`, `WorkerEndpoint.cs`,
+**Не менять:** `EtcdSnapshot.cs`, `SnapshotBuilder.cs`, `WorkerEndpoint.cs`
+(комментарий обновляется в задаче 4),
 `PanelTlsLoader.cs`, `AdminAuthenticator.cs`, `AdminLoginService.cs`,
 `PanelSettingsStore.cs` (кроме тестовых литералов), `Inspection/**`,
 `Program.cs:24–46,53–133` (кроме указанных строк 49–52).
@@ -1143,7 +1151,29 @@ logger)` — разбор в конструкторе один раз (env ко�
    `AdminAuthenticatorTests.cs:22,33,34` (оставить первые 4 аргумента),
    `AdminLoginServiceTests.cs:13`, `PanelTlsLoaderTests.cs:19,32,47,53`,
    `PanelSettingsStoreTests.cs:13,23`.
+   В `Etcd/SnapshotRefresherTests.cs` в `StubEtcdGateway` (строки 171–194)
+   добавить `public List<string> GetCalls { get; } = [];` и в `GetAsync`
+   записывать `GetCalls.Add(key);` до проверки `FailAll/FailEndpoint` и
+   возврата результата; остальные методы/сценарии стаба не менять.
 9. Тесты:
+   Добавляемые using-директивы: `WorkerTlsHandlerTests.cs` — добавить
+   `using Microsoft.Extensions.Logging.Abstractions;`,
+   `using Microsoft.Extensions.Options;`, убрать ставший неиспользуемым
+   `using DataCluster.AdminPanel.Etcd.Settings;`;
+   новый `WorkerTlsMaterialTests.cs` — `using System.Security.Cryptography.X509Certificates;`,
+   `using DataCluster.AdminPanel.Etcd;`,
+   `using DataCluster.AdminPanel.Etcd.Workers;`,
+   `using Microsoft.Extensions.Logging.Abstractions;`,
+   `using Microsoft.Extensions.Options;`;
+   `CertificateCheckServiceTests.cs` — добавить
+   `using DataCluster.AdminPanel.Etcd.Workers;`,
+   `using Microsoft.Extensions.Logging.Abstractions;`,
+   `using Microsoft.Extensions.Options;`, убрать
+   `using DataCluster.AdminPanel.Etcd.Settings;`;
+   `PanelSettingsRefresherTests.cs` — уже содержит нужные
+   `Microsoft.Extensions.Logging.Abstractions`/`Options`/`DataCluster.AdminPanel.Etcd`;
+   `AdminAuthenticatorTests.cs`/`AdminLoginServiceTests.cs`/`PanelTlsLoaderTests.cs`/
+   `PanelSettingsStoreTests.cs` — без новых using.
    - `WorkerTlsHandlerTests.cs`: убрать `MaterialWith` через
      `PanelSettingsStore`; добавить
      ```csharp
@@ -1201,7 +1231,13 @@ logger)` — разбор в конструкторе один раз (env ко�
      `/settings/adminpanel/tls/cert` и `/settings/adminpanel/tls/key`
      (`TestPki.SelfSigned("panel")`); в первом тесте вместо
      `OwnClientMaterialValid` проверить `PanelCertPem`/`PanelKeyPem` равны
-     сиду; остальное без изменений.
+     сиду; остальное без изменений. Добавить 3-й факт
+     `DoesNotReadOwnClientKey_FromEtcd`: сид `network`/валидный `hash`/
+     `panel cert`/`panel key` (без own key); `RefreshOnceAsync` → `IsSuccess`
+     true, `store.Current!.Network == "net"`; проверка
+     `gateway.GetCalls.Should().NotContain("/workers/api_tls/clients/adminpanel")`.
+     На базе этот факт красный (старый refresher читает own key), после шага 7
+     зелёный.
 10. Минимальная адаптация существующих интеграционных тестов (чтобы
     решение собиралось и интеграция проходила до задачи 4):
     - `CertChecksIntegrationTests.cs`: `material = new WorkerTlsMaterial(
@@ -1229,17 +1265,19 @@ logger)` — разбор в конструкторе один раз (env ко�
   `WorkerTlsMaterialTests`/`CertificateCheckServiceTests` не компилируются:
   `CS1729: "WorkerTlsMaterial" не содержит конструктор, принимающий 2
   аргумента` / отсутствует `ServerCaPem`; `CertificateCheckService` — 3
-  аргумента с `PanelSettingsStore` не подходит). Запуск `dotnet test
+  аргумента с `PanelSettingsStore` не подходит); новый факт
+  `PanelSettingsRefresherTests.DoesNotReadOwnClientKey_FromEtcd` на базе
+  падает на `GetCalls` (содержит own key). Запуск `dotnet test
   src/tests/DataCluster.AdminPanel.UnitTests/... --filter
-  "WorkerTlsMaterialTests|CertificateCheckServiceTests|WorkerTlsHandlerTests"`
+  "WorkerTlsMaterialTests|CertificateCheckServiceTests|WorkerTlsHandlerTests|PanelSettingsRefresherTests"`
   — красный (сборка/ожидаемые ошибки).
-- Зелёная: после шагов 1–10 — 102 passed / 0 failed / 0 skipped
-  (`AdminPanel.UnitTests`, +4 к 98); `grep -rn 'OwnClient' src/DataCluster.AdminPanel.Api
+- Зелёная: после шагов 1–10 — 103 passed / 0 failed / 0 skipped
+  (`AdminPanel.UnitTests`, +5 к 98); `grep -rn 'OwnClient' src/DataCluster.AdminPanel.Api
   src/DataCluster.AdminPanel.Core src/DataCluster.AdminPanel.Etcd` — пусто;
   `grep -rn 'new WorkerTlsHandler(' src/` — только `Program.cs:50` и тесты
   с одним аргументом; `git diff --check`.
 
-**Критерий готовности/провала:** готово — все шаги выполнены, 102/0/0;
+**Критерий готовности/провала:** готово — все шаги выполнены, 103/0/0;
 провал — остались `OwnClient*`/`OwnClientMaterialValid` в production,
 `PanelSettingsRefresher` всё ещё читает `/workers/api_tls/clients/adminpanel`,
 или `WorkerTlsHandler` зависит от `ISnapshotStore`.
@@ -1247,7 +1285,7 @@ logger)` — разбор в конструкторе один раз (env ко�
 ### Задача 3 — discovery: хранилище, парсер ответа, опрос раз в 5 с (может идти параллельно с задачей 2)
 
 **Цель:** создать самостоятельные типы discovery (`DiscoveryStore`,
-`DiscoveryResponseParser`, `DiscoveryPoller`) и их юнит-тесты (19 фактов);
+`DiscoveryResponseParser`, `DiscoveryPoller`) и их юнит-тесты (22 факта);
 в задаче не подключать их к `Program`/потребителям (это задача 4).
 
 **Файлы:**
@@ -1257,7 +1295,11 @@ logger)` — разбор в конструкторе один раз (env ко�
 - создать тесты:
   `src/tests/DataCluster.AdminPanel.UnitTests/Discovery/DiscoveryStoreTests.cs` (2),
   `.../Discovery/DiscoveryResponseParserTests.cs` (5),
-  `.../Discovery/DiscoveryPollerTests.cs` (12).
+  `.../Discovery/DiscoveryPollerTests.cs` (15).
+  Usings новых тестов: `DiscoveryStoreTests.cs` — `DataCluster.AdminPanel.Core`,
+  `DataCluster.AdminPanel.Etcd.Discovery`; `DiscoveryResponseParserTests.cs` —
+  `DataCluster.AdminPanel.Core`, `DataCluster.AdminPanel.Etcd.Discovery`;
+  `DiscoveryPollerTests.cs` — полный список в п. 4 ниже.
 
 **Не менять:** `Program.cs`, `WorkerApiGateway.cs`, `WorkerHealthPoller.cs`,
 `SnapshotRefresher.cs`, `WorkerEndpointsParser.cs` (удаляется в задаче 4),
@@ -1292,10 +1334,12 @@ logger)` — разбор в конструкторе один раз (env ко�
    }
    ```
    `DiscoveryStoreTests` (2 факта): `Initial_IsEmpty` (`Current.Should().BeEmpty()`);
-   `Replace_ReturnsLatestList` (заменить `[n1]` потом `[n2]` → `Current`
-   равен последнему, не зависит от мутации переданного списка? Достаточно
-   равенства элементов/ссылки; проверить, что `Current` содержит n2 и не
-   содержит n1).
+   `Replace_ReturnsLatestList` (зафиксированный контракт: `Replace` хранит
+   переданный список без копирования — как `_current = endpoints` в сниппете
+   выше; вызывающий не мутирует список после `Replace`. Тест: сначала
+   `Current.Should().BeEmpty()`, после `Replace([n1])` и затем `Replace([n2])`
+   `Current` равен `[n2]` и не содержит `n1` (сравнение по элементам и
+   ссылке на последний список); вопрос о копировании/мутации не проверяется).
 2. `Discovery/DiscoveryResponseParser.cs` — код по §3.3:
    ```csharp
    using System.Text.Json;
@@ -1382,6 +1426,8 @@ logger)` — разбор в конструкторе один раз (env ко�
    5. `BrokenJson_ReturnsNull` — `"{not-json"` → `null`.
 3. `Discovery/DiscoveryPoller.cs` — по §3.2:
    ```csharp
+   using System.Net;
+   using System.Net.Http;
    using DataCluster.AdminPanel.Core;
    using DataCluster.AdminPanel.Etcd.Workers;
    using DataCluster.Shared.Core;
@@ -1444,7 +1490,7 @@ logger)` — разбор в конструкторе один раз (env ко�
                {
                    var uri = new Uri(new Uri(candidate), "/api/discovery/nodes");
                    using var response = await client.GetAsync(uri, ct);
-                   if (!response.IsSuccessStatusCode)
+                   if (response.StatusCode != HttpStatusCode.OK)
                    {
                        lastError = $"HTTP {(int)response.StatusCode}";
                        continue;
@@ -1500,10 +1546,15 @@ logger)` — разбор в конструкторе один раз (env ко�
    `Result.Failed(Exception)`/`Result.Success()` существуют (см.
    `PanelSettingsRefresher.cs:51,73`). `ct.ThrowIfCancellationRequested()` —
    отмена пробрасывается.
-4. `DiscoveryPollerTests.cs` (12 фактов; stub `HttpMessageHandler`, который
-   маршрутизирует по `request.RequestUri!.Host`/URL, возвращает заданные
-   статус/тело или бросает `HttpRequestException`/таймаут; `ApiOptions`,
-   `WorkerApiOptions` через `Options.Create`, `DiscoveryStore`, `NullLogger<DiscoveryPoller>`):
+4. `DiscoveryPollerTests.cs` (15 фактов; usings: `System.Net`, `System.Net.Http`,
+   `DataCluster.AdminPanel.Core`, `DataCluster.AdminPanel.Etcd`,
+   `DataCluster.AdminPanel.Etcd.Discovery`, `DataCluster.AdminPanel.Etcd.Workers`,
+   `Microsoft.Extensions.Logging.Abstractions`, `Microsoft.Extensions.Options`;
+   stub `HttpMessageHandler` маршрутизирует по `request.RequestUri!.Host`/URL,
+   возвращает заданные статус/тело или бросает
+   `HttpRequestException`/`TaskCanceledException`; `ApiOptions`,
+   `WorkerApiOptions` через `Options.Create`, `DiscoveryStore`,
+   `NullLogger<DiscoveryPoller>`):
    1. `PollOnce_EntryPointAnswer_StoresParsedList` — одна входная точка
       `https://entry-1:8080`; handler возвращает `200` с массивом двух
       валидных элементов; результат успешен, `store.Current` равен этим двум
@@ -1543,6 +1594,25 @@ logger)` — разбор в конструкторе один раз (env ко�
        `Microsoft.Extensions.Logging` test logger или не проверять; главное —
        результат/список).
    12. `Interval_IsFiveSeconds` — `DiscoveryPoller.Interval.Should().Be(TimeSpan.FromSeconds(5))`.
+   13. `PollOnce_NonOk2xx_IsFailure_NextCandidate` — кандидат 1 отвечает `202`
+       с валидным JSON-массивом
+       `[{"url":"https://a:8080","instance":"a","since_unix":1}]`, кандидат 2
+       — `200` с массивом
+       `[{"url":"https://b:8080","instance":"b","since_unix":2}]`; результат
+       успешен, `store.Current == [new WorkerEndpoint("b","https://b:8080",2)]`,
+       оба вызваны по одному разу (код `!IsSuccessStatusCode` ошибочно принял
+       бы `a` с первого кандидата). Дополнительно в том же факте: один
+       кандидат отвечает `201` с валидным массивом `a` → результат failed,
+       `store.Current` — прежний список (не заменяется на `a`).
+   14. `PollOnce_Timeout_TriesNextCandidate` — кандидат 1 бросает
+       `TaskCanceledException("timeout")` при неотменённом `ct`, кандидат 2
+       отвечает `200` с валидным массивом → success, `store.Current` обновлён,
+       оба хоста вызваны по одному разу.
+   15. `PollOnce_Cancelled_ThrowsAndKeepsStore` — `store` засеян `[n1]`
+       (`https://known-1:8080`), `using var cts = new CancellationTokenSource();
+       cts.Cancel();` вызов `PollOnceAsync(cts.Token)` бросает
+       `OperationCanceledException` (включая производный `TaskCanceledException`),
+       `handler.Calls.Should().BeEmpty()`, `store.Current` остался `[n1]`.
    (Тесты 2/3/11 не спят; `PollOnceAsync(CancellationToken.None)`; никаких
    фиксированных задержек.)
 
@@ -1550,15 +1620,15 @@ logger)` — разбор в конструкторе один раз (env ко�
 - Красная: тесты написаны до production-типов → сборка
   `DataCluster.AdminPanel.UnitTests` падает `CS0246` (типы
   `DiscoveryStore`/`DiscoveryResponseParser`/`DiscoveryPoller` не найдены);
-  после добавления только сигнатур/заглушек без логики — тесты 1–11 падают
+  после добавления только сигнатур/заглушек без логики — тесты 1–11 и 13–15 падают
   на утверждениях (`Expected result.IsSuccess to be True`, `store.Current`
   пуст/прежний), `Interval_IsFiveSeconds` проходит после появления константы.
-- Зелёная: после реализации — 121 passed / 0 failed / 0 skipped
-  (`AdminPanel.UnitTests`, +19 к 102); `git diff --check`; в
+- Зелёная: после реализации — 125 passed / 0 failed / 0 skipped
+  (`AdminPanel.UnitTests`, +22 к 103); `git diff --check`; в
   `DiscoveryPoller.cs` нет `Thread.Sleep`/`Task.Delay`/`PeriodicTimer` кроме
   одного `Interval`.
 
-**Критерий готовности/провала:** готово — три типа + 19 фактов зелёные;
+**Критерий готовности/провала:** готово — три типа + 22 факта зелёные;
 провал — фиксированный sleep/иной интервал, секреты/URL в логах, `null`
 `Current`, или задача трогает `Program`/потребителей (это задача 4).
 
@@ -1575,6 +1645,7 @@ integration-тесты (чтобы дерево оставалось собир�
 - `src/DataCluster.AdminPanel.Etcd/Workers/IWorkerApiGateway.cs` (комментарий);
 - `src/DataCluster.AdminPanel.Etcd/Workers/WorkerHealthPoller.cs`;
 - `src/DataCluster.AdminPanel.Etcd/SnapshotRefresher.cs`;
+- `src/DataCluster.AdminPanel.Core/WorkerEndpoint.cs` (только комментарий);
 - удалить `src/DataCluster.AdminPanel.Etcd/Parsing/WorkerEndpointsParser.cs`;
 - `src/DataCluster.AdminPanel.Core/Alerting/Rules/WorkerApiUnreachableRule.cs`;
 - `src/DataCluster.AdminPanel.Api/Program.cs` (строки 33–37, 56–61, using);
@@ -1618,6 +1689,11 @@ integration-тесты (чтобы дерево оставалось собир�
    - удалить строку 90 (`apiTask`), строку 100 (`var api = await apiTask;`),
      строку 115 (`("/etcd/api/", api.Value)` в `reads`), строку 171
      (`apiParsed`), строку 195 (`parseErrors.AddRange(apiParsed.Errors);`);
+   - в условии отказа тика (строки 107–108) удалить `|| !api.IsSuccess`,
+     оставив остальные проверки:
+     `if (!config.IsSuccess || !nodes.IsSuccess || !snapshots.IsSuccess ||
+     !serverCert.IsSuccess || !clients.IsSuccess || !services.IsSuccess)`;
+     без этого после удаления переменной `api` файл не собирается (`CS0103`);
    - в ветке `TickUnchanged` (строки 154–159) заменить тело `refreshed` на:
      ```csharp
      var refreshed = lastApplied with
@@ -1636,16 +1712,21 @@ integration-тесты (чтобы дерево оставалось собир�
      gateway/health независимо);
    - `RememberTick`/`TickUnchanged` алгоритм не менять (теперь 6 префиксов
      в `reads`, без `/etcd/api/`).
-5. Удалить `src/DataCluster.AdminPanel.Etcd/Parsing/WorkerEndpointsParser.cs`
+5. `WorkerEndpoint.cs` (строки 3–5): заменить комментарий на
+   «Элемент последнего списка discovery (`GET /api/discovery/nodes`,
+   arch/adminpanel/02-etcd-contract.md §4); CertThumbprint — sha256 серта на
+   грани инстанса; null — старая версия не пишет.»; сам record и сигнатуры не
+   менять.
+6. Удалить `src/DataCluster.AdminPanel.Etcd/Parsing/WorkerEndpointsParser.cs`
    (больше нет ссылок; проверить `grep -rn 'WorkerEndpointsParser' src/` —
    пусто).
-6. `WorkerApiUnreachableRule.cs`: комментарий строки 3 и строки Message/Hint
+7. `WorkerApiUnreachableRule.cs`: комментарий строки 3 и строки Message/Hint
    (строки 20, 23) заменить на «EtcdNode API unreachable: discovery list is
    empty — contour membership mutations return 503; data reads are unaffected»
    / «no live EtcdNode API endpoints in discovery list — all entry points
    unanswered»; `Kind`, `Id` (`worker-api-unreachable:etcdnode`), severity,
    target, remedy — без изменений.
-7. `Program.cs`: в using добавить `using DataCluster.AdminPanel.Etcd.Discovery;`;
+8. `Program.cs`: в using добавить `using DataCluster.AdminPanel.Etcd.Discovery;`;
    после `EtcdNodeHealthStore`/`IEtcdNodeHealthStore` (строки 35–36) добавить:
    ```csharp
    builder.Services.AddSingleton<DiscoveryStore>();
@@ -1655,7 +1736,10 @@ integration-тесты (чтобы дерево оставалось собир�
    ```
    (если удобнее — регистрации `DiscoveryPoller` после `WorkerHealthPoller`
    строки 60–61; порядок не важен, кроме наличия обеих регистраций).
-8. `WorkerApiGatewayTests.cs`: заменить `SettableStore` на `DiscoveryStore`:
+9. `WorkerApiGatewayTests.cs`: добавить
+   `using DataCluster.AdminPanel.Etcd.Discovery;` (вместо
+   `using DataCluster.AdminPanel.Etcd;`), удалить упоминания `EtcdSnapshot`/
+   `ISnapshotStore`; заменить `SettableStore` на `DiscoveryStore`:
    ```csharp
    var discovery = new DiscoveryStore();
    discovery.Replace([.. endpoints]);
@@ -1664,10 +1748,12 @@ integration-тесты (чтобы дерево оставалось собир�
    убрать `using DataCluster.AdminPanel.Etcd;`/`EtcdSnapshot`; 6 фактов без
    изменения сценариев/ожиданий (URL-пути `/api/restart`/`/api/config`
    оставить — этап 11).
-9. `WorkerHealthPollerTests.cs`: `Make` создаёт `DiscoveryStore` с переданными
-   `WorkerEndpoint[]`; тесты 1–2 сидят endpoints в `DiscoveryStore`, не в
-   снапшот.
-10. `SnapshotRefresherTests.cs`:
+10. `WorkerHealthPollerTests.cs`: добавить
+    `using DataCluster.AdminPanel.Etcd.Discovery;`; `Make` создаёт
+    `DiscoveryStore` с переданными `WorkerEndpoint[]`; тесты 1–2 сидят
+    endpoints в `DiscoveryStore`, не в снапшот.
+11. `SnapshotRefresherTests.cs`: добавить
+    `using DataCluster.AdminPanel.Etcd.Discovery;`;
     - во всех 5 фактах конструктор дополняется `DiscoveryStore` одним из
       параметров после `EtcdNodeHealthStore`; в тестах 1/5 `DiscoveryStore`
       засевается `WorkerEndpoint("etcd-node-1", "https://etcd-node-1:8080", 1)`
@@ -1686,7 +1772,11 @@ integration-тесты (чтобы дерево оставалось собир�
       `WorkerHealth` содержит n2 и не содержит n1. (На базе/без правки
       `TickUnchanged` этот тест красный: `WorkerEndpoints` остаётся `[n1]`.)
     - удалить `Parsing/WorkerEndpointsParserTests.cs` (−4 факта).
-11. Интеграционные тесты (адаптация до зелёного; Fake не трогать):
+12. Интеграционные тесты (адаптация до зелёного; Fake не трогать). Добавить
+    `using DataCluster.AdminPanel.Etcd.Discovery;` в
+    `EtcdSnapshotIntegrationTests.cs`, `CertChecksIntegrationTests.cs`,
+    `WorkerApiIntegrationTests.cs` (остальные нужные using — `Options`,
+    `NullLogger`, `DependencyInjection` — в них уже есть):
     - `EtcdSnapshotIntegrationTests.cs`: создать `var discovery = new
       DiscoveryStore(); discovery.Replace([new WorkerEndpoint("etcd-node-1",
       "https://etcd-node-1:8080", 1)]);`; передать `discovery` в
@@ -1725,11 +1815,12 @@ integration-тесты (чтобы дерево оставалось собир�
       ApiTlsOptions { ClientCert = otherCert, ClientKey = otherClientKey,
       ClientCaPem = fixture.CaPem }), NullLogger<WorkerTlsMaterial>.Instance);`
       `new WorkerTlsHandler(wrongMaterial)`; `wrongGateway(..., discovery)`;
-      в конце вместо `DeleteKeyAsync("/etcd/api/etcd-node-1")` →
-      `discovery.Replace([]);` и `await snapshotRefresher.RefreshOnceAsync(...)`
-      → `store.Current!.Alerts.Should().Contain(a => a.Id ==
-      "worker-api-unreachable:etcdnode")`; остальные assert’ы (202/200/503)
-      сохранить. Тест переименовать в
+      в конце вместо `await fixture.DeleteKeyAsync("/etcd/api/etcd-node-1", ...)`
+      выполнить `discovery.Replace([]);`, **оставить** вызов
+      `(await snapshotRefresher.RefreshOnceAsync(...)).IsSuccess.Should().BeTrue();`
+      и только после него проверять `store.Current!.Alerts.Should().Contain(a =>
+      a.Id == "worker-api-unreachable:etcdnode")`; остальные assert’ы
+      (202/200/503) сохранить. Тест переименовать в
       `PanelCallsAgent_WithOwnClientCertFromEnv_AndReturns503_WhenDiscoveryEmpty`
       (счётчик не меняется).
 
@@ -1740,8 +1831,8 @@ integration-тесты (чтобы дерево оставалось собир�
   перегрузку/стаб без изменения поведения — тест падает на
   `WorkerEndpoints` (`Expected ... to be [n2]`, фактически `[n1]`). Удаление
   `WorkerEndpointsParserTests` фиксирует снятие KV-пути.
-- Зелёная: после шагов 1–11 — `DataCluster.AdminPanel.UnitTests` 118 passed
-  / 0 failed / 0 skipped (−3 к 121); сборка решения Release — 0 ошибок/0
+- Зелёная: после шагов 1–12 — `DataCluster.AdminPanel.UnitTests` 122 passed
+  / 0 failed / 0 skipped (−3 к 125); сборка решения Release — 0 ошибок/0
   предупреждений; существующая интеграционная серия AdminPanel 7/0/0
   (после адаптации). `grep -rn 'WorkerEndpointsParser' src/` — пусто;
   `grep -rn '"/etcd/api/"' src/DataCluster.AdminPanel.Api
@@ -1750,7 +1841,7 @@ integration-тесты (чтобы дерево оставалось собир�
   src/` — один аргумент; `git diff --check`.
 
 **Критерий готовности/провала:** готово — потребители и DI переключены,
-118/0/0 unit, 7/0/0 integration (существующие), парсер удалён; провал —
+122/0/0 unit, 7/0/0 integration (существующие), парсер удалён; провал —
 остались чтения `/etcd/api/` в production, `Program` не регистрирует
 discovery, или существующая интеграция не компилируется/падает.
 
@@ -1804,7 +1895,13 @@ env CA, failover по входным точкам и сохранение пос
      (или `int` в `State`); допустимо `state.DiscoveryCalls++` без
      параллельных запросов в тестах — использовать `Interlocked` для
      корректности.
-2. `DiscoveryIntegrationTests.cs` (2 факта; `TestPki.GenerateCa`/`Issue`,
+2. `DiscoveryIntegrationTests.cs` (2 факта; usings: `System.Net.Http`,
+   `System.Text.Json`, `DataCluster.AdminPanel.Core`,
+   `DataCluster.AdminPanel.Etcd`, `DataCluster.AdminPanel.Etcd.Discovery`,
+   `DataCluster.AdminPanel.Etcd.Workers`,
+   `Microsoft.Extensions.DependencyInjection`,
+   `Microsoft.Extensions.Logging.Abstractions`,
+   `Microsoft.Extensions.Options`; `TestPki.GenerateCa`/`Issue`,
    `NullLogger`, `ServiceCollection` + `AddHttpClient(WorkerApiGateway.HttpClientName)
    .ConfigurePrimaryHttpMessageHandler(() => new WorkerTlsHandler(material))`,
    `await using var provider = services.BuildServiceProvider();`):
@@ -1853,8 +1950,11 @@ env CA, failover по входным точкам и сохранение пос
      `agent.DiscoveryCalls.Should().Be(2);` (known-list URL и entry point —
      один и тот же URL, дубликат пропускается `Distinct`, поэтому 2 вызова:
      первый успешный тик + второй тик). Затем `agent.DiscoveryStatusCode =
-     200; agent.DiscoveryBody = ...новый...` третий `PollOnceAsync` → success,
-     `store.Current` обновлён. (Никаких sleep; сетевые вызовы к localhost.)
+     200; agent.DiscoveryBody = JsonSerializer.Serialize(new[] { new {
+     url = agent.Url, instance = "etcd-node-1", since_unix = 2L } });`
+     третий `PollOnceAsync` → success, `store.Current` содержит
+     `WorkerEndpoint("etcd-node-1", agent.Url, 2)`. (Никаких sleep; сетевые
+     вызовы к localhost.)
 
 **TDD-фазы:**
 - Красная: после добавления тестов, но **до** маршрута в
@@ -1891,7 +1991,7 @@ Kestrel HTTPS; провал — тест использует `HttpClientHandler
 (субагент-автор плана вносит) и доклад.
 
 **Критерий готовности/провала:** готово — все ожидаемые счётчики и `EXIT=0`,
-границы 43 пути, зачистка без остатков, отчёт полон; провал — любой
+границы 44 пути, зачистка без остатков, отчёт полон; провал — любой
 несовпавший счётчик/`EXIT!=0` без зафиксированной причины.
 
 ## 6. Проверки (гейты)
@@ -1913,7 +2013,7 @@ Env-префикс (литерально при каждой команде):
 
 1. **Границы диффа:**
    `git diff --name-status 64ca91d -- arch/ src/ deploy/ docker/` — ровно
-   43 пути (2 `arch/` + 18 production `src/` + 18 unit-тестов `src/tests/` +
+   44 пути (2 `arch/` + 19 production `src/` + 18 unit-тестов `src/tests/` +
    5 integration-тестов `src/tests/`):
    - `arch/adminpanel/01-architecture.md` (M);
    - `arch/adminpanel/02-etcd-contract.md` (M);
@@ -1933,6 +2033,7 @@ Env-префикс (литерально при каждой команде):
    - `src/DataCluster.AdminPanel.Etcd/Settings/PanelSettingsParser.cs` (M);
    - `src/DataCluster.AdminPanel.Etcd/Parsing/WorkerEndpointsParser.cs` (D);
    - `src/DataCluster.AdminPanel.Core/Alerting/Rules/WorkerApiUnreachableRule.cs` (M);
+   - `src/DataCluster.AdminPanel.Core/WorkerEndpoint.cs` (M, только комментарий);
    - `src/DataCluster.AdminPanel.Api/Program.cs` (M);
    - `src/DataCluster.AdminPanel.Api/Certs/CertificateCheckService.cs` (M);
    - `src/tests/DataCluster.AdminPanel.UnitTests/Program/AdminPanelEnvironmentSourceTests.cs` (M);
@@ -1959,7 +2060,7 @@ Env-префикс (литерально при каждой команде):
    - `src/tests/DataCluster.AdminPanel.IntegrationTests/WorkerApiIntegrationTests.cs` (M);
    - `src/tests/DataCluster.AdminPanel.IntegrationTests/DiscoveryIntegrationTests.cs` (A).
    В `deploy/`/`docker/` — пусто. Чужие области:
-   `git diff --name-only 64ca91d -- src/DataCluster.EtcdNode.* src/DataCluster.StartupPanel.* src/DataCluster.Shared.* src/DataCluster.AdminPanel.Core/WorkerEndpoint.cs src/DataCluster.AdminPanel.Core/EtcdSnapshot.cs src/DataCluster.AdminPanel.Etcd/SnapshotBuilder.cs src/DataCluster.AdminPanel.Etcd/SnapshotStore.cs src/DataCluster.AdminPanel.Etcd/EtcdOptions.cs src/DataCluster.AdminPanel.Etcd/Workers/WorkerApiOptions.cs src/DataCluster.AdminPanel.Api/Configuration/AdminPanelEnvironmentSource.cs src/DataCluster.AdminPanel.Api/appsettings.json src/DataCluster.AdminPanel.Api/Https src/DataCluster.AdminPanel.Api/Auth src/DataCluster.AdminPanel.Api/Inspection src/DataCluster.AdminPanel.Api/Operations src/DataCluster.AdminPanel.Etcd/Settings/PanelSettingsStore.cs src/DataCluster.AdminPanel.Etcd/EtcdHealthCheck.cs src/tests/DataCluster.AdminPanel.IntegrationTests/EtcdContainerFixture.cs src/tests/DataCluster.AdminPanel.IntegrationTests/HttpsIntegrationTests.cs src/tests/DataCluster.AdminPanel.IntegrationTests/AuthIntegrationTests.cs src/tests/DataCluster.AdminPanel.IntegrationTests/ApiGuardIntegrationTests.cs src/tests/DataCluster.AdminPanel.IntegrationTests/HealthzIntegrationTests.cs deploy docker frontend`
+   `git diff --name-only 64ca91d -- src/DataCluster.EtcdNode.* src/DataCluster.StartupPanel.* src/DataCluster.Shared.* src/DataCluster.AdminPanel.Core/EtcdSnapshot.cs src/DataCluster.AdminPanel.Etcd/SnapshotBuilder.cs src/DataCluster.AdminPanel.Etcd/SnapshotStore.cs src/DataCluster.AdminPanel.Etcd/EtcdOptions.cs src/DataCluster.AdminPanel.Etcd/Workers/WorkerApiOptions.cs src/DataCluster.AdminPanel.Api/Configuration/AdminPanelEnvironmentSource.cs src/DataCluster.AdminPanel.Api/appsettings.json src/DataCluster.AdminPanel.Api/Https src/DataCluster.AdminPanel.Api/Auth src/DataCluster.AdminPanel.Api/Inspection src/DataCluster.AdminPanel.Api/Operations src/DataCluster.AdminPanel.Etcd/Settings/PanelSettingsStore.cs src/DataCluster.AdminPanel.Etcd/EtcdHealthCheck.cs src/tests/DataCluster.AdminPanel.IntegrationTests/EtcdContainerFixture.cs src/tests/DataCluster.AdminPanel.IntegrationTests/HttpsIntegrationTests.cs src/tests/DataCluster.AdminPanel.IntegrationTests/AuthIntegrationTests.cs src/tests/DataCluster.AdminPanel.IntegrationTests/ApiGuardIntegrationTests.cs src/tests/DataCluster.AdminPanel.IntegrationTests/HealthzIntegrationTests.cs deploy docker frontend`
    — пусто. Документы этапа: `git diff --name-status 64ca91d -- docs/superpowers/2026-12-20-etcd-gateway/stage-10` — только `stage-10/plan.md`, `stage-10/review.md` и отчёты задач (`task-*.md`), плюс чужой untracked `src/.idea/` не трогать. `git diff --check` — пусто.
 2. **Grep-гейты канона/кода:**
    - `grep -n 'интервал опроса фиксирован' arch/adminpanel/02-etcd-contract.md`
@@ -2007,10 +2108,10 @@ Env-префикс (литерально при каждой команде):
    NUGET_HTTP_CACHE_PATH=/tmp/datacluster-stage10-checks/nuget-http-cache NUGET_PLUGINS_CACHE_PATH=/tmp/datacluster-stage10-checks/nuget-plugins-cache NUGET_SCRATCH=/tmp/datacluster-stage10-checks/nuget-scratch DOCKER_CONFIG=/tmp/datacluster-stage10-checks/docker-config DOCKER_HOST=unix:///Users/demakaev/.docker/run/docker.sock dotnet test src/tests/DataCluster.StartupPanel.UnitTests/DataCluster.StartupPanel.UnitTests.csproj -c Release --no-build > /tmp/datacluster-stage10-checks/gate-unit-DataCluster.StartupPanel.UnitTests.log 2>&1; echo EXIT=$? >> /tmp/datacluster-stage10-checks/gate-unit-DataCluster.StartupPanel.UnitTests.log
    ```
    Ожидаемые счётчики: Shared.Etcd 126, EtcdNode 511, Shared.Core 70,
-   Shared.Docker 82, Shared.Metrics 28, AdminPanel **118**, StartupPanel 111.
+   Shared.Docker 82, Shared.Metrics 28, AdminPanel **122**, StartupPanel 111.
    В каждом логе ровно одна строка
    `Passed! - Failed: 0, Passed: N, Skipped: 0, Total: N` с
-   `N = 126/511/70/82/28/118/111`, `Failed: 0`, `Skipped: 0`, `EXIT=0`;
+   `N = 126/511/70/82/28/122/111`, `Failed: 0`, `Skipped: 0`, `EXIT=0`;
    `grep -nE '^(Passed|Failed)!' /tmp/datacluster-stage10-checks/gate-unit-*.log`
    — ровно 7 строк `Passed!` с этими числами; строк `Failed!`/иных чисел нет.
 5. **`DataCluster.E2ePrepare` (три образа):**
@@ -2137,7 +2238,7 @@ Env-префикс (литерально при каждой команде):
    мигрируются; ранее созданные контейнеры панели без новых env после
    отката работают по-старому (этап 7 уже инжектирует env; отсутствие env в
    старых тестах → fail-closed по канону, не порча данных).
-10. **Счётчики тестов.** Ожидается 118 unit / 9 integration; арифметика по
+10. **Счётчики тестов.** Ожидается 122 unit / 9 integration; арифметика по
     файлам — §3.5. Отклонение без изменения состава — разбор (возможно,
     неверный подсчёт `[Theory]`/дубль файла), не подгонка чисел; отчёт
     задачи 6 фиксирует фактические строки `Passed!`.
@@ -2181,7 +2282,7 @@ Env-префикс (литерально при каждой команде):
 ### 9.1. Границы диффа (база `64ca91d`)
 
 - Изменяемые/добавляемые/удаляемые пути в `arch/`/`src/`: ровно список §6 п.1
-  (43 пути: 2 arch + 18 production + 18 unit-тестов + 5 integration-тестов).
+  (44 пути: 2 arch + 19 production + 18 unit-тестов + 5 integration-тестов).
 - `deploy/**`, `docker/**`, `frontend/**`, `docs/superpowers/**/spec.md`,
   `draft.md`, планы других этапов — не меняются.
 - Документы этапа — только `docs/superpowers/2026-12-20-etcd-gateway/stage-10/`
