@@ -16,7 +16,8 @@ namespace DataCluster.AdminPanel.IntegrationTests;
 
 /// <summary>
 /// In-process HTTPS-агент EtcdNode: проверяет клиентский серт панели по CA,
-/// отдаёт /healthz, /api/config и принимает /api/etcd/config, /api/restart.
+/// отдаёт /healthz, /api/config, открытый /api/discovery/nodes и принимает
+/// /api/etcd/config, /api/restart.
 /// </summary>
 public sealed class FakeEtcdNodeAgent : IAsyncDisposable
 {
@@ -26,6 +27,9 @@ public sealed class FakeEtcdNodeAgent : IAsyncDisposable
         public int RestartStatus = StatusCodes.Status202Accepted;
         public int ConfigStatus = StatusCodes.Status200OK;
         public string? LastConfigBody;
+        public int DiscoveryStatus = StatusCodes.Status200OK;
+        public string DiscoveryBody = "[]";
+        public int DiscoveryCalls = 0;
     }
 
     private readonly WebApplication _app;
@@ -59,6 +63,20 @@ public sealed class FakeEtcdNodeAgent : IAsyncDisposable
     }
 
     public string? LastConfigBody => _state.LastConfigBody;
+
+    public int DiscoveryStatusCode
+    {
+        get => _state.DiscoveryStatus;
+        set => _state.DiscoveryStatus = value;
+    }
+
+    public string DiscoveryBody
+    {
+        get => _state.DiscoveryBody;
+        set => _state.DiscoveryBody = value;
+    }
+
+    public int DiscoveryCalls => _state.DiscoveryCalls;
 
     public static async Task<FakeEtcdNodeAgent> StartAsync(
         string serverCertPem, string serverKeyPem, string clientCaPem)
@@ -98,6 +116,12 @@ public sealed class FakeEtcdNodeAgent : IAsyncDisposable
             context.Connection.ClientCertificate is null
                 ? Results.StatusCode(StatusCodes.Status401Unauthorized)
                 : Results.StatusCode(state.RestartStatus));
+        app.MapGet("/api/discovery/nodes", (HttpContext context) =>
+        {
+            Interlocked.Increment(ref state.DiscoveryCalls);
+            return Results.Text(state.DiscoveryBody, "application/json",
+                System.Text.Encoding.UTF8, state.DiscoveryStatus);
+        });
 
         await app.StartAsync();
         var address = app.Services.GetRequiredService<IServer>()
