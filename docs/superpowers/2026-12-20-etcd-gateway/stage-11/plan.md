@@ -125,7 +125,7 @@
 
 Этап принят, когда одновременно:
 
-1. Задача 0 выполнена первой: изменены только `arch/adminpanel/{README,01,02}.md`;
+1. Задача 0 выполнена первой: изменены только `arch/adminpanel/{README,01,02,03}.md`;
    grep-гейты §6 задачи 0 зелёные.
 2. В production-проектах `DataCluster.AdminPanel.Api`, `.Core`, `.Etcd` нет
    ссылок на `DataCluster.Shared.Etcd`, `IEtcdGateway`, `EtcdGateway`,
@@ -155,9 +155,9 @@
    юнит-серии `--no-build` → `DataCluster.E2ePrepare` (три образа) →
    интеграционные серии `--no-build` — отдельными командами, env-префикс при
    команде, полные логи в файлы, зачистка/телеметрия, скипов нет.
-8. Границы диффа: ровно пути §11 п.1 (база `5c0f067`; 3 `arch/` + 32
+8. Границы диффа: ровно пути §11 п.1 (база `5c0f067`; 4 `arch/` + 33
    production `src/` + 2 `frontend/` + 23 unit-теста + 12 integration-тестов
-   = 72 пути), плюс документы `stage-11/`; файлы трека A не меняются.
+   = 74 пути), плюс документы `stage-11/`; файлы трека A не меняются.
 9. Ревью плана принято до правок; после правок — ревью diff; любая правка
    после апрува аннулирует его.
 
@@ -181,7 +181,7 @@
   `Auth/MeQuery.cs`, `Https/PanelTlsStore.cs`, `Certs/CertificateCheckService.cs`,
   `Core/Alerting/Rules/*` кроме `EtcdAlarmRule.cs`, `EtcdSnapshot.cs`,
   `EtcdDomainInfo.cs`, `WorkerApiCert.cs`, `WorkerEndpoint.cs`,
-  `WorkerHealth.cs`, `EtcdStatus.cs` кроме типов коллекций, `SnapshotBuilder.cs`,
+  `WorkerHealth.cs`, `EtcdStatus.cs` кроме типов коллекций,
   `SnapshotStore.cs`, `EtcdHealthCheck.cs`, `Settings/PanelSettingsStore.cs`,
   `Api/Program.cs` кроме указанных регистраций, `appsettings.json` кроме
   удаления `RequestTimeoutSeconds`, `Directory.Packages.props`,
@@ -212,8 +212,10 @@
 
 **Канон (целевое состояние уже описано, но есть недомолвки — задача 0):**
 
-- `arch/adminpanel/01-architecture.md:45–64` §4: хэш пароля — из env
-  `ADMINPANEL_AUTH__PASSWORD_HASH`; `:66–77` §5: серт/ключ панели — из env
+- `arch/adminpanel/01-architecture.md:45–64` §4: строки 51–56 говорят, что
+  хэш пароля — из env `ADMINPANEL_AUTH__PASSWORD_HASH`, но строка 48
+  оставлена формулировка «Хэш — ключ `/settings/adminpanel/auth/passwordHash`»
+  — **внутреннее противоречие** (задача 0); `:66–77` §5: серт/ключ панели — из env
   `ADMINPANEL_TLS__CERT/KEY`; `:79–98` §6 mTLS из env (этап 10);
   `:109–130` §8 таблица: `ADMINPANEL_API__ENDPOINTS__0..N`,
   `ADMINPANEL_API__TLS__*`, `ADMINPANEL_AUTH__PASSWORD_HASH`,
@@ -227,7 +229,9 @@
   (`PUT /api/etcd/config`, effective-config) и «Останов/рестарт узла — НЕТ»;
   `:131–140` §7 сбои.
 - `arch/adminpanel/03-panels.md:8–25` §1: список UI-эндпоинтов (рестарта
-  нет); `:52–63` §3: кнопок останова/подъёма узла нет; `:65–80` §4 алерты.
+  нет); `:52–63` §3: кнопок останова/подъёма узла нет; `:65–80` §4 алерты
+  (строка 71: `etcd-endpoint-down` — «endpoint из настроек недоступен» —
+  **устарело** после удаления `AdminPanel:Etcd:Endpoints`, задача 0).
 - `arch/adminpanel/README.md:12–17` §1, `:44–55` §4: «хэш только в etcd»
   (строка 48) — **расхождение** с `01` §4/§5/§8.
 - `arch/etcdnode/07-api.md:29–154` §2: все операции секции `adminpanel` и
@@ -310,11 +314,13 @@
 - Парсеры `src/DataCluster.AdminPanel.Etcd/Parsing/*.cs`:
   `EtcdDomainParser.cs`, `EtcdSnapshotsParser.cs`, `ServicesParser.cs`,
   `WorkerCertParser.cs` используют `Kv` из `Shared.Etcd.Client`.
-- `src/DataCluster.AdminPanel.Core/DataCluster.AdminPanel.Core.csproj:55–58`
-  и `src/DataCluster.AdminPanel.Etcd/DataCluster.AdminPanel.Etcd.csproj:29–33`
+- `src/DataCluster.AdminPanel.Core/DataCluster.AdminPanel.Core.csproj:8`
+  (20 строк) и `src/DataCluster.AdminPanel.Etcd/DataCluster.AdminPanel.Etcd.csproj:8`
+  (25 строк)
   ссылаются на `DataCluster.Shared.Etcd`.
-- `src/DataCluster.AdminPanel.Api/appsettings.json:98–113`: `AdminPanel:Etcd`
-  с `RefreshIntervalSeconds` 3 и `RequestTimeoutSeconds` 2.
+- `src/DataCluster.AdminPanel.Api/appsettings.json:3–6` (всего 17 строк):
+  `AdminPanel:Etcd` с `"RefreshIntervalSeconds": 3,` (строка 4) и
+  `"RequestTimeoutSeconds": 2` (строка 5, без запятой).
 - `src/DataCluster.AdminPanel.Core`/`Etcd` других etcd-клиентов нет —
   `EtcdGateway`/`EtcdOptions`/`IEtcdGateway` используются только
   `Program.cs`, `SnapshotRefresher.cs`, `PanelSettingsRefresher.cs`,
@@ -358,7 +364,7 @@
   `/workers/api_tls/**`), `WrittenKeys` — 63, `PutAsync`/`DeleteKeyAsync` —
   102–115.
 - `src/tests/DataCluster.AdminPanel.IntegrationTests/DataCluster.AdminPanel.IntegrationTests.csproj`
-  (38 строк) имеет `<Using Include="DataCluster.Shared.Etcd.Client"/>` и
+  (36 строк) имеет `<Using Include="DataCluster.Shared.Etcd.Client"/>` (строка 7) и
   прямых project reference на `Shared.Etcd` нет (транзитивно через панель).
 - База гейтов `5c0f067`: Release 0/0; юнит-серии Shared.Etcd 126, EtcdNode
   511, Shared.Core 70, Shared.Docker 82, Shared.Metrics 28, AdminPanel 122,
@@ -369,11 +375,13 @@
 
 1. **Хэш и TLS панели ещё читаются из etcd**, хотя канон 01 §4–§5/§8 уже
    перевёл их на env (`ADMINPANEL_AUTH__PASSWORD_HASH`,
-   `ADMINPANEL_TLS__CERT/KEY`): `PanelSettingsRefresher` читает 4 ключа
+   `ADMINPANEL_TLS__CERT/KEY`), а строка 48 §4 и `README.md` §4 ещё
+   противоречат этому (`01` §4 строка 48 «Хэш — ключ etcd»; `README` §4
+   «хэш только в etcd»): `PanelSettingsRefresher` читает 4 ключа
    (строки 22–25, 53–56), `AdminAuthenticator`/`PanelTlsLoader` берут их из
    снапшота настроек; `AdminPanelEnvironmentSourceTests` не проверяет
    маппинг auth/TLS env; `AuthOptions`/`PanelTlsOptions` для них отсутствуют.
-   `README.md` §4 при этом противоречит 01 §4. → задача 0 (канон), 3 (код).
+   → задача 0 (канон: README §4, `01` §4 строка 48, `01` §8), 3 (код).
 2. **`SnapshotRefresher` читает домен напрямую из etcd** через `IEtcdGateway`
    (90–97), статусы — через `StatusAsync` etcd (`221–230`), member/alarm —
    через etcd (`96–97`); канон 02 §1/§5/§7 требует только API `keys` +
@@ -391,11 +399,15 @@
    кнопку/модалку рестарта вопреки канону 03 §1/§3. → задачи 4, 5.
 5. **Недомолвки канона:** `02` §3 не фиксирует маппинг `maintenance` →
    `EtcdStatus.Endpoints` (latency/leader/raftIndex/недостижимый член);
+   `02` §3 строка 51 приписывает `EtcdStatus.members` «признак лидера»,
+   которого нет в `PanelMember`/API members (лидер — из maintenance);
    `02` §5 не фиксирует поведение тика при сбоях `keys`/`members`/`alarms`/
    `maintenance` и перечень префиксов `keys`; `02` §2 строка
    `/settings/adminpanel/**` не говорит, что значения не разбираются (env);
    `01` §8 сохраняет `RequestTimeoutSeconds` для удаляемого etcd-клиента;
-   `README` §4 говорит «хэш только в etcd». → задача 0.
+   `README` §4 говорит «хэш только в etcd»; `03` §4 строка 71 привязывает
+   `etcd-endpoint-down` к удаляемым настройкам endpoints вместо
+   `cluster/maintenance`. → задача 0.
 6. **Тестовая инфраструктура:** `FakeEtcdNodeAgent` не имеет маршрутов
    `/api/admin-panel/*`; `PanelFactory` конфигурирует `AdminPanel:Etcd:Endpoints`,
    а не `AdminPanel:Api:*`/env TLS/auth; интеграционные тесты напрямую
@@ -469,7 +481,8 @@ public enum PanelAlarmType
   `parse(response.Body) == null` → `Failed(new InvalidOperationException(
   $"... returned malformed response"))`; успех → `Result<T>.Success(parsed)`.
   Исключения отмены `ct` не перехватываются. Тела/значения ключей в
-  сообщения и логи не попадают (только метод/путь/статус).
+  сообщения и логи не попадают (только метод/путь/статус); `response.Body`
+  используется только как аргумент `parse(...)`.
 - Пути и методы: keys — `POST /api/admin-panel/keys`, тело
   `new { prefixes }` (`JsonSerializer.Serialize` даёт
   `{"prefixes":["..."]}`); members/alarms/maintenance —
@@ -586,8 +599,11 @@ IOptions<EtcdOptions> options, TimeProvider time, ILogger<SnapshotRefresher> log
   ILogger<PanelTlsLoader> logger) : BackgroundService`: `ExecuteAsync` один раз
   вызывает `LoadOnce()` и завершается (env неизменен; перевыпуск — пересоздание
   контейнера, канон 01 §5); `LoadOnce` берёт `tls.Value.Cert/Key`; отсутствие/
-  битая пара → `store.Publish(null, ...)`, предупреждение фиксированным
-  текстом без значений (существующий текст сохранить). `PanelSettingsStore`
+   битая пара → `store.Publish(null, ...)`, предупреждение сохраняет
+   существующий шаблон `"panel TLS material is broken — HTTPS certificate is
+   not published: {Reason}"` с `{Reason}`=`e.Message` (сообщение исключения
+   загрузки PEM, не само содержимое PEM/ключей; шаблон не меняется).
+   `PanelSettingsStore`
   больше не нужен загрузчику.
 - `AdminAuthenticator(PanelSettingsStore settings, IOptions<AuthOptions> auth,
   ILogger<AdminAuthenticator> logger)`: `current = settings.Current`; если
@@ -607,7 +623,9 @@ IOptions<EtcdOptions> options, TimeProvider time, ILogger<SnapshotRefresher> log
   прежний. `PanelSettingsStore` не меняется.
 - `EtcdOptions` (`[Config("AdminPanel:Etcd")]`): только
   `RefreshIntervalSeconds = 3`; `Endpoints` и `RequestTimeoutSeconds`
-  удаляются; `appsettings.json` — удалить строку `"RequestTimeoutSeconds": 2,`;
+  удаляются; `appsettings.json` — удалить свойство `RequestTimeoutSeconds`
+  вместе с запятой у предыдущей строки (получить валидный JSON
+  `"Etcd": { "RefreshIntervalSeconds": 3 },` — §11.1 / задача 3 шаг 9);
   `AdminPanelEnvironmentSource` — обновить комментарий на
   `ADMINPANEL_API__ENDPOINTS__0 → AdminPanel:Api:Endpoints:0` (правило
   `MapKey` не меняется).
@@ -727,16 +745,17 @@ IOptions<EtcdOptions> options, TimeProvider time, ILogger<SnapshotRefresher> log
 
 ### Задача 0 — Канон `arch/adminpanel`: env auth/TLS, точный набор `keys`, маппинг cluster-метаданных (первой)
 
-**Цель:** до любых правок `src/**` привести `arch/adminpanel/{README,01,02}.md`
+**Цель:** до любых правок `src/**` привести `arch/adminpanel/{README,01,02,03}.md`
 к целевому состоянию этапа 11 и закрыть расхождения §3.2 п.1, 5.
 
 **Файлы (единственные изменяемые):**
 - `arch/adminpanel/README.md` §4 (строка 48);
-- `arch/adminpanel/01-architecture.md` §8 (строки 109–130);
+- `arch/adminpanel/01-architecture.md` §4 (строки 47–50), §8 (строки 109–130);
 - `arch/adminpanel/02-etcd-contract.md` §2 (строка 39), §3 (строки 46–55),
-  §5 (строки 76–115).
+  §5 (строки 76–115);
+- `arch/adminpanel/03-panels.md` §4 (строка 71).
 
-**Не менять:** `arch/adminpanel/03-panels.md`, `arch/etcdnode/**`,
+**Не менять:** `arch/etcdnode/**`,
 `arch/startup-panel/**`, `docs/**/spec.md`, `draft.md`, планы других этапов,
 любой `src/**`, `deploy/**`, `docker/**`, `frontend/**`.
 
@@ -748,7 +767,20 @@ IOptions<EtcdOptions> options, TimeProvider time, ILogger<SnapshotRefresher> log
    на
    `- Авторизация — cookie-сессия, вход по паролю; хэш пароля и TLS-материал`
    `панели — из env контейнера ([01-architecture.md](01-architecture.md) §4).`
-2. `arch/adminpanel/01-architecture.md` §8:
+2. `arch/adminpanel/01-architecture.md` §4, строки 47–50: заменить
+   ```
+   - Хэш — ключ `/settings/adminpanel/auth/passwordHash`, формат и формула —
+     [../etcdnode/00-etcd-contract.md](../etcdnode/00-etcd-contract.md) §7;
+     сравнение constant-time.
+   ```
+   на
+   ```
+   - Хэш пароля — из env контейнера (`ADMINPANEL_AUTH__PASSWORD_HASH`, §8);
+     формат и формула — [../etcdnode/00-etcd-contract.md](../etcdnode/00-etcd-contract.md) §7;
+     сравнение constant-time.
+   ```
+   (строки 51–56 об env-источнике уже верны и не меняются).
+3. `arch/adminpanel/01-architecture.md` §8:
    - удалить строку таблицы
      `| AdminPanel:Etcd:RequestTimeoutSeconds | 2 c | таймаут gateway |`;
      строку `| AdminPanel:Etcd:RefreshIntervalSeconds | 3 c | тик опроса EtcdNode API |`
@@ -764,12 +796,17 @@ IOptions<EtcdOptions> options, TimeProvider time, ILogger<SnapshotRefresher> log
      `AdminPanel:Etcd:RefreshIntervalSeconds` остаётся тиком опроса API
      EtcdNode.
      ```
-3. `arch/adminpanel/02-etcd-contract.md` §2 строка `/settings/adminpanel/**`:
+4. `arch/adminpanel/02-etcd-contract.md` §2 строка `/settings/adminpanel/**`:
    заменить строку таблицы на:
    ```
    | `/settings/adminpanel/**` | — | входит в точный набор префиксов запроса `keys` ([../etcdnode/07-api.md](../etcdnode/07-api.md) §2); значения панелью не разбираются: хэш пароля и TLS-материал панели приходят из env (`ADMINPANEL_AUTH__PASSWORD_HASH`, `ADMINPANEL_TLS__CERT`, `ADMINPANEL_TLS__KEY`); формат ключей — [../etcdnode/00-etcd-contract.md](../etcdnode/00-etcd-contract.md) §7 | [../etcdnode/00-etcd-contract.md](../etcdnode/00-etcd-contract.md) §7 |
    ```
-4. `arch/adminpanel/02-etcd-contract.md` §3: после абзаца «Результат участвует
+5. `arch/adminpanel/02-etcd-contract.md` §3:
+   - заменить строку 51 про members:
+     `members — EtcdStatus.members: id, name, peer/client URLs, признак лидера; alarms — alarms etcd.`
+     на
+     `members — EtcdStatus.members: id, name, peer_urls, client_urls, is_learner (лидер в PanelMember не хранится — вычисляется из maintenance.leader → LeaderMemberId); alarms — alarms etcd.`;
+   - после абзаца «Результат участвует
    в `EtcdStatus` и алертах» (строка 54) добавить пункт:
    ```
    - Маппинг `GET /api/admin-panel/cluster/maintenance` в
@@ -781,7 +818,7 @@ IOptions<EtcdOptions> options, TimeProvider time, ILogger<SnapshotRefresher> log
      членам; `raftIndex` — `null` (API его не отдаёт); у недостижимого члена
      `latencyMs`/`version`/`dbSizeBytes`/`leaderMemberId`/`raftTerm` — `null`.
    ```
-5. `arch/adminpanel/02-etcd-contract.md` §5: после пункта о последнем списке
+6. `arch/adminpanel/02-etcd-contract.md` §5: после пункта о последнем списке
    discovery (строки 108–113) добавить пункт:
    ```
    - Запрос `keys` тика панели содержит точные префиксы из
@@ -800,11 +837,18 @@ IOptions<EtcdOptions> options, TimeProvider time, ILogger<SnapshotRefresher> log
      В отказе тика `EtcdSnapshot.WorkerEndpoints` и `WorkerHealth` берутся из
      текущего последнего списка discovery.
    ```
+7. `arch/adminpanel/03-panels.md` §4, строка 71: заменить
+   `| etcd-endpoint-down | warning | endpoint из настроек недоступен |`
+   на
+   `| etcd-endpoint-down | warning | endpoint из cluster/maintenance (EtcdStatus.Endpoints) недоступен |`.
 
 **TDD-фазы (проверки канона):**
 - Красная (до правок):
   `grep -n 'PanelTlsOptions' arch/adminpanel/01-architecture.md` — пусто
-  (exit 1); `grep -n 'RequestTimeoutSeconds' arch/adminpanel/01-architecture.md`
+  (exit 1); `grep -n 'Хэш — ключ' arch/adminpanel/01-architecture.md` —
+  1 строка (есть); `grep -n 'RequestTimeoutSeconds' arch/adminpanel/01-architecture.md`
+  — 1 строка (есть); `grep -n 'признак лидера' arch/adminpanel/02-etcd-contract.md`
+  — 1 строка (есть); `grep -n 'endpoint из настроек' arch/adminpanel/03-panels.md`
   — 1 строка (есть); `grep -n 'значения панелью не разбираются'
   arch/adminpanel/02-etcd-contract.md` — пусто;
   `grep -n 'применённая к достижимым' arch/adminpanel/02-etcd-contract.md`
@@ -812,18 +856,22 @@ IOptions<EtcdOptions> options, TimeProvider time, ILogger<SnapshotRefresher> log
   arch/adminpanel/02-etcd-contract.md` — пусто; `grep -n 'хэш только в etcd'
   arch/adminpanel/README.md` — 1 строка.
 - Зелёная (после правок): `grep -n 'PanelTlsOptions' arch/adminpanel/01-architecture.md`
-  — 1 строка; `grep -n 'RequestTimeoutSeconds' arch/adminpanel/01-architecture.md`
-  — пусто; `grep -n 'значения панелью не разбираются'
+  — 1 строка; `grep -n 'Хэш — ключ' arch/adminpanel/01-architecture.md` — пусто;
+  `grep -n 'RequestTimeoutSeconds' arch/adminpanel/01-architecture.md` — пусто;
+  `grep -n 'признак лидера' arch/adminpanel/02-etcd-contract.md` — пусто;
+  `grep -n 'endpoint из настроек' arch/adminpanel/03-panels.md` — пусто;
+  `grep -n 'endpoint из cluster/maintenance' arch/adminpanel/03-panels.md` — 1;
+  `grep -n 'значения панелью не разбираются'
   arch/adminpanel/02-etcd-contract.md` — 1 строка;
   `grep -n 'применённая к достижимым' arch/adminpanel/02-etcd-contract.md`
   — 1 строка; `grep -n 'точные префиксы из'
   arch/adminpanel/02-etcd-contract.md` — 1 строка; `grep -n 'хэш только в etcd'
-  arch/adminpanel/README.md` — пусто; `git diff --stat -- arch/` — 3 файла;
+  arch/adminpanel/README.md` — пусто; `git diff --stat -- arch/` — 4 файла;
   `git diff --check` — пусто.
 
-**Критерий готовности/провала:** готово — все 5 правок внесены, grep-гейты
+**Критерий готовности/провала:** готово — все 7 правок внесены, grep-гейты
 зелёные, ссылки ведут на существующие документы/разделы; провал — правка вне
-трёх файлов `arch/adminpanel/{README,01,02}.md`, изменение `arch/etcdnode/**`,
+четырёх файлов `arch/adminpanel/{README,01,02,03}.md`, изменение `arch/etcdnode/**`,
 противоречие спеке §4.5/§5.2.
 
 ### Задача 1 — Слой данных API панели: локальные модели, парсер ответов, `AdminPanelDataGateway`
@@ -934,7 +982,7 @@ IOptions<EtcdOptions> options, TimeProvider time, ILogger<SnapshotRefresher> log
   падает на сборке: `CS0246: Не удалось найти тип или имя пространства имён
   "AdminPanelApiParser"` / `"IAdminPanelDataGateway"` / `"PanelKey"` /
   `"PanelMember"`; ни один тест не запускается.
-- Зелёная: после шагов 1–3 — `DataCluster.AdminPanel.UnitTests` **138 passed /
+- Зелёная: после шагов 1–4 — `DataCluster.AdminPanel.UnitTests` **138 passed /
   0 failed / 0 skipped** (+16 к 122); `git diff --check`.
 
 **Критерий готовности/провала:** готово — новые типы/парсер/клиент созданы,
@@ -962,8 +1010,9 @@ IOptions<EtcdOptions> options, TimeProvider time, ILogger<SnapshotRefresher> log
   (удалить `ProjectReference` на `DataCluster.Shared.Etcd`);
 - изменить парсеры `src/DataCluster.AdminPanel.Etcd/Parsing/EtcdDomainParser.cs`,
   `EtcdSnapshotsParser.cs`, `ServicesParser.cs`, `WorkerCertParser.cs`
-  (`Kv` → `PanelKey`, `using DataCluster.AdminPanel.Core;` вместо
-  `using DataCluster.Shared.Etcd.Client;`);
+  (`Kv` → `PanelKey`; удалить `using DataCluster.Shared.Etcd.Client;`,
+  существующий `using DataCluster.AdminPanel.Core;` оставить — второй такой
+  же using не добавлять);
 - переписать `src/DataCluster.AdminPanel.Etcd/SnapshotRefresher.cs` по §4.4;
 - изменить `src/DataCluster.AdminPanel.Api/Program.cs` (добавить
   `using DataCluster.AdminPanel.Etcd.Api;` и регистрации
@@ -1001,8 +1050,11 @@ IOptions<EtcdOptions> options, TimeProvider time, ILogger<SnapshotRefresher> log
    `EtcdSnapshotsParser.Parse(PanelKey? kv)`,
    `ServicesParser.Parse(IReadOnlyList<PanelKey> kvs)`,
    `WorkerCertParser.Parse(string key, PanelKey? kv, bool extractClientCa = false)`;
-   тело не меняется (свойства `Key`/`Value` те же); заменить using
-   `Shared.Etcd.Client` на `Core`.
+   тело не меняется (свойства `Key`/`Value` те же); в каждом из четырёх
+   файлов удалить строку `using DataCluster.Shared.Etcd.Client;`; существующий
+   `using DataCluster.AdminPanel.Core;` (строка 1 в первых трёх,
+   `WorkerCertParser.cs:4`) оставить без добавления второго такого using
+   (иначе CS0105 при `TreatWarningsAsErrors=true`).
 3. `SnapshotRefresher.cs` — заменить целиком по §4.4:
    - поля `_lastRead` → `Dictionary<string, IReadOnlyList<PanelKey>>?`,
      `_lastAlarms` → `IReadOnlyList<PanelAlarm>?`;
@@ -1282,6 +1334,9 @@ IOptions<EtcdOptions> options, TimeProvider time, ILogger<SnapshotRefresher> log
   (только комментарий);
 - изменить `src/DataCluster.AdminPanel.Api/Program.cs`;
 - изменить `src/DataCluster.AdminPanel.Api/appsettings.json`;
+- изменить `src/DataCluster.AdminPanel.Etcd/SnapshotBuilder.cs` (только
+  удалить `using DataCluster.Shared.Etcd.Client;`, сигнатура `Build` не
+  меняется);
 - изменить `src/DataCluster.AdminPanel.Etcd/EtcdOptions.cs`;
 - изменить `src/DataCluster.AdminPanel.Etcd/Settings/PanelSettingsRefresher.cs`,
   `PanelSettingsParser.cs`, `PanelSettingsSnapshot.cs`;
@@ -1336,6 +1391,10 @@ IOptions<EtcdOptions> options, TimeProvider time, ILogger<SnapshotRefresher> log
    (`using Microsoft.Extensions.Options;`); логика по §4.5; прежние тексты
    предупреждений сохранить (первый — при `current is null`, второй — при
    отсутствии/невалидности сети или хэша); убрать `current.PasswordHashValid`.
+   Обновить XML-комментарий строки 7 («Проверка пароля единственного админа;
+   хэш и сеть — только из etcd») на «Проверка пароля единственного админа;
+   хэш — из env (`AuthOptions.PasswordHash`), сеть — из API EtcdNode
+   (`PanelSettingsStore`)» (поведение не меняется).
 4. `Https/PanelTlsLoader.cs`: конструктор
    `(IOptions<PanelTlsOptions> tls, PanelTlsStore store, ILogger<PanelTlsLoader> logger)`;
    убрать `EtcdOptions`/`PanelSettingsStore`/`PeriodicTimer`; `ExecuteAsync`
@@ -1343,7 +1402,14 @@ IOptions<EtcdOptions> options, TimeProvider time, ILogger<SnapshotRefresher> log
    `tls.Value.Cert/Key`; остальная логика (проверка пустоты → `Publish(null,
    "missing")`, `IsSameMaterial`, `TlsMaterial.LoadPemPair`, перехват
    `ArgumentException/CryptographicException/FormatException` с прежним
-   warning-текстом без значений) без изменений.
+   warning-шаблоном `logger.LogWarning("panel TLS material is broken — HTTPS
+   certificate is not published: {Reason}", e.Message);` — существующий
+   `{Reason}`=`e.Message` сохраняется, шаблон не меняется) без изменений.
+   Обновить XML-комментарий строк 10–13 («Загружает серверный серт панели из
+   /settings/adminpanel/tls/{cert,key}...») на «Загружает серверный серт
+   панели из env контейнера (`PanelTlsOptions`: `ADMINPANEL_TLS__CERT/KEY`)
+   один раз при старте и публикует в `PanelTlsStore`; битая пара не
+   публикуется» (без изменения поведения).
 5. `Settings/PanelSettingsSnapshot.cs`:
    ```csharp
    namespace DataCluster.AdminPanel.Etcd.Settings;
@@ -1395,17 +1461,34 @@ IOptions<EtcdOptions> options, TimeProvider time, ILogger<SnapshotRefresher> log
        public double RefreshIntervalSeconds { get; set; } = 3;
    }
    ```
-9. `appsettings.json`: удалить строку `"RequestTimeoutSeconds": 2,`;
-   `RefreshIntervalSeconds` 3 оставить.
+9. `appsettings.json:3–6` (всего 17 строк): удалить свойство
+   `RequestTimeoutSeconds` вместе с запятой у предыдущей строки — блок
+   `"Etcd"` должен стать валидным JSON с одним свойством:
+   ```json
+   "Etcd": {
+     "RefreshIntervalSeconds": 3
+   },
+   ```
+   т. е. удалить строку 5 `"RequestTimeoutSeconds": 2` и убрать запятую в
+   конце строки 4 (`"RefreshIntervalSeconds": 3,` → `"RefreshIntervalSeconds": 3`).
 10. `Program.cs`: убрать `using DataCluster.Shared.Etcd.Client;`; после
     `Configure<AuthOptions>` добавить
     `builder.Services.Configure<PanelTlsOptions>(builder.Configuration.GetSection("AdminPanel:Tls"));`;
-    удалить блок строк 47–54 `AddHttpClient<EtcdGateway>`/`IEtcdGateway`.
+    удалить блок `AddHttpClient<EtcdGateway>`/`IEtcdGateway` (в базе строки
+    47–54; после задачи 2 номера смещены — искать по якорю
+    `AddHttpClient<EtcdGateway>`).
     Остальные регистрации (`WorkerApiGateway`, `AdminPanelDataGateway`,
     `PanelSettingsRefresher`, `SnapshotRefresher`, `PanelTlsLoader`,
     `CertificateCheckService`, handlers) без изменений. Комментарий строки 25
     оставить только про `ADMINPANEL_API__ENDPOINTS__0` (legacy ETCD-пример
-    удалить).
+    удалить). Точечно обновить устаревшие комментарии (без изменения
+    поведения; номера — базовые, искать по тексту): строки 20–21
+    «единственный источник настроек — etcd,
+    HTTPS-only 8080, cookie-auth по паролю, mTLS к агентам EtcdNode» →
+    «настройки/auth/TLS — из env и API EtcdNode, HTTPS-only 8080, cookie-auth
+    по паролю, mTLS к агентам EtcdNode»; строки 92–93 «HTTPS-only: серт
+    панели публикуется из etcd» → «HTTPS-only: серт панели публикуется из
+    env (`ADMINPANEL_TLS__CERT/KEY`)».
 11. `AdminPanelEnvironmentSource.cs`: комментарий класса заменить на
     `ADMINPANEL_API__ENDPOINTS__0 → AdminPanel:Api:Endpoints:0 и
     ADMINPANEL_<NAME__...> → AdminPanel:<Name>:...; наивный
@@ -1415,6 +1498,9 @@ IOptions<EtcdOptions> options, TimeProvider time, ILogger<SnapshotRefresher> log
     (оставить `Core` и `Shared.Tls`). `Core.csproj` уже без него (задача 2).
     `IntegrationTests.csproj`: добавить прямой `ProjectReference` на
     `..\..\DataCluster.Shared.Etcd\DataCluster.Shared.Etcd.csproj`.
+    `SnapshotBuilder.cs:2`: удалить только строку
+    `using DataCluster.Shared.Etcd.Client;`; `using DataCluster.AdminPanel.Core;`
+    (строка 1) оставить; сигнатуру и тело `Build` (строки 12–34) не менять.
 13. Юнит-тесты:
     - `Settings/PanelSettingsRefresherTests.cs` — новый `StubSettingsDataGateway
       : IAdminPanelDataGateway` (словарь ключей `PanelKey`, `FailAll`,
@@ -1500,7 +1586,7 @@ IOptions<EtcdOptions> options, TimeProvider time, ILogger<SnapshotRefresher> log
   `DataCluster.AdminPanel.UnitTests` падает: `CS0246: Не удалось найти тип или
   имя пространства имён "PanelTlsOptions"` (в `PanelTlsLoaderTests`/`ApiOptionsTests`),
   `CS1061: "AuthOptions" не содержит определение для "PasswordHash"`,
-  `CS1729: "AdminAuthenticator" не содержит конструктор, принимающий 2
+  `CS1729: "AdminAuthenticator" не содержит конструктор, принимающий 3
   аргумента` (в `AdminAuthenticatorTests`), `CS1503` при передаче
   `StubSettingsDataGateway` в старый конструктор `PanelSettingsRefresher`
   (`IEtcdGateway`); тесты не запускаются.
@@ -1724,7 +1810,9 @@ UI-маршрута `OperationsModule`), либо интеграционный �
 - Красная: до правок
   `grep -rn 'restartEtcdNode\|/restart\|Подтвердите рестарт' frontend/src`
   находит `frontend/src/api/queries.ts:58–59` и
-  `frontend/src/pages/WorkersPage.tsx:3,11,23,26,74,111,113,124` (exit 0).
+  `frontend/src/pages/WorkersPage.tsx:3,26,111` (exit 0) — именно эти строки
+  содержат шаблоны (остальные строки рестарта 11, 23, 74, 113, 124 не
+  входят в вывод grep).
 - Зелёная: после правок та же команда — пусто (exit 1);
   `grep -n 'Modal\|restartEtcdNode\|pendingRestart' frontend/src/pages/WorkersPage.tsx
   frontend/src/api/queries.ts` — пусто; `grep -n 'export async function
@@ -1759,7 +1847,7 @@ TODO, границы трека A. Любой провал — разбор по
 новый субагент по указанию лида) и доклад лиду.
 
 **Критерий готовности/провала:** готово — все ожидаемые счётчики/`EXIT=0`,
-границы ровно 72 пути, трек A пуст, зачистка без остатков, отчёт полон;
+границы ровно 74 пути, трек A пуст, зачистка без остатков, отчёт полон;
 провал — несовпавший счётчик/`EXIT!=0` без зафиксированной причины или
 изменённый файл трека A.
 
@@ -1767,10 +1855,10 @@ TODO, границы трека A. Любой провал — разбор по
 
 | Задача | Зависит от | Файлы (ключевые) | Параллельность |
 |---|---|---|---|
-| 0 Канон | — (первой) | `arch/adminpanel/{README,01,02}.md` | строго первой (spec-first) |
+| 0 Канон | — (первой) | `arch/adminpanel/{README,01,02,03}.md` | строго первой (spec-first) |
 | 1 Слой данных API | 0 | новые `Core/Panel*.cs`, `Etcd/Api/*`, новые `UnitTests/Api/*` | после 0; может идти параллельно с 5 (файлы не пересекаются) |
 | 2 Snapshot read path | 1 | `Core/EtcdStatus.cs`, `EtcdAlarmRule.cs`, `Core.csproj`, `Parsing/*`, `SnapshotRefresher.cs`, `Program.cs`, unit/integration тесты, `Fake*` | после 1; с 5 параллельно |
-| 3 Настройки/auth/TLS + удаление etcd-клиента | 2 | `PanelSettings*`, `AuthOptions`, `AdminAuthenticator`, `PanelTlsOptions`, `PanelTlsLoader`, `Program.cs`, `EtcdOptions`, `appsettings.json`, csproj, тесты, `PanelFactory` | после 2; с 5 параллельно |
+| 3 Настройки/auth/TLS + удаление etcd-клиента | 2 | `PanelSettings*`, `AuthOptions`, `AdminAuthenticator`, `PanelTlsOptions`, `PanelTlsLoader`, `Program.cs`, `EtcdOptions`, `appsettings.json`, `SnapshotBuilder.cs`, csproj, тесты, `PanelFactory` | после 2; с 5 параллельно |
 | 4 Config/мутации/рестарт + интеграционный факт | 3 | `Operations/*`, `WorkerCommands`, `IWorkerApiGateway`, `WorkerApiGateway`, `FakeEtcdNodeAgent`, тесты операций/gateway/интеграции | после 3; с 5 параллельно |
 | 5 Frontend-рестарт | 0 (канон 03 уже целевой; можно стартовать после 0) | `frontend/src/api/queries.ts`, `frontend/src/pages/WorkersPage.tsx` | параллельна 1–4; ни один файл не пересекается; на исполнении одновременно не более 2 задач (например, 1 ∥ 5 или 3 ∥ 5) |
 | 6 Гейты/отчёт | 4, 5 | только `stage-11/task-6-report.md` + `/tmp` | последней, последовательно |
@@ -1800,8 +1888,8 @@ build`, который не пересекается с .NET); в противн
 | 8 | `FakeEtcdNodeAgent`/`FakeAdminPanelBackend` расходятся с реальным EtcdNode API | Интеграционные тесты зелёные при неверном контракте; ошибки на этапе 13 | Формат маршрутов повторяет канон 07 §2 и реальные DTO `AdminPanelKeysHandler/AdminPanelClusterHandler`; строгий парсер панели отвергнет расхождение; живой контур EtcdNode — этап 13; EtcdNode-юниты/интеграция этапа 6 остаются гейтом регрессии 93/0/0 |
 | 9 | Тестовый харнесс всё ещё использует `Shared.Etcd`/контейнер etcd | Ревьюера смущает «etcd-клиент остался»; лишние docker-ресурсы | Гейт §11 п.2 смотрит только production-проекты (`src/DataCluster.AdminPanel.Api/.Core/.Etcd`); ссылка в `IntegrationTests.csproj` — только харнесс/фикстура (этап 12 заменит фикстуру); фикстура чистит свои контейнеры own-only, телеметрия снимается до удаления |
 | 10 | Счётчики тестов/арифметика не сходятся | Гейт не проходит/подгонка чисел | Таблица §11 и пофайловые счётчики §6; фактические строки `Passed!` в логах; расхождение — разбор (возможный неверный подсчёт `[Theory]`/дубль), не подгонка |
-| 11 | Параллельный трек A (этап 9) случайно затронут/влит в базу гейта | Конфликт «один файл — один трек», ложный объём диффа | Явный список «не менять» §2; diff-гейт от `5c0f067` и foreign-проверка путей трека A; коммиты трека A не входят в ожидаемые 72 пути |
-| 12 | Утечка секретов в логи/исключения новых клиентов | PEM/ключи в логах | `AdminPanelDataGateway` логирует только метод/путь/статус в сообщении ошибки (без тела); `SnapshotRefresher`/`PanelSettingsRefresher` warning-тексты фиксированные/с причиной без PEM; `PanelTlsLoader` прежний warning без значений; grep-гейт §11 |
+| 11 | Параллельный трек A (этап 9) случайно затронут/влит в базу гейта | Конфликт «один файл — один трек», ложный объём диффа | Явный список «не менять» §2; diff-гейт от `5c0f067` и foreign-проверка путей трека A; коммиты трека A не входят в ожидаемые 74 пути |
+| 12 | Утечка секретов в логи/исключения новых клиентов | PEM/ключи в логах | `AdminPanelDataGateway` логирует только метод/путь/статус в сообщении ошибки (без тела); `SnapshotRefresher`/`PanelSettingsRefresher` warning-тексты фиксированные/с причиной без PEM; `PanelTlsLoader` сохраняет прежний `{Reason}`=`e.Message` от загрузки PEM (не PEM/ключи, шаблон не меняется); grep-гейт §11 |
 | 13 | Нестабильный/упавший тест серии | Провал гейта без причины | TESTS.md §5: сразу разбор по логам, фиксация всех данных; при нестабильности — отдельный пункт плана (новый субагент) и доклад лиду; перезапуск упавшего теста — только после анализа и согласия |
 
 ## 9. Откат
@@ -1851,7 +1939,9 @@ build`, который не пересекается с .NET); в противн
   `PanelSettingsRefresher` warning `"panel settings tick failed: {Reason}"`
   без секретов; `AdminPanelDataGateway` в сообщении ошибки — только
   `method`/`path`/`HTTP status`/`malformed response`, без тел/значений/PEM;
-  `PanelTlsLoader` — прежний фиксированный warning без значений.
+`PanelTlsLoader` — прежний warning `"panel TLS material is broken — HTTPS
+certificate is not published: {Reason}"` с `{Reason}`=`e.Message` (сообщение
+исключения загрузки PEM, не PEM/ключи; шаблон не меняется).
   Логи контейнеров/агентов в живой интеграции — этап 13.
 - **`E2ePrepare`:** вывод с `[PHASE]`-метками и таймингом (publish/npm на
   хосте, docker build только из артефактов), три образа
@@ -1884,13 +1974,13 @@ Env-префикс команд (литерально):
 ### 11.1. Границы диффа (база `5c0f067`)
 
 1. `git diff --name-status 5c0f067 -- arch/ src/ frontend/ deploy/ docker/` —
-   ровно **72 пути**: 3 `arch/` + 32 production `src/DataCluster.AdminPanel.*`
+   ровно **74 пути**: 4 `arch/` + 33 production `src/DataCluster.AdminPanel.*`
    + 2 `frontend/` + 23 unit-теста `src/tests/DataCluster.AdminPanel.UnitTests/`
    + 12 integration-тестов `src/tests/DataCluster.AdminPanel.IntegrationTests/`.
    Статусы: `M` для существующих, `A` для новых; удалённых production-файлов
    нет. Полный перечень:
    - `arch/`: `adminpanel/README.md` (M), `adminpanel/01-architecture.md` (M),
-     `adminpanel/02-etcd-contract.md` (M);
+     `adminpanel/02-etcd-contract.md` (M), `adminpanel/03-panels.md` (M);
    - production `src/DataCluster.AdminPanel.Core/`: `PanelKey.cs` (A),
      `ClusterModels.cs` (A), `EtcdStatus.cs` (M),
      `Alerting/Rules/EtcdAlarmRule.cs` (M), `DataCluster.AdminPanel.Core.csproj` (M);
@@ -1900,7 +1990,8 @@ Env-префикс команд (литерально):
      `Api/AdminPanelDataGateway.cs` (A),
      `Parsing/EtcdDomainParser.cs` (M), `Parsing/EtcdSnapshotsParser.cs` (M),
      `Parsing/ServicesParser.cs` (M), `Parsing/WorkerCertParser.cs` (M),
-     `SnapshotRefresher.cs` (M), `Settings/PanelSettingsRefresher.cs` (M),
+     `SnapshotRefresher.cs` (M), `SnapshotBuilder.cs` (M),
+     `Settings/PanelSettingsRefresher.cs` (M),
      `Settings/PanelSettingsParser.cs` (M), `Settings/PanelSettingsSnapshot.cs` (M),
      `EtcdOptions.cs` (M), `Workers/IWorkerApiGateway.cs` (M),
      `Workers/WorkerApiGateway.cs` (M), `DataCluster.AdminPanel.Etcd.csproj` (M);
@@ -1982,8 +2073,11 @@ Env-префикс команд (литерально):
    - `grep -rn 'Thread.Sleep\|Task.Delay' src/DataCluster.AdminPanel.*` — пусто
      (как на базе);
    - `git diff 5c0f067 -- src/DataCluster.AdminPanel.Api/appsettings.json` —
-     только удаление строки `"RequestTimeoutSeconds": 2,`;
-     `git diff 5c0f067 -- arch/` — только 3 файла `arch/adminpanel/{README,01,02}.md`.
+     удаление строки 5 `"RequestTimeoutSeconds": 2` и запятой в конце строки 4
+     (`"RefreshIntervalSeconds": 3,` → `"RefreshIntervalSeconds": 3`); итог —
+     валидный JSON с одним `RefreshIntervalSeconds` в блоке `"Etcd"`;
+     `git diff 5c0f067 -- arch/` — только 4 файла
+     `arch/adminpanel/{README,01,02,03}.md`.
 
 ### 11.2. Release-сборка
 
@@ -2073,8 +2167,12 @@ NUGET_HTTP_CACHE_PATH=/tmp/datacluster-stage11-checks/nuget-http-cache NUGET_PLU
 
 ### 11.6. Бюджеты, скипы, секреты, TODO
 
-- `git diff 5c0f067 -- src/DataCluster.AdminPanel.Etcd/Discovery src/DataCluster.AdminPanel.Etcd/Workers/WorkerTlsMaterial.cs src/DataCluster.AdminPanel.Etcd/Workers/WorkerTlsHandler.cs src/DataCluster.AdminPanel.Etcd/Workers/WorkerApiOptions.cs src/DataCluster.AdminPanel.Api/Configuration/AdminPanelEnvironmentSource.cs`
-  — пусто (этап 10 и таймауты не меняются); новых численных бюджетов/ключей
+- `git diff 5c0f067 -- src/DataCluster.AdminPanel.Etcd/Discovery src/DataCluster.AdminPanel.Etcd/Workers/WorkerTlsMaterial.cs src/DataCluster.AdminPanel.Etcd/Workers/WorkerTlsHandler.cs src/DataCluster.AdminPanel.Etcd/Workers/WorkerApiOptions.cs`
+  — пусто (этап 10 и таймауты не меняются); для
+  `src/DataCluster.AdminPanel.Api/Configuration/AdminPanelEnvironmentSource.cs`
+  отдельная проверка, что изменён только комментарий:
+  `git diff 5c0f067 -- src/DataCluster.AdminPanel.Api/Configuration/AdminPanelEnvironmentSource.cs | grep -E '^[+-][^+-]' | grep -vE '^[+-][[:space:]]*(///|//|$)'`
+  — пусто (исполняемый код `MapKey`/`Load` не меняется). Новых численных бюджетов/ключей
   нет: тик панели — существующий `AdminPanel:Etcd:RefreshIntervalSeconds` 3 с,
   discovery — канонические 5 с, HTTP-таймаут API — существующий
   `AdminPanel:Workers:TimeoutSec` 10 с; удаление `RequestTimeoutSeconds` —
@@ -2085,8 +2183,12 @@ NUGET_HTTP_CACHE_PATH=/tmp/datacluster-stage11-checks/nuget-http-cache NUGET_PLU
 - `git diff 5c0f067 -- src | grep -nE '^\+.*(TODO|FIXME)'` — пусто.
 - Секреты: `grep -rn 'LogWarning\|LogInformation\|LogError' src/DataCluster.AdminPanel.Etcd src/DataCluster.AdminPanel.Api --include='*.cs' --exclude-dir=obj`
   — в новых/изменённых местах только фиксированные шаблоны/пути/статусы без
-  `{Cert}`/`{Key}`/`{Pem}`/тел; `grep -rn 'Body\|Value\|Pem' src/DataCluster.AdminPanel.Etcd/Api/AdminPanelDataGateway.cs`
-  — тела/значения не упоминаются; `git diff 5c0f067 -- src | grep -nE '^\+.*(LogWarning|LogInformation|LogError).*\{.*(Cert|Key|Pem|Body|Value)'`
+  `{Cert}`/`{Key}`/`{Pem}`/тел (кроме прежнего `PanelTlsLoader` с
+  `{Reason}`=`e.Message` — §13/N13); `grep -nE 'Log(Warning|Information|Error|Debug).*(Body|Value|Pem)|(InvalidOperationException|Exception)\(.*(Body|Value|Pem)' src/DataCluster.AdminPanel.Etcd/Api/AdminPanelDataGateway.cs`
+  — пусто (тела/значения не попадают в логи и сообщения исключений);
+  `grep -n 'parse(response.Body)' src/DataCluster.AdminPanel.Etcd/Api/AdminPanelDataGateway.cs`
+  — 1 (единственное допустимое использование тела — передача парсеру);
+  `git diff 5c0f067 -- src | grep -nE '^\+.*(LogWarning|LogInformation|LogError).*\{.*(Cert|Key|Pem|Body|Value)'`
   — пусто.
 - `git diff --check` — пусто; `git status --short` — только ожидаемые пути
   §11.1 + документы `stage-11/`; чужие untracked не трогать.
@@ -2166,11 +2268,29 @@ NUGET_HTTP_CACHE_PATH=/tmp/datacluster-stage11-checks/nuget-http-cache NUGET_PLU
   арифметика по файлам сведена в §11.3; `E2ePrepare` — 3 образа.
 - [x] **Гейты проверяемы и не дают ложных срабатываний:** база диффа явно
   `5c0f067`, параллельный трек A перечислен в «не менять» и исключён из
-  ожидаемых 72 путей; grep-гейты учитывают оставшийся UI-маршрут
+  ожидаемых 74 путей; grep-гейты учитывают оставшийся UI-маршрут
   `PUT /api/etcd/config` и тестовый харнесс `Shared.Etcd`; `git diff --check`
   и проверки секретов/TODO заданы командами; ожидаемые выводы совпадают с
   форматом `dotnet test`/сборки.
-- [x] **Объём/откат/риски/телеметрия/непроверенное** заполнены: все 72 пути
+- [x] **Объём/откат/риски/телеметрия/непроверенное** заполнены: все 74 пути
   перечислены поимённо, откат через `git revert` без миграций, риски — с
   последствием и обнаружением, телеметрия — каталоги/логи/7 артефактов
   AdminPanel-серии, непроверенное отделено от фактов.
+
+### Исправления по ревью плана (N1–N13)
+
+| Пункт | Статус | Исправлено чем |
+|---|---|---|
+| N1 | исправлено | `SnapshotBuilder.cs` добавлен в задачу 3 (файлы и шаг 12: удалить только `using DataCluster.Shared.Etcd.Client;`, сигнатура `Build` не меняется), исключён из списка «Не меняются» §2, включён в §11.1; итог — 33 production-пути / **74 пути** всего (обновлены §1.2, §6 задача 6, §7, §11.1, §13) |
+| N2 | исправлено | Ссылки на `appsettings.json` исправлены на `:3–6` (17 строк); задача 3 шаг 9 и §4.5: удалить свойство `RequestTimeoutSeconds` (строка 5) и запятую строки 4 (`"RefreshIntervalSeconds": 3,` → `"RefreshIntervalSeconds": 3`) — валидный JSON; §11.1.3 ожидает именно такой diff |
+| N3 | исправлено | Задача 0: добавлена правка `01-architecture.md` §4 строк 47–50 (хэш — из env, без «Хэш — ключ etcd»), §3.1/§3.2 и файлы задачи 0 обновлены; grep-гейт задачи 0 проверяет отсутствие «Хэш — ключ» |
+| N4 | исправлено | §11.6: `AdminPanelEnvironmentSource.cs` исключён из diff-гейта «пусто»; отдельная команда проверяет, что изменены только строки комментария (`grep -E '^[+-][^+-]' \| grep -vE '^[+-][[:space:]]*(///\|//\|$)'` — пусто) |
+| N5 | исправлено | §11.6: запретный grep `Body\|Value\|Pem` заменён на проверку отсутствия этих слов в аргументах логирования/исключений `AdminPanelDataGateway.cs`; отдельно `parse(response.Body)` — 1 допустимое использование |
+| N6 | исправлено | Задача 0: в `02-etcd-contract.md` §3 заменена строка 51 — `PanelMember`: `id, name, peer_urls, client_urls, is_learner`; лидер вычисляется из `maintenance.leader`→`LeaderMemberId`, в `PanelMember` не хранится; grep-гейт «признак лидера» пуст |
+| N7 | исправлено | Задача 0: добавлена правка `03-panels.md` §4 строка 71 (`etcd-endpoint-down`: endpoint из `cluster/maintenance` (`EtcdStatus.Endpoints`)); файлы/критерий задачи 0 и arch-список §11.1 (4 файла, всего 74 пути) обновлены |
+| N8 | исправлено | §3.1: `Core.csproj:8` (20 строк), `Etcd.csproj:8` (25 строк), `IntegrationTests.csproj:1–36` (`<Using>` строка 7) |
+| N9 | исправлено | Задача 2: явно указано удалить `using DataCluster.Shared.Etcd.Client;` и оставить существующий `using DataCluster.AdminPanel.Core;` без дублирования (CS0105) для всех четырёх парсеров |
+| N10 | исправлено | Задача 3, красная фаза: `CS1729: "AdminAuthenticator" не содержит конструктор, принимающий 3 аргумента` |
+| N11 | исправлено | Задача 5, красная фаза: точный вывод grep — `queries.ts:58–59`, `WorkersPage.tsx:3,26,111` |
+| N12 | исправлено | Задача 3: явно добавлены точечные обновления комментариев `Program.cs:20–21,92–93`, `AdminAuthenticator.cs:7`, `PanelTlsLoader.cs:10–13` без изменения поведения |
+| N13 | исправлено | Выбран вариант (а): существующий warning `PanelTlsLoader` с `{Reason}`=`e.Message` сохраняется; §4.5, задача 3 шаг 4, §8 риск 12 и §10 приведены к точной формулировке (e.Message загрузки PEM, не PEM/ключи; шаблон не меняется) |
