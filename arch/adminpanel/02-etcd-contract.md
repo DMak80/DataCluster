@@ -108,6 +108,6 @@ Immutable records; состав полей:
 | список discovery пуст (все входные точки не отвечают) | мутации и чтение — 503; critical-алерт `worker-api-unreachable` |
 | API-нода умерла между тиками | failover на следующий живой endpoint из списка discovery |
 | кворума нет | алерт `etcd-no-quorum`; KV может быть stale |
-| битый JSON | элемент `{"key","error"}` в ответе `keys` ([../etcdnode/09-api-sections.md](../etcdnode/09-api-sections.md) §5) |
+| битый JSON | только для редактируемого секретного значения (ключа, требующего redaction), не являющегося JSON-объектом, — элемент `{"key","error"}` без `value_b64`; несекретный битый JSON приходит как есть (raw base64) и разбирается панелью как ошибка парсинга ([../etcdnode/09-api-sections.md](../etcdnode/09-api-sections.md) §5) |
 | все endpoints недоступны | прежний снапшот, `reachable=false`, алерт `etcd-unreachable` |
 | нет клиентского серта | вызовы API недоступны (mTLS); панель в режиме «нет данных» (см. [01-architecture.md](01-architecture.md) §7) |

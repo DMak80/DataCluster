@@ -99,6 +99,13 @@ DR-выгрузки слепков — ключ `/etcd/snapshots` (панель�
 этого агент не вводит — панельный канал статуса достаточен. Диагностика:
 `/etcd/work`, `/etcd/nodes/<k>/state`, `/etcd/snapshots`.
 
+Операции счётчика `etcdnode_api_operations_total` (метка `operation`):
+`put-etcd-config`, `get-config`, `admin-get-config`, `admin-put-config`,
+`admin-keys`, `admin-cluster-members`, `admin-cluster-alarms`,
+`admin-cluster-maintenance`, `password`, `discovery-nodes`; метка `code`
+— фактический код ответа обработчика (`200`/`400`/`409`/`503`).
+`POST /api/etcd/stop` не учитывается.
+
 ## 5. Конфигурация из etcd и fail-fast
 
 Источник правды конфигурации агента — ветка `/settings/**` в etcd

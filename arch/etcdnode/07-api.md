@@ -44,7 +44,7 @@ seed, external) на `:8080`; URL — `https://<имя узла>:8080`
 | `PUT /api/etcd/config` | `{"nodes":N}` (подраздел «Декларация состава») | 200, 400, 409, 503 |
 | `POST /api/etcd/stop` | пусто; 202 до останова | 202 |
 | `POST /api/etcd/password` | `{"password":"<строка>"}` | 200, 400, 409 |
-| `GET /api/admin-panel/config` | эффективный конфиг (подраздел «Эффективный конфиг») | 200, 503 |
+| `GET /api/admin-panel/config` | эффективный конфиг (подраздел «Эффективный конфиг») | 200 |
 | `PUT /api/admin-panel/config` | `{"nodes":N}` (подраздел «Декларация состава») | 200, 400, 409, 503 |
 | `POST /api/admin-panel/keys` | `{"prefixes":[...]}` → `{"items":[...]}` | 200, 400, 503 |
 | `GET /api/admin-panel/cluster/members` | члены etcd | 200, 503 |
@@ -103,17 +103,55 @@ localhost). Панель ходит только в свою секцию `/api/
   ([processes/h-node-stop.md](processes/h-node-stop.md) §4).
 - `POST /api/admin-panel/keys`: тело —
   `{"prefixes":["/etcd/config","/etcd/nodes/","/etcd/snapshots","/settings/services/","/settings/adminpanel/","/settings/docker/network","/workers/api_tls/"]}`;
-  пустой список или префикс без ведущего `/` — 400; ответ —
-  `{"items":[…]}`, элемент — `{"key":"<ключ>","value_b64":"<base64>","mod_revision":<int>,"version":<int>}`
-  либо `{"key":"<ключ>","error":"<причина>"}` (непарсящееся редактируемое
-  значение — [09-api-sections.md](09-api-sections.md) §5); ключи при
-  пересечении префиксов не дублируются; порядок — по ключу.
+  `prefixes` — непустой массив непустых строк, каждая начинается с `/`
+  (отсутствующее поле, `null`, пустой массив, пустая строка, `null`- или
+  нестроковый элемент, префикс без ведущего `/` — 400). Запрошенные
+  префиксы фильтруются по списку разрешённых: на этапе 1 разрешены все
+  ключи (любой валидный префикс с ведущим `/`; сужение — roadmap `t06`);
+  неразрешённые префиксы не читаются и в ответ не попадают. Каждый
+  разрешённый префикс читается из локального etcd агента
+  (`http://localhost:2379`) через gateway агента с его кредами; ошибка
+  любого чтения — 503. Ответ — `{"items":[…]}`, элементы — по всем
+  прочитанным ключам, ключи при пересечении префиксов не дублируются,
+  порядок — по ключу (`Ordinal`). Элемент —
+  `{"key":"<ключ>","value_b64":"<base64>","mod_revision":<int>,"version":<int>}`
+  (`value_b64` — base64 UTF-8 байтов значения после redaction;
+  `mod_revision` и `version` — из KV etcd) либо
+  `{"key":"<ключ>","error":"<причина>"}` (без `value_b64`,
+  `mod_revision`, `version`) для значения, которое обязательно надо
+  редактировать, но которое не является JSON-объектом (redaction —
+  [09-api-sections.md](09-api-sections.md) §5). Несекретные значения
+  возвращаются как есть (в том числе невалидный JSON — raw base64).
+  Пустой результат — 200 и `{"items":[]}`.
 - `GET /api/admin-panel/cluster/members`:
-  `{"members":[{"id":"<hex>","name":"<имя>","peer_urls":["..."],"client_urls":["..."],"is_learner":<bool>}]}`.
+  `{"members":[{"id":"<hex>","name":"<имя>","peer_urls":["..."],"client_urls":["..."],"is_learner":<bool>}]}`;
+  `id` — шестнадцатеричная запись ID члена в нижнем регистре без ведущих
+  нулей; отсутствующее `name` — `""`; массивы URL — как в member list;
+  порядок элементов — по числовому `id` по возрастанию; чтение — из
+  локального etcd агента через gateway агента, ошибка чтения — 503.
 - `GET /api/admin-panel/cluster/alarms`:
-  `{"alarms":[{"member_id":"<hex>","alarm":"NONE|NOSPACE|CORRUPT"}]}`.
+  `{"alarms":[{"member_id":"<hex>","alarm":"NONE|NOSPACE|CORRUPT"}]}`;
+  `member_id` — тот же hex-формат; `alarm` — имя типа тревоги etcd;
+  порядок — по `member_id` по возрастанию, затем по типу тревоги
+  (`NONE`, `NOSPACE`, `CORRUPT`); чтение — локальный etcd через gateway,
+  ошибка — 503; пустой список — 200 и `{"alarms":[]}`.
 - `GET /api/admin-panel/cluster/maintenance`:
-  `{"members":[{"id":"<hex>","endpoint":"http://<имя>:2379","reachable":<bool>,"version":"<версия>","db_size":<int>,"leader":<bool>,"raft_term":<int>,"errors":["..."]}]}`.
+  `{"members":[{"id":"<hex>","endpoint":"http://<имя>:2379","reachable":<bool>,"version":"<версия>","db_size":<int>,"leader":<bool>,"raft_term":<int>,"errors":["..."]}]}`;
+  список членов читается из локального etcd агента; члены — по `id` по
+  возрастанию; `endpoint` — `http://<имя>:2379` по `name` члена; статус
+  каждого члена запрашивается через gateway агента (`maintenance/status`
+  без аутентификации — [10-etcd-auth.md](10-etcd-auth.md) §2).
+  `reachable=true` — статус получен: `version` — `version` статуса (при
+  отсутствии `""`), `db_size` — `dbSize` (при отсутствии `0`), `leader`
+  — `LeaderMemberId == id` члена, `raft_term` — `raftTerm` (при
+  отсутствии `0`), `errors` — `[]`. `reachable=false` — статус не
+  получен: `version=""`, `db_size=0`, `leader=false`, `raft_term=0`,
+  `errors` — одна строка с сообщением ошибки. Член с пустым/отсутствующим
+  `name`: `endpoint=""`, статус не запрашивается, `reachable=false`,
+  `version=""`, `db_size=0`, `leader=false`, `raft_term=0`,
+  `errors=["member name is empty"]`. Ошибка чтения списка членов — 503;
+  отказ статуса отдельного члена — не 503, а `reachable=false` в ответе
+  200.
 
 ## 3. Серверный серт, клиентские серты и дискавери
 
