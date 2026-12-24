@@ -38,46 +38,11 @@ public class WorkerApiGatewayTests
     }
 
     [Fact]
-    public async Task SendToAsync_CallsSelectedInstance_Only()
-    {
-        var (gateway, handler) = Make(
-            new WorkerEndpoint("n1", "https://n1:8080", 1),
-            new WorkerEndpoint("n2", "https://n2:8080", 2));
-
-        var result = await gateway.SendToAsync("n2", HttpMethod.Post, "/api/restart", null, "ops", CancellationToken.None);
-
-        result.StatusCode.Should().Be(202);
-        handler.Calls.Should().ContainSingle();
-        handler.Calls[0].Uri.Host.Should().Be("n2");
-        handler.Calls[0].RequestedBy.Should().Be("ops");
-    }
-
-    [Fact]
-    public async Task SendToAsync_UnknownInstance_ThrowsUnavailable()
-    {
-        var (gateway, _) = Make(new WorkerEndpoint("n1", "https://n1:8080", 1));
-
-        var act = () => gateway.SendToAsync("x", HttpMethod.Post, "/api/restart", null, null, CancellationToken.None);
-
-        await act.Should().ThrowAsync<WorkerApiUnavailableException>();
-    }
-
-    [Fact]
-    public async Task SendToAsync_Agent401_ThrowsUnavailable_NotPanel401()
-    {
-        var (gateway, _) = MakeWithStatus(401, new WorkerEndpoint("n1", "https://n1:8080", 1));
-
-        var act = () => gateway.SendToAsync("n1", HttpMethod.Post, "/api/restart", null, null, CancellationToken.None);
-
-        await act.Should().ThrowAsync<WorkerApiUnavailableException>();
-    }
-
-    [Fact]
     public async Task SendAsync_AllAgents401_ThrowsUnavailable()
     {
         var (gateway, _) = MakeWithStatus(403, new WorkerEndpoint("n1", "https://n1:8080", 1));
 
-        var act = () => gateway.SendAsync(HttpMethod.Get, "/api/config", null, null, CancellationToken.None);
+        var act = () => gateway.SendAsync(HttpMethod.Get, "/api/admin-panel/config", null, null, CancellationToken.None);
 
         await act.Should().ThrowAsync<WorkerApiUnavailableException>();
     }
@@ -89,7 +54,7 @@ public class WorkerApiGatewayTests
             new WorkerEndpoint("bad", "not-a-url", 1),
             new WorkerEndpoint("good", "https://good:8080", 2));
 
-        var result = await gateway.SendAsync(HttpMethod.Get, "/api/config", null, null, CancellationToken.None);
+        var result = await gateway.SendAsync(HttpMethod.Get, "/api/admin-panel/config", null, null, CancellationToken.None);
 
         result.StatusCode.Should().Be(202);
         handler.Calls.Should().ContainSingle();
@@ -100,7 +65,7 @@ public class WorkerApiGatewayTests
     {
         var (gateway, _) = Make();
 
-        var act = () => gateway.SendAsync(HttpMethod.Get, "/api/config", null, null, CancellationToken.None);
+        var act = () => gateway.SendAsync(HttpMethod.Get, "/api/admin-panel/config", null, null, CancellationToken.None);
 
         await act.Should().ThrowAsync<WorkerApiUnavailableException>();
     }

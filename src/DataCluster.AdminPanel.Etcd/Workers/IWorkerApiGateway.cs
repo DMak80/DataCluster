@@ -4,8 +4,8 @@ namespace DataCluster.AdminPanel.Etcd.Workers;
 public sealed record WorkerApiResult(int StatusCode, string? Body);
 
 /// <summary>
-/// Нет живых endpoints последнего списка discovery, конкретного instance или
-/// агент отверг mTLS (401/403) — 503-ветка панели, не 401 её cookie-сессии.
+/// Нет живых endpoints последнего списка discovery или агент отверг mTLS
+/// (401/403) — 503-ветка панели, не 401 её cookie-сессии.
 /// </summary>
 public sealed class WorkerApiUnavailableException(string instance)
     : Exception($"EtcdNode API unavailable: {instance}");
@@ -16,8 +16,4 @@ public interface IWorkerApiGateway
     /// <summary>Failover по живым endpoint'ам; любой HTTP-ответ — результат.</summary>
     Task<WorkerApiResult> SendAsync(
         HttpMethod method, string path, object? body, string? requestedBy, CancellationToken ct);
-
-    /// <summary>Адресация конкретному агенту без failover; нет instance — 503.</summary>
-    Task<WorkerApiResult> SendToAsync(
-        string instanceId, HttpMethod method, string path, object? body, string? requestedBy, CancellationToken ct);
 }

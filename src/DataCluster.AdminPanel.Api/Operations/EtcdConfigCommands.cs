@@ -4,7 +4,7 @@ using DataCluster.Shared.Core;
 
 namespace DataCluster.AdminPanel.Api.Operations;
 
-/// <summary>Тело PUT /api/etcd/config: {"nodes":N}.</summary>
+/// <summary>Тело UI PUT /api/etcd/config: {"nodes":N}.</summary>
 public sealed record PutEtcdConfigRequest(int Nodes);
 
 /// <summary>Ответ 200 (зеркало тела агента {"nodes":N}).</summary>
@@ -15,8 +15,9 @@ public sealed class InvalidNodesException(int nodes)
     : Exception($"nodes must be an integer in 0..7, got {nodes}");
 
 /// <summary>
-/// Прокси декларации состава в API EtcdNode: панель не пишет в etcd;
-/// коды агента 400/409/503 проксируются 1:1.
+/// Прокси декларации состава (UI PUT /api/etcd/config: {"nodes":N}) в секцию
+/// adminpanel API EtcdNode: панель не пишет в etcd; коды агента 400/409/503
+/// проксируются 1:1.
 /// </summary>
 public sealed class EtcdConfigCommands(IWorkerApiGateway gateway)
 {
@@ -31,7 +32,7 @@ public sealed class EtcdConfigCommands(IWorkerApiGateway gateway)
         try
         {
             response = await gateway.SendAsync(
-                HttpMethod.Put, "/api/etcd/config", new { nodes }, requestedBy: null, ct);
+                HttpMethod.Put, "/api/admin-panel/config", new { nodes }, requestedBy: null, ct);
         }
         catch (WorkerApiUnavailableException e)
         {

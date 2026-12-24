@@ -42,12 +42,15 @@ public class WorkerApiIntegrationTests(EtcdContainerFixture fixture) : IClassFix
                 TimeProvider.System, NullLogger<SnapshotRefresher>.Instance);
             (await snapshotRefresher.RefreshOnceAsync(TestContext.Current.CancellationToken)).IsSuccess.Should().BeTrue();
 
-            var restart = await gateway.SendToAsync(
-                "etcd-node-1", HttpMethod.Post, "/api/restart", null, "ops", TestContext.Current.CancellationToken);
-            restart.StatusCode.Should().Be(202);
+            var put = await gateway.SendAsync(
+                HttpMethod.Put, "/api/admin-panel/config", new { nodes = 2 }, null,
+                TestContext.Current.CancellationToken);
+            put.StatusCode.Should().Be(200);
+            agent.AdminPanel.LastConfigBody.Should().Be("""{"nodes":2}""");
+            agent.AdminPanel.Routes.Should().Contain("PUT /api/admin-panel/config");
 
             var effective = await gateway.SendAsync(
-                HttpMethod.Get, "/api/config", null, null, TestContext.Current.CancellationToken);
+                HttpMethod.Get, "/api/admin-panel/config", null, null, TestContext.Current.CancellationToken);
             effective.StatusCode.Should().Be(200);
             effective.Body.Should().Contain("\"source\":\"etcd\"");
 
@@ -68,8 +71,8 @@ public class WorkerApiIntegrationTests(EtcdContainerFixture fixture) : IClassFix
             await using var wrongProvider = wrongServices.BuildServiceProvider();
             var wrongGateway = new WorkerApiGateway(
                 Options.Create(new WorkerApiOptions()), wrongProvider.GetRequiredService<IHttpClientFactory>(), discovery);
-            var wrongCall = () => wrongGateway.SendToAsync(
-                "etcd-node-1", HttpMethod.Post, "/api/restart", null, null, TestContext.Current.CancellationToken);
+            var wrongCall = () => wrongGateway.SendAsync(
+                HttpMethod.Get, "/api/admin-panel/config", null, null, TestContext.Current.CancellationToken);
             await wrongCall.Should().ThrowAsync<WorkerApiUnavailableException>();
 
             // Пустой последний список discovery → API недоступен: тик неуспешен, но алерт target etcdnode.

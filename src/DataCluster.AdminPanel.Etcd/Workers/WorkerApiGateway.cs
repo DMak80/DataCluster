@@ -8,7 +8,7 @@ using Microsoft.Extensions.Options;
 namespace DataCluster.AdminPanel.Etcd.Workers;
 
 /// <summary>
-/// Шлюз в API агентов EtcdNode: URL резолвит по последнему списку discovery
+/// Шлюз SendAsync в API агентов EtcdNode: URL резолвит по последнему списку discovery
 /// (IDiscoveryStore). Сетевой сбой/таймаут/401-403 агента (mTLS) — следующий
 /// endpoint (failover); ответ любого прочего статуса — результат; живых нет —
 /// WorkerApiUnavailableException (503 панели, cookie-сессия не гасится).
@@ -53,28 +53,6 @@ public sealed class WorkerApiGateway(
         }
 
         throw new WorkerApiUnavailableException(WorkerNames.EtcdNode);
-    }
-
-    public async Task<WorkerApiResult> SendToAsync(
-        string instanceId, HttpMethod method, string path, object? body, string? requestedBy, CancellationToken ct)
-    {
-        var endpoint = OrderedEndpoints().FirstOrDefault(e => e.InstanceId == instanceId)
-            ?? throw new WorkerApiUnavailableException(instanceId);
-        if (!TryEndpointUri(endpoint, out var baseUri))
-            throw new WorkerApiUnavailableException(instanceId);
-
-        using var client = CreateClient();
-        try
-        {
-            using var response = await SendCoreAsync(client, baseUri, method, path, body, requestedBy, ct);
-            if (IsAgentAuthFailure((int)response.StatusCode))
-                throw new WorkerApiUnavailableException($"{instanceId} rejected mTLS client certificate");
-            return new WorkerApiResult((int)response.StatusCode, await response.Content.ReadAsStringAsync(ct));
-        }
-        catch (Exception e) when (e is HttpRequestException or TaskCanceledException)
-        {
-            throw new WorkerApiUnavailableException(instanceId);
-        }
     }
 
     private HttpClient CreateClient()
