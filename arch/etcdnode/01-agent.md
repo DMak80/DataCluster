@@ -157,8 +157,12 @@ ETCDNODE_ROLE=managed|seed|external
 
 - **`/settings/services/**` и `/settings/adminpanel/**` — не конфигурация
   агента** и в эффективный конфиг не входят: декларации сервисов читает
-  лидер ([00-etcd-contract.md](00-etcd-contract.md) §6), настройки панели —
-  панель ([00-etcd-contract.md](00-etcd-contract.md) §7).
+  лидер ([00-etcd-contract.md](00-etcd-contract.md) §6), значения
+  `/settings/adminpanel/**` — лидер (процесс `e-services` через
+  аутентифицированный gateway для инжекта env;
+  [00-etcd-contract.md](00-etcd-contract.md) §7,
+  [processes/e-services.md](processes/e-services.md) §3, §5); панель
+  получает их через env контейнера.
 - **Секции `EtcdNode:Etcd` (endpoints etcd) нет** — свой узел всегда
   `http://localhost:2379`. `GET /api/etcd/config` или
   `GET /api/admin-panel/config` отдают группы `thresholds`,
