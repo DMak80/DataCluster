@@ -113,8 +113,10 @@
 6. **Frontend (задача 5, параллельна).** Удалить из SPA вызов
    `restartEtcdNode` и кнопку/модалку «Рестарт» на странице «Воркеры»:
    операция отменена (канон 03 §3: кнопок останова/подъёма узла нет).
-7. **Тесты.** AdminPanel.UnitTests **122 → 160** (кейсы xUnit: 155 после
-   задачи 1, 164 после 2, 165 после 3, 160 после 4); AdminPanel.IntegrationTests
+7. **Тесты.** AdminPanel.UnitTests **122 → 160 на финальном HEAD** (кейсы
+   xUnit: 155 после задачи 1; 163 после задачи 2 до правки N2 → 164 после
+   правки N2 `fd01726`; 164 после задачи 3; **159 на коммите задачи 4
+   `e5ab39e`** (164−5); 160 после `fd01726` (+1 факт 15)); AdminPanel.IntegrationTests
    **9 → 10**; остальные серии без изменений счётчиков (см. §11).
 8. **Гейты (задача 6).** Release-сборка 0/0 → 7 юнит-серий `--no-build` →
    `DataCluster.E2ePrepare` (три образа; frontend build) → интеграционные
@@ -151,7 +153,9 @@
    0 skipped**; `DataCluster.AdminPanel.IntegrationTests` — **10 passed / 0
    failed / 0 skipped**; остальные юнит-серии без изменений: Shared.Etcd 126,
    EtcdNode 511, Shared.Core 70, Shared.Docker 82, Shared.Metrics 28,
-   StartupPanel 111; регрессия `EtcdNode.IntegrationTests` — 93/0/0.
+   StartupPanel 111; регрессия `EtcdNode.IntegrationTests` — 93/0/0. Гейт
+   задачи 6 — на финальном HEAD **160/0/0**; на коммите задачи 4 `e5ab39e`
+   (до правки N2 `fd01726`) — 159/0/0.
 7. Гейт §11 пройден на свежем Release: сборка `src/DataCluster.slnx` 0/0 →
    юнит-серии `--no-build` → `DataCluster.E2ePrepare` (три образа) →
    интеграционные серии `--no-build` — отдельными командами, env-префикс при
@@ -1415,12 +1419,15 @@ IOptions<EtcdOptions> options, TimeProvider time, ILogger<SnapshotRefresher> log
   `Expected store.Current.WorkerEndpoints to be empty, but found [n1]` и
   `Expected result.IsSuccess to be True, but found False`.
 - Зелёная: после шагов 1–7 — `DataCluster.AdminPanel.UnitTests` **164 passed
-  / 0 failed / 0 skipped** (+9 `[Fact]`-кейсов к 155); `DataCluster.AdminPanel.IntegrationTests`
+  / 0 failed / 0 skipped** (+9 `[Fact]`-кейсов к 155: 8 исходного объёма
+  задачи 2 → 163 на коммите задачи 2 + 1 факт 15 правки N2 `fd01726` → 164);
+  `DataCluster.AdminPanel.IntegrationTests`
   — **9 passed / 0 failed / 0 skipped** (существующие адаптированы, новых
   фактов нет); Release-сборка `src/DataCluster.slnx` 0/0; `git diff --check`.
 
 **Критерий готовности/провала:** готово — `SnapshotRefresher` не использует
-`IEtcdGateway`/`EtcdGateway`/`Shared.Etcd`, 164/0/0 unit, 9/0/0 integration,
+`IEtcdGateway`/`EtcdGateway`/`Shared.Etcd`, 164/0/0 unit (163 до правки N2
+`fd01726`), 9/0/0 integration,
 `FakeEtcdNodeAgent` отвечает на `/api/admin-panel/*` по реальному HTTPS/mTLS;
 правила `EtcdEndpointDownRule`/`WorkerApiUnreachableRule` не ссылаются на
 удалённые настройки и не обещают неизменность чтения данных; провал — в
@@ -1723,8 +1730,10 @@ IOptions<EtcdOptions> options, TimeProvider time, ILogger<SnapshotRefresher> log
   аргумента` (в `AdminAuthenticatorTests`), `CS1503` при передаче
   `StubSettingsDataGateway` в старый конструктор `PanelSettingsRefresher`
   (`IEtcdGateway`); тесты не запускаются.
-- Зелёная: после шагов 1–14 — `DataCluster.AdminPanel.UnitTests` **165 passed
-  / 0 failed / 0 skipped**; `DataCluster.AdminPanel.IntegrationTests` — **9
+- Зелёная: после шагов 1–14 — `DataCluster.AdminPanel.UnitTests` **164 passed
+  / 0 failed / 0 skipped** (155 + 8 `[Fact]` исходного объёма задачи 2 + 1
+  задачи 3; фактический коммит задачи 3 — 164; правка N2 `fd01726` с фактом 15
+  задачи 2 идёт после задачи 4 и даёт 160 на финальном HEAD); `DataCluster.AdminPanel.IntegrationTests` — **9
   passed / 0 failed / 0 skipped**; Release-сборка `src/DataCluster.slnx` 0/0;
   grep:
   `grep -rn 'DataCluster.Shared.Etcd\|IEtcdGateway\|EtcdGateway\|EtcdEndpointFailover\|EtcdUnreachableException'
@@ -1736,7 +1745,8 @@ IOptions<EtcdOptions> options, TimeProvider time, ILogger<SnapshotRefresher> log
   — пусто; `git diff --check`.
 
 **Критерий готовности/провала:** готово — production панели без etcd-клиента
-и старых опций; 165/0/0 unit, 9/0/0 integration; провал — в production
+и старых опций; 164/0/0 unit (на фактическом коммите задачи 3; до правки N2
+`fd01726`), 9/0/0 integration; провал — в production
 остался `Shared.Etcd`/`IEtcdGateway`, хэш/серт всё ещё читаются из etcd-ключа
 или `RequestTimeoutSeconds` остался в коде/настройках/каноне.
 
@@ -1894,9 +1904,11 @@ IOptions<EtcdOptions> options, TimeProvider time, ILogger<SnapshotRefresher> log
     `/api/etcd/config` (fake старый маршрут), поэтому
     `agent.AdminPanel.LastConfigBody` — `null` (ожидается `{"nodes":2}`);
     `POST /api/workers/etcdnode/.../restart` возвращает 202 (ожидается 404).
-- Зелёная: после шагов 1–11 — `DataCluster.AdminPanel.UnitTests` **160 passed
-  / 0 failed / 0 skipped** (−5 `[Fact]`-кейсов к 165: −2 `WorkerCommands`, −3
-  `WorkerApiGateway`); `DataCluster.AdminPanel.IntegrationTests` **10 passed /
+- Зелёная: после шагов 1–11 — `DataCluster.AdminPanel.UnitTests` **159 passed
+  / 0 failed / 0 skipped** на коммите задачи 4 `e5ab39e` (164−5 `[Fact]`-кейсов:
+  −2 `WorkerCommands`, −3 `WorkerApiGateway`; 160-й кейс добавляет правка N2
+  `fd01726` задачи 2 вне объёма задачи 4 → **160 на финальном HEAD**);
+  `DataCluster.AdminPanel.IntegrationTests` **10 passed /
   0 failed / 0 skipped** (+1 к 9); Release-сборка `src/DataCluster.slnx` 0/0;
   grep: `grep -rn '"/api/restart"\|"/api/config"' src/DataCluster.AdminPanel.Api
   src/DataCluster.AdminPanel.Etcd --include='*.cs' --exclude-dir=obj` —
@@ -1905,7 +1917,8 @@ IOptions<EtcdOptions> options, TimeProvider time, ILogger<SnapshotRefresher> log
 
 **Критерий готовности/провала:** готово — прокси config/effective идут на
 `/api/admin-panel/config`, рестарт-прокси/`SendToAsync`/старые маршруты fake
-удалены, 160/0/0 unit, 10/0/0 integration; провал — остался вызов
+удалены, **159/0/0 unit на коммите задачи 4 `e5ab39e`** (160/0/0 на финальном
+HEAD после правки N2 `fd01726`), 10/0/0 integration; провал — остался вызов
 `/api/restart`, `/api/config` или `/api/etcd/config` из кода панели (кроме
 UI-маршрута `OperationsModule`), либо интеграционный факт не подтверждает
 работу по реальному HTTPS/mTLS.
@@ -1967,7 +1980,8 @@ UI-маршрута `OperationsModule`), либо интеграционный �
   на месте; `npm run build` в `frontend/` (в host-окружении, вывод в файл
   `/tmp/datacluster-stage11-task5-frontend-build.log`; в финальном гейте его
   повторяет `DataCluster.E2ePrepare`) — `EXIT=0`, ошибок TypeScript нет.
-  Счётчики backend-тестов не меняются (160 unit / 10 integration).
+  Счётчики backend-тестов не меняются (на финальном HEAD 160 unit / 10
+  integration; на коммите задачи 4 — 159 unit).
 
 **Критерий готовности/провала:** готово — SPA без рестарта, `npm run build`
 0, остальные элементы страницы сохранены; провал — удалена кнопка
@@ -2278,16 +2292,21 @@ Alerting 13, Auth 12, Certs 6, CoreSnapshotTests 2, Discovery 22, Etcd 18
 `Api/AdminPanelApiParserTests` 26 (5 `[Fact]` + 4 `[Theory]` с 21 `[InlineData]`)
 + `Api/AdminPanelDataGatewayTests` 7 (`[Fact]`) = 33; сумма 160. Динамика по
 кейсам xUnit: 122 (база) → 155 (задача 1, +33 кейса: 16 методов = 12 `[Fact]`
-+ 4 `[Theory]` с 21 `[InlineData]`) → 164 (задача 2, +9 `[Fact]`) → 165
-(задача 3, +1: `SettingsRefresher` +1, `Parser` −1, `ApiOptions` +1) → 160
-(задача 4, −5 `[Fact]`-кейсов: `WorkerCommands` −2, `WorkerApiGateway` −3).
++ 4 `[Theory]` с 21 `[InlineData]`) → 163 (задача 2, +8 `[Fact]` исходного
+объёма) → 164 (задача 3, +1: `SettingsRefresher` +1, `Parser` −1,
+`ApiOptions` +1) → **159 (задача 4 `e5ab39e`, −5 `[Fact]`-кейсов:
+`WorkerCommands` −2, `WorkerApiGateway` −3)** → 160 (правка N2 задачи 2
+`fd01726`, +1 факт 15) = **160 на финальном HEAD**.
 **Примечание для задачи 6:** плановый состав задач 2–4 — только `[Fact]`,
 поэтому формула даёт однозначный ориентир 160; при фактическом оформлении
 проверок задач 2–4 как `[Theory]` первичен фактический счётчик кейсов xUnit:
-`155 + C2 + C3 − C4`, где `C2` — кейсы, добавленные задачей 2 (по плану 9),
-`C3` — чистый прирост кейсов задачи 3 (по плану +1), `C4` — кейсы, удалённые
-задачей 4 (по плану 5); подгонять число под 160 запрещено — фиксируется
-фактический `Passed!`.
+`155 + C2 + C3 − C4`, где `C2` — кейсы, добавленные задачей 2 (по плану 9:
+8 исходного объёма + 1 факт 15 правки N2 `fd01726`), `C3` — чистый прирост
+кейсов задачи 3 (по плану +1), `C4` — кейсы, удалённые задачей 4 (по плану
+5). Для коммита задачи 4 `e5ab39e` (без `fd01726`) `C2 = 8`, формула даёт
+159; для финального HEAD `C2 = 9` → 160. Гейт задачи 6 — на финальном HEAD,
+ожидается **160**; на коммите задачи 4 — 159. Подгонять число запрещено —
+фиксируется фактический `Passed!`.
 
 ### 11.4. `DataCluster.E2ePrepare` (три образа, frontend build)
 
@@ -2372,8 +2391,10 @@ NUGET_HTTP_CACHE_PATH=/tmp/datacluster-stage11-checks/nuget-http-cache NUGET_PLU
   Release. Фактический счётчик задачи 1 после коммита `a46deba` — **155/0/0**
   (16 тест-методов дали 33 кейса xUnit: 4 `[Theory]` с 21 `[InlineData]` +
   12 `[Fact]`); план пересчитан по фактическим кейсам: после задачи 1 — 155,
-  итоговый ориентир — **160/0/0** (задачи 2–4 по плану — `[Fact]`; формула
-  пересчёта при отклонении — §11.3).
+  после задачи 2 — 163 (164 после правки N2 `fd01726`), после задачи 3 — 164,
+  на коммите задачи 4 `e5ab39e` — **159/0/0**, итоговый ориентир на финальном
+  HEAD (после `fd01726`, +1) — **160/0/0** (задачи 2–4 по плану — `[Fact]`;
+  формула пересчёта при отклонении — §11.3).
 - **Реальный контур EtcdNode + панель в docker:** работа `/api/admin-panel/*`
   на настоящем агенте EtcdNode с аутентификацией etcd, discovery по живым/
   умершим узлам, инжект env e-services, перевыпуск серта пересозданием
@@ -2434,7 +2455,8 @@ NUGET_HTTP_CACHE_PATH=/tmp/datacluster-stage11-checks/nuget-http-cache NUGET_PLU
 - [x] **TDD-фазы:** у каждой кодовой задачи названы тесты, причина красной
   фазы и ожидаемые сообщения/исключения, зелёная фаза минимальна; задачи 0/5
   имеют grep-красную/зелёную; задача 6 — проверочная без изменения кода.
-- [x] **Счётчики:** 122 → 155 → 164 → 165 → 160 unit (итог 160; кейсы xUnit,
+- [x] **Счётчики:** 122 → 155 → 163 → 164 → 159 (задача 4 `e5ab39e`) → 160
+  (правка N2 `fd01726`, +1) unit (итог на финальном HEAD 160; кейсы xUnit,
   задача 1 — 33 кейса 16 методами), 9 → 10
   integration; остальные серии 126/511/70/82/28/111, EtcdNode-интеграция 93;
   арифметика по файлам сведена в §11.3; `E2ePrepare` — 3 образа.
@@ -2510,6 +2532,8 @@ NUGET_HTTP_CACHE_PATH=/tmp/datacluster-stage11-checks/nuget-http-cache NUGET_PLU
   `keys.Value.Errors`; в `SnapshotRefresherTests` добавлен факт 15
   `RedactionErrorAppearsOrDisappears_RebuildsSnapshot` (появление и исчезновение
   ошибки без изменения ключей/членов/тревог/endpoint'ов).
-- Счётчики: задача 2 +9 `[Fact]` (155 → 164), задача 3 → 165, задача 4 → 160;
-  итоговый ориентир **160 unit / 10 integration** (формула задачи 6:
-  `155 + C2 + C3 − C4`, `C2 = 9`, `C3 = +1`, `C4 = 5`).
+- Счётчики: задача 2 — 163 на коммите (8 `[Fact]`), +1 факт 15 правки N2
+  `fd01726` → 164; задача 3 — 164; задача 4 `e5ab39e` — **159** (164−5);
+  после `fd01726` — **160 на финальном HEAD**, гейт задачи 6 = 160/0/0
+  (формула: `155 + C2 + C3 − C4`; на `e5ab39e` `C2 = 8` → 159, на финальном
+  HEAD `C2 = 9` → 160, `C3 = +1`, `C4 = 5`).
