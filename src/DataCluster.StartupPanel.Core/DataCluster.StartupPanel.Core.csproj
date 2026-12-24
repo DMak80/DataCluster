@@ -9,4 +9,8 @@
         <ProjectReference Include="..\DataCluster.Shared.Docker\DataCluster.Shared.Docker.csproj"/>
     </ItemGroup>
 
+    <ItemGroup>
+        <InternalsVisibleTo Include="DataCluster.StartupPanel.UnitTests"/>
+    </ItemGroup>
+
 </Project>

@@ -1,4 +1,5 @@
 using System.IO.Compression;
+using DataCluster.StartupPanel.Core.Bootstrap;
 
 // Временный CA и бутстрап-клиентский серт: генерируются каждым стартом,
 // только в памяти прогона, в ZIP не входят (arch/startup-panel/04-tls-zip.md §1).
@@ -22,20 +23,45 @@ public class BootstrapTlsTests
             await Task.Delay(10, cts.Token);
     }
 
+    private static (StartupOrchestrator Orchestrator, FakeBootstrapPasswordClient Api, StartupRunState State)
+        Create(StartupParametersStore store, FakeStartupDocker docker,
+            Action? onAccepted = null, TestTimeProvider? clock = null)
+    {
+        var state = new StartupRunState();
+        var api = new FakeBootstrapPasswordClient();
+        api.Handler = (_, _) =>
+        {
+            onAccepted?.Invoke();
+            docker.CompleteSeedBootstrap();
+            return Task.FromResult(BootstrapPasswordResult.Success());
+        };
+        var orchestrator = new StartupOrchestrator(
+            store, state, _ => docker, clock, (_, _) => api);
+        return (orchestrator, api, state);
+    }
+
+    private static StartupStepView Step(StartupRunState state, string id)
+        => state.Snapshot().Steps.Single(s => s.Id == id);
+
     [Fact]
     public async Task TlsSettings_GeneratesBootstrapCaAndClientCert_InRunMemory()
     {
         var store = new StartupParametersStore();
-        var orchestrator = new StartupOrchestrator(store, new StartupRunState(), _ => NewDocker());
+        var docker = NewDocker();
+        BootstrapTlsPackage? captured = null;
+        var (orchestrator, api, state) = Create(store, docker, () => captured = store.Bootstrap);
 
         orchestrator.TryStart(Valid()).Should().BeTrue();
         await WaitFinishedAsync(orchestrator);
 
-        store.Bootstrap.Should().NotBeNull();
-        store.Bootstrap!.BootstrapCaCertPem.Should().Contain("BEGIN CERTIFICATE");
-        store.Bootstrap.BootstrapCaKeyPem.Should().Contain("PRIVATE KEY");
-        store.Bootstrap.BootstrapClientCertPem.Should().Contain("BEGIN CERTIFICATE");
-        store.Bootstrap.BootstrapClientKeyPem.Should().Contain("PRIVATE KEY");
+        store.Bootstrap.Should().BeNull("временный материал очищается по завершении прогона");
+        captured.Should().NotBeNull();
+        captured!.BootstrapCaCertPem.Should().Contain("BEGIN CERTIFICATE");
+        captured.BootstrapCaKeyPem.Should().Contain("PRIVATE KEY");
+        captured.BootstrapClientCertPem.Should().Contain("BEGIN CERTIFICATE");
+        captured.BootstrapClientKeyPem.Should().Contain("PRIVATE KEY");
+        api.Calls.Should().ContainSingle();
+        state.Snapshot().Run.Should().Be(StartupRunStatus.Completed);
 
         using var archive = new ZipArchive(
             new MemoryStream(StartupZipCodec.Export(Valid(), store.Tls)), ZipArchiveMode.Read);
@@ -46,19 +72,27 @@ public class BootstrapTlsTests
     [Fact]
     public async Task EachStart_GeneratesFreshBootstrapTls()
     {
-        var store = new StartupParametersStore();
-        var first = new StartupOrchestrator(store, new StartupRunState(), _ => NewDocker());
+        var store1 = new StartupParametersStore();
+        BootstrapTlsPackage? captured1 = null;
+        var (first, api1, state1) = Create(store1, NewDocker(), () => captured1 = store1.Bootstrap);
         first.TryStart(Valid()).Should().BeTrue();
         await WaitFinishedAsync(first);
-        var firstBootstrap = store.Bootstrap!;
+        store1.Bootstrap.Should().BeNull();
+        captured1.Should().NotBeNull();
+        api1.Calls.Should().ContainSingle();
+        state1.Snapshot().Run.Should().Be(StartupRunStatus.Completed);
 
-        var second = new StartupOrchestrator(store, new StartupRunState(), _ => NewDocker());
+        var store2 = new StartupParametersStore();
+        BootstrapTlsPackage? captured2 = null;
+        var (second, api2, state2) = Create(store2, NewDocker(), () => captured2 = store2.Bootstrap);
         second.TryStart(Valid()).Should().BeTrue();
         await WaitFinishedAsync(second);
-
-        store.Bootstrap.Should().NotBeNull();
-        store.Bootstrap!.BootstrapCaCertPem.Should().NotBe(firstBootstrap.BootstrapCaCertPem);
-        store.Bootstrap.BootstrapClientCertPem.Should().NotBe(firstBootstrap.BootstrapClientCertPem);
+        store2.Bootstrap.Should().BeNull();
+        captured2.Should().NotBeNull();
+        captured2!.BootstrapCaCertPem.Should().NotBe(captured1!.BootstrapCaCertPem);
+        captured2.BootstrapClientCertPem.Should().NotBe(captured1.BootstrapClientCertPem);
+        api2.Calls.Should().ContainSingle();
+        state2.Snapshot().Run.Should().Be(StartupRunStatus.Completed);
     }
 
     [Fact]
@@ -66,7 +100,7 @@ public class BootstrapTlsTests
     {
         var store = new StartupParametersStore();
         var docker = NewDocker();
-        var orchestrator = new StartupOrchestrator(store, new StartupRunState(), _ => docker);
+        var (orchestrator, api, state) = Create(store, docker);
         var parameters = Valid();
         parameters.EtcdPassword = string.Empty;
 
@@ -75,7 +109,9 @@ public class BootstrapTlsTests
 
         store.Tls.Should().BeNull();
         store.Bootstrap.Should().BeNull();
+        api.Calls.Should().BeEmpty();
         docker.Created.Should().BeEmpty();
+        state.Snapshot().Run.Should().Be(StartupRunStatus.Failed);
     }
 
     [Fact]
@@ -90,13 +126,16 @@ public class BootstrapTlsTests
                 new FakeStartupDocker.ContainerRecord($"etcd-node-{k}", "running", ["dc-net"]);
         docker.Containers[FakeStartupDocker.AdminPanelName] = new FakeStartupDocker.ContainerRecord(
             FakeStartupDocker.AdminPanelName, "running", ["dc-net"], HealthStatus: "healthy");
-        var orchestrator = new StartupOrchestrator(store, new StartupRunState(), _ => docker);
+        var (orchestrator, api, state) = Create(store, docker);
 
         orchestrator.TryStart(Valid()).Should().BeTrue();
         await WaitFinishedAsync(orchestrator);
 
         store.Bootstrap.Should().BeNull(
             "новый прогон очищает материал предыдущего; already-running tls-settings не исполняет");
+        api.Calls.Should().BeEmpty();
+        docker.Created.Should().BeEmpty();
+        state.Snapshot().Run.Should().Be(StartupRunStatus.Completed);
     }
 
     [Fact]
@@ -107,20 +146,44 @@ public class BootstrapTlsTests
         store.SetTls(imported);
         var parameters = Valid();
         parameters.TlsMode = StartupTlsMode.Import;
-        var orchestrator = new StartupOrchestrator(store, new StartupRunState(), _ => NewDocker());
+        BootstrapTlsPackage? captured = null;
+        var (orchestrator, api, state) = Create(store, NewDocker(), () => captured = store.Bootstrap);
 
         orchestrator.TryStart(parameters).Should().BeTrue();
         await WaitFinishedAsync(orchestrator);
 
-        store.Bootstrap.Should().NotBeNull("временный CA генерируется заново и при импортированном пакете");
-        store.Bootstrap!.BootstrapCaCertPem.Should().Contain("BEGIN CERTIFICATE");
-        store.Bootstrap.BootstrapCaKeyPem.Should().Contain("PRIVATE KEY");
-        store.Bootstrap.BootstrapClientCertPem.Should().Contain("BEGIN CERTIFICATE");
-        store.Bootstrap.BootstrapClientKeyPem.Should().Contain("PRIVATE KEY");
+        captured.Should().NotBeNull("временный CA генерируется заново и при импортированном пакете");
+        captured!.BootstrapCaCertPem.Should().Contain("BEGIN CERTIFICATE");
+        captured.BootstrapCaKeyPem.Should().Contain("PRIVATE KEY");
+        captured.BootstrapClientCertPem.Should().Contain("BEGIN CERTIFICATE");
+        captured.BootstrapClientKeyPem.Should().Contain("PRIVATE KEY");
+        store.Bootstrap.Should().BeNull();
         store.Tls!.CaPem.Should().Be(imported.CaPem, "импортированный install-пакет не заменяется");
+        store.Tls.InternalClientCertPem.Should().NotBeNullOrEmpty();
+        api.Calls.Should().ContainSingle();
+        state.Snapshot().Run.Should().Be(StartupRunStatus.Completed);
         using var archive = new ZipArchive(
             new MemoryStream(StartupZipCodec.Export(parameters, store.Tls)), ZipArchiveMode.Read);
         archive.Entries.Select(e => e.FullName)
             .Should().NotContain(n => n.Contains("bootstrap", StringComparison.OrdinalIgnoreCase));
+    }
+
+    [Fact]
+    public async Task RunFailureAfterTlsSettings_ClearsBootstrap()
+    {
+        var store = new StartupParametersStore();
+        var docker = NewDocker();
+        docker.CreateHook = (_, _) =>
+            Task.FromResult(Result.Failed(new ApplicationException("abort seed-create")));
+        var (orchestrator, api, state) = Create(store, docker);
+
+        orchestrator.TryStart(Valid()).Should().BeTrue();
+        await WaitFinishedAsync(orchestrator);
+
+        state.Snapshot().Run.Should().Be(StartupRunStatus.Failed);
+        Step(state, StepIds.SeedCreate).State.Should().Be(StartupStepState.Failed);
+        store.Bootstrap.Should().BeNull("finally очищает bootstrap при ошибке после tls-settings");
+        store.Tls.Should().NotBeNull();
+        api.Calls.Should().BeEmpty();
     }
 }

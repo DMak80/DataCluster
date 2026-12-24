@@ -1,6 +1,7 @@
 // Фейк фасада docker для state machine оркестратора: in-memory контейнеры,
-// сети, тома; сценарий старта — появление managed-узлов и exit seed'а по
-// событию старта seed-контейнера (порядок шагов оркестратора сохраняется).
+// сети, тома; seed стартует и остаётся running с loopback-публикацией API;
+// CompleteSeedBootstrap() по принятому паролю поднимает managed-узлы и
+// переводит seed в exited (порядок шагов оркестратора сохраняется).
 public sealed class FakeStartupDocker : IStartupDocker
 {
     public const string AdminPanelImage = "datacluster/adminpanel:dev";
@@ -26,7 +27,41 @@ public sealed class FakeStartupDocker : IStartupDocker
     public Func<string, Task>? PanelWaitListHook { get; set; }
     public Func<Task<Result<bool>>>? ImageHook { get; set; }
 
-    public sealed record ContainerRecord(string Name, string State, string[] Networks, string? HealthStatus = null);
+    public int BootstrapHostPort { get; set; } = FreeLoopbackPort();
+    public string? PublishedBootstrapHostIp { get; set; } = SeedSpecBuilder.BootstrapHostIp;
+    public bool PublishBootstrapPortOnStart { get; set; } = true;
+    // Для теста границы «ровно одна привязка»: дополнительная loopback-привязка 8080 (null — нет).
+    public int? DuplicateBootstrapHostPort { get; set; }
+
+    private static int FreeLoopbackPort()
+    {
+        using var listener = new System.Net.Sockets.TcpListener(System.Net.IPAddress.Loopback, 0);
+        listener.Start();
+        var port = ((System.Net.IPEndPoint)listener.LocalEndpoint).Port;
+        listener.Stop();
+        return port;
+    }
+
+    public void CompleteSeedBootstrap()
+    {
+        if (!Containers.TryGetValue(SeedSpecBuilder.SeedName, out var seed) || seed.State != "running")
+            return;
+        var nodeCount = Created
+            .Where(c => c.Name == SeedSpecBuilder.SeedName)
+            .Select(c => c.Spec.Env is null ? 3 : int.Parse(
+                c.Spec.Env["ETCDNODE_NODES"], System.Globalization.CultureInfo.InvariantCulture))
+            .DefaultIfEmpty(3).Last();
+        var network = seed.Networks.FirstOrDefault() ?? "datacluster-contour";
+        for (var k = 1; k <= nodeCount; k++)
+            Containers[$"etcd-node-{k}"] = new ContainerRecord($"etcd-node-{k}", "running", [network]);
+        Containers[SeedSpecBuilder.SeedName] = seed with { State = "exited", Ports = [] };
+        if (CreateAdminpanelOnSeedStart)
+            Containers[AdminPanelName] = new ContainerRecord(
+                AdminPanelName, "running", [network], HealthStatus: "healthy");
+    }
+
+    public sealed record ContainerRecord(
+        string Name, string State, string[] Networks, string? HealthStatus = null, PortMap[]? Ports = null);
 
     public bool PingOk { get; set; } = true;
 
@@ -98,7 +133,7 @@ public sealed class FakeStartupDocker : IStartupDocker
             return Result<DockerContainerInspect>.Failed(
                 new DockerHttpException("GET", $"/containers/{id}/json", 404, "No such container"));
         return Result<DockerContainerInspect>.Success(
-            new DockerContainerInspect(id, record.Name, [], [], [],
+            new DockerContainerInspect(id, record.Name, [], [], record.Ports ?? [],
                 Running: record.State == "running", Networks: record.Networks,
                 HealthStatus: record.HealthStatus));
     }
@@ -129,9 +164,8 @@ public sealed class FakeStartupDocker : IStartupDocker
 
         Containers[idOrName] = Containers[idOrName] with { State = "running" };
 
-        // Сценарий: seed стартует → bootstrap дошёл до доводки, managed-узлы
-        // поднимаются (N — из env спеки seed'а), seed самовыводится (exit) —
-        // docker-факты оркестратора.
+        // adminpanel сразу Running/healthy; seed остаётся Running с публикацией
+        // API до CompleteSeedBootstrap() по принятому паролю.
         if (idOrName == AdminPanelName)
             Containers[idOrName] = Containers[idOrName] with
             {
@@ -141,21 +175,20 @@ public sealed class FakeStartupDocker : IStartupDocker
 
         if (idOrName == SeedSpecBuilder.SeedName)
         {
-            var nodeCount = Created
-                .Where(c => c.Name == SeedSpecBuilder.SeedName)
-                .Select(c => c.Spec.Env is null
-                    ? 3
-                    : int.Parse(c.Spec.Env["ETCDNODE_NODES"], System.Globalization.CultureInfo.InvariantCulture))
-                .DefaultIfEmpty(3)
-                .Last();
-            var network = Containers[idOrName].Networks.FirstOrDefault() ?? "datacluster-contour";
-            for (var k = 1; k <= nodeCount; k++)
-                Containers[$"etcd-node-{k}"] = new ContainerRecord(
-                    $"etcd-node-{k}", "running", [network]);
-            Containers[idOrName] = Containers[idOrName] with { State = "exited" };
-            if (CreateAdminpanelOnSeedStart)
-                Containers[AdminPanelName] = new ContainerRecord(
-                    AdminPanelName, "running", [network], HealthStatus: "healthy");
+            var spec = Created.Last(c => c.Name == SeedSpecBuilder.SeedName).Spec;
+            var published = PublishBootstrapPortOnStart
+                ? spec.Ports
+                    .Where(p => p.ContainerPort == SeedSpecBuilder.ApiContainerPort
+                        && p.HostPort == 0 && p.HostIp == SeedSpecBuilder.BootstrapHostIp)
+                    .Select(_ => new PortMap(
+                        SeedSpecBuilder.ApiContainerPort, BootstrapHostPort, PublishedBootstrapHostIp))
+                    .Concat(DuplicateBootstrapHostPort is { } duplicate
+                        ? new[] { new PortMap(
+                            SeedSpecBuilder.ApiContainerPort, duplicate, PublishedBootstrapHostIp) }
+                        : Array.Empty<PortMap>())
+                    .ToArray()
+                : [];
+            Containers[idOrName] = Containers[idOrName] with { State = "running", Ports = published };
         }
 
         return Result.Success();
@@ -164,7 +197,7 @@ public sealed class FakeStartupDocker : IStartupDocker
     public Task<Result> StopContainerAsync(string idOrName, int timeoutSec, CancellationToken ct)
     {
         if (Containers.TryGetValue(idOrName, out var record))
-            Containers[idOrName] = record with { State = "exited" };
+            Containers[idOrName] = record with { State = "exited", Ports = [] };
         return Task.FromResult(Result.Success());
     }
 

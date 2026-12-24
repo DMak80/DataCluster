@@ -1,3 +1,5 @@
+using DataCluster.StartupPanel.Core.Bootstrap;
+
 // State machine оркестратора на fake IStartupDocker (arch/startup-panel/03):
 // happy path, «уже запущено», зачистка при ошибке, очистка при повторе,
 // запрет второго параллельного старта, валидация N.
@@ -12,13 +14,29 @@ public class StartupOrchestratorTests
     private static (FakeStartupDocker Docker, StartupOrchestrator Orchestrator, StartupRunState State)
         Build(FakeStartupDocker? docker = null, TestTimeProvider? clock = null)
     {
+        var (d, o, s, _) = BuildWithApi(docker, clock);
+        return (d, o, s);
+    }
+
+    private static (FakeStartupDocker Docker, StartupOrchestrator Orchestrator,
+        StartupRunState State, FakeBootstrapPasswordClient Api) BuildWithApi(
+        FakeStartupDocker? docker = null, TestTimeProvider? clock = null,
+        FakeBootstrapPasswordClient? api = null)
+    {
         docker ??= new FakeStartupDocker { Images = { StartupDefaults.Image, FakeStartupDocker.AdminPanelImage } };
+        var client = api ?? new FakeBootstrapPasswordClient();
+        client.Handler ??= (_, _) =>
+        {
+            docker.CompleteSeedBootstrap();
+            return Task.FromResult(BootstrapPasswordResult.Success());
+        };
         var state = new StartupRunState();
         // Фасад прогона — из docker-подключения параметров: фабрика подменяет
         // создание движка fake-фасадом (arch/startup-panel/01-module.md §3).
         var orchestrator = new StartupOrchestrator(
-            new StartupParametersStore(), state, _ => docker, clock);
-        return (docker, orchestrator, state);
+            new StartupParametersStore(), state, _ => docker, clock,
+            (_, _) => client);
+        return (docker, orchestrator, state, client);
     }
 
     private static async Task WaitFinishedAsync(StartupOrchestrator orchestrator)
@@ -47,13 +65,22 @@ public class StartupOrchestratorTests
     [Fact]
     public async Task HappyPath_CompletesWithAllStepsOk()
     {
-        var (docker, orchestrator, state) = Build();
+        var (docker, orchestrator, state, api) = BuildWithApi();
         orchestrator.TryStart(Valid()).Should().BeTrue();
         await WaitFinishedAsync(orchestrator);
 
         state.Snapshot().Run.Should().Be(StartupRunStatus.Completed);
-        state.Snapshot().Steps.Should().HaveCount(12)
+        state.Snapshot().Steps.Should().HaveCount(13)
             .And.OnlyContain(s => s.State == StartupStepState.Ok);
+        Step(state, StepIds.EtcdPassword).State.Should().Be(StartupStepState.Ok);
+        api.Calls.Should().ContainSingle();
+        api.Calls[0].Endpoint.Should()
+            .Be(new Uri($"https://host.docker.internal:{docker.BootstrapHostPort}/api/etcd/password"));
+        api.Calls[0].Password.Should().Be("etcd-secret");
+        docker.Created.Single(c => c.Name == "etcd-seed").Spec.Ports.Should()
+            .Equal([new PortMap(8080, 0, "127.0.0.1")]);
+        string.Join("|", state.Snapshot().Steps.Select(s => s.Detail))
+            .Should().NotContain("etcd-secret");
 
         // Порядок: сеть и seed созданы, seed удалён, тома seed'а удалены.
         docker.Networks.Should().Contain("dc-net");
@@ -69,7 +96,16 @@ public class StartupOrchestratorTests
         var store = new StartupParametersStore();
         var docker = new FakeStartupDocker { Images = { StartupDefaults.Image, FakeStartupDocker.AdminPanelImage } };
         var state = new StartupRunState();
-        var orchestrator = new StartupOrchestrator(store, state, _ => docker);
+        var fakeApi = new FakeBootstrapPasswordClient
+        {
+            Handler = (_, _) =>
+            {
+                docker.CompleteSeedBootstrap();
+                return Task.FromResult(BootstrapPasswordResult.Success());
+            },
+        };
+        var orchestrator = new StartupOrchestrator(
+            store, state, _ => docker, bootstrapClientFactory: (_, _) => fakeApi);
 
         orchestrator.TryStart(Valid()).Should().BeTrue();
         await WaitFinishedAsync(orchestrator);
@@ -77,6 +113,166 @@ public class StartupOrchestratorTests
         store.Tls.Should().NotBeNull();
         store.Tls!.ServerCertPem.Should().Contain("BEGIN CERTIFICATE");
         store.Tls.ServerKeyPem.Should().NotBeEmpty();
+    }
+
+    [Theory]
+    [InlineData(400)]
+    [InlineData(409)]
+    public async Task EtcdPassword_HttpRejected_FailsRun_CleansEverything_WithoutPasswordInDetail(int status)
+    {
+        var api = new FakeBootstrapPasswordClient
+        {
+            Handler = (_, _) => Task.FromResult(BootstrapPasswordResult.HttpRejected(status)),
+        };
+        var (docker, orchestrator, state, _) = BuildWithApi(api: api);
+
+        orchestrator.TryStart(Valid()).Should().BeTrue();
+        await WaitFinishedAsync(orchestrator);
+
+        state.Snapshot().Run.Should().Be(StartupRunStatus.Failed);
+        Step(state, StepIds.EtcdPassword).State.Should().Be(StartupStepState.Failed);
+        Step(state, StepIds.EtcdPassword).Detail.Should()
+            .Contain($"HTTP {status}").And.NotContain("etcd-secret");
+        Step(state, StepIds.EtcdInit).State.Should().Be(StartupStepState.Pending);
+        docker.Containers.Should().BeEmpty();
+        docker.Networks.Should().NotContain("dc-net");
+        docker.Volumes.Should().BeEmpty();
+        docker.RemovedContainers.Should().Contain("etcd-seed");
+    }
+
+    [Fact]
+    public async Task EtcdPassword_UnreachableUntilDeadline_FailsRun_CleansEverything()
+    {
+        var clock = new TestTimeProvider();
+        var api = new FakeBootstrapPasswordClient
+        {
+            Handler = (_, _) =>
+            {
+                clock.Now = DateTimeOffset.UnixEpoch.AddSeconds(
+                    StartupDefaults.ThresholdsNodeBootSec + 1);
+                return Task.FromResult(BootstrapPasswordResult.NetworkFailure("connection refused"));
+            },
+        };
+        var (docker, orchestrator, state, _) = BuildWithApi(clock: clock, api: api);
+
+        orchestrator.TryStart(Valid()).Should().BeTrue();
+        await WaitFinishedAsync(orchestrator);
+
+        state.Snapshot().Run.Should().Be(StartupRunStatus.Failed);
+        Step(state, StepIds.EtcdPassword).State.Should().Be(StartupStepState.Failed);
+        Step(state, StepIds.EtcdPassword).Detail.Should()
+            .Contain(StartupDefaults.ThresholdsNodeBootSec.ToString())
+            .And.Contain("connection refused")
+            .And.NotContain("etcd-secret");
+        api.Calls.Should().ContainSingle();
+        docker.Containers.Should().BeEmpty();
+        docker.Networks.Should().NotContain("dc-net");
+        docker.Volumes.Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task EtcdPassword_UnreachableThenAccepted_RetriesWithinDeadline()
+    {
+        var docker = new FakeStartupDocker
+        {
+            Images = { StartupDefaults.Image, FakeStartupDocker.AdminPanelImage },
+        };
+        var attempts = 0;
+        var api = new FakeBootstrapPasswordClient
+        {
+            Handler = (_, _) =>
+            {
+                if (Interlocked.Increment(ref attempts) == 1)
+                    return Task.FromResult(BootstrapPasswordResult.NetworkFailure("connection refused"));
+                docker.CompleteSeedBootstrap();
+                return Task.FromResult(BootstrapPasswordResult.Success());
+            },
+        };
+        var (_, orchestrator, state, _) = BuildWithApi(docker, api: api);
+
+        orchestrator.TryStart(Valid()).Should().BeTrue();
+        await WaitFinishedAsync(orchestrator);
+
+        state.Snapshot().Run.Should().Be(StartupRunStatus.Completed);
+        Step(state, StepIds.EtcdPassword).State.Should().Be(StartupStepState.Ok);
+        attempts.Should().Be(2);
+        api.Calls.Should().HaveCount(2);
+    }
+
+    [Fact]
+    public async Task EtcdPassword_NonLoopbackPublication_FailsWithoutCallingApi()
+    {
+        var docker = new FakeStartupDocker
+        {
+            Images = { StartupDefaults.Image, FakeStartupDocker.AdminPanelImage },
+            PublishedBootstrapHostIp = "0.0.0.0",
+        };
+        var api = new FakeBootstrapPasswordClient();
+        var (_, orchestrator, state, _) = BuildWithApi(docker, api: api);
+
+        orchestrator.TryStart(Valid()).Should().BeTrue();
+        await WaitFinishedAsync(orchestrator);
+
+        state.Snapshot().Run.Should().Be(StartupRunStatus.Failed);
+        Step(state, StepIds.EtcdPassword).State.Should().Be(StartupStepState.Failed);
+        Step(state, StepIds.EtcdPassword).Detail.Should().Contain("127.0.0.1");
+        api.Calls.Should().BeEmpty("нельзя передавать пароль через не-loopback публикацию");
+        docker.Containers.Should().BeEmpty();
+        docker.Networks.Should().NotContain("dc-net");
+    }
+
+    [Fact]
+    public async Task EtcdPassword_MultipleLoopbackBindings_FailsWithoutCallingApi()
+    {
+        var docker = new FakeStartupDocker
+        {
+            Images = { StartupDefaults.Image, FakeStartupDocker.AdminPanelImage },
+        };
+        docker.DuplicateBootstrapHostPort = docker.BootstrapHostPort == 65535
+            ? 65534
+            : docker.BootstrapHostPort + 1;
+        var api = new FakeBootstrapPasswordClient();
+        var (_, orchestrator, state, _) = BuildWithApi(docker, api: api);
+
+        orchestrator.TryStart(Valid()).Should().BeTrue();
+        await WaitFinishedAsync(orchestrator);
+
+        state.Snapshot().Run.Should().Be(StartupRunStatus.Failed);
+        Step(state, StepIds.EtcdPassword).State.Should().Be(StartupStepState.Failed);
+        Step(state, StepIds.EtcdPassword).Detail.Should().Contain("не единственная");
+        api.Calls.Should().BeEmpty("при двух loopback-привязках API не вызывается");
+        docker.Containers.Should().BeEmpty();
+        docker.Networks.Should().NotContain("dc-net");
+    }
+
+    [Fact]
+    public async Task EtcdPassword_MissingLoopbackBinding_FailsAtDeadlineWithoutCallingApi()
+    {
+        var clock = new TestTimeProvider();
+        var docker = new FakeStartupDocker
+        {
+            Images = { StartupDefaults.Image, FakeStartupDocker.AdminPanelImage },
+            PublishBootstrapPortOnStart = false,
+        };
+        docker.PanelWaitInspectHook = id =>
+        {
+            if (id == SeedSpecBuilder.SeedName)
+                clock.Now = DateTimeOffset.UnixEpoch.AddSeconds(
+                    StartupDefaults.ThresholdsNodeBootSec + 1);
+            return Task.CompletedTask;
+        };
+        var api = new FakeBootstrapPasswordClient();
+        var (_, orchestrator, state, _) = BuildWithApi(docker, clock, api);
+
+        orchestrator.TryStart(Valid()).Should().BeTrue();
+        await WaitFinishedAsync(orchestrator);
+
+        state.Snapshot().Run.Should().Be(StartupRunStatus.Failed);
+        Step(state, StepIds.EtcdPassword).State.Should().Be(StartupStepState.Failed);
+        Step(state, StepIds.EtcdPassword).Detail.Should().Contain("не опубликован");
+        api.Calls.Should().BeEmpty();
+        docker.Containers.Should().BeEmpty();
+        docker.Networks.Should().NotContain("dc-net");
     }
 
     [Fact]

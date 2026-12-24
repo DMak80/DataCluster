@@ -1,4 +1,5 @@
 using DataCluster.Shared.Docker;
+using DataCluster.StartupPanel.Core.Bootstrap;
 using DataCluster.StartupPanel.Core.Images;
 using DataCluster.StartupPanel.Core.Tls;
 using DataCluster.StartupPanel.Core.State;
@@ -6,7 +7,7 @@ using DataCluster.StartupPanel.Core.State;
 namespace DataCluster.StartupPanel.Core.Docker;
 
 /// <summary>Оркестратор старта контура (arch/startup-panel/03-startup-process.md):
-/// последовательный автомат 12 шагов на фасаде IStartupDocker, online-обновление
+/// последовательный автомат 13 шагов на фасаде IStartupDocker, online-обновление
 /// доски StartupRunState, дедлайны ожиданий — дефолты канона (NodeBootSec),
 /// опрос — ScanIntervalSec; при ошибке любого шага — полная own-only зачистка
 /// (ContourCleanup) и прогон Failed. Фасад создаётся НА КАЖДЫЙ прогон из
@@ -20,6 +21,7 @@ public sealed class StartupOrchestrator
     private readonly StartupRunState _state;
     private readonly Func<DockerSettings, IStartupDocker> _dockerFactory;
     private readonly TimeProvider _timeProvider;
+    private readonly Func<TlsPackage, BootstrapTlsPackage, IBootstrapPasswordClient> _bootstrapClients;
     private int _running;
     private string _currentStep = StepIds.DockerCheck;
     private string _network = "";
@@ -30,12 +32,15 @@ public sealed class StartupOrchestrator
         StartupParametersStore store,
         StartupRunState state,
         Func<DockerSettings, IStartupDocker>? dockerFactory = null,
-        TimeProvider? timeProvider = null)
+        TimeProvider? timeProvider = null,
+        Func<TlsPackage, BootstrapTlsPackage, IBootstrapPasswordClient>? bootstrapClientFactory = null)
     {
         _store = store;
         _state = state;
         _dockerFactory = dockerFactory ?? (settings => new ContourDocker(settings));
         _timeProvider = timeProvider ?? TimeProvider.System;
+        _bootstrapClients = bootstrapClientFactory
+            ?? ((tls, bootstrap) => new EtcdBootstrapClient(tls, bootstrap));
     }
 
     /// <summary>Идёт ли сейчас прогон (второй старт — конфликт 409).</summary>
@@ -74,6 +79,7 @@ public sealed class StartupOrchestrator
                 await NetworkAsync(docker, parameters.Network);
                 await TlsSettingsAsync(docker, parameters);
                 await SeedCreateAsync(docker, parameters);
+                await EtcdPasswordAsync(docker, parameters);
                 await EtcdInitAsync(docker);
                 await ManagedNodesAsync(docker, parameters.NodeCount);
                 await PanelReadyAsync(docker);
@@ -107,6 +113,7 @@ public sealed class StartupOrchestrator
         }
         finally
         {
+            _store.ClearBootstrap();
             Volatile.Write(ref _running, 0);
         }
     }
@@ -312,6 +319,82 @@ public sealed class StartupOrchestrator
         if (!started.IsSuccess)
             throw new ApplicationException($"старт {SeedSpecBuilder.SeedName}: {started.Error!.Message}");
         _state.MarkOk(step, SeedSpecBuilder.SeedName);
+    }
+
+    private async Task EtcdPasswordAsync(IStartupDocker docker, StartupParameters parameters)
+    {
+        const string step = StepIds.EtcdPassword;
+        _currentStep = step;
+        _state.MarkRunning(step);
+        var deadline = _timeProvider.GetUtcNow().AddSeconds(StartupDefaults.ThresholdsNodeBootSec);
+        var poll = TimeSpan.FromSeconds(StartupDefaults.LoopsScanIntervalSec);
+        string? lastError = null;
+        while (true)
+        {
+            var inspect = await docker.InspectContainerAsync(SeedSpecBuilder.SeedName, CancellationToken.None);
+            if (!inspect.IsSuccess)
+            {
+                if (inspect.Error is DockerHttpException notFound && notFound.StatusCode == 404)
+                    throw new ApplicationException("seed-контейнер отсутствует до приёма пароля etcd");
+                lastError = inspect.Error?.Message ?? "инспект seed-контейнера не выполнен";
+            }
+            else
+            {
+                if (inspect.Value.Running != true)
+                    throw new ApplicationException("seed-контейнер остановился до приёма пароля etcd");
+                var mappings = inspect.Value.Ports
+                    .Where(p => p.ContainerPort == SeedSpecBuilder.ApiContainerPort)
+                    .ToList();
+                if (mappings.Any(p => p.HostIp != SeedSpecBuilder.BootstrapHostIp))
+                    throw new ApplicationException("публикация API seed не ограничена host loopback 127.0.0.1");
+                if (mappings.Count > 1)
+                    throw new ApplicationException("публикация API seed не единственная loopback-привязка");
+                var mapping = mappings.SingleOrDefault();
+                if (mapping is null || mapping.HostPort <= 0)
+                {
+                    lastError = "порт API seed на 127.0.0.1 не опубликован";
+                }
+                else
+                {
+                    var tls = _store.Tls;
+                    var bootstrap = _store.Bootstrap;
+                    if (tls is null || bootstrap is null)
+                        throw new ApplicationException("TLS или бутстрап-материал прогона отсутствует");
+                    var endpoint = new Uri($"https://host.docker.internal:{mapping.HostPort}/api/etcd/password");
+                    var remaining = deadline - _timeProvider.GetUtcNow();
+                    if (remaining > TimeSpan.Zero)
+                    {
+                        BootstrapPasswordResult result;
+                        using var client = _bootstrapClients(tls, bootstrap);
+                        using var attemptCts = new CancellationTokenSource(remaining);
+                        try
+                        {
+                            result = await client.PostPasswordAsync(
+                                endpoint, parameters.EtcdPassword, attemptCts.Token);
+                        }
+                        catch (OperationCanceledException) when (attemptCts.IsCancellationRequested)
+                        {
+                            result = BootstrapPasswordResult.NetworkFailure("timeout");
+                        }
+
+                        if (result.Status == BootstrapPasswordStatus.Accepted)
+                        {
+                            _state.MarkOk(step, "пароль etcd принят seed");
+                            return;
+                        }
+                        if (result.Status == BootstrapPasswordStatus.Rejected)
+                            throw new ApplicationException(
+                                $"seed отклонил пароль etcd: HTTP {result.HttpStatus}");
+                        lastError = result.Error ?? "сетевая ошибка";
+                    }
+                }
+            }
+
+            if (_timeProvider.GetUtcNow() >= deadline)
+                throw new ApplicationException(
+                    $"seed не принял пароль etcd за {StartupDefaults.ThresholdsNodeBootSec} с: {lastError}");
+            await Task.Delay(poll, CancellationToken.None);
+        }
     }
 
     private async Task EtcdInitAsync(IStartupDocker docker)

@@ -35,7 +35,7 @@ public enum StartupStepState
 /// <summary>Доска одного шага (потокобезопасно — обновляется фоновым прогоном).</summary>
 public sealed record StartupStepView(string Id, string Title, StartupStepState State, string Detail);
 
-/// <summary>Состояние прогона + доска 12 шагов (arch/startup-panel/03-startup-process.md).
+/// <summary>Состояние прогона + доска 13 шагов (arch/startup-panel/03-startup-process.md).
 /// Потокобезопасно: оркестратор обновляет из фонового потока, API читает для
 /// `GET /api/state`.</summary>
 public sealed class StartupRunState

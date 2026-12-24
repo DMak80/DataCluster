@@ -1,17 +1,18 @@
-// Порядок и заголовки 12 шагов канона старта
+// Порядок и заголовки 13 шагов канона старта
 // (arch/startup-panel/03-startup-process.md §3).
 public class StepIdsTests
 {
     [Fact]
-    public void All_MatchesTwelveStepCanon()
+    public void All_MatchesThirteenStepCanon()
     {
         StepIds.All.Should().Equal([
             StepIds.DockerCheck, StepIds.AlreadyRunning, StepIds.CleanupRepeat,
             StepIds.Network, StepIds.TlsSettings, StepIds.SeedCreate,
-            StepIds.EtcdInit, StepIds.ManagedNodes, StepIds.PanelReady,
+            StepIds.EtcdPassword, StepIds.EtcdInit, StepIds.ManagedNodes, StepIds.PanelReady,
             StepIds.SeedExit, StepIds.SeedRemove, StepIds.Verify,
         ]);
         StepIds.Title(StepIds.PanelReady).Should().Be("Готовность adminpanel");
+        StepIds.Title(StepIds.EtcdPassword).Should().Be("Передача пароля etcd");
     }
 
     [Fact]

@@ -1,3 +1,5 @@
+using DataCluster.StartupPanel.Core.Bootstrap;
+
 // Шаг tls-settings: пароль обязателен, detail без секрета; runtime-пакет и env
 // готовятся на tls-settings, а не на seed-create. Panel-ready ждёт Running +
 // docker-health healthy (arch/startup-panel/03 §3).
@@ -13,9 +15,16 @@ public class PanelReadyTests
         FakeStartupDocker? docker = null, TestTimeProvider? clock = null)
     {
         docker ??= new FakeStartupDocker { Images = { StartupDefaults.Image, FakeStartupDocker.AdminPanelImage } };
+        var client = new FakeBootstrapPasswordClient();
+        client.Handler ??= (_, _) =>
+        {
+            docker.CompleteSeedBootstrap();
+            return Task.FromResult(BootstrapPasswordResult.Success());
+        };
         var state = new StartupRunState();
         var orchestrator = new StartupOrchestrator(
-            new StartupParametersStore(), state, _ => docker, clock);
+            new StartupParametersStore(), state, _ => docker, clock,
+            (_, _) => client);
         return (docker, orchestrator, state);
     }
 
@@ -63,7 +72,9 @@ public class PanelReadyTests
         var store = new StartupParametersStore();
         var docker = new FakeStartupDocker { Images = { StartupDefaults.Image, FakeStartupDocker.AdminPanelImage } };
         var state = new StartupRunState();
-        var orchestrator = new StartupOrchestrator(store, state, _ => docker);
+        var api = new FakeBootstrapPasswordClient();
+        var orchestrator = new StartupOrchestrator(
+            store, state, _ => docker, bootstrapClientFactory: (_, _) => api);
 
         orchestrator.TryStart(parameters).Should().BeTrue();
         await WaitFinishedAsync(orchestrator);
@@ -73,6 +84,7 @@ public class PanelReadyTests
         state.Snapshot().Run.Should().Be(StartupRunStatus.Failed);
         store.Tls.Should().BeNull();
         docker.Created.Should().BeEmpty();
+        api.Calls.Should().BeEmpty();
     }
 
     [Fact]
@@ -111,10 +123,17 @@ public class PanelReadyTests
     public async Task TlsSettings_FillsRuntimePackageAndSeedEnv()
     {
         var docker = new FakeStartupDocker { Images = { StartupDefaults.Image, FakeStartupDocker.AdminPanelImage } };
-        docker.CreateHook = (_, _) => Task.FromResult(Result.Failed(new ApplicationException("abort seed-create")));
         var store = new StartupParametersStore();
+        BootstrapTlsPackage? captured = null;
+        docker.CreateHook = (_, _) =>
+        {
+            captured = store.Bootstrap;
+            return Task.FromResult(Result.Failed(new ApplicationException("abort seed-create")));
+        };
         var state = new StartupRunState();
-        var orchestrator = new StartupOrchestrator(store, state, _ => docker);
+        var api = new FakeBootstrapPasswordClient();
+        var orchestrator = new StartupOrchestrator(
+            store, state, _ => docker, bootstrapClientFactory: (_, _) => api);
 
         orchestrator.TryStart(Valid()).Should().BeTrue();
         await WaitFinishedAsync(orchestrator);
@@ -127,9 +146,13 @@ public class PanelReadyTests
         store.Tls.PanelKeyPem.Should().NotBeNullOrEmpty();
         store.Tls.InternalClientCertPem.Should().NotBeNullOrEmpty();
         store.Tls.InternalClientKeyPem.Should().NotBeNullOrEmpty();
-        store.Bootstrap.Should().NotBeNull();
+        store.Bootstrap.Should().BeNull("bootstrap очищается в finally и при ошибке");
+        captured.Should().NotBeNull();
+        captured!.BootstrapCaCertPem.Should().Contain("BEGIN CERTIFICATE");
+        captured.BootstrapClientCertPem.Should().Contain("BEGIN CERTIFICATE");
+        api.Calls.Should().BeEmpty();
         docker.CreateAttempts.Should().ContainSingle();
-        var expected = SeedSpecBuilder.BuildEnv(Valid(), store.Tls!, store.Bootstrap!);
+        var expected = SeedSpecBuilder.BuildEnv(Valid(), store.Tls!, captured);
         docker.CreateAttempts[0].Spec.Env.Should().NotBeNull().And.Equal(expected);
     }
 
