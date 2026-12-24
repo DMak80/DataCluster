@@ -57,7 +57,7 @@ public class EtcdGatewayTests
     {
         // Arrange — точечный ключ: base64("/a/b") и base64("/a/c") (последний байт +1)
         var handler = new FakeHandler(_ => Json(
-            """{"kvs":[{"key":"L2EvYg==","value":"dg==","mod_revision":"42"}]}"""));
+            """{"kvs":[{"key":"L2EvYg==","value":"dg==","mod_revision":"42","version":"5"}]}"""));
         var gateway = NewGateway(handler);
 
         // Act
@@ -71,6 +71,7 @@ public class EtcdGatewayTests
         present.Value!.Key.Should().Be("/a/b");
         present.Value.Value.Should().Be("v");
         present.Value.ModRevision.Should().Be(42); // mod_revision приходит строкой
+        present.Value!.Version.Should().Be(5);
         empty.Value.Should().BeNull();
 
         var body = JsonDocument.Parse(handler.Requests.Single().Body).RootElement;
@@ -301,7 +302,7 @@ public class EtcdGatewayTests
     {
         // Arrange — mod_revision приходит строкой
         var handler = new FakeHandler(_ => Json(
-            """{ "kvs": [ { "key": "L2EvYg==", "value": "dg==", "mod_revision": "42" } ] }"""));
+            """{ "kvs": [ { "key": "L2EvYg==", "value": "dg==", "mod_revision": "42", "version": "7" } ] }"""));
         var gateway = NewGateway(handler);
 
         // Act
@@ -313,6 +314,7 @@ public class EtcdGatewayTests
         kv.Key.Should().Be("/a/b");
         kv.Value.Should().Be("v");
         kv.ModRevision.Should().Be(42);
+        kv.Version.Should().Be(7);
     }
 
     [Fact]

@@ -109,7 +109,7 @@ public sealed class EtcdGateway(HttpClient httpClient, EtcdCredentialStore? cred
         var result = await Result<RangeResponse>.FromAsync(
             async () => await PostAsync<RangeResponse>(endpoint, "/v3/kv/range", body, ct));
         return result.Map(r => (IReadOnlyList<Kv>)(r.Kvs ?? [])
-            .Select(k => new Kv(FromB64(k.Key), FromB64(k.Value), k.ModRevision))
+            .Select(k => new Kv(FromB64(k.Key), FromB64(k.Value), k.ModRevision, k.Version))
             .ToList());
     }
 
@@ -120,7 +120,7 @@ public sealed class EtcdGateway(HttpClient httpClient, EtcdCredentialStore? cred
         var result = await Result<RangeResponse>.FromAsync(
             async () => await PostAsync<RangeResponse>(endpoint, "/v3/kv/range", body, ct));
         return result.Map(r => (r.Kvs ?? [])
-            .Select(k => new Kv(FromB64(k.Key), FromB64(k.Value), k.ModRevision))
+            .Select(k => new Kv(FromB64(k.Key), FromB64(k.Value), k.ModRevision, k.Version))
             .FirstOrDefault());
     }
 
@@ -615,6 +615,9 @@ public sealed class EtcdGateway(HttpClient httpClient, EtcdCredentialStore? cred
 
         [JsonPropertyName("mod_revision")]
         public ulong ModRevision { get; set; }
+
+        [JsonPropertyName("version")]
+        public ulong Version { get; set; }
     }
 
     private sealed class PutResponse
