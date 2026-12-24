@@ -1,6 +1,13 @@
+using System.Collections.Concurrent;
+
 namespace DataCluster.AdminPanel.IntegrationTests;
 
-/// <summary>Состояние фейкового backend API EtcdNode для секции /api/admin-panel/*.</summary>
+/// <summary>
+/// Состояние фейкового backend API EtcdNode для секции /api/admin-panel/*.
+/// <see cref="Routes"/>/<see cref="KeyRequests"/> потокобезопасны: панель шлёт
+/// keys/members/alarms параллельно (SnapshotRefresher). Keys и статусы между
+/// тиками не меняются во время запроса.
+/// </summary>
 public sealed class FakeAdminPanelBackend
 {
     public FakeAdminPanelBackend(IReadOnlyDictionary<string, string>? keys = null)
@@ -21,7 +28,7 @@ public sealed class FakeAdminPanelBackend
     public int AlarmsStatus { get; set; } = 200;
     public int MaintenanceStatus { get; set; } = 200;
     public int ConfigPutStatus { get; set; } = 200;
-    public List<string[]> KeyRequests { get; } = [];
-    public List<string> Routes { get; } = [];
+    public ConcurrentBag<string[]> KeyRequests { get; } = new();
+    public ConcurrentBag<string> Routes { get; } = new();
     public string? LastConfigBody { get; set; }
 }

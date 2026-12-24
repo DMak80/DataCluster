@@ -11,7 +11,7 @@ public sealed record EtcdStatus(
     DateTimeOffset LastRefreshUtc,
     int ConsecutiveFailures);
 
-/// <summary>Результат персонального /v3/maintenance/status (или ошибки транспорта).</summary>
+/// <summary>Результат GET /api/admin-panel/cluster/maintenance (или ошибки транспорта).</summary>
 public sealed record EtcdEndpoint(
     string Url,
     bool Reachable,

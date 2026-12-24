@@ -34,6 +34,7 @@ public sealed class SnapshotRefresher(
     private bool _working;
     private Result _statusError = Result.Success();
     private Dictionary<string, IReadOnlyList<PanelKey>>? _lastRead;
+    private IReadOnlyList<KeyParseError>? _lastKeyErrors;
     private (ulong Id, string? Name, string PeerUrls, string ClientUrls, bool IsLearner)[]? _lastMemberFacts;
     private IReadOnlyList<PanelAlarm>? _lastAlarms;
     private (string Url, bool Reachable, string? Version, ulong? LeaderMemberId, ulong? RaftTerm, string Errors)[]? _lastStatusFacts;
@@ -139,7 +140,7 @@ public sealed class SnapshotRefresher(
             ("/settings/services/", serviceItems),
         };
 
-        if (previous is { } lastApplied && TickUnchanged(reads, appliedMembers, appliedAlarms, statuses))
+        if (previous is { } lastApplied && TickUnchanged(reads, appliedMembers, appliedAlarms, statuses, keys.Value.Errors))
         {
             // KV не изменились: данные не пересобираются, но независимый health-поллер
             // и алерты отражают свежие runtime-факты.
@@ -203,7 +204,7 @@ public sealed class SnapshotRefresher(
         {
             Alerts = alertEngine.Evaluate(built, previous, now, EffectiveIntervalSeconds()),
         });
-        RememberTick(reads, appliedMembers, appliedAlarms, statuses);
+        RememberTick(reads, appliedMembers, appliedAlarms, statuses, keys.Value.Errors);
         return Finish(Result.Success(), working: true);
     }
 
@@ -272,9 +273,11 @@ public sealed class SnapshotRefresher(
         (string Prefix, IReadOnlyList<PanelKey> Items)[] reads,
         IReadOnlyList<PanelMember> members,
         IReadOnlyList<PanelAlarm> alarms,
-        IReadOnlyList<EtcdEndpoint> statuses)
+        IReadOnlyList<EtcdEndpoint> statuses,
+        IReadOnlyList<KeyParseError> keyErrors)
     {
         _lastRead = reads.ToDictionary(r => r.Prefix, r => r.Items);
+        _lastKeyErrors = [.. keyErrors];
         _lastMemberFacts = members.Select(MemberFact).ToArray();
         _lastAlarms = alarms;
         _lastStatusFacts = statuses.Select(StatusFact).ToArray();
@@ -290,16 +293,19 @@ public sealed class SnapshotRefresher(
         (string Prefix, IReadOnlyList<PanelKey> Items)[] reads,
         IReadOnlyList<PanelMember> members,
         IReadOnlyList<PanelAlarm> alarms,
-        IReadOnlyList<EtcdEndpoint> statuses)
+        IReadOnlyList<EtcdEndpoint> statuses,
+        IReadOnlyList<KeyParseError> keyErrors)
     {
-        if (_lastRead is null || _lastMemberFacts is null || _lastAlarms is null || _lastStatusFacts is null)
+        if (_lastRead is null || _lastKeyErrors is null || _lastMemberFacts is null
+            || _lastAlarms is null || _lastStatusFacts is null)
             return false;
         if (reads.Length != _lastRead.Count)
             return false;
         foreach (var (prefix, items) in reads)
             if (!_lastRead.TryGetValue(prefix, out var cached) || !cached.SequenceEqual(items))
                 return false;
-        return members.Select(MemberFact).SequenceEqual(_lastMemberFacts)
+        return keyErrors.SequenceEqual(_lastKeyErrors)
+            && members.Select(MemberFact).SequenceEqual(_lastMemberFacts)
             && alarms.SequenceEqual(_lastAlarms)
             && statuses.Select(StatusFact).SequenceEqual(_lastStatusFacts);
     }

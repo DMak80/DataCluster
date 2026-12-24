@@ -13,7 +13,7 @@ public sealed record WorkerCertParseResult(
     byte[]? RawData);
 
 /// <summary>
-/// Kv ключа /workers/api_tls/&lt;name&gt; → публичные метаданные серта.
+/// PanelKey ключа /workers/api_tls/&lt;name&gt; → публичные метаданные серта.
 /// Собственный key_pem здесь не читается; client_ca_pem выделяется только
 /// для серверного ключа /workers/api_tls/etcdnode.
 /// </summary>

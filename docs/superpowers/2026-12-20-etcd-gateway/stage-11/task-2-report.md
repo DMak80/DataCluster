@@ -163,3 +163,36 @@ Production (изменено 11):
 - `SnapshotBuilder.cs` (задача 3) пока сохраняет `using DataCluster.Shared.Etcd.Client;` — это вне списка файлов задачи 2; проект `Etcd` пока ссылается на `Shared.Etcd` (удаление — задача 3), поэтому сборка зелёная.
 - В worktree параллельно изменён `stage-11/review.md` (ревью задачи 1) — не трогали; `plan.md` не редактировали.
 - Новых численных бюджетов/ключей/пакетов нет; поведение `EtcdOptions` и настройки/auth/TLS не менялись (задача 3).
+
+## Правка по ревью N1–N3
+
+- Контекст: HEAD `b8efcbe` (план N2 закоммичен лидом; задачи 3 и 4 уже закоммичены в `e5ab39e`); их production-файлы не откатывались и не ломались. `plan.md` и `review.md` не редактировались. Коммиты не делались.
+- Изменены только файлы задачи 2: `FakeAdminPanelBackend.cs`, `SnapshotRefresher.cs`, `SnapshotRefresherTests.cs`, `EtcdStatus.cs`, `WorkerCertParser.cs`; плюс этот отчёт.
+
+### N1 (Средняя) — потокобезопасность `Routes`/`KeyRequests`
+
+- `src/tests/DataCluster.AdminPanel.IntegrationTests/FakeAdminPanelBackend.cs`: `KeyRequests` и `Routes` переведены с `List<T>` на `ConcurrentBag<string[]>` / `ConcurrentBag<string>` (`using System.Collections.Concurrent;`); в XML-комментарии зафиксировано, что коллекции потокобезопасны (панель шлёт keys/members/alarms параллельно) и что `Keys`/статусы между тиками не меняются во время запроса.
+- `FakeEtcdNodeAgent.cs` не менялся: вызовы `.Add(...)` в обработчиках теперь идут в `ConcurrentBag<T>.Add` (потокобезопасно); чтение `Contain(...)` в `AdminPanelApiIntegrationTests`/`WorkerApiIntegrationTests` совместимо с `IEnumerable<T>`.
+- Покрытие: `DataCluster.AdminPanel.IntegrationTests` собирается в составе Release-сборки (0/0); рантайм-прогон интеграции не запускался (задача 6).
+
+### N2 (Средняя) — redaction-ошибки в сравнении неизменного тика
+
+- `src/DataCluster.AdminPanel.Etcd/SnapshotRefresher.cs`: добавлено поле `private IReadOnlyList<KeyParseError>? _lastKeyErrors;`; `RememberTick(..., IReadOnlyList<KeyParseError> keyErrors)` запоминает `[.. keyErrors]`; `TickUnchanged(..., IReadOnlyList<KeyParseError> keyErrors)` проверяет `_lastKeyErrors is null` и сравнивает `keyErrors.SequenceEqual(_lastKeyErrors)` наравне с reads/members/alarms/statuses; оба вызова получают `keys.Value.Errors`. Изменение/появление/исчезновение redaction-ошибки при неизменных 6 списках `PanelKey`, members, alarms и endpoints теперь даёт `TickUnchanged == false` → снапшот пересобирается и `ParseErrors` строится заново (`keys.Value.Errors` + ошибки парсеров).
+- Новый unit-факт (15-й в `SnapshotRefresherTests`): `RedactionErrorAppearsOrDisappears_RebuildsSnapshot` — 1-й тик без ошибок (`ParseErrors` пуст); добавление `KeyParseError("/workers/api_tls/etcdnode", "redacted value unavailable: value is not a JSON object; redaction required")` без изменения ключей/членов/тревог/endpoint'ов → 2-й тик: `ParseErrors` содержит эту запись, `Domain` пересобран (`NotBeSameAs`); очистка `KeyErrors` → 3-й тик: `ParseErrors` пуст, `Domain` пересобран; 4-й тик без изменений → неизменный тик (`Domain` тот же объект, `ParseErrors` пуст).
+- TDD: красная фаза до правки — `dotnet test ... --no-build --filter "FullyQualifiedName~RedactionErrorAppearsOrDisappears_RebuildsSnapshot"` (лог `/tmp/datacluster-stage11-checks/task2-review2-red-test.log`): `Failed! - Failed: 1, Passed: 0, Skipped: 0, Total: 1`, `EXIT=1`, `Expected second.ParseErrors to contain a single item matching ..., but the collection is empty.`; после правки тот же фильтр (лог `/tmp/datacluster-stage11-checks/task2-review2-green-test.log`): `Passed! - Failed: 0, Passed: 1, Skipped: 0, Total: 1`, `EXIT=0`.
+
+### N3 (Низкая) — устаревшие комментарии
+
+- `src/DataCluster.AdminPanel.Core/EtcdStatus.cs:14`: `/// <summary>Результат GET /api/admin-panel/cluster/maintenance (или ошибки транспорта).</summary>`.
+- `src/DataCluster.AdminPanel.Etcd/Parsing/WorkerCertParser.cs:16`: `/// PanelKey ключа /workers/api_tls/&lt;name&gt; → публичные метаданные серта.`
+
+### Команды и фактический вывод
+
+- Сборка `AdminPanel.UnitTests` после правки (лог `/tmp/datacluster-stage11-checks/task2-review2-unit-build.log`): `Сборка успешно завершена.`, `Предупреждений: 0`, `Ошибок: 0`, `EXIT=0`.
+- Прогон `AdminPanel.UnitTests` (лог `/tmp/datacluster-stage11-checks/task2-review2-unit-tests.log`):
+  `NUGET_HTTP_CACHE_PATH=... NUGET_PLUGINS_CACHE_PATH=... NUGET_SCRATCH=... DOCKER_CONFIG=... DOCKER_HOST=unix:///Users/demakaev/.docker/run/docker.sock dotnet test src/tests/DataCluster.AdminPanel.UnitTests/DataCluster.AdminPanel.UnitTests.csproj -c Release --no-build > /tmp/datacluster-stage11-checks/task2-review2-unit-tests.log 2>&1; echo EXIT=$? >> ...`
+  → `Passed!  - Failed:     0, Passed:   160, Skipped:     0, Total:   160, Duration: 3 s - DataCluster.AdminPanel.UnitTests.dll (net11.0)`, `EXIT=0`.
+  Примечание к ожиданию 164: на текущем HEAD (задачи 3 и 4 в `e5ab39e`) уже закоммичены задачи 3 (+1 факт) и 4 (−5 фактов): до правки было 159, +1 новый факт = **160**; это совпадает с итоговым ориентиром плана (`155 + 9 + 1 − 5 = 160`, plan.md §13). Ожидание «164» относится к состоянию сразу после задачи 2 (до задач 3–4).
+- Release-сборка `src/DataCluster.slnx` (лог `/tmp/datacluster-stage11-checks/task2-review2-build-release.log`): `Сборка успешно завершена.`, `Предупреждений: 0`, `Ошибок: 0`, `EXIT=0`; собраны `AdminPanel.UnitTests`, `AdminPanel.IntegrationTests`, `DataCluster.E2ePrepare`.
+- `git diff --check` — пусто, `EXIT=0`; изменённые файлы по этой правке: `EtcdStatus.cs`, `WorkerCertParser.cs`, `SnapshotRefresher.cs`, `FakeAdminPanelBackend.cs`, `SnapshotRefresherTests.cs` (и этот отчёт).
+- Не проверено: рантайм-прогон `AdminPanel.IntegrationTests` (по правилам TESTS.md/задача 6) — только сборка; остальные юнит-серии/`E2ePrepare` не запускались (задача 6).

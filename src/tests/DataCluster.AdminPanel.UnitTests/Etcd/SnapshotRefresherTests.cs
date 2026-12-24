@@ -462,6 +462,46 @@ public class SnapshotRefresherTests
         store.Current.Alerts.Should().Contain(a => a.Id == "worker-api-unreachable:etcdnode");
     }
 
+    [Fact]
+    public async Task RedactionErrorAppearsOrDisappears_RebuildsSnapshot()
+    {
+        var data = new StubAdminPanelDataGateway(new Dictionary<string, string>
+        {
+            ["/etcd/config"] = """{"nodes":1}""",
+            ["/settings/services/adminpanel/api-client"] = "true",
+        });
+        var store = new SnapshotStore();
+        var refresher = new SnapshotRefresher(
+            data, new AlertEngine([]), store, new EtcdNodeHealthStore(), new DiscoveryStore(),
+            Options.Create(new EtcdOptions { RefreshIntervalSeconds = 1 }),
+            new FixedTimeProvider(), NullLogger<SnapshotRefresher>.Instance);
+
+        (await refresher.RefreshOnceAsync(CancellationToken.None)).IsSuccess.Should().BeTrue();
+        var first = store.Current!;
+        first.ParseErrors.Should().BeEmpty();
+
+        data.KeyErrors.Add(new KeyParseError(
+            "/workers/api_tls/etcdnode",
+            "redacted value unavailable: value is not a JSON object; redaction required"));
+        (await refresher.RefreshOnceAsync(CancellationToken.None)).IsSuccess.Should().BeTrue();
+        var second = store.Current!;
+        second.ParseErrors.Should().ContainSingle(e => e.Key == "/workers/api_tls/etcdnode"
+            && e.Reason == "redacted value unavailable: value is not a JSON object; redaction required");
+        second.Domain!.DeclaredNodes.Should().Be(1);
+        second.Domain.Should().NotBeSameAs(first.Domain);
+
+        data.KeyErrors.Clear();
+        (await refresher.RefreshOnceAsync(CancellationToken.None)).IsSuccess.Should().BeTrue();
+        var third = store.Current!;
+        third.ParseErrors.Should().BeEmpty();
+        third.Domain!.DeclaredNodes.Should().Be(1);
+        third.Domain.Should().NotBeSameAs(second.Domain);
+
+        (await refresher.RefreshOnceAsync(CancellationToken.None)).IsSuccess.Should().BeTrue();
+        store.Current!.Domain.Should().BeSameAs(third.Domain);
+        store.Current.ParseErrors.Should().BeEmpty();
+    }
+
     internal static string CertJson(string certPem, string keyPem, string? caPem)
     {
         var payload = new Dictionary<string, object?>
