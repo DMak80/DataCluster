@@ -639,6 +639,17 @@ public sealed class EtcdNodeServicesEnvironment : IAsyncLifetime
         public DockerStateDto State { get; set; } = new();
         public DockerConfigDto Config { get; set; } = new();
         public DockerNetworkSettingsDto NetworkSettings { get; set; } = new();
+        public DockerHostConfigDto HostConfig { get; set; } = new();
+    }
+
+    public sealed class DockerHostConfigDto
+    {
+        public DockerRestartPolicyDto RestartPolicy { get; set; } = new();
+    }
+
+    public sealed class DockerRestartPolicyDto
+    {
+        public string Name { get; set; } = "";
     }
 
     public sealed class DockerStateDto

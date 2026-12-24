@@ -1,6 +1,8 @@
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using DataCluster.EtcdNode.Core.Etcd;
+using DataCluster.EtcdNode.Core.Services;
+using DataCluster.EtcdNode.Core.Tls;
 using DataCluster.EtcdNode.IntegrationTests.Services;
 using Xunit;
 
@@ -39,11 +41,57 @@ public sealed class ManagedServicesLiveTests(EtcdNodeServicesEnvironment env)
             network.Aliases.Should().Contain(name);
             inspect.NetworkSettings.Ports!["2379/tcp"].Should().OnlyContain(b => b.HostPort == hostPort.ToString());
             inspect.Config.Env.Should().Contain($"SCENARIO={name}");
+            inspect.HostConfig.RestartPolicy.Name.Should().Be("unless-stopped",
+                "managed service policy is preserved (06-node-supervision.md §5)");
             inspect.Config.Labels.Should().NotBeNull();
         }
         finally
         {
             await env.CleanupScenarioAsync("create");
+        }
+    }
+
+    [Fact]
+    public async Task Leader_InjectsClientCertKeyAndCaIntoApiClientServiceEnv()
+    {
+        await env.ResetScenarioAsync("inject");
+        var name = env.ServiceName("inject");
+        try
+        {
+            await env.PutServiceDeclarationAsync(
+                name, EtcdNodeServicesEnvironment.ProbeImage,
+                EtcdNodeServicesEnvironment.ProbeFreeTcpPort(), true);
+            await EtcdNodeServicesEnvironment.PollUntilAsync(
+                async () => await env.ServiceRunningAsync(name), "service Running");
+
+            var clientKey = $"/workers/api_tls/clients/{name}";
+            await EtcdNodeServicesEnvironment.PollUntilAsync(async () =>
+            {
+                var ct = TestContext.Current.CancellationToken;
+                var read = await env.Gateway.GetAsync(env.Endpoint, clientKey, ct);
+                var parsed = read.IsSuccess && read.Value is not null
+                    ? ApiTlsJson.ParseClient(read.Value.Value) : null;
+                var serverRead = await env.Gateway.GetAsync(
+                    env.Endpoint, EtcdDomainKeys.CertKey, ct);
+                var server = serverRead.IsSuccess && serverRead.Value is not null
+                    ? ApiTlsJson.ParseServer(serverRead.Value.Value) : null;
+                if (parsed is null || server?.ClientCaPem is null)
+                    return false;
+                var inspect = await env.TryInspectServiceAsync(name);
+                var values = inspect?.Config.Env;
+                return values is not null
+                    && values.Contains($"{ServiceClientEnv.ClientCert(name)}={parsed.CertPem}")
+                    && values.Contains($"{ServiceClientEnv.ClientKey(name)}={parsed.KeyPem}")
+                    && values.Contains($"{ServiceClientEnv.ClientCa(name)}={server.ClientCaPem}");
+            }, "injected client cert/key/CA env in service container");
+
+            var inspect = await env.InspectServiceAsync(name);
+            inspect.Config.Env.Should().Contain($"SCENARIO={name}");
+            inspect.HostConfig.RestartPolicy.Name.Should().Be("unless-stopped");
+        }
+        finally
+        {
+            await env.CleanupScenarioAsync("inject");
         }
     }
 

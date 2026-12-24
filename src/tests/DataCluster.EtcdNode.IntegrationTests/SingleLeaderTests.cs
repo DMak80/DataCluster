@@ -74,6 +74,10 @@ public sealed class SingleLeaderTests(EtcdNodeLiveLeaderEnvironment env)
                     $"inspect --format \"{{{{json .NetworkSettings.Ports}}}}\" etcd-node-{k}");
                 portsJson.Trim().Should().NotContain("HostPort",
                     $"etcd-node-{k} must have no published host ports (NetworkSettings.Ports): {portsJson.Trim()}");
+                var restartPolicy = (await env.DockerCliAsync(
+                    $"inspect --format \"{{{{.HostConfig.RestartPolicy.Name}}}}\" etcd-node-{k}")).Trim();
+                restartPolicy.Should().BeOneOf(new[] { "", "no" },
+                    $"managed etcd-node-{k} must have no docker restart policy (06-node-supervision.md §5)");
             }
 
             // Один клейм /etcd/leader; его держатель — агент одного из узлов
