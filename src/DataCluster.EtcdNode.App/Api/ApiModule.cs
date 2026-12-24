@@ -10,10 +10,16 @@ namespace DataCluster.EtcdNode.App.Api;
 // HTTP API воркера etcd-домена (arch/etcdnode/07-api.md §1–§3, фаза 5):
 // маршруты PUT /api/etcd/config, GET /api/etcd/config, POST /api/etcd/stop,
 // POST /api/etcd/password, GET /api/discovery/nodes (открытая зона discovery).
+// Секция панели /api/admin-panel/*: GET/PUT /api/admin-panel/config,
+// POST /api/admin-panel/keys, GET /api/admin-panel/cluster/members,
+// GET /api/admin-panel/cluster/alarms,
+// GET /api/admin-panel/cluster/maintenance.
 // Метрики etcdnode_api_operations_total — метки put-etcd-config, get-config,
-// password, discovery-nodes (EtcdApiMetrics.Track — фактический код, успех и
-// ошибки); POST /api/etcd/stop счётчик не инкрементирует (self-stop — вне
-// диагностики операций API).
+// admin-get-config, admin-put-config, admin-keys, admin-cluster-members,
+// admin-cluster-alarms, admin-cluster-maintenance, password, discovery-nodes
+// (EtcdApiMetrics.Track — фактический код, успех и ошибки);
+// POST /api/etcd/stop счётчик не инкрементирует (self-stop — вне диагностики
+// операций API).
 public static class ApiModule
 {
     public static IEndpointRouteBuilder MapWorkerApi(this IEndpointRouteBuilder endpoints)
@@ -68,6 +74,111 @@ public static class ApiModule
                     statusCode: StatusCodes.Status503ServiceUnavailable,
                     title: "Etcd unavailable", detail: result.Error!.Message);
             metrics.Track("discovery-nodes", GetStatusCode(response));
+            return response;
+        });
+
+        // GET /api/admin-panel/config — секция панели (07-api.md §2,
+        // 09-api-sections.md §2): то же тело эффективного конфига, что
+        // GET /api/etcd/config (read-only, из текущего снапшота, без etcd);
+        // 200; метрика admin-get-config.
+        endpoints.MapGet("/api/admin-panel/config", (EtcdNodeOptionsProvider provider) =>
+        {
+            var response = Results.Ok(EtcdNodeEffectiveConfig.From(provider.Current));
+            metrics.Track("admin-get-config", GetStatusCode(response));
+            return response;
+        });
+
+        // PUT /api/admin-panel/config — та же семантика, что PUT /api/etcd/config
+        // (07-api.md §2 «Декларация состава»): 200 / 400 (N вне 0..7) /
+        // 409 (кворум-гвард) / 503 (etcd-отказ/RMW-гонка); метрика admin-put-config.
+        endpoints.MapPut("/api/admin-panel/config", async (
+            PutEtcdConfigRequest request, PutEtcdConfigHandler handler, CancellationToken ct) =>
+        {
+            var result = await handler.HandleAsync(request, ct);
+            var response = result.IsSuccess
+                ? Results.Ok(new { nodes = request.Nodes })
+                : result.Error switch
+                {
+                    EtcdConfigValidationException => Results.Problem(
+                        statusCode: StatusCodes.Status400BadRequest,
+                        title: "Validation failed", detail: result.Error.Message),
+                    EtcdQuorumGuardException => Results.Problem(
+                        statusCode: StatusCodes.Status409Conflict,
+                        title: "Unsafe membership", detail: result.Error.Message),
+                    _ => Results.Problem(
+                        statusCode: StatusCodes.Status503ServiceUnavailable,
+                        title: "Etcd unavailable", detail: result.Error!.Message),
+                };
+            metrics.Track("admin-put-config", GetStatusCode(response));
+            return response;
+        });
+
+        // POST /api/admin-panel/keys — чтение ключей по точным префиксам
+        // (07-api.md §2, 09-api-sections.md §5): 200 / 400 (валидация) /
+        // 503 (отказ чтения etcd); redaction и фильтр политики — в обработчике;
+        // метрика admin-keys.
+        endpoints.MapPost("/api/admin-panel/keys", async (
+            AdminPanelKeysRequest request, AdminPanelKeysHandler handler, CancellationToken ct) =>
+        {
+            var result = await handler.HandleAsync(request, ct);
+            var response = result.IsSuccess
+                ? Results.Ok(result.Value)
+                : result.Error switch
+                {
+                    AdminPanelKeysValidationException => Results.Problem(
+                        statusCode: StatusCodes.Status400BadRequest,
+                        title: "Validation failed", detail: result.Error.Message),
+                    _ => Results.Problem(
+                        statusCode: StatusCodes.Status503ServiceUnavailable,
+                        title: "Etcd unavailable", detail: result.Error!.Message),
+                };
+            metrics.Track("admin-keys", GetStatusCode(response));
+            return response;
+        });
+
+        // GET /api/admin-panel/cluster/members — список членов etcd
+        // (07-api.md §2): 200 / 503; метрика admin-cluster-members.
+        endpoints.MapGet("/api/admin-panel/cluster/members", async (
+            AdminPanelClusterHandler handler, CancellationToken ct) =>
+        {
+            var result = await handler.MembersAsync(ct);
+            var response = result.IsSuccess
+                ? Results.Ok(result.Value)
+                : Results.Problem(
+                    statusCode: StatusCodes.Status503ServiceUnavailable,
+                    title: "Etcd unavailable", detail: result.Error!.Message);
+            metrics.Track("admin-cluster-members", GetStatusCode(response));
+            return response;
+        });
+
+        // GET /api/admin-panel/cluster/alarms — тревоги etcd (07-api.md §2):
+        // 200 / 503; метрика admin-cluster-alarms.
+        endpoints.MapGet("/api/admin-panel/cluster/alarms", async (
+            AdminPanelClusterHandler handler, CancellationToken ct) =>
+        {
+            var result = await handler.AlarmsAsync(ct);
+            var response = result.IsSuccess
+                ? Results.Ok(result.Value)
+                : Results.Problem(
+                    statusCode: StatusCodes.Status503ServiceUnavailable,
+                    title: "Etcd unavailable", detail: result.Error!.Message);
+            metrics.Track("admin-cluster-alarms", GetStatusCode(response));
+            return response;
+        });
+
+        // GET /api/admin-panel/cluster/maintenance — статус обслуживания по
+        // членам etcd (07-api.md §2): 200 (в т.ч. reachable=false отдельных
+        // членов) / 503 (отказ member list); метрика admin-cluster-maintenance.
+        endpoints.MapGet("/api/admin-panel/cluster/maintenance", async (
+            AdminPanelClusterHandler handler, CancellationToken ct) =>
+        {
+            var result = await handler.MaintenanceAsync(ct);
+            var response = result.IsSuccess
+                ? Results.Ok(result.Value)
+                : Results.Problem(
+                    statusCode: StatusCodes.Status503ServiceUnavailable,
+                    title: "Etcd unavailable", detail: result.Error!.Message);
+            metrics.Track("admin-cluster-maintenance", GetStatusCode(response));
             return response;
         });
 

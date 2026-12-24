@@ -112,6 +112,10 @@ public class PasswordHandlerTests
             ["http://localhost:2379"], TimeProvider.System));
         builder.Services.AddSingleton(new DiscoveryHandler(
             new FakeEtcdGateway(new Dictionary<string, string>())));
+        var adminGateway = new FakeEtcdGateway(new Dictionary<string, string>());
+        builder.Services.AddSingleton(AdminPanelKeyPolicy.AllowAll);
+        builder.Services.AddSingleton(new AdminPanelKeysHandler(adminGateway, AdminPanelKeyPolicy.AllowAll));
+        builder.Services.AddSingleton(new AdminPanelClusterHandler(adminGateway));
         builder.Services.AddSingleton<IContainerSelfStop>(new NoopSelfStop());
         builder.Services.AddSingleton(sp => new NodeStopProcess(
             sp.GetRequiredService<IContainerSelfStop>(), "test-node"));

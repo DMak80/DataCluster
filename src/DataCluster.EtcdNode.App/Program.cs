@@ -208,6 +208,11 @@ builder.Services.AddSingleton(sp => new PutEtcdConfigHandler(
     sp.GetRequiredService<IEtcdGateway>(), localEndpoints, sp.GetRequiredService<TimeProvider>()));
 builder.Services.AddSingleton(sp => new DiscoveryHandler(
     sp.GetRequiredService<IEtcdGateway>()));
+builder.Services.AddSingleton(AdminPanelKeyPolicy.AllowAll);
+builder.Services.AddSingleton(sp => new AdminPanelKeysHandler(
+    sp.GetRequiredService<IEtcdGateway>(), sp.GetRequiredService<AdminPanelKeyPolicy>()));
+builder.Services.AddSingleton(sp => new AdminPanelClusterHandler(
+    sp.GetRequiredService<IEtcdGateway>()));
 
 // Docker-транспорт из снапшота настроек (arch/etcdnode/01-agent.md §3):
 // live-изменение /settings/docker применяется при следующей операции

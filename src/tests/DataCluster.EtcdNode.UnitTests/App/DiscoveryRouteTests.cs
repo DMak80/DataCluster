@@ -61,6 +61,9 @@ public class DiscoveryRouteTests
         builder.Services.AddSingleton(meter);
         builder.Services.AddSingleton(new EtcdApiMetrics(meter));
         builder.Services.AddSingleton(new DiscoveryHandler(gateway));
+        builder.Services.AddSingleton(AdminPanelKeyPolicy.AllowAll);
+        builder.Services.AddSingleton(new AdminPanelKeysHandler(gateway, AdminPanelKeyPolicy.AllowAll));
+        builder.Services.AddSingleton(new AdminPanelClusterHandler(gateway));
         builder.Services.AddSingleton(new EtcdNodeOptionsProvider(new EtcdNodeOptions()));
         builder.Services.AddSingleton(new PutEtcdConfigHandler(
             new FakeEtcdGateway(new Dictionary<string, string>()),

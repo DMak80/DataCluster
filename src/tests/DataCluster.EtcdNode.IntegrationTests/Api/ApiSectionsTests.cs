@@ -27,7 +27,8 @@ public sealed class ApiSectionsTests(EtcdNodeEnvironment env)
     }
 
     // 1. CN etcdnode: секция /api/etcd/* доступна (GET config → 200 с "source"),
-    // чужая секция /api/admin-panel/* → 403.
+    // чужая секция /api/admin-panel/* → 403 на всех операциях панели
+    // (middleware до обработчика, мутаций нет).
     [Fact]
     public async Task EtcdNodeCert_EtcdSection_200_AdminPanelSection_403()
     {
@@ -35,36 +36,68 @@ public sealed class ApiSectionsTests(EtcdNodeEnvironment env)
         using var client = ClientForCn("etcdnode");
 
         using var config = await client.GetAsync("/api/etcd/config", ct);
-        using var admin = await client.GetAsync("/api/admin-panel/config", ct);
+        using var adminGet = await client.GetAsync("/api/admin-panel/config", ct);
+        using var adminPut = await client.PutAsync(
+            "/api/admin-panel/config", Json("""{"nodes":2}"""), ct);
+        using var adminKeys = await client.PostAsync(
+            "/api/admin-panel/keys", Json("""{"prefixes":["/etcd/config"]}"""), ct);
+        using var adminMembers = await client.GetAsync("/api/admin-panel/cluster/members", ct);
+        using var adminAlarms = await client.GetAsync("/api/admin-panel/cluster/alarms", ct);
+        using var adminMaintenance = await client.GetAsync("/api/admin-panel/cluster/maintenance", ct);
 
         config.StatusCode.Should().Be(HttpStatusCode.OK, "CN etcdnode is accepted by /api/etcd/*");
         var body = await config.Content.ReadAsStringAsync(ct);
         body.Should().Contain("\"source\"", "GET /api/etcd/config returns the effective config");
-        admin.StatusCode.Should().Be(HttpStatusCode.Forbidden, "CN etcdnode is not accepted by /api/admin-panel/*");
+        adminGet.StatusCode.Should().Be(HttpStatusCode.Forbidden, "CN etcdnode is not accepted by /api/admin-panel/*");
+        adminPut.StatusCode.Should().Be(HttpStatusCode.Forbidden, "CN etcdnode is not accepted by PUT /api/admin-panel/config");
+        adminKeys.StatusCode.Should().Be(HttpStatusCode.Forbidden, "CN etcdnode is not accepted by POST /api/admin-panel/keys");
+        adminMembers.StatusCode.Should().Be(HttpStatusCode.Forbidden, "CN etcdnode is not accepted by GET /api/admin-panel/cluster/members");
+        adminAlarms.StatusCode.Should().Be(HttpStatusCode.Forbidden, "CN etcdnode is not accepted by GET /api/admin-panel/cluster/alarms");
+        adminMaintenance.StatusCode.Should().Be(HttpStatusCode.Forbidden, "CN etcdnode is not accepted by GET /api/admin-panel/cluster/maintenance");
     }
 
-    // 2. CN adminpanel: секция /api/admin-panel/* разрешена, но операций этапа 6
-    // ещё нет → 404; чужая секция /api/etcd/* — 403 на всех операциях.
+    // 2. CN adminpanel: секция /api/admin-panel/* разрешена — операции этапа 6
+    // доступны (GET config 200; PUT nodes=8 — 400 валидации до etcd; keys с
+    // пустым prefixes — 400; cluster/* — 200); чужая секция /api/etcd/* — 403
+    // на всех операциях.
     [Fact]
-    public async Task AdminPanelCert_AdminPanelSection_404NoOps_EtcdSection_403()
+    public async Task AdminPanelCert_AdminPanelSection_Available_EtcdSection_403()
     {
         var ct = TestContext.Current.CancellationToken;
         using var client = ClientForCn("adminpanel");
 
-        using var admin = await client.GetAsync("/api/admin-panel/config", ct);
+        using var adminConfig = await client.GetAsync("/api/admin-panel/config", ct);
+        using var adminPut = await client.PutAsync(
+            "/api/admin-panel/config", Json("""{"nodes":8}"""), ct);
+        using var adminKeys = await client.PostAsync(
+            "/api/admin-panel/keys", Json("""{"prefixes":[]}"""), ct);
+        using var adminMembers = await client.GetAsync("/api/admin-panel/cluster/members", ct);
+        using var adminAlarms = await client.GetAsync("/api/admin-panel/cluster/alarms", ct);
+        using var adminMaintenance = await client.GetAsync("/api/admin-panel/cluster/maintenance", ct);
         using var config = await client.GetAsync("/api/etcd/config", ct);
         using var stop = await client.PostAsync("/api/etcd/stop", null, ct);
         using var password = await client.PostAsync("/api/etcd/password", Json("{}"), ct);
 
-        admin.StatusCode.Should().Be(HttpStatusCode.NotFound,
-            "CN adminpanel passes authorization for its section; stage 4 has no admin-panel operations yet");
+        adminConfig.StatusCode.Should().Be(HttpStatusCode.OK,
+            "CN adminpanel passes authorization for its section; GET config is available");
+        (await adminConfig.Content.ReadAsStringAsync(ct)).Should().Contain("\"source\"");
+        adminPut.StatusCode.Should().Be(HttpStatusCode.BadRequest,
+            "PUT config validates nodes=8 before etcd; declaration is not mutated");
+        adminKeys.StatusCode.Should().Be(HttpStatusCode.BadRequest,
+            "POST keys rejects empty prefixes before etcd");
+        adminMembers.StatusCode.Should().Be(HttpStatusCode.OK);
+        (await adminMembers.Content.ReadAsStringAsync(ct)).Should().Contain("\"members\"");
+        adminAlarms.StatusCode.Should().Be(HttpStatusCode.OK);
+        (await adminAlarms.Content.ReadAsStringAsync(ct)).Should().Contain("\"alarms\"");
+        adminMaintenance.StatusCode.Should().Be(HttpStatusCode.OK);
+        (await adminMaintenance.Content.ReadAsStringAsync(ct)).Should().Contain("\"members\"");
         config.StatusCode.Should().Be(HttpStatusCode.Forbidden, "CN adminpanel is not accepted by /api/etcd/*");
         stop.StatusCode.Should().Be(HttpStatusCode.Forbidden, "CN adminpanel is not accepted by /api/etcd/stop");
         password.StatusCode.Should().Be(HttpStatusCode.Forbidden, "CN adminpanel is not accepted by /api/etcd/password");
     }
 
-    // 3. Без серта закрытый /api/* → 401; /metrics открыт → 200; discovery
-    // открыт без серта (этап 5: маршрут GET /api/discovery/nodes) → 200.
+    // 3. Без серта закрытый /api/* → 401 (включая все операции панели);
+    // /metrics открыт → 200; discovery открыт без серта (этап 5) → 200.
     [Fact]
     public async Task NoClientCert_ClosedApi_401_OpenZone_Not401_403()
     {
@@ -72,12 +105,24 @@ public sealed class ApiSectionsTests(EtcdNodeEnvironment env)
         using var anon = env.CreateApiClient(Node, withClientCert: false);
 
         using var config = await anon.GetAsync("/api/etcd/config", ct);
-        using var admin = await anon.GetAsync("/api/admin-panel/config", ct);
+        using var adminGet = await anon.GetAsync("/api/admin-panel/config", ct);
+        using var adminPut = await anon.PutAsync(
+            "/api/admin-panel/config", Json("""{"nodes":2}"""), ct);
+        using var adminKeys = await anon.PostAsync(
+            "/api/admin-panel/keys", Json("""{"prefixes":["/etcd/config"]}"""), ct);
+        using var adminMembers = await anon.GetAsync("/api/admin-panel/cluster/members", ct);
+        using var adminAlarms = await anon.GetAsync("/api/admin-panel/cluster/alarms", ct);
+        using var adminMaintenance = await anon.GetAsync("/api/admin-panel/cluster/maintenance", ct);
         using var metrics = await anon.GetAsync("/metrics", ct);
         using var discovery = await anon.GetAsync("/api/discovery/nodes", ct);
 
         config.StatusCode.Should().Be(HttpStatusCode.Unauthorized, "closed /api/* requires a client certificate");
-        admin.StatusCode.Should().Be(HttpStatusCode.Unauthorized, "closed /api/* requires a client certificate");
+        adminGet.StatusCode.Should().Be(HttpStatusCode.Unauthorized, "closed /api/* requires a client certificate");
+        adminPut.StatusCode.Should().Be(HttpStatusCode.Unauthorized, "closed /api/* requires a client certificate");
+        adminKeys.StatusCode.Should().Be(HttpStatusCode.Unauthorized, "closed /api/* requires a client certificate");
+        adminMembers.StatusCode.Should().Be(HttpStatusCode.Unauthorized, "closed /api/* requires a client certificate");
+        adminAlarms.StatusCode.Should().Be(HttpStatusCode.Unauthorized, "closed /api/* requires a client certificate");
+        adminMaintenance.StatusCode.Should().Be(HttpStatusCode.Unauthorized, "closed /api/* requires a client certificate");
         metrics.StatusCode.Should().Be(HttpStatusCode.OK, "/metrics is in the open zone");
         discovery.StatusCode.Should().Be(HttpStatusCode.OK,
             "GET /api/discovery/nodes is open without a client certificate and is implemented by stage 5");
