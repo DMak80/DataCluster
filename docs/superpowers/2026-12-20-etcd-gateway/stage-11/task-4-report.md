@@ -7,7 +7,7 @@
 - Ветка: feat-adminpanel
 - Worktree: /Users/demakaev/ZCodeProject/DataCluster/.worktrees/feat-adminpanel
 - Дата: 2026-12-24
-- Статус: выполнено (коммит делает лид)
+- Статус: выполнено; правка по ревью N1 (учёт unit-счётчика) внесена в отчёт (коммит делает лид)
 
 ## Чек-лист
 
@@ -20,6 +20,7 @@
 - [x] Интеграционный тест AdminPanel.IntegrationTests
 - [x] Итоговые счётчики и EXIT
 - [x] Замечания/непроверенное
+- [x] Правка по ревью N1 (учёт unit-счётчика) внесена в отчёт
 
 ## Прочитанные документы
 
@@ -109,7 +110,9 @@
 
 Полный прогон `DataCluster.AdminPanel.UnitTests` (`-c Release --no-build`):
 `Passed! - Failed: 0, Passed: 159, Skipped: 0, Total: 159, Duration: 3 s`,
-`EXIT=0` (лог `/tmp/datacluster-stage11-checks/task4-green-unit.log`).
+`EXIT=0` (лог `/tmp/datacluster-stage11-checks/task4-green-unit.log`) — это факт
+на коммите задачи 4 `e5ab39e`; плановый счётчик 160 относится к объединённому
+финальному HEAD после `fd01726` (см. раздел «Правка по ревью N1»).
 
 Полный прогон `DataCluster.AdminPanel.IntegrationTests` (`-c Release --no-build`):
 `Passed! - Failed: 0, Passed: 10, Skipped: 0, Total: 10, Duration: 3 s`,
@@ -129,7 +132,7 @@ Grep/diff-гейты задачи 4 (лог `/tmp/datacluster-stage11-checks/tas
 - Проект: `DataCluster.AdminPanel.UnitTests`.
 - Команда: `NUGET_HTTP_CACHE_PATH=/tmp/datacluster-stage11-checks/nuget-http-cache NUGET_PLUGINS_CACHE_PATH=/tmp/datacluster-stage11-checks/nuget-plugins-cache NUGET_SCRATCH=/tmp/datacluster-stage11-checks/nuget-scratch DOCKER_CONFIG=/tmp/datacluster-stage11-checks/docker-config DOCKER_HOST=unix:///Users/demakaev/.docker/run/docker.sock dotnet test src/tests/DataCluster.AdminPanel.UnitTests/DataCluster.AdminPanel.UnitTests.csproj -c Release --no-build > /tmp/datacluster-stage11-checks/task4-green-unit.log 2>&1; echo EXIT=$? >> /tmp/datacluster-stage11-checks/task4-green-unit.log`.
 - Факт: `Passed!  - Failed:     0, Passed:   159, Skipped:     0, Total:   159, Duration: 3 s - DataCluster.AdminPanel.UnitTests.dll (net11.0)`, `EXIT=0`.
-- Ожидание плана: 159 passed / 0 failed / 0 skipped — совпало.
+- Учёт счётчика (исправлено по ревью N1): на коммите задачи 4 `e5ab39e` фактически **159 passed / 0 failed / 0 skipped**. База после задачи 3 — 164 кейса (163 после задачи 2 + 1 кейс задачи 3); задача 4 удаляет ровно 5 `[Fact]`-кейсов (`WorkerCommandsTests` −2, `WorkerApiGatewayTests` −3) и не добавляет unit-кейсов: 164 − 5 = 159. 160-й кейс добавляет `fd01726` (правка N2 задачи 2, вне объёма задачи 4). Действующий план требует на объединённом финальном HEAD **160 passed / 0 failed / 0 skipped** (164 + 1 − 5 = 160), что подтверждено задачей 6 (`task-6-report.md:97`). Прежнее утверждение о совпадении с плановым ожиданием 159 было неверным и удалено.
 - Красная фаза (до реализации): `Failed! - Failed: 2, Passed: 11, Skipped: 0, Total: 13, Duration: 71 ms`, `EXIT=1` (лог `/tmp/datacluster-stage11-checks/task4-red-unit.log`).
 
 ## Интеграционные тесты
@@ -169,7 +172,7 @@ Grep/diff-гейты задачи 4 (лог `/tmp/datacluster-stage11-checks/tas
 | Red unit | `dotnet test src/tests/DataCluster.AdminPanel.UnitTests/DataCluster.AdminPanel.UnitTests.csproj -c Release --no-build --filter "FullyQualifiedName~EtcdConfigCommandsTests\|FullyQualifiedName~WorkerCommandsTests\|FullyQualifiedName~WorkerApiGatewayTests"` | 1 | Failed: 2, Passed: 11, Skipped: 0, Total: 13 | `/tmp/datacluster-stage11-checks/task4-red-unit.log` |
 | Red integration | `dotnet test src/tests/DataCluster.AdminPanel.IntegrationTests/DataCluster.AdminPanel.IntegrationTests.csproj -c Release --no-build --filter "FullyQualifiedName~AdminPanelApiIntegrationTests"` | 1 | Failed: 1, Passed: 0, Skipped: 0, Total: 1 | `/tmp/datacluster-stage11-checks/task4-red-integration.log` |
 | Green build | `dotnet build src/DataCluster.slnx -c Release` | 0 | Сборка успешно завершена; Предупреждений: 0; Ошибок: 0 | `/tmp/datacluster-stage11-checks/task4-green-build.log` |
-| Green unit | `dotnet test src/tests/DataCluster.AdminPanel.UnitTests/DataCluster.AdminPanel.UnitTests.csproj -c Release --no-build` | 0 | Passed: 159, Failed: 0, Skipped: 0, Total: 159 | `/tmp/datacluster-stage11-checks/task4-green-unit.log` |
+| Green unit | `dotnet test src/tests/DataCluster.AdminPanel.UnitTests/DataCluster.AdminPanel.UnitTests.csproj -c Release --no-build` | 0 | На `e5ab39e`: Passed: 159, Failed: 0, Skipped: 0, Total: 159; план на объединённом HEAD — 160/0/0 после `fd01726` (см. «Правка по ревью N1») | `/tmp/datacluster-stage11-checks/task4-green-unit.log` |
 | Green integration | `dotnet test src/tests/DataCluster.AdminPanel.IntegrationTests/DataCluster.AdminPanel.IntegrationTests.csproj -c Release --no-build` | 0 | Passed: 10, Failed: 0, Skipped: 0, Total: 10 | `/tmp/datacluster-stage11-checks/task4-green-integration.log` |
 | Grep/diff-гейты | см. раздел «Зелёная фаза (TDD)» | 0 (у пустых grep — ожидаемый 1) | все проверки соответствуют плану | `/tmp/datacluster-stage11-checks/task4-gates.log` |
 
@@ -194,3 +197,39 @@ Grep/diff-гейты задачи 4 (лог `/tmp/datacluster-stage11-checks/tas
   относятся к задаче 6 и здесь не запускались; живой факт задачи 4 проверяет
   реальный HTTPS/mTLS к in-process fake-агенту EtcdNode с реальной фикстурой etcd
   (как предусмотрено планом), а не к docker-контейнеру EtcdNode (этап 13).
+- **Счётчик unit на объединённом HEAD:** собственный прогон задачи 4 на `e5ab39e`
+  дал 159/0/0; результат 160/0/0 на объединённом финальном HEAD после `fd01726`
+  подтверждён отчётом задачи 6 (`task-6-report.md:97`), в задаче 4 не
+  перезапускался.
+
+## Правка по ревью N1
+
+Ревью задачи 4 (`docs/superpowers/2026-12-20-etcd-gateway/stage-11/review.md`,
+пункт N1, Средняя) указало на неверный учёт счётчика unit-тестов: отчёт
+утверждал совпадение фактического результата 159 с плановым ожиданием 159 и не
+фиксировал расхождение с действующим планом, который требует 160 на
+объединённом финальном HEAD.
+
+Факты и доказательства:
+- На коммите задачи 4 `e5ab39e` (база `a2283a6`, после задачи 3) полный прогон
+  `DataCluster.AdminPanel.UnitTests` дал
+  `Passed!  - Failed:     0, Passed:   159, Skipped:     0, Total:   159`,
+  `EXIT=0` (`/tmp/datacluster-stage11-checks/task4-green-unit.log:4`).
+- Динамика кейсов xUnit: 163 после задачи 2 (`task-2-report.md:81`); +1 кейс
+  задачи 3 → 164 после задачи 3 (`task-3-report.md:108–110`). Задача 4 удаляет
+  ровно 5 `[Fact]`-кейсов: 2 в `WorkerCommandsTests` (`Restart_TargetsSelectedAgent`,
+  `Restart_NoInstance_Unavailable`) и 3 в `WorkerApiGatewayTests`
+  (`SendToAsync_*`), новых unit-кейсов не добавляет: 164 − 5 = 159 на `e5ab39e`.
+- 160-й кейс добавляет коммит `fd01726` — правка N2 задачи 2, вне объёма
+  задачи 4 (`task-2-report.md:181, 194–195`).
+- Действующий план требует на объединённом финальном HEAD 160 кейсов
+  (164 + 1 − 5 = 160); это подтверждено задачей 6:
+  `DataCluster.AdminPanel.UnitTests` — `Failed: 0, Passed: 160, Skipped: 0,
+  Total: 160` (`task-6-report.md:97`).
+
+Исправлено в этом отчёте: убрано неверное утверждение о совпадении с планом
+(ожидание 159 — не плановое); в разделах «Зелёная фаза (TDD)»,
+«Юнит-тесты», таблице «Команды и EXIT» и «Замечания и непроверенное»
+зафиксировано: 159/0/0 — факт на `e5ab39e`, плановый и подтверждённый задачей 6
+счётчик на объединённом финальном HEAD — 160/0/0 после `fd01726`. Код, тесты,
+план и прочие файлы не менялись; изменён только этот отчёт.
