@@ -11,7 +11,7 @@
 # self-contained включает ASP.NET Core runtime). Запуск от root — доступ
 # к docker.sock.
 
-FROM 192.168.0.1:5000/mcr.microsoft.com/dotnet/runtime:10.0
+FROM 192.168.0.1:5000/mcr.microsoft.com/dotnet/runtime:11.0
 
 ARG STARTUP_PANEL_PUBLISH_DIR=artifacts/e2e/startup-panel
 COPY ${STARTUP_PANEL_PUBLISH_DIR} /opt/startup-panel/

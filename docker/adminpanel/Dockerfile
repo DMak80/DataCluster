@@ -10,12 +10,12 @@ RUN npm ci
 COPY frontend/ ./
 RUN npm run build
 
-FROM 192.168.0.1:5000/mcr.microsoft.com/dotnet/sdk:10.0 AS publish
+FROM 192.168.0.1:5000/mcr.microsoft.com/dotnet/sdk:11.0 AS publish
 WORKDIR /src
 COPY src/ ./src/
 RUN dotnet publish src/DataCluster.AdminPanel.Api/DataCluster.AdminPanel.Api.csproj -c Release -o /app --nologo
 
-FROM 192.168.0.1:5000/mcr.microsoft.com/dotnet/aspnet:10.0 AS runtime
+FROM 192.168.0.1:5000/mcr.microsoft.com/dotnet/aspnet:11.0 AS runtime
 RUN apt-get update \
     && apt-get install -y --no-install-recommends curl \
     && rm -rf /var/lib/apt/lists/*

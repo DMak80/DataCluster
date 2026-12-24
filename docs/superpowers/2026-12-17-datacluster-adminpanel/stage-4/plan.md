@@ -1195,12 +1195,12 @@ DOTNET_CLI_UI_LANGUAGE=en dotnet test src/tests/DataCluster.AdminPanel.Integrati
      `/src/src/DataCluster.AdminPanel.Api/wwwroot` (vite outDir
      `../src/DataCluster.AdminPanel.Api/wwwroot` от `/src/frontend`).
 2. Стадия publish:
-   - `FROM 192.168.0.1:5000/mcr.microsoft.com/dotnet/sdk:10.0`;
+   - `FROM 192.168.0.1:5000/mcr.microsoft.com/dotnet/sdk:11.0`;
    - `COPY src/ ./src/`;
    - `dotnet publish src/DataCluster.AdminPanel.Api/DataCluster.AdminPanel.Api.csproj
      -c Release -o /app --nologo`.
 3. Runtime:
-   - `FROM 192.168.0.1:5000/mcr.microsoft.com/dotnet/aspnet:10.0`;
+   - `FROM 192.168.0.1:5000/mcr.microsoft.com/dotnet/aspnet:11.0`;
    - установить `curl`;
    - `WORKDIR /app` до копирования publish-вывода;
    - `COPY --from=publish /app ./`;
@@ -1243,7 +1243,7 @@ docker run --rm --entrypoint test datacluster/adminpanel:dev-prod-build -f /app/
 **Шаги.**
 
 1. `Dockerfile.e2e`:
-   - база `192.168.0.1:5000/mcr.microsoft.com/dotnet/aspnet:10.0`;
+   - база `192.168.0.1:5000/mcr.microsoft.com/dotnet/aspnet:11.0`;
    - `ARG ADMINPANEL_PUBLISH_DIR=artifacts/e2e/adminpanel`;
    - `COPY ${ADMINPANEL_PUBLISH_DIR} /opt/adminpanel/`;
    - `RUN chmod +x /opt/adminpanel/DataCluster.AdminPanel.Api`;
@@ -1430,7 +1430,7 @@ git diff --name-only "$BaseCommit"..HEAD -- \
 ## 7. Непроверенные допущения
 
 - Фактическое наличие в локальном registry зеркал `node:22-alpine`,
-  `dotnet/sdk:10.0`, `dotnet/aspnet:10.0` в этот план не проверялось; гейт
+  `dotnet/sdk:11.0`, `dotnet/aspnet:11.0` в этот план не проверялось; гейт
   production-build и E2ePrepare это покажет.
 - Сборка `npm ci` из перенесённого `package-lock.json` и полная совместимость
   React/Vite/Mantine/TanStack под trim не выполнялись; гейт SPA-сборки

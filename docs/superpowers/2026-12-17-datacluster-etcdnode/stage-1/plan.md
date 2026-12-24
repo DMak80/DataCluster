@@ -142,7 +142,7 @@ DOTNET_CLI_UI_LANGUAGE=en dotnet build src/DataCluster.slnx -c Release --nologo
 | Файл | Содержание |
 |---|---|
 | `.gitignore` | `bin/`, `obj/`, `artifacts/`, `TestResults/`, `.worktrees/`, `.DS_Store`, `deploy/etcd/etcd.env`, `deploy/etcd/data/` |
-| `src/Directory.Build.props` | байт-в-байт из `pg/src/Directory.Build.props`: `LangVersion=latest`, `TargetFramework=net10.0`, `ImplicitUsings=enable`, `Nullable=enable`, `TreatWarningsAsErrors=true`, `IsPackable=false` |
+| `src/Directory.Build.props` | байт-в-байт из `pg/src/Directory.Build.props`: `LangVersion=latest`, `TargetFramework=net11.0`, `ImplicitUsings=enable`, `Nullable=enable`, `TreatWarningsAsErrors=true`, `IsPackable=false` |
 | `src/NuGet.Config` | байт-в-байт из `pg/src/NuGet.Config`: `nuget.org` + `packageSourceMapping` на `*` |
 | `src/Directory.Packages.props` | `ManagePackageVersionsCentrally=true`, `EnablePackageVersionOverride=false`, ровно 23 `PackageVersion` из таблицы 3.2 |
 | `src/DataCluster.slnx` | папка `/common/`: два `Directory.*.props` + проекты `DataCluster.Shared.Metrics`, `.Core`, `.Etcd`, `.Tls`, `.Docker`; папка `/etcdnode/`: `DataCluster.EtcdNode.Core`, `DataCluster.EtcdNode.App`. Папка `/tests/` на этапе 1 не создаётся (проектов ещё нет) |
@@ -157,8 +157,8 @@ DOTNET_CLI_UI_LANGUAGE=en dotnet build src/DataCluster.slnx -c Release --nologo
 | Версия | Пакеты |
 |---|---|
 | 3.7.511.8 | `AWSSDK.S3` |
-| 10.0.9 | `Microsoft.AspNetCore.Mvc.Testing`, `Microsoft.Extensions.Configuration`, `Microsoft.Extensions.Configuration.Abstractions`, `Microsoft.Extensions.DependencyInjection`, `Microsoft.Extensions.DependencyInjection.Abstractions`, `Microsoft.Extensions.Diagnostics.HealthChecks.Abstractions`, `Microsoft.Extensions.Hosting.Abstractions`, `Microsoft.Extensions.Http`, `Microsoft.Extensions.Logging.Abstractions` |
-| 10.0.0 | `Microsoft.Extensions.Options.ConfigurationExtensions` |
+| 11.0.0 | `Microsoft.AspNetCore.Mvc.Testing`, `Microsoft.Extensions.Configuration`, `Microsoft.Extensions.Configuration.Abstractions`, `Microsoft.Extensions.DependencyInjection`, `Microsoft.Extensions.DependencyInjection.Abstractions`, `Microsoft.Extensions.Diagnostics.HealthChecks.Abstractions`, `Microsoft.Extensions.Hosting.Abstractions`, `Microsoft.Extensions.Http`, `Microsoft.Extensions.Logging.Abstractions` |
+| 11.0.0 | `Microsoft.Extensions.Options.ConfigurationExtensions` |
 | 10.0.1 | `coverlet.collector` |
 | 18.6.0 | `Microsoft.NET.Test.Sdk` |
 | 7.2.1 | `FluentAssertions` |

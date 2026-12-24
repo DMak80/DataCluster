@@ -24,7 +24,7 @@ public sealed class S3CaHttpClientFactory : HttpClientFactory
 
     public override HttpClient CreateHttpClient(IClientConfig clientConfig)
     {
-        // SocketsHttpHandler: HttpClientHandler.SslOptions в net10.0 отсутствует
+        // SocketsHttpHandler: HttpClientHandler.SslOptions в net11.0 отсутствует
         // (проверено компиляцией) — транспорт с настройкой TLS прямо здесь.
         var handler = new System.Net.Http.SocketsHttpHandler
         {

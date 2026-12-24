@@ -34,7 +34,7 @@
 просто делаем в `main` то, что просит пользователь; коммит и пуш — только по
 его отдельному требованию. Без такой просьбы — обычный dev-flow с worktree.
 
-.NET 10, C# (`LangVersion=latest`, `Nullable=enable`,
+.NET 11, C# (`LangVersion=latest`, `Nullable=enable`,
 **`TreatWarningsAsErrors=true`**). Централизованное версионирование пакетов
 через `Directory.Packages.props`.
 

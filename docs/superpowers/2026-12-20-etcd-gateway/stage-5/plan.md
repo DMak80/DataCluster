@@ -1218,10 +1218,10 @@ Env-префикс (в каждой команде ниже записан ли�
    ```
    Ожидаемые счётчики: Shared.Etcd 126, EtcdNode 469, Shared.Core 70,
    Shared.Docker 82, Shared.Metrics 28, AdminPanel 96, StartupPanel 110.
-   Фактический вывод .NET 10 (MTP) — одна компактная строка результата
-   `Passed!  - Failed:     0, Passed: N, Skipped:     0, Total: N, Duration: ... - <dll> (net10.0)`
+   Фактический вывод .NET 11 (MTP) — одна компактная строка результата
+   `Passed!  - Failed:     0, Passed: N, Skipped:     0, Total: N, Duration: ... - <dll> (net11.0)`
    (пробелы-выравнивание между полями могут отличаться; например,
-   `Passed!  - Failed:     0, Passed:   469, Skipped:     0, Total:   469, Duration: 17 s - DataCluster.EtcdNode.UnitTests.dll (net10.0)`)
+   `Passed!  - Failed:     0, Passed:   469, Skipped:     0, Total:   469, Duration: 17 s - DataCluster.EtcdNode.UnitTests.dll (net11.0)`)
    и `EXIT=0` в последней строке лога. В каждом логе ровно одна строка
    результата `Passed! - Failed: 0, Passed: N, Skipped: 0, Total: N`
    (N — ожидаемый счётчик серии; `Passed` = `Total` = 126/469/70/82/
@@ -1242,7 +1242,7 @@ Env-префикс (в каждой команде ниже записан ли�
    NUGET_HTTP_CACHE_PATH=/tmp/datacluster-stage5-checks/nuget-http-cache NUGET_PLUGINS_CACHE_PATH=/tmp/datacluster-stage5-checks/nuget-plugins-cache NUGET_SCRATCH=/tmp/datacluster-stage5-checks/nuget-scratch DOCKER_CONFIG=/tmp/datacluster-stage5-checks/docker-config DOCKER_HOST=unix:///Users/demakaev/.docker/run/docker.sock dotnet test src/tests/DataCluster.EtcdNode.IntegrationTests/DataCluster.EtcdNode.IntegrationTests.csproj -c Release --no-build > /tmp/datacluster-stage5-checks/gate-integration-etcdnode.log 2>&1; echo EXIT=$? >> /tmp/datacluster-stage5-checks/gate-integration-etcdnode.log
    ```
    — одна компактная строка результата
-   `Passed!  - Failed:     0, Passed:    77, Skipped:     0, Total:    77, Duration: ... - DataCluster.EtcdNode.IntegrationTests.dll (net10.0)`
+   `Passed!  - Failed:     0, Passed:    77, Skipped:     0, Total:    77, Duration: ... - DataCluster.EtcdNode.IntegrationTests.dll (net11.0)`
    (`Failed: 0`, `Passed: 77`, `Skipped: 0`, `Total: 77`), `EXIT=0`;
    `grep -nE '^(Passed|Failed)!' /tmp/datacluster-stage5-checks/gate-integration-etcdnode.log`
    — ровно одна строка `Passed!` с этими числами, строк `Failed!`/`Passed!`

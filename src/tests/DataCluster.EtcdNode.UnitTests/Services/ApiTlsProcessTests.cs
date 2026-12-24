@@ -271,7 +271,7 @@ public class ApiTlsProcessTests
 
     private static IReadOnlyList<string> DnsNames(string certPem)
     {
-        // SYSLIB0057: загрузка из PEM выполняется управляемым DER-лоадером .NET 10.
+        // SYSLIB0057: загрузка из PEM выполняется управляемым DER-лоадером .NET 11.
         var der = Convert.FromBase64String(string.Concat(certPem
             .Split('\n')
             .Where(line => !line.Contains("-----", StringComparison.Ordinal))

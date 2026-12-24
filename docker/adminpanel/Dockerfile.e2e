@@ -2,7 +2,7 @@
 # (DataCluster.E2ePrepare); в образ кладутся только артефакты.
 # Образ ЛОКАЛЬНЫЙ (datacluster/adminpanel:dev) — в registry не кладётся.
 
-FROM 192.168.0.1:5000/mcr.microsoft.com/dotnet/aspnet:10.0
+FROM 192.168.0.1:5000/mcr.microsoft.com/dotnet/aspnet:11.0
 
 ARG ADMINPANEL_PUBLISH_DIR=artifacts/e2e/adminpanel
 COPY ${ADMINPANEL_PUBLISH_DIR} /opt/adminpanel/
