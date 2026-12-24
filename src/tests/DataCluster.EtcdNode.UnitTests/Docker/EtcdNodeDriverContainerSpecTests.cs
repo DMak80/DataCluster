@@ -101,6 +101,21 @@ public class EtcdNodeDriverContainerSpecTests
     }
 
     [Fact]
+    public async Task PlainEnsureNode_HasNoDockerRestartPolicy()
+    {
+        var engine = new CapturingEngine();
+        var driver = new PlainEtcdNodeDriver(
+            [new HostEndpoint("local", "unix:///var/run/docker.sock")], new FakeFactory(engine));
+
+        var created = await driver.EnsureNodeAsync(Spec(), TestContext.Current.CancellationToken);
+
+        created.IsSuccess.Should().BeTrue(created.Error?.Message);
+        engine.CreatedContainer.Should().NotBeNull();
+        engine.CreatedContainer!.RestartPolicy.Should().Be("no",
+            "managed etcd node must not have a docker restart policy (06-node-supervision.md §5)");
+    }
+
+    [Fact]
     public async Task SwarmEnsureNode_ServiceTemplateWithoutPortMapAndExtraHosts()
     {
         var engine = new CapturingEngine();
@@ -115,5 +130,7 @@ public class EtcdNodeDriverContainerSpecTests
         var service = engine.CreatedService!;
         service.Template.Ports.Should().BeEmpty("managed etcd node service has no published ports");
         service.Template.ExtraHosts.Should().BeNullOrEmpty("managed etcd node does not need host.docker.internal");
+        service.Template.RestartPolicy.Should().BeNull(
+            "managed etcd node service template does not set docker restart policy");
     }
 }

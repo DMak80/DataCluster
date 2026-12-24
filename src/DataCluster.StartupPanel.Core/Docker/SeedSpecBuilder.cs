@@ -139,7 +139,8 @@ public static class SeedSpecBuilder
             SnapshotsVolumeDest: "/snapshots",
             Binds: binds,
             Network: parameters.Network,
-            NetworkAliases: [SeedName]);
+            NetworkAliases: [SeedName],
+            RestartPolicy: "no");
     }
 
     /// <summary>Спека seed-контейнера (совместимый API вне оркестратора).</summary>
@@ -159,6 +160,7 @@ public static class SeedSpecBuilder
             SnapshotsVolumeDest: "/snapshots",
             Binds: binds,
             Network: parameters.Network,
-            NetworkAliases: [SeedName]);
+            NetworkAliases: [SeedName],
+            RestartPolicy: "no");
     }
 }

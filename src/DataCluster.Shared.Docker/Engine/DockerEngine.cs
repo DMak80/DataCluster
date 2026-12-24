@@ -1006,10 +1006,10 @@ public sealed class DockerEngine(HttpClient httpClient, string? hostAlias) : IDo
     {
         var hostConfig = new Dictionary<string, object?>
         {
-            // RestartPolicy: узлы — unless-stopped (docker сам поднимает после
-            // ребута хоста); ephemeral-джобы бэкапов — "no"
-            // (перезапуск служебного контейнера docker'ом в обход супервизии
-            // воркера запрещён / не нужен).
+            // RestartPolicy: по умолчанию — unless-stopped (pg/kfw/vwk-узлы);
+            // etcd managed/seed передают явно "no" (docker-политика не ставится);
+            // ephemeral-джобы бэкапов — "no" (перезапуск служебного контейнера
+            // docker'ом в обход супервизии воркера запрещён / не нужен).
             ["RestartPolicy"] = new { Name = spec.RestartPolicy ?? "unless-stopped" },
         };
         // volume данных (pg/kfw): VolumeName:VolumeDest; второй том (кэш

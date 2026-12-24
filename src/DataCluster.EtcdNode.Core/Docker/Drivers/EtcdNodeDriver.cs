@@ -126,7 +126,7 @@ public sealed class PlainEtcdNodeDriver(
                 SnapshotsVolumeName: SnapshotsVolumeName(spec.K),
                 SnapshotsVolumeDest: "/snapshots",
                 Network: spec.Network,
-                RestartPolicy: "unless-stopped",
+                RestartPolicy: "no", // Docker restart-политика не ставится (06-node-supervision.md §5): null = unless-stopped
                 LabelKey: LabelKey,
                 Label: LabelValue,
                 Binds: ["/var/run/docker.sock:/var/run/docker.sock"]);

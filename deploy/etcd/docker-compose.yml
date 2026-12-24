@@ -22,7 +22,6 @@ services:
   etcd-seed:
     image: datacluster/etcdnode:dev
     container_name: etcd-seed
-    restart: unless-stopped
     env_file: etcd.env
     environment:
       # Сеть контура — единый ключ поставки DC_CONTOUR_NETWORK (то же имя в networks.contour).
