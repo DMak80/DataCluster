@@ -86,10 +86,17 @@
    теперь нужен непустой `EtcdPassword` для нового контура.
 5. **Гейты** (AGENTS.md): Release-сборка → юнит-серии (вкл. панель) →
    `DataCluster.E2ePrepare` (три образа) → интеграционная серия EtcdNode →
-   приёмочный прогон стартовой панели в объёме этапа 8 (см. §6 п.7:
-   полный старт контура с бутстрап-вызовом пароля относится к этапу 9/13,
-   поскольку на этапе 8 ещё нет публикации API seed, вызова
-   `POST /api/etcd/password` и env seed); зачистка/телеметрия.
+   сокращённый приёмочный прогон стартовой панели в объёме этапа 8 (compose →
+   проверки API/UI/`etcdPassword`/export → штатный отказ `tls-settings` при
+   пустом `etcdPassword` → stop → зачистка без остатков; см. §6 п.7);
+   зачистка/телеметрия. **Решение пользователя (2026-12-24):** полный
+   приёмочный прогон стартовой панели (подъём compose → старт контура →
+   проверки → повторный старт → export → stop → зачистка без остатков)
+   выполняется после этапа 9 в рамках одного трека 8→9; на этапе 8 он
+   невозможен без работ этапа 9 (публикация API seed на loopback, вызов
+   `POST /api/etcd/password`, env seed). Сокращённый гейт этапа 8 — явно
+   согласованный гейт приёмки этапа 8; полный прогон не откладывается молча
+   на этап 13.
 
 ### 1.2. Что НЕ делается (вне этапа 8)
 
@@ -106,7 +113,9 @@
   etcd-клиента) — не входят; `arch/adminpanel/**`, `src/DataCluster.AdminPanel.*`,
   `src/DataCluster.AdminPanel.Etcd` не меняются.
 - **Этап 12** — тестовый харнесс в роли seed; **этап 13** — интеграционные
-  покрытия §6.2 и полный приёмочный прогон панели — не входят.
+  покрытия §6.2 и финальная приёмка — не входят. Полный приёмочный прогон
+  панели по решению пользователя (2026-12-24) выполняется после этапа 9 в
+  рамках одного трека 8→9 (см. §6 п.7, §9).
 - Не меняются: `arch/etcdnode/**` (канон приёма временного CA уже принят на
   этапе 2; задача 0 правит только `arch/startup-panel/04-tls-zip.md`),
   `src/DataCluster.EtcdNode.*`, `src/DataCluster.Shared.*`,
@@ -149,20 +158,25 @@
      сохраняет `etcdPassword`; `Program.cs` не меняет HTTP-контракт, добавляет
      только `public partial class Program;` для тестового хоста;
    - `etcdPassword` не попадает в `detail` шагов, логи, env seed.
-3. Тесты: `DataCluster.StartupPanel.UnitTests` — **130 passed / 0 failed /
-   0 skipped** (база после этапа 7 — 111; +11 в задаче 1, +8 в задаче 2);
+3. Тесты: `DataCluster.StartupPanel.UnitTests` — **131 passed / 0 failed /
+   0 skipped** (база после этапа 7 — 111; +11 в задаче 1, +9 в задаче 2);
    остальные юнит-серии без изменений счётчиков (Shared.Etcd 126, EtcdNode 511,
    Shared.Core 70, Shared.Docker 82, Shared.Metrics 28, AdminPanel 96);
    `DataCluster.EtcdNode.IntegrationTests` — 93 passed / 0 failed / 0 skipped
    (без изменений).
 4. Гейт панели/развёртывания пройден на свежем Release: Release-сборка 0/0 →
    юнит-серии `--no-build` → `DataCluster.E2ePrepare` (три образа) →
-   интеграционная серия EtcdNode `--no-build` → приёмочный прогон стартовой
-   панели в объёме этапа 8 (compose → проверки API/UI/пароля → export/import →
-   штатный отказ `tls-settings` при пустом пароле etcd → stop → зачистка без
-   остатков; полный старт контура — этап 9/13, см. §6 п.7) — отдельными
-   командами, env-префикс при команде, полные логи в файлы, зачистка и
-   телеметрия, скипов нет.
+   интеграционная серия EtcdNode `--no-build` → сокращённый приёмочный прогон
+   стартовой панели в объёме этапа 8 (compose → проверки API/UI/пароля →
+   export `etcdPassword` в `settings.json` → штатный отказ `tls-settings` при
+   пустом пароле etcd → stop → зачистка без остатков; импорт без `tls/`
+   отклоняется 400, восстановление полного ZIP — unit-тест
+   `Roundtrip_KeepsEtcdPassword`; см. §6 п.7) — отдельными командами,
+   env-префикс при команде, полные логи в файлы, зачистка и телеметрия,
+   скипов нет. Полный приёмочный прогон стартовой панели (compose → старт
+   контура → проверки → повторный старт → export → stop → зачистка)
+   выполняется после этапа 9 в рамках одного трека 8→9 (решение пользователя
+   2026-12-24; §6 п.7, §9) и не входит в сокращённый гейт этапа 8.
 5. Границы диффа: ровно пути §6 п.1 (19 путей `arch/`, `src/` + план/отчёт
    ревью); остальной `StartupPanel.*`, `AdminPanel.*`, `EtcdNode.*`, `Shared.*`,
    `deploy/**`, `docker/**` не меняются.
@@ -473,8 +487,8 @@
 | База (этап 7, HEAD `64ca91d`) | 111 | — |
 | Задача 0 (канон) | 111 | 0 |
 | Задача 1 (`etcdPassword`) | 122 | +11: `EtcdPasswordTests` 2, `StartupZipCodecTests` +3, `PanelReadyTests` +3, `StartupPanelApiTests` 3 |
-| Задача 2 (временный CA) | 130 | +8: `TlsGeneratorTests` +4, `BootstrapTlsTests` 4 |
-| Задача 3 (гейты) | 130 | 0 |
+| Задача 2 (временный CA) | 131 | +9: `TlsGeneratorTests` +4, `BootstrapTlsTests` 5 |
+| Задача 3 (гейты) | 131 | 0 |
 
 Остальные юнит-серии не меняются: Shared.Etcd 126, EtcdNode 511, Shared.Core 70,
 Shared.Docker 82, Shared.Metrics 28, AdminPanel 96. Интеграционная серия
@@ -489,8 +503,8 @@ EtcdNode — 93 (без изменений).
 | §4.2 | mTLS-авторизация по CN; временный CA/CN `seed` — единичное бутстрап-исключение | 0 (канон генерации), 2 (генерация временного CA и серта CN `seed`/EKU `clientAuth`/1 день, проверка цепочки и отличия от install CA) | приём серта seed'ом и переключение доверия — этапы 3/9; проверка на живом seed — этап 13 |
 | §5.2 | AdminPanel: чтение через API, discovery, серт из env | — | этапы 10–11; этап 8 не меняет AdminPanel |
 | §6.2 «Бутстрап пароля» | seed принимает пароль по временному CA, включает auth, создаёт учётку; раздаёт managed; после бутстрапа CA контура | 0 (контракт), 1 (пароль оператора в панели), 2 (генерация временного CA/серта панели) | приём/включение auth/раздача — этапы 3, 9; покрытие живого бутстрапа — этапы 12–13 |
-| §6.2 «Панель» (часть StartupPanel) | Панель хранит пароль etcd оператора; временный CA в памяти прогона; в ZIP не входит | 1 (хранение/export/import/UI/API), 2 (генерация/очистка/не в ZIP) | полный приёмочный прогон с бутстрапом — этап 13 |
-| §6.3 | Юнит-серии EtcdNode и панелей; `E2ePrepare` три образа → интеграция; приёмка панели с новым шагом пароля | 3 (Release, юниты 126/511/70/82/28/96/130, `E2ePrepare`, интеграция 93/0/0, панельный прогон этапа 8, зачистка/телеметрия) | полный приёмочный прогон панели «старт контура → проверки → повторный старт → export → stop» — этапы 9/13 (нужен бутстрап-вызов) |
+| §6.2 «Панель» | Не ходит в etcd; все данные получает через API; входные точки из декларации (AdminPanel) | — | вне этапа 8 — этапы 10–11 (AdminPanel); приёмка — этап 13 |
+| §6.3 | Юнит-серии EtcdNode и панелей; `E2ePrepare` три образа → интеграция; приёмка панели с новым шагом пароля | 3 (Release, юниты 126/511/70/82/28/96/131, `E2ePrepare`, интеграция 93/0/0, сокращённый панельный прогон этапа 8, зачистка/телеметрия) | полный приёмочный прогон панели «старт контура → проверки → повторный старт → export → stop» — после этапа 9 в рамках одного трека 8→9 (решение пользователя 2026-12-24; см. §6 п.7, §9) |
 | §7 «Этап 8» | Пароль оператора + временный CA: установка пароля в стартовой панели; генерация временного CA и клиентского серта для себя `[→ 3]` | 0, 1, 2, 3 (весь объём) | — |
 | §7 «Этапы 9–13» | Бутстрап, AdminPanel, харнесс, приёмка | — | этапы 9–13 |
 | §1.3 «Вне объёма» | s3worker/pg, `/settings/**` из UI, утилизация, сужение префиксов, восстановление из бэкапа | — | roadmap `t04`–`t06`, `feat-s3worker`, будущие задачи |
@@ -665,10 +679,18 @@ seed (они в `arch/etcdnode/09-api-sections.md` §4) и env seed (этап 9)
       [Fact]
       public void EtcdPassword_DoesNotChangeAdminPanelPasswordHash()
       {
+          var tls = new TlsPackage(
+              "CA-PEM", "SERVER-CRT", "SERVER-KEY", "CLIENT-CRT", "CLIENT-KEY",
+              "CA-KEY", "PANEL-CRT", "PANEL-KEY");
           var first = new StartupParameters { Network = "dc-net", Password = "secret", EtcdPassword = "etcd-a" };
           var second = new StartupParameters { Network = "dc-net", Password = "secret", EtcdPassword = "etcd-b" };
-          PasswordHasher.Compute(first.Password, first.Network)
-              .Should().Be(PasswordHasher.Compute(second.Password, second.Network));
+          var firstEnv = SeedSpecBuilder.BuildEnv(first, tls);
+          var secondEnv = SeedSpecBuilder.BuildEnv(second, tls);
+
+          firstEnv["ETCDNODE_ADMINPANEL__AUTH__PASSWORD_HASH"]
+              .Should().Be(PasswordHasher.Compute("secret", "dc-net"));
+          secondEnv["ETCDNODE_ADMINPANEL__AUTH__PASSWORD_HASH"]
+              .Should().Be(firstEnv["ETCDNODE_ADMINPANEL__AUTH__PASSWORD_HASH"]);
       }
   }
   ```
@@ -815,7 +837,7 @@ seed (они в `arch/etcdnode/09-api-sections.md` §4) и env seed (этап 9)
   }
   ```
   Запустить красную фазу: сборка тестового проекта падает на отсутствующем
-  `EtcdPassword` (`CS0117`) и `Program` (`CS0246`) — зафиксировать сообщения в
+  `EtcdPassword` (`CS0117`) и `Program` (`CS0122`) — зафиксировать сообщения в
   отчёте. В шаге 2 сначала добавить только свойство `EtcdPassword` и
   `public partial class Program;` (без проверки в `TlsSettingsAsync` и без UI)
   и прогнать тесты ещё раз: красный ровно
@@ -904,7 +926,9 @@ seed (они в `arch/etcdnode/09-api-sections.md` §4) и env seed (этап 9)
 - Create: `src/DataCluster.StartupPanel.Core/Tls/BootstrapTlsPackage.cs`;
 - Modify: `src/DataCluster.StartupPanel.Core/Tls/TlsGenerator.cs:11-132`;
 - Modify: `src/DataCluster.StartupPanel.Core/StartupParametersStore.cs:8-57`;
-- Modify: `src/DataCluster.StartupPanel.Core/Docker/StartupOrchestrator.cs:59-63,262-282`;
+- Modify: `src/DataCluster.StartupPanel.Core/Docker/StartupOrchestrator.cs:59-63,262-284`
+  (номера после вставки проверки `EtcdPassword` задачей 1; `RunAsync` — без
+  сдвига, `TlsSettingsAsync` — `:262-284`);
 - Modify: `src/tests/DataCluster.StartupPanel.UnitTests/TlsGeneratorTests.cs:6-151`;
 - Create: `src/tests/DataCluster.StartupPanel.UnitTests/BootstrapTlsTests.cs`.
 
@@ -1003,7 +1027,7 @@ seed (они в `arch/etcdnode/09-api-sections.md` §4) и env seed (этап 9)
           return chain.Build(leaf);
       }
   ```
-  Создать `BootstrapTlsTests.cs` (4 теста):
+  Создать `BootstrapTlsTests.cs` (5 тестов):
   ```csharp
   using System.IO.Compression;
 
@@ -1104,6 +1128,31 @@ seed (они в `arch/etcdnode/09-api-sections.md` §4) и env seed (этап 9)
 
           store.Bootstrap.Should().BeNull(
               "новый прогон очищает материал предыдущего; already-running tls-settings не исполняет");
+      }
+
+      [Fact]
+      public async Task TlsSettings_ImportMode_StillGeneratesFreshBootstrap()
+      {
+          var store = new StartupParametersStore();
+          var imported = TlsGenerator.Generate();
+          store.SetTls(imported);
+          var parameters = Valid();
+          parameters.TlsMode = StartupTlsMode.Import;
+          var orchestrator = new StartupOrchestrator(store, new StartupRunState(), _ => NewDocker());
+
+          orchestrator.TryStart(parameters).Should().BeTrue();
+          await WaitFinishedAsync(orchestrator);
+
+          store.Bootstrap.Should().NotBeNull("временный CA генерируется заново и при импортированном пакете");
+          store.Bootstrap!.BootstrapCaCertPem.Should().Contain("BEGIN CERTIFICATE");
+          store.Bootstrap.BootstrapCaKeyPem.Should().Contain("PRIVATE KEY");
+          store.Bootstrap.BootstrapClientCertPem.Should().Contain("BEGIN CERTIFICATE");
+          store.Bootstrap.BootstrapClientKeyPem.Should().Contain("PRIVATE KEY");
+          store.Tls!.CaPem.Should().Be(imported.CaPem, "импортированный install-пакет не заменяется");
+          using var archive = new ZipArchive(
+              new MemoryStream(StartupZipCodec.Export(parameters, store.Tls)), ZipArchiveMode.Read);
+          archive.Entries.Select(e => e.FullName)
+              .Should().NotContain(n => n.Contains("bootstrap", StringComparison.OrdinalIgnoreCase));
       }
   }
   ```
@@ -1218,9 +1267,11 @@ seed (они в `arch/etcdnode/09-api-sections.md` §4) и env seed (этап 9)
      ```
   4. В `StartupOrchestrator.RunAsync` после `_seedEnv = null;` (`:62`) добавить
      `_store.ClearBootstrap();`. В `TlsSettingsAsync` после
-     `_store.SetTls(runtimeTls);` (`:279`) добавить
+     `_store.SetTls(runtimeTls);` (`:281` — после вставки проверки
+     `EtcdPassword` задачей 1; на базе `:279`) добавить
      `_store.SetBootstrap(TlsGenerator.GenerateBootstrap());` (до
-     `_seedEnv = SeedSpecBuilder.BuildEnv(...)`; env seed не меняется).
+     `_seedEnv = SeedSpecBuilder.BuildEnv(...)` — `:282`; env seed не
+     меняется).
   5. `SeedSpecBuilder.cs`, `StepIds.cs`, `StartupRunState.cs`, `Program.cs`
      (кроме уже сделанного `partial`), `StartupZipCodec.cs` не трогать.
 
@@ -1228,7 +1279,7 @@ seed (они в `arch/etcdnode/09-api-sections.md` §4) и env seed (этап 9)
   ```
   dotnet test src/tests/DataCluster.StartupPanel.UnitTests/DataCluster.StartupPanel.UnitTests.csproj -c Release
   ```
-  Ожидание: **130 passed / 0 failed / 0 skipped** (122 после задачи 1 + 8
+  Ожидание: **131 passed / 0 failed / 0 skipped** (122 после задачи 1 + 9
   новых). Существующие тесты `TlsGeneratorTests` (install CA/серты/панель)
   остаются зелёными; `HappyPath_GeneratesTlsIntoStore` и
   `TlsSettings_FillsRuntimePackageAndSeedEnv` не меняют ожиданий (env seed
@@ -1243,13 +1294,16 @@ seed (они в `arch/etcdnode/09-api-sections.md` §4) и env seed (этап 9)
 - при пустом `EtcdPassword` бутстрап не генерируется (`store.Bootstrap == null`,
   `store.Tls == null`, контейнеры не созданы);
 - новый прогон очищает старый бутстрап; `already-running` не генерирует новый;
+- при `TlsMode.Import` с полным импортированным `TlsPackage` (в т.ч.
+  `CaKeyPem`) бутстрап-материал генерируется заново, импортированный
+  install-пакет сохраняется, в ZIP бутстрап не входит;
 - ZIP export не содержит бутстрап-материала (записи только `settings.json` +
   6 `tls/*`; отдельных `bootstrap*` нет);
 - приватные ключи не попадают в `detail`/логи (в коде нет логирования
   `Bootstrap*`; `detail` шага не меняется).
 
 **Критерий готовности/провала:** готово — генератор/тип/хранилище/оркестратор
-реализованы, тесты 130/0/0, `git diff --check` чист; провал — неверные
+реализованы, тесты 131/0/0, `git diff --check` чист; провал — неверные
 CN/RSA/срок/EKU, бутстрап попадает в ZIP или env seed, старый материал не
 очищается, затронуты файлы вне списка.
 
@@ -1269,20 +1323,25 @@ EtcdNode, выполнить приёмочный прогон стартово�
 **Шаги:**
 - [ ] **Шаг 1.** Выполнить все проверки §6 п.1–2 (границы, grep канона/кода).
 - [ ] **Шаг 2.** Собрать Release и прогнать юнит-серии §6 п.3–4; зафиксировать
-  счётчики 126/511/70/82/28/96/130, `Failed: 0`, `Skipped: 0`, `EXIT=0`.
+  счётчики 126/511/70/82/28/96/131, `Failed: 0`, `Skipped: 0`, `EXIT=0`.
 - [ ] **Шаг 3.** Выполнить `DataCluster.E2ePrepare` (§6 п.5) — три образа,
   `[PHASE]`-тайминги, `EXIT=0`.
 - [ ] **Шаг 4.** Выполнить интеграционную серию EtcdNode (§6 п.6) — 93/0/0,
   `EXIT=0`, зачистка/телеметрия.
-- [ ] **Шаг 5.** Выполнить приёмочный прогон стартовой панели в объёме этапа 8
-  (§6 п.7): compose up → проверки API/UI/`etcdPassword`/ZIP → штатный отказ
-  `tls-settings` при пустом `etcdPassword` → stop → down → проверка
-  отсутствия остатков; снять docker-логи/inspect до удаления; записать
-  `commands.log` и артефакты в `/tmp/datacluster-stage8-checks/accept/`.
+- [ ] **Шаг 5.** Выполнить сокращённый приёмочный прогон стартовой панели
+  этапа 8 (§6 п.7, решение пользователя 2026-12-24): предусловие чистого
+  docker-хоста (7.1) → compose up → проверки API/UI/`etcdPassword` → export
+  `etcdPassword` в `settings.json` и штатный отказ импорта без `tls/` (400) →
+  штатный отказ `tls-settings` при пустом `etcdPassword` (JSON-разбор
+  detail) → stop → down → проверка отсутствия остатков; снять
+  docker-логи/inspect до удаления; записать `commands.log` и артефакты в
+  `/tmp/datacluster-stage8-checks/accept/`.
 - [ ] **Шаг 6.** Зафиксировать в отчёте все команды, `EXIT`, счётчики, пути
-  логов, факт зачистки/телеметрии, непроверенное (полный старт контура с
-  бутстрап-вызовом — этап 9/13; живой mTLS seed по временному CA — этап 13;
-  UI-взаимодействие — проверено HTML/HTTP, не браузерным драйвером).
+  логов, факт зачистки/телеметрии, непроверенное (полный приёмочный прогон с
+  бутстрап-вызовом — обязательный следующий шаг после этапа 9 в рамках одного
+  трека 8→9 по решению пользователя 2026-12-24; живой mTLS seed по временному
+  CA — там же/этап 13; UI-взаимодействие — проверено HTML/HTTP, не браузерным
+  драйвером).
 
 **Критерий готовности/провала:** готово — все гейты §6 зелёные, логи в
 `/tmp/datacluster-stage8-checks/`, зачистка чистая, отчёт записан; провал —
@@ -1354,8 +1413,10 @@ Env-префикс (в каждой команде ниже записан ли�
      — константы и метод; `grep -n 'Bootstrap' src/DataCluster.StartupPanel.Core/StartupParametersStore.cs`
      — свойство/методы; `grep -n 'ClearBootstrap\|SetBootstrap' src/DataCluster.StartupPanel.Core/Docker/StartupOrchestrator.cs`
      — 2 вызова;
-   - `grep -rn 'ETCDNODE_BOOTSTRAP_CA_PEM\|ETCDNODE_ETCD_PASSWORD' src/`
-     — пусто (env seed не тронут, этап 9); `grep -n 'ETCDNODE_ETCD_PASSWORD' arch/startup-panel/04-tls-zip.md`
+   - `grep -rn 'ETCDNODE_BOOTSTRAP_CA_PEM\|ETCDNODE_ETCD_PASSWORD' src/DataCluster.StartupPanel.Core src/DataCluster.StartupPanel.Api --include='*.cs' --include='*.html'`
+     — пусто (env seed StartupPanel не тронут, этап 9; в неизменённом
+     `src/DataCluster.EtcdNode.App/Options.cs` эта переменная уже есть и в
+     проверку не входит); `grep -n 'ETCDNODE_ETCD_PASSWORD' arch/startup-panel/04-tls-zip.md`
      — пусто; `grep -rn 'EtcdPassword' src/DataCluster.StartupPanel.Core src/DataCluster.StartupPanel.Api --include='*.cs' --include='*.html'`
      — только свойство/проверка/UI, без логирования значения;
    - `grep -n 'public partial class Program' src/DataCluster.StartupPanel.Api/Program.cs`
@@ -1363,7 +1424,7 @@ Env-префикс (в каждой команде ниже записан ли�
      — тесты и `Valid`; `grep -n 'EtcdPassword' src/tests/DataCluster.StartupPanel.UnitTests/StartupZipCodecTests.cs`
      — 3 новых теста; `grep -n 'GenerateBootstrap' src/tests/DataCluster.StartupPanel.UnitTests/TlsGeneratorTests.cs`
      — 4 теста; `grep -n 'Bootstrap' src/tests/DataCluster.StartupPanel.UnitTests/BootstrapTlsTests.cs`
-     — 4 теста;
+     — 5 тестов (включая `TlsSettings_ImportMode_StillGeneratesFreshBootstrap`);
    - `grep -n 'HappyPath_CompletesWithAllStepsOk' -A 8 src/tests/DataCluster.StartupPanel.UnitTests/StartupOrchestratorTests.cs`
      — ожидание 12 шагов (`HaveCount(12)`) не изменилось;
    - `git diff 64ca91d4f87ab471070ec4d807f64cfc75c63706 -- src | grep -E '^\+.*(TODO|FIXME)'`
@@ -1385,12 +1446,12 @@ Env-префикс (в каждой команде ниже записан ли�
    NUGET_HTTP_CACHE_PATH=/tmp/datacluster-stage8-checks/nuget-http-cache NUGET_PLUGINS_CACHE_PATH=/tmp/datacluster-stage8-checks/nuget-plugins-cache NUGET_SCRATCH=/tmp/datacluster-stage8-checks/nuget-scratch DOCKER_CONFIG=/tmp/datacluster-stage8-checks/docker-config DOCKER_HOST=unix:///Users/demakaev/.docker/run/docker.sock dotnet test src/tests/DataCluster.StartupPanel.UnitTests/DataCluster.StartupPanel.UnitTests.csproj -c Release --no-build > /tmp/datacluster-stage8-checks/gate-unit-DataCluster.StartupPanel.UnitTests.log 2>&1; echo EXIT=$? >> /tmp/datacluster-stage8-checks/gate-unit-DataCluster.StartupPanel.UnitTests.log
    ```
    Ожидаемые счётчики: Shared.Etcd 126, EtcdNode 511, Shared.Core 70,
-   Shared.Docker 82, Shared.Metrics 28, AdminPanel 96, StartupPanel 130.
+   Shared.Docker 82, Shared.Metrics 28, AdminPanel 96, StartupPanel 131.
    Фактический вывод .NET 11 (MTP) — одна компактная строка
    `Passed!  - Failed:     0, Passed: N, Skipped:     0, Total: N, Duration: ... - <dll> (net11.0)`
    и `EXIT=0` в последней строке лога; в каждом логе ровно одна строка
    результата `Passed! - Failed: 0, Passed: N, Skipped: 0, Total: N`
-   (`Passed` = `Total` = 126/511/70/82/28/96/130, `Failed: 0`,
+   (`Passed` = `Total` = 126/511/70/82/28/96/131, `Failed: 0`,
    `Skipped: 0`); строк `Failed!`/`Passed!` с иными числами нет:
    `grep -nE '^(Passed|Failed)!' /tmp/datacluster-stage8-checks/gate-unit-*.log`
    — ровно по одной строке `Passed!` на лог с ожидаемыми счётчиками.
@@ -1417,19 +1478,36 @@ Env-префикс (в каждой команде ниже записан ли�
    серии (AGENTS.md) — проверить `docker ps -a`, `docker network ls`,
    `docker volume ls` на отсутствие объектов прогона (own-only: чужие
    контейнеры/тома не трогать).
-7. **Приёмочный прогон стартовой панели (объём этапа 8).** Полный старт
-   контура с бутстрап-вызовом `POST /api/etcd/password` на этапе 8
-   невозможен: публикация API seed на loopback, вызов пароля и env seed —
-   этап 9. Поэтому гейт этапа 8 проверяет панель в docker по AGENTS.md в
-   доступном объёме; полный сценарий «старт контура → проверки → повторный
-   старт → export → stop → зачистка» — этапы 9/13 (см. §9). Команды (все
+7. **Приёмочный прогон стартовой панели: сокращённый гейт этапа 8; полный
+   прогон — после этапа 9 в одном треке 8→9.** **Решение пользователя
+   (2026-12-24):** полный приёмочный прогон стартовой панели (подъём compose →
+   старт контура → проверки → повторный старт → export → stop → зачистка без
+   остатков) выполняется после этапа 9 в рамках одного трека 8→9. На этапе 8
+   полный старт контура с бутстрап-вызовом `POST /api/etcd/password`
+   технически невозможен: публикация API seed на loopback, вызов пароля и env
+   seed — этап 9. Поэтому гейт приёмки этапа 8 по явному решению пользователя —
+   сокращённый панельный прогон, описанный ниже; он не заменяет полный прогон
+   трека 8→9 и не откладывает его молча на этап 13 (см. §9). Команды (все
    артефакты — в `/tmp/datacluster-stage8-checks/accept/`, env-префикс
    литерально; `NET="dc-net-stage8-accept-$(date +%s)"` — уникальное имя сети
    прогона):
-   - **7.1. Подготовка/подъём compose.** Проверить отсутствие чужого
-     контейнера `startup-panel` (`docker ps -a --filter name=^/startup-panel$`);
-     если есть — не трогать, остановиться и доложить лиду. Создать каталог
-     `accept`, поднять:
+   - **7.1. Подготовка/подъём compose.** Перед `compose up` проверить
+     отсутствие на docker-хосте любых контейнеров и томов контура
+     (`etcd-node-*`, `etcd-seed*`, `adminpanel`) и чужого `startup-panel`.
+     Проверка:
+     ```
+     docker ps -a --format '{{.Names}}' > /tmp/datacluster-stage8-checks/accept/precheck-containers.txt
+     docker volume ls --format '{{.Name}}' > /tmp/datacluster-stage8-checks/accept/precheck-volumes.txt
+     grep -nE '^(etcd-node-|etcd-seed|adminpanel$|startup-panel$)' /tmp/datacluster-stage8-checks/accept/precheck-containers.txt
+     grep -nE '^(etcd-node-|etcd-seed)' /tmp/datacluster-stage8-checks/accept/precheck-volumes.txt
+     ```
+     Оба grep обязаны быть пусты (exit 1). Если найдено что-либо из
+     перечисленного (в т.ч. живой контур в другой сети) — НЕ трогать, НЕ
+     запускать `compose up`/`/api/start`, остановиться и доложить лиду;
+     приёмочный прогон выполнять на выделенном чистом docker-хосте.
+     `ContourCleanup` удаляет контейнеры/тома по этим префиксам независимо от
+     сети `$NET` (`ContourCleanup.cs:16-44`), поэтому запуск без этой
+     проверки мог бы удалить живой контур. Создать каталог `accept`, поднять:
      ```
      DOCKER_CONFIG=/tmp/datacluster-stage8-checks/docker-config DOCKER_HOST=unix:///Users/demakaev/.docker/run/docker.sock docker compose -f deploy/startup-panel/docker-compose.yml -p datacluster-stage8-accept up -d > /tmp/datacluster-stage8-checks/accept/compose-up.log 2>&1; echo EXIT=$? >> /tmp/datacluster-stage8-checks/accept/compose-up.log
      ```
@@ -1447,21 +1525,47 @@ Env-префикс (в каждой команде ниже записан ли�
      ```
      Ожидание: PUT/GET 200, поле `etcdPassword` возвращается; значение
      `panel-secret`/`etcd-secret` в логах панели не искать/не логировать.
-   - **7.4. Export/import.** `curl -fsS http://127.0.0.1:5080/api/export -o .../accept/export.zip; unzip -p .../accept/export.zip settings.json > .../accept/settings.json; grep -n '"etcdPassword":"etcd-secret"' .../accept/settings.json`.
-     Затем PUT с `etcdPassword=other` (тот же `$NET`), `curl -fsS -X POST -F file=@.../accept/export.zip http://127.0.0.1:5080/api/import -o .../accept/import.json`, `GET /api/startup` → `grep -n '"etcdPassword":"etcd-secret"' .../accept/get-after-import.json`
-     (импорт восстановил `etcd-secret`). Ожидание: export/import 200, в
-     `settings.json` есть `etcdPassword`, после импорта значение
-     восстановлено; `tls/` в архиве отсутствует (пакет ещё не генерировался).
+   - **7.4. Export и штатный отказ импорта без `tls/`.** `curl -fsS http://127.0.0.1:5080/api/export -o .../accept/export.zip; unzip -p .../accept/export.zip settings.json > .../accept/settings.json; grep -n '"etcdPassword":"etcd-secret"' .../accept/settings.json`.
+     Ожидание: export 200, в `settings.json` есть `etcdPassword`; `tls/` в
+     архиве отсутствует (пакет ещё не генерировался). Такой архив без `tls/`
+     канон и код отклоняют при импорте
+     (`StartupZipCodec.cs:96-99`, `Program.cs:134-138`), поэтому:
+     PUT с `etcdPassword=other` (тот же `$NET`);
+     `curl -sS -o .../accept/import-without-tls.json -w '%{http_code}' -X POST -F file=@.../accept/export.zip http://127.0.0.1:5080/api/import > .../accept/import-without-tls.status`;
+     ожидание статуса `400`; затем `GET /api/startup` →
+     `grep -n '"etcdPassword":"other"' .../accept/get-after-import.json`
+     (импорт не применён, параметры не изменились). Восстановление
+     `etcdPassword` из полного ZIP с 6 файлами `tls/*` покрыто unit-тестом
+     `Roundtrip_KeepsEtcdPassword` (задача 1); API-импорт полного архива
+     проверяется в полном приёмочном прогоне после этапа 9 (трек 8→9).
    - **7.5. Штатный отказ `tls-settings` при пустом `etcdPassword`.** PUT
      параметров с `etcdPassword=""` и тем же `$NET`; `curl -fsS -X POST http://127.0.0.1:5080/api/start -o .../accept/start-empty-password.json`
      (202); опрос `GET /api/state` до `run=Failed` (не более 30 с:
      `timeout 30 bash -c 'while true; do curl -fsS http://127.0.0.1:5080/api/state > .../accept/state-failed.json; grep -q "\"run\":\"Failed\"" .../accept/state-failed.json && break; sleep 1; done'`).
-     Проверить: `grep -n '"id":"tls-settings"' .../state-failed.json` рядом
-     `"state":"Failed"` и `"detail":"пароль etcd обязателен"`; `etcd-secret`/
-     `panel-secret` в `state-failed.json` и логах панели отсутствуют;
-     контейнер `etcd-seed` не создан (`docker ps -a --filter name=etcd-seed`
-     пусто); сеть `$NET` удалена зачисткой (`docker network ls --filter name=$NET`
-     пусто). Ожидание: `Failed` на `tls-settings`, зачистка без остатков.
+     Проверить JSON разбором (не grep по кириллице: `System.Text.Json`
+     экранирует не-ASCII в `\uXXXX`; `Program.cs:17-18` задаёт только
+     `JsonStringEnumConverter`, Encoder не меняется):
+     ```
+     python3 - <<'PY' > /tmp/datacluster-stage8-checks/accept/state-check.log 2>&1
+     import json
+     s = json.load(open('/tmp/datacluster-stage8-checks/accept/state-failed.json', encoding='utf-8'))
+     step = next(x for x in s['steps'] if x['id'] == 'tls-settings')
+     assert s['run'] == 'Failed', s['run']
+     assert step['state'] == 'Failed', step['state']
+     assert step['detail'] == 'пароль etcd обязателен', step['detail']
+     raw = json.dumps(s, ensure_ascii=False)
+     assert 'etcd-secret' not in raw
+     assert 'panel-secret' not in raw
+     print('OK')
+     PY
+     ```
+     Ожидание: `OK` в `state-check.log` (ASCII `"run":"Failed"` для поллинга
+     допустим — экранирование его не меняет). Также проверить отсутствие
+     `etcd-secret`/`panel-secret` в логах панели (`accept/panel-logs.txt`,
+     снятых в 7.6); контейнер `etcd-seed` не создан
+     (`docker ps -a --filter name=etcd-seed` пусто); сеть `$NET` удалена
+     зачисткой (`docker network ls --filter name=$NET` пусто). Ожидание:
+     `Failed` на `tls-settings`, зачистка без остатков.
    - **7.6. Телеметрия и self-stop.** Снять `docker logs startup-panel` и
      `docker inspect startup-panel` в `accept/panel-logs.txt`/`accept/panel-inspect.json`
      ДО удаления; `curl -fsS -X POST http://127.0.0.1:5080/api/stop -o .../accept/stop.json`
@@ -1474,9 +1578,13 @@ Env-префикс (в каждой команде ниже записан ли�
      > 60 с — автоматически снять docker-логи/inspect всех контейнеров и
      записать строку `[PHASE]` в журнал прогона (AGENTS.md); упавший сценарий
      сохраняет контейнеры/сети/логи для разбора (не удалять до анализа).
-     **Не выполнять** старт с валидным `etcdPassword`: без этапа 9 seed не
-     получит пароль и не завершит бутстрап; это не дефект этапа 8, а
-     отложенный сценарий этапа 9/13.
+     **Не выполнять** старт с валидным `etcdPassword` в сокращённом гейте
+     этапа 8: без этапа 9 seed не получит пароль и не завершит бутстрап.
+     Полный приёмочный прогон с валидным паролем (подъём compose → старт
+     контура → проверки → повторный старт → export → stop → зачистка без
+     остатков) — обязательный следующий шаг после этапа 9 в рамках одного
+     трека 8→9 (решение пользователя 2026-12-24); он не переносится на этап 13
+     и не подменяется сокращённым прогоном.
 8. **Зачистка/наблюдения:** после каждой серии дождаться финальной строки и
    зачистить; упавший сценарий сохраняет контейнеры/тома/сети для разбора;
    повторный запуск упавшего теста — только после анализа логов и
@@ -1492,7 +1600,7 @@ Env-префикс (в каждой команде ниже записан ли�
    — только генератор/запись/хранилище, нет `Console`/`ILogger` со значением;
    во всех логах одна строка `Passed! - Failed: 0, Passed: N, Skipped: 0,
    Total: N` с `Failed: 0`, `Skipped: 0`, `Passed` = `Total` = ожидаемому
-   счётчику (126/511/70/82/28/96/130; 93), `EXIT=0`; строк
+   счётчику (126/511/70/82/28/96/131; 93), `EXIT=0`; строк
    `Failed!`/`Passed!` с иными числами нет:
    `grep -nE '^(Passed|Failed)!' /tmp/datacluster-stage8-checks/gate-unit-*.log /tmp/datacluster-stage8-checks/gate-integration-etcdnode.log`
    — ровно одна строка `Passed!` на лог; `git diff 64ca91d -- src | grep -E '^\+.*(TODO|FIXME)'`
@@ -1549,20 +1657,23 @@ Env-префикс (в каждой команде ниже записан ли�
    прогона, но до конца жизни процесса может оставаться после завершённого
    прогона (в т.ч. `already-running` очищает старый). Канон: «только в памяти
    прогона; в ZIP не входит; после успешного бутстрапа не используются».
-   Этап 8 не добавляет очистку после бутстрапа (этап 9/13 определит момент
-   использования/очистки); риск — остаток в памяти процесса панели, не на
+   Этап 8 не добавляет очистку после бутстрапа (этап 9 в треке 8→9 определит
+   момент использования/очистки); риск — остаток в памяти процесса панели, не на
    диске и не в ZIP. Обнаружение: `BootstrapTlsTests` (очистка в начале,
    отсутствие в ZIP); уточнение жизненного цикла — этап 9.
-7. **Полный приёмочный прогон панели невозможен на этапе 8.** Без публикации
-   API seed на loopback, вызова `POST /api/etcd/password` и env seed (этап 9)
-   seed не получает пароль и не завершает бутстрап; сценарий «старт контура →
-   проверки → повторный старт → export → stop → зачистка» из AGENTS.md будет
-   выполнен на этапе 9 (после бутстрапа) и/или 13 (финальная приёмка). Гейт
-   этапа 8 — сокращённый панельный прогон §6 п.7 (compose → API/UI/ZIP →
-   штатный отказ `tls-settings` при пустом `etcdPassword` → stop → down →
-   зачистка). Риск: ревью сочтёт сокращение нарушением AGENTS.md; обоснование —
-   границы этапа 8 (п. 1.2) и зависимость `[→ 3]`/этап 9; при требовании лида
-   полный прогон можно выполнить только после реализации этапа 9.
+7. **Полный приёмочный прогон панели выполняется после этапа 9 в треке 8→9
+   (решение пользователя 2026-12-24).** Без публикации API seed на loopback,
+   вызова `POST /api/etcd/password` и env seed (этап 9) seed не получает
+   пароль и не завершает бутстрап; поэтому полный сценарий «подъём compose →
+   старт контура → проверки → повторный старт → export → stop → зачистка без
+   остатков» из AGENTS.md на этапе 8 технически невозможен. По явному решению
+   пользователя (2026-12-24) он выполняется после этапа 9 в рамках одного
+   трека 8→9 (не откладывается молча на этап 13); гейт приёмки этапа 8 —
+   сокращённый панельный прогон §6 п.7 (compose → API/UI/`etcdPassword` →
+   export и отказ импорта без `tls/` → штатный отказ `tls-settings` при пустом
+   `etcdPassword` → stop → down → зачистка). Сокращённый прогон не заменяет
+   полный прогон трека 8→9; решение зафиксировано в §1.1, §1.3, §4, §6 п.7,
+   §9.
 8. **Совместимость ZIP.** Старые архивы без `etcdPassword` импортируются с
    пустым значением; `StartupZipCodec` не меняется. Риск: регистр свойства
    (`PropertyNameCaseInsensitive=true` уже есть) — покрыт тестом
@@ -1585,7 +1696,21 @@ Env-префикс (в каждой команде ниже записан ли�
     выполнялся — разрешены только читающие команды), работоспособность
     `WebApplicationFactory` для StartupPanel, доступность docker-хоста/registry
     при гейтах, поведение `app.Urls` под TestServer, фактический mTLS с
-    временным CA на seed (этап 9/13).
+    временным CA на seed (полный прогон трека 8→9 после этапа 9 / этап 13).
+12. **Разрушение живого контура при сокращённом приёмочном прогоне.**
+    `POST /api/start` с новой сетью `$NET` проходит ветку `cleanup-repeat` и
+    `ContourCleanup` удаляет контейнеры `etcd-node-*`, `etcd-seed`, точное имя
+    `adminpanel` и тома с префиксами `etcd-node-`/`etcd-seed` НЕЗАВИСИМО от
+    сети (`ContourCleanup.cs:16-44`; `StartupOrchestrator.cs:69-75`). Если на
+    docker-хосте уже есть живой контур в другой сети, прогон молча удалит его
+    контейнеры/тома (данные etcd), хотя проверка только `startup-panel` этого
+    не ловит. Митигация: предусловие §6 п.7.1 — до `compose up` проверить
+    отсутствие любых контейнеров `etcd-node-*`, `etcd-seed*`, `adminpanel` и
+    томов `etcd-node-*`/`etcd-seed*`; при наличии — остановиться и доложить
+    лиду, ничего не трогать; выполнять приёмку на выделенном чистом
+    docker-хосте. Обнаружение: `precheck-containers.txt`/
+    `precheck-volumes.txt` и оба grep §6 п.7.1 (обязаны быть пусты).
+    Own-only семантику `ContourCleanup` в коде не ослаблять.
 
 ## 8. Открытые вопросы
 
@@ -1595,6 +1720,10 @@ Env-префикс (в каждой команде ниже записан ли�
 Если ревью найдёт неоднозначность в параметрах бутстрап-серта (RSA/срок),
 решение принимает лид до старта кода; план фиксирует RSA 2048 и срок 1 день
 для бутстрап-клиентского серта и RSA 4096/1 день для временного CA.
+Решение пользователя от 2026-12-24 по гейту приёмки зафиксировано явно:
+гейт этапа 8 — сокращённый панельный прогон (§6 п.7); полный приёмочный
+прогон стартовой панели выполняется после этапа 9 в рамках одного трека 8→9
+(§1.1, §1.3, §4, §6 п.7, §7 п.7, §9) и не откладывается молча на этап 13.
 
 ## 9. Передача этапам 9–13
 
@@ -1621,15 +1750,25 @@ Env-префикс (в каждой команде ниже записан ли�
     пересечение по этим файлам; этап 8 их не меняет (кроме оркестратора:
     `ClearBootstrap`/`SetBootstrap` и проверка `EtcdPassword`), этап 9
     продолжает с текущего HEAD после приёмки этапа 8.
+  - **Полный приёмочный прогон стартовой панели** (решение пользователя
+    2026-12-24): после этапа 9 в рамках одного трека 8→9 выполнить подъём
+    compose → старт контура с валидным `etcdPassword` (установка пароля
+    etcd через `POST /api/etcd/password`) → проверки → повторный старт →
+    export → stop → зачистка без остатков; снять docker-логи/inspect до
+    удаления, записать артефакты и телеметрию. Это обязательное продолжение
+    приёмки трека 8→9, а не опциональная проверка этапа 13.
 - **Этапы 10–11 (AdminPanel).** Не зависят от этапа 8; `arch/adminpanel/**`,
   `src/DataCluster.AdminPanel.*` не менялись.
 - **Этап 12 (харнесс в роли seed).** Использует контракт канона
   `arch/startup-panel/04-tls-zip.md` (временный CA, бутстрап-серт) и
   `arch/etcdnode/09-api-sections.md` §4; код этапа 8 не требуется.
-- **Этап 13 (интеграция и приёмка).** Полный приёмочный прогон стартовой
-  панели: подъём compose → старт контура (с установкой пароля etcd через
-  этап 9) → проверки → повторный старт → export → stop → зачистка без
-  остатков; живые проверки: seed принимает пароль по временному CA/CN `seed`,
-  после бутстрапа временный CA не принимается; `etcdPassword` сохраняется в
-  памяти/export/import; UI-поле без эха. Гейт этапа 8 §6 п.7 — сокращённый
-  панельный прогон без валидного старта контура (см. §7 п.7).
+- **Этап 13 (интеграция и приёмка по спеке).** Интеграционные покрытия §6.2
+  и финальная приёмка задачи; живые проверки: seed принимает пароль по
+  временному CA/CN `seed`, после бутстрапа временный CA не принимается;
+  `etcdPassword` сохраняется в памяти/export/import; UI-поле без эха. Полный
+  приёмочный прогон стартовой панели (подъём compose → старт контура с
+  установкой пароля etcd через этап 9 → проверки → повторный старт → export →
+  stop → зачистка без остатков) по решению пользователя 2026-12-24 выполняется
+  после этапа 9 в рамках одного трека 8→9 (см. выше и §6 п.7); этап 13 его не
+  заменяет и не отменяет. Гейт этапа 8 §6 п.7 — сокращённый панельный прогон
+  без валидного старта контура; он не заменяет полный прогон трека 8→9.
