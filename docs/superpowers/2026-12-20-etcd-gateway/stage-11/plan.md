@@ -575,6 +575,10 @@ IOptions<EtcdOptions> options, TimeProvider time, ILogger<SnapshotRefresher> log
    `ConsecutiveFailures = (previous?.ConsecutiveFailures ?? 0) + 1`;
    `BuiltAtUtc = previous?.BuiltAtUtc ?? now`; `Domain`/`SnapshotExport`/
    `WorkerCerts`/`ApiClientServices`/`ServerClientCaPem`/`ParseErrors` — прежние.
+   Ошибка тика: `var error = Result.Failed(new InvalidOperationException(reason));`
+   (заменить прежний `new EtcdUnreachableException(reason)`; тип
+   `EtcdUnreachableException` из удаляемого `Shared.Etcd` в
+   `SnapshotRefresher` не используется).
 
 Маппинг `MaintenanceMember` → `EtcdEndpoint`:
 
@@ -966,7 +970,8 @@ IOptions<EtcdOptions> options, TimeProvider time, ILogger<SnapshotRefresher> log
    `RecordingGateway` из `Operations/EtcdConfigCommandsTests.cs` в том же
    namespace/сборке; using: `using System.Text.Json; using DataCluster.AdminPanel.Etcd.Api; using DataCluster.AdminPanel.Etcd.Workers;`):
    1. `ReadKeys_PostsPrefixesBodyAndParses` — `RecordingGateway.Result =
-      new WorkerApiResult(200, <JSON keys>)`; `ReadKeysAsync(["/a","/b"], ct)`
+      new WorkerApiResult(200, <JSON keys>)`; `var ct =
+      TestContext.Current.CancellationToken;` затем `ReadKeysAsync(["/a","/b"], ct)`
       → `SendCalls[0].Method == HttpMethod.Post`, `Path ==
       "/api/admin-panel/keys"`, `JsonSerializer.Serialize(SendCalls[0].Body)
       == """{"prefixes":["/a","/b"]}"""`, `RequestedBy == null`; успех,
@@ -1066,7 +1071,8 @@ IOptions<EtcdOptions> options, TimeProvider time, ILogger<SnapshotRefresher> log
    `IReadOnlyList<PanelAlarm> Alarms` (остальные поля без изменений);
    `using DataCluster.Shared.Etcd.Client;` удалить.
    `EtcdAlarmRule.cs`: `public static string AlarmTypeName(PanelAlarmType type)`
-   с прежним switch (`PanelAlarmType.NoSpace/Corrupt`), using удалить.
+   с прежним switch (`PanelAlarmType.NoSpace/Corrupt`), using удалить;
+   XML-комментарий строки 5 обновить на `/api/admin-panel/cluster/alarms`.
    `Core.csproj`: удалить строку `<ProjectReference Include="..\DataCluster.Shared.Etcd\DataCluster.Shared.Etcd.csproj"/>`.
 2. Парсеры: сигнатуры
    `EtcdDomainParser.Parse(PanelKey? configKv, IReadOnlyList<PanelKey> nodeKvs)`,
@@ -1079,6 +1085,12 @@ IOptions<EtcdOptions> options, TimeProvider time, ILogger<SnapshotRefresher> log
    `WorkerCertParser.cs:4`) оставить без добавления второго такого using
    (иначе CS0105 при `TreatWarningsAsErrors=true`).
 3. `SnapshotRefresher.cs` — заменить целиком по §4.4:
+   using: добавить `using DataCluster.AdminPanel.Etcd.Api;`, удалить
+   `using DataCluster.Shared.Etcd.Client;`; остальные using прежние
+   (`System.Diagnostics`, `DataCluster.AdminPanel.Core`,
+   `DataCluster.AdminPanel.Core.Alerting`, `Etcd.Discovery`, `Etcd.Parsing`,
+   `Etcd.Workers`, `Shared.Core`, `Shared.Core.HealthChecks`,
+   `Microsoft.Extensions.Hosting/Logging/Options`);
    - поля `_lastRead` → `Dictionary<string, IReadOnlyList<PanelKey>>?`,
      `_lastAlarms` → `IReadOnlyList<PanelAlarm>?`;
    - в `RefreshOnceAsync`: убрать `endpoints`/`IsValidEndpoint`/`_endpointsWarned`,
@@ -1099,8 +1111,11 @@ IOptions<EtcdOptions> options, TimeProvider time, ILogger<SnapshotRefresher> log
      previous?.Domain, previous?.SnapshotExport, previous?.WorkerCerts ?? [],
      previous?.ApiClientServices ?? [], previous?.ServerClientCaPem, discovered,
      LiveHealth(discovered, healthStore.Current), [], previous?.ParseErrors ?? [])`;
-     `RememberTick`/`TickUnchanged` типизировать `PanelKey`/`PanelMember`/
-     `PanelAlarm`; `IsRaftError`/`EffectiveIntervalSeconds` без изменений;
+      `RememberTick`/`TickUnchanged` типизировать `PanelKey`/`PanelMember`/
+      `PanelAlarm`; `IsRaftError`/`EffectiveIntervalSeconds` без изменений;
+      в `FailTick`: `var error = Result.Failed(new InvalidOperationException(reason));`
+      вместо `new EtcdUnreachableException(reason)`; тип
+      `EtcdUnreachableException` из файла удалить;
    - `ExecuteAsync`: fallback 3 с и warning `"AdminPanel:Etcd:RefreshIntervalSeconds
      <= 0 — using 3 s"` остаются.
 4. `Program.cs`: после регистрации `DiscoveryPoller`/`WorkerTlsMaterial`
@@ -1132,7 +1147,9 @@ IOptions<EtcdOptions> options, TimeProvider time, ILogger<SnapshotRefresher> log
      `Alarms`, `Maintenance` со значениями по умолчанию: один лидер
      `PanelMember(42,"etcd1",["http://peer"],["http://client"])`, пустые
      `Alarms`, `[new MaintenanceMember(42,"http://etcd1:2379",true,"3.5.21",1024,true,1,[])]`;
-     `LastPrefixes` запоминает переданный список). Все конструкторы
+     `LastPrefixes` запоминает переданный список; `public List<KeyParseError>
+     KeyErrors { get; } = [];` добавляется в `Errors` возвращаемого
+     `KeysReadResult`: `new KeysReadResult(items, [.. KeyErrors])`). Все конструкторы
      `SnapshotRefresher` — `new(data, new AlertEngine(...), store, health,
      discovery, Options.Create(new EtcdOptions { RefreshIntervalSeconds = 1 }),
      new FixedTimeProvider(), NullLogger<SnapshotRefresher>.Instance)`
@@ -1196,9 +1213,10 @@ IOptions<EtcdOptions> options, TimeProvider time, ILogger<SnapshotRefresher> log
          `Reachable=true`, `Leader=false`, `RaftTerm=1` (или `Leader=true`,
          `RaftTerm=0`) → `QuorumSuspected true`; затем с лидером и термином —
          `false`.
-     13. `RedactedKeyError_GoesToParseErrors` — `StubAdminPanelDataGateway`
-         возвращает `KeysReadResult(items, [new KeyParseError("/workers/api_tls/etcdnode",
-         "redacted value unavailable: value is not a JSON object; redaction required")])`;
+     13. `RedactedKeyError_GoesToParseErrors` — в `data.KeyErrors` добавлен
+         `new KeyParseError("/workers/api_tls/etcdnode",
+         "redacted value unavailable: value is not a JSON object; redaction required")`;
+         `StubAdminPanelDataGateway` возвращает его в `KeysReadResult.Errors`;
          тик успешен, `ParseErrors` содержит эту запись, остальные данные
          собраны.
      14. `FailTick_UsesCurrentDiscoveryList` — первый успешный тик с
@@ -1260,7 +1278,7 @@ IOptions<EtcdOptions> options, TimeProvider time, ILogger<SnapshotRefresher> log
      var d = new DiscoveryStore(); d.Replace([new WorkerEndpoint("etcd-node-1",
      agentUrl, 1759330000)]); services.AddSingleton<IDiscoveryStore>(d);`
      (using `Microsoft.Extensions.DependencyInjection.Extensions`,
-     `DataCluster.AdminPanel.Etcd.Discovery`).
+     `Microsoft.Extensions.Hosting`, `DataCluster.AdminPanel.Etcd.Discovery`).
    - новый `PanelApiTestKit.cs` (namespace IntegrationTests; using:
      `DataCluster.AdminPanel.Etcd`, `DataCluster.AdminPanel.Etcd.Discovery`,
      `DataCluster.AdminPanel.Etcd.Workers`,
@@ -1339,7 +1357,9 @@ IOptions<EtcdOptions> options, TimeProvider time, ILogger<SnapshotRefresher> log
    - `EtcdEndpointDownRule.cs`: строка 3 XML-комментарий
      `/// <summary>etcd-endpoint-down (warning): endpoint из cluster/maintenance (EtcdStatus.Endpoints) недоступен.</summary>`;
      message (строка 18) заменить на
-     `$"etcd member unavailable: {endpoint.Url}"`; remedy (строка 23) заменить на
+     `$"etcd member unavailable: {endpoint.Url}"`; hint (строка 21) заменить на
+     `"etcd member not responding: the panel reads via EtcdNode API, but quorum and performance depend on all members"`;
+     remedy (строка 23) заменить на
      `"check the etcd containers and the network; an endpoint taken out of the cluster must leave the cluster membership (member list), not panel settings"`.
      Условие `snapshot.EtcdStatus.Endpoints.Where(e => !e.Reachable)` и
      `AlertRemedy.OperatorRunbook` не меняются.
@@ -1371,7 +1391,9 @@ IOptions<EtcdOptions> options, TimeProvider time, ILogger<SnapshotRefresher> log
 `FakeEtcdNodeAgent` отвечает на `/api/admin-panel/*` по реальному HTTPS/mTLS;
 правила `EtcdEndpointDownRule`/`WorkerApiUnreachableRule` не ссылаются на
 удалённые настройки и не обещают неизменность чтения данных; провал — в
-`SnapshotRefresher`/`Core`/парсерах остались типы `Shared.Etcd`,
+`SnapshotRefresher`/`Core`/парсерах остались типы `Shared.Etcd` (включая
+`EtcdUnreachableException` в `SnapshotRefresher.FailTick` — должна быть
+`InvalidOperationException`),
 интеграция падает, или `keys` запрашивается не полным набором
 `PanelKeyPrefixes.All`.
 
@@ -1559,8 +1581,9 @@ IOptions<EtcdOptions> options, TimeProvider time, ILogger<SnapshotRefresher> log
     env (`ADMINPANEL_TLS__CERT/KEY`)».
 11. `AdminPanelEnvironmentSource.cs`: комментарий класса заменить на
     `ADMINPANEL_API__ENDPOINTS__0 → AdminPanel:Api:Endpoints:0 и
-    ADMINPANEL_<NAME__...> → AdminPanel:<Name>:...; наивный
+    ADMINPANEL_&lt;NAME__...&gt; → AdminPanel:&lt;Name&gt;:...; наивный
     AddEnvironmentVariables("ADMINPANEL_") терял бы корень AdminPanel:.`
+    (угловые скобки экранировать как в существующем XML-doc `&lt;...&gt;`).
     Код не меняется.
 12. `Etcd.csproj`: удалить `ProjectReference` на `DataCluster.Shared.Etcd`
     (оставить `Core` и `Shared.Tls`). `Core.csproj` уже без него (задача 2).
@@ -1717,7 +1740,8 @@ IOptions<EtcdOptions> options, TimeProvider time, ILogger<SnapshotRefresher> log
    коды 200/400/409/503 без изменений.
 2. `Operations/WorkerCommands.cs`: удалить `RestartAsync` (строки 23–38);
    оставить `EffectiveConfigAsync` с путём `"/api/admin-panel/config"` (строка
-   47); комментарий класса — «Read-only эффективный конфиг EtcdNode через
+   47); XML-комментарий метода строки 40 обновить с `GET /api/config` на
+   `GET /api/admin-panel/config`; комментарий класса — «Read-only эффективный конфиг EtcdNode через
    API (секция adminpanel, failover по discovery); панель не вызывает
    старт/стоп узла». `using DataCluster.AdminPanel.Etcd.Workers;` и
    `System.Text.Json`/`Shared.Core` остаются нужны.
@@ -1727,20 +1751,27 @@ IOptions<EtcdOptions> options, TimeProvider time, ILogger<SnapshotRefresher> log
    без изменений.
 4. `Workers/IWorkerApiGateway.cs`: удалить `SendToAsync` (строки 21–22);
    комментарий XML — только `SendAsync` (failover по discovery; 401/403
-   агента → 503 панели).
+   агента → 503 панели); из summary исключения `WorkerApiUnavailableException`
+   (строки 7–8) убрать упоминание «конкретного instance» (адресации
+   конкретного агента больше нет).
 5. `Workers/WorkerApiGateway.cs`: удалить метод `SendToAsync` (строки 58–78);
    `SendAsync`, `SendCoreAsync`, `OrderedEndpoints`, `TryEndpointUri`,
    `IsAgentAuthFailure`, `CreateClient` без изменений. XML-комментарий
    класса — про failover `SendAsync`; `SendToAsync` не упоминать.
 6. `FakeEtcdNodeAgent.cs`: удалить маршруты `GET /api/config`,
-   `PUT /api/etcd/config`, `POST /api/restart` (строки 103–118) и состояние
-   `RestartStatus`/`ConfigStatus`/`LastConfigBody` (строки 27–29); свойства
-   `RestartStatusCode`/`ConfigPutStatusCode`/`LastConfigBody` (строки 53–65)
-   удалить по именам; `DiscoveryStatus`/`DiscoveryBody` (строки 30–31) и
-   `DiscoveryStatusCode`/`DiscoveryBody`/`DiscoveryCalls` (строки 67–79)
+   `PUT /api/etcd/config`, `POST /api/restart` (искать по именам после задачи 2;
+   номера базового файла не использовать) и состояние
+   `RestartStatus`/`ConfigStatus`/`LastConfigBody` (по именам); свойства
+   `RestartStatusCode`/`ConfigPutStatusCode`/`LastConfigBody` удалить по именам;
+   `DiscoveryStatus`/`DiscoveryBody` и
+   `DiscoveryStatusCode`/`DiscoveryBody`/`DiscoveryCalls`
    **не трогать** — их использует `DiscoveryIntegrationTests`; остаются
    `/healthz`, `/api/discovery/nodes`,
    `AdminPanel` (backend) и новые маршруты `/api/admin-panel/*` из задачи 2.
+   Обновить XML-комментарий класса (искать по тексту): описать
+   `/healthz`, открытый `/api/discovery/nodes` и защищённые `/api/admin-panel/*`
+   (keys/cluster/config), без упоминаний удалённых `/api/config`,
+   `/api/etcd/config`, `/api/restart`.
    `DiscoveryIntegrationTests.cs` не меняется (использует только `/api/discovery/nodes`).
 7. `EtcdConfigCommandsTests.cs`: после удаления `SendToAsync` из production-
    интерфейса (шаг 4) оставить в `RecordingGateway` только `SendAsync`
@@ -1768,7 +1799,8 @@ IOptions<EtcdOptions> options, TimeProvider time, ILogger<SnapshotRefresher> log
       `GET "/api/admin-panel/config"`; `effective.StatusCode == 200`;
       `effective.Body.Should().Contain("\"source\":\"etcd\"");`
     - негативный mTLS-сценарий: `wrongGateway.SendAsync(HttpMethod.Get,
-      "/api/admin-panel/config", null, null, ct)` → `ThrowAsync<WorkerApiUnavailableException>()`;
+      "/api/admin-panel/config", null, null,
+      TestContext.Current.CancellationToken)` → `ThrowAsync<WorkerApiUnavailableException>()`;
     - финальная часть с `discovery.Replace([])` без изменений (ожидание
       `IsSuccess == false` и алерт `worker-api-unreachable:etcdnode` из
       задачи 2 сохраняются; `commands.EffectiveConfigAsync` → Failed
@@ -2146,6 +2178,9 @@ Env-префикс команд (литерально):
      — пусто; `grep -n 'snapshot stays previous' src/DataCluster.AdminPanel.Core/Alerting/Rules/WorkerApiUnreachableRule.cs`
      — 1; `grep -n 'cluster/maintenance' src/DataCluster.AdminPanel.Core/Alerting/Rules/EtcdEndpointDownRule.cs`
      — 1 (строка XML-комментария; remedy содержит «cluster membership»);
+     `grep -n 'failover over live endpoints' src/DataCluster.AdminPanel.Core/Alerting/Rules/EtcdEndpointDownRule.cs`
+     — пусто; `grep -n 'panel reads via EtcdNode API' src/DataCluster.AdminPanel.Core/Alerting/Rules/EtcdEndpointDownRule.cs`
+     — 1;
    - `grep -n 'ConfigurationKeyName("password_hash")' src/DataCluster.AdminPanel.Api/Auth/AuthOptions.cs`
      — 1; `grep -n 'class PanelTlsOptions' src/DataCluster.AdminPanel.Api/Https/PanelTlsOptions.cs`
      — 1; `grep -n 'Configure<PanelTlsOptions>\|AddSingleton<IAdminPanelDataGateway>' src/DataCluster.AdminPanel.Api/Program.cs`
@@ -2402,3 +2437,17 @@ NUGET_HTTP_CACHE_PATH=/tmp/datacluster-stage11-checks/nuget-http-cache NUGET_PLU
 | N23 | исправлено | Задача 3: обновить XML-комментарий `PanelSettingsRefresher.cs:11–15`, комментарий `DataCluster.AdminPanel.Etcd.csproj:3–4`; явно удалить старый XML-комментарий `PanelSettingsParser.cs:6–10` и строку `using Shared.Etcd.Client` при замене файла |
 | N24 | исправлено | §11.6: заглушка `<изменённые тестовые файлы>` заменена конкретной командой `git diff --name-only 5c0f067 -- src/tests/DataCluster.AdminPanel.UnitTests src/tests/DataCluster.AdminPanel.IntegrationTests \| xargs grep -nE 'Skip[[:space:]]*=\|\[(Fact\|Theory)\(Skip'` — пустой вывод |
 | N25 | исправлено | §3.1: в перечень потребителей `EtcdOptions` добавлен `Inspection/OverviewQuery.cs:74–85` (использует только `RefreshIntervalSeconds`); в §2 указано, что `OverviewQuery.cs` не меняется |
+
+### Исправления по повторному ревью 2 (N26–N34)
+
+| Пункт | Статус | Исправлено чем |
+|---|---|---|
+| N26 | исправлено | Задача 1, факт 1 `AdminPanelDataGatewayTests`: добавлено `var ct = TestContext.Current.CancellationToken;` перед `ReadKeysAsync`; задача 4, негативный сценарий `WorkerApiIntegrationTests`: `ct` заменён на `TestContext.Current.CancellationToken` |
+| N27 | исправлено | Задача 2, `EtcdContainerFixture.PanelFactory`: в список using добавлен `Microsoft.Extensions.Hosting` (рядом с `Microsoft.Extensions.DependencyInjection.Extensions`) для `IHostedService` |
+| N28 | исправлено | §4.4 и задача 2 (шаг 3): в `FailTick` явно `var error = Result.Failed(new InvalidOperationException(reason));` вместо `EtcdUnreachableException`; тип из `SnapshotRefresher.cs` удаляется, критерий задачи 2 и grep-гейт задачи 3 проверяют отсутствие `EtcdUnreachableException` |
+| N29 | исправлено | Задача 2, шаг 3 `SnapshotRefresher.cs`: явно добавить `using DataCluster.AdminPanel.Etcd.Api;` и удалить `using DataCluster.Shared.Etcd.Client;`; перечислены остальные using файла |
+| N30 | исправлено | Задача 4, шаг 6 `FakeEtcdNodeAgent.cs`: номера строк базового файла убраны для маршрутов/состояния/свойств; удалять по именам после задачи 2; `Discovery*` не трогать |
+| N31 | исправлено | Задача 2, шаг 7: hint `EtcdEndpointDownRule.cs:21` заменён на `"etcd member not responding: the panel reads via EtcdNode API, but quorum and performance depend on all members"`; §11.1 grep-гейт проверяет отсутствие `failover over live endpoints` и наличие нового текста |
+| N32 | исправлено | Задача 3, шаг 11: в XML-комментарии `AdminPanelEnvironmentSource` угловые скобки экранированы как `&lt;NAME__...&gt;` / `&lt;Name&gt;` |
+| N33 | исправлено | Задача 4: `WorkerCommands.cs:40` — комментарий `GET /api/admin-panel/config`; `IWorkerApiGateway.cs:7–8` — убрано «конкретного instance»; `FakeEtcdNodeAgent` — summary описывает `/healthz`, `/api/discovery/nodes`, `/api/admin-panel/*`; задача 2: `EtcdAlarmRule.cs:5` — `/api/admin-panel/cluster/alarms` |
+| N34 | исправлено | Задача 2, стаб `StubAdminPanelDataGateway`: добавлено `public List<KeyParseError> KeyErrors { get; } = [];`, возвращается в `KeysReadResult.Errors` (`new KeysReadResult(items, [.. KeyErrors])`); факт 13 использует `data.KeyErrors` |
