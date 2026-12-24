@@ -36,7 +36,7 @@
 | `/workers/api_tls/etcdnode` | `WorkerApiCert` | серверный серт: только метаданные и `client_ca_pem`; `key_pem` и `client_ca_key_pem` панель не читает и не отдаёт | [../etcdnode/00-etcd-contract.md](../etcdnode/00-etcd-contract.md) §1 |
 | `/workers/api_tls/clients/<name>` | `WorkerApiCert` | свой `adminpanel` — `cert_pem`+`key_pem` получаются через env при создании контейнера ([../etcdnode/00-etcd-contract.md](../etcdnode/00-etcd-contract.md) §1); чужие клиенты — только `cert_pem` через `keys` с redaction ([../etcdnode/09-api-sections.md](../etcdnode/09-api-sections.md) §5) | [../etcdnode/00-etcd-contract.md](../etcdnode/00-etcd-contract.md) §1 |
 | `/settings/services/**` | проверка сертов | только имена сервисов и `api-client` | [../etcdnode/00-etcd-contract.md](../etcdnode/00-etcd-contract.md) §6 |
-| `/settings/adminpanel/**` | auth/HTTPS | хэш пароля, серт и ключ панели; env панели: `ADMINPANEL_AUTH__PASSWORD_HASH`, `ADMINPANEL_TLS__CERT`, `ADMINPANEL_TLS__KEY` | [../etcdnode/00-etcd-contract.md](../etcdnode/00-etcd-contract.md) §7 |
+| `/settings/adminpanel/**` | — | входит в точный набор префиксов запроса `keys` ([../etcdnode/07-api.md](../etcdnode/07-api.md) §2); значения панелью не разбираются: хэш пароля и TLS-материал панели приходят из env (`ADMINPANEL_AUTH__PASSWORD_HASH`, `ADMINPANEL_TLS__CERT`, `ADMINPANEL_TLS__KEY`); формат ключей — [../etcdnode/00-etcd-contract.md](../etcdnode/00-etcd-contract.md) §7 | [../etcdnode/00-etcd-contract.md](../etcdnode/00-etcd-contract.md) §7 |
 | `/settings/docker/network` | auth/сеть | имя сети для проверки пароля и отображения | [../etcdnode/00-etcd-contract.md](../etcdnode/00-etcd-contract.md) §5 |
 
 Панель не пишет etcd: свой `key_pem` живёт только в env контейнера и в API,
@@ -49,10 +49,19 @@ UI и логи панели не отдаётся; чужие `cert_pem` исп�
   тела — [../etcdnode/07-api.md](../etcdnode/07-api.md) §2 (не дублировать).
 - Маппинг в `EtcdStatus` (панельный факт): maintenance — reachable, latency,
   version, dbSize, leader, raftTerm, errors; members — `EtcdStatus.members`:
-  id, name, peer/client URLs, признак лидера; alarms — alarms etcd.
+  id, name, peer_urls, client_urls, is_learner (лидер в PanelMember не хранится — вычисляется из maintenance.leader → LeaderMemberId); alarms — alarms etcd.
 
 Результат участвует в `EtcdStatus` и алертах
 ([03-panels.md](03-panels.md) §4).
+
+- Маппинг `GET /api/admin-panel/cluster/maintenance` в
+  `EtcdStatus.Endpoints`: `url` = `endpoint`, `reachable` = `reachable`,
+  `version` = `version`, `dbSizeBytes` = `db_size`, `leaderMemberId` = id
+  члена при `leader=true` (иначе `null`), `raftTerm` = `raft_term`,
+  `errors` = `errors`; `latencyMs` — длительность запроса
+  `GET /api/admin-panel/cluster/maintenance`, применённая к достижимым
+  членам; `raftIndex` — `null` (API его не отдаёт); у недостижимого члена
+  `latencyMs`/`version`/`dbSizeBytes`/`leaderMemberId`/`raftTerm` — `null`.
 
 ## 4. Модель снапшота
 
@@ -111,6 +120,21 @@ Immutable records; состав полей:
   читает. Сбой discovery не отменяет использование последнего списка:
   API-вызовы продолжают failover по нему; пустой список — 503 мутаций и
   алерт `worker-api-unreachable` ([03-panels.md](03-panels.md) §4).
+- Запрос `keys` тика панели содержит точные префиксы из
+  [../etcdnode/07-api.md](../etcdnode/07-api.md) §2 («Тела операций»):
+  `/etcd/config`, `/etcd/nodes/`, `/etcd/snapshots`, `/settings/services/`,
+  `/settings/adminpanel/`, `/settings/docker/network`, `/workers/api_tls/`;
+  значения `/settings/adminpanel/**` и `/settings/docker/network` из этого
+  ответа снапшот не разбирает (сеть читает тик настроек панели). Ответ
+  разбирается в KV-модель панели: элемент с `error` — `KeyParseError`, не
+  отказ тика; прочие несоответствия контракту и ошибки чтения `keys` —
+  отказ тика с сохранением прежнего снапшота. Сбой
+  `cluster/members`/`cluster/alarms` не отменяет тик: соответствующий
+  список пуст, в `errors` активного endpoint добавляется
+  `cluster/members: …`/`cluster/alarms: …`; сбой `cluster/maintenance` или
+  отсутствие достижимых членов — отказ тика (`etcd-unreachable`).
+  В отказе тика `EtcdSnapshot.WorkerEndpoints` и `WorkerHealth` берутся из
+  текущего последнего списка discovery.
 - Замена снапшота в `SnapshotStore` атомарна; сбойный тик ничего не меняет,
   следующий тик и есть ретрай.
 

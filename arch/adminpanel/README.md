@@ -45,8 +45,8 @@ Valkey, пробы Patroni/SQL; редактирование `/settings/**` из
 
 - Единственный источник данных — API EtcdNode; снапшот в памяти
   ([02-etcd-contract.md](02-etcd-contract.md) §1).
-- Авторизация — cookie-сессия, вход по паролю, хэш только в etcd
-  ([01-architecture.md](01-architecture.md) §4).
+- Авторизация — cookie-сессия, вход по паролю; хэш пароля и TLS-материал
+  панели — из env контейнера ([01-architecture.md](01-architecture.md) §4).
 - SPA React/Vite, REST API — [03-panels.md](03-panels.md).
 - Образ `datacluster/adminpanel:dev` — локальный; серт панели создаёт
   старт-панель ([../startup-panel/README.md](../startup-panel/README.md)),

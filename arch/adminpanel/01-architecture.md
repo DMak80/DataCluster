@@ -45,8 +45,8 @@
 ## 4. Авторизация
 
 - Форма входа — только пароль; имя пользователя не запрашивается.
-- Хэш — ключ `/settings/adminpanel/auth/passwordHash`, формат и формула —
-  [../etcdnode/00-etcd-contract.md](../etcdnode/00-etcd-contract.md) §7;
+- Хэш пароля — из env контейнера (`ADMINPANEL_AUTH__PASSWORD_HASH`, §8);
+  формат и формула — [../etcdnode/00-etcd-contract.md](../etcdnode/00-etcd-contract.md) §7;
   сравнение constant-time.
 - Источник хэша пароля и TLS-сертов панели — env контейнера
   (`ADMINPANEL_AUTH__PASSWORD_HASH`, `ADMINPANEL_TLS__CERT`,
@@ -115,7 +115,6 @@
 | `ADMINPANEL_API__TLS__CLIENT_CA_PEM` | инжектирует лидер EtcdNode из `client_ca_pem` ключа `/workers/api_tls/etcdnode` | доверие серверным сертам агентов |
 | `ADMINPANEL_AUTH__PASSWORD_HASH`, `ADMINPANEL_TLS__CERT`, `ADMINPANEL_TLS__KEY` | инжектирует лидер EtcdNode при создании/пересоздании контейнера из `/settings/adminpanel/**` ([../etcdnode/00-etcd-contract.md](../etcdnode/00-etcd-contract.md) §7) | login fail-closed, HTTPS (имена по конвенции `AdminPanelEnvironmentSource`, решение лида 2026-12-24) |
 | `AdminPanel:Etcd:RefreshIntervalSeconds` | 3 c | тик опроса EtcdNode API |
-| `AdminPanel:Etcd:RequestTimeoutSeconds` | 2 c | таймаут gateway |
 | `AdminPanel:Workers:HealthIntervalSec` | 15 c | тик `/healthz` агентов |
 | `AdminPanel:Auth:SessionHours` | 8 | срок cookie |
 
@@ -125,6 +124,14 @@
 сохраняют `_` и связываются с полями через `[ConfigurationKeyName]` (имена
 env и правило `AdminPanelEnvironmentSource` — §4 и таблица §8 выше, здесь
 не повторяются).
+
+Секция `AdminPanel:Tls` (`PanelTlsOptions.Cert`, `Key`) и хэш пароля в
+секции `AdminPanel:Auth` (`AuthOptions.PasswordHash` с
+`[ConfigurationKeyName("password_hash")]`) связывают env-ключи таблицы
+выше; хэш и TLS-материал читаются из env при старте контейнера. Ключ
+таймаута gateway из таблицы удалён вместе с etcd-клиентом панели;
+`AdminPanel:Etcd:RefreshIntervalSeconds` остаётся тиком опроса API
+EtcdNode.
 
 Пароль и TLS-ключи в конфигурации не хранятся: их источники — env контейнера
 ([../etcdnode/00-etcd-contract.md](../etcdnode/00-etcd-contract.md) §7).
