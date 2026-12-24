@@ -10,7 +10,7 @@
 
 - [x] Каркас отчёта создан.
 - [x] Красная фаза (grep до правок) — логи в `/tmp`, результат зафиксирован.
-- [x] Правка `arch/startup-panel/04-tls-zip.md`: §1 строки 20, 21, 38–41; §2 строка 60.
+- [x] Правка `arch/startup-panel/04-tls-zip.md`: §1 строки 20, 21, абзац 38–42; §2 строка 61.
 - [x] Зелёная фаза (grep после правок) — логи в `/tmp`, результат зафиксирован.
 - [x] `git diff --check`, `git diff --stat -- arch/`, `git status --short` — результат зафиксирован.
 - [x] Итог и непроверенное записаны.
@@ -52,7 +52,7 @@ cd /Users/demakaev/ZCodeProject/DataCluster/.worktrees/feat-etcd-gateway && {
    ```
    | бутстрап-клиентский серт панели | подписывается временным CA; CN `seed`, EKU `clientAuth` (единственное место — [../etcdnode/09](../etcdnode/09-api-sections.md) §4), RSA 2048, срок 1 день; только в памяти прогона; в ZIP не входит |
    ```
-3. §1, абзац (строки 38–41) — перечень бутстрап-полей заменён на полный:
+3. §1, абзац (строки 38–42) — перечень бутстрап-полей заменён на полный:
    ```
    Временный CA и бутстрап-клиентский
    серт — отдельная пара в памяти прогона (`BootstrapCaCertPem` — публичная
@@ -61,7 +61,7 @@ cd /Users/demakaev/ZCodeProject/DataCluster/.worktrees/feat-etcd-gateway && {
    логи не пишутся (общее правило §4 [01-module.md](01-module.md)).
    ```
    Смысл строк 36–38 о приватных ключах install-пакета сохранён.
-4. §2, строка 60 — фрагмент «`etcdPassword` — вопрос 8.5,» заменён на «`etcdPassword` в открытом тексте (как `password`),»; остальной текст строк 59–64 (camelCase, `etcdPassword` в JSON) сохранён.
+4. §2, строка 61 — фрагмент «`etcdPassword` — вопрос 8.5,» заменён на «`etcdPassword` в открытом тексте (как `password`),»; остальной текст строк 59–64 (camelCase, `etcdPassword` в JSON) сохранён.
 
 Ссылки, заголовки, разделы не менялись; новые численные бюджеты/таймауты не вводились; правила приёма seed и env seed не дублировались; другие `arch/**`, код `src/**`, спека/черновик и планы других этапов не трогались.
 
@@ -82,7 +82,7 @@ cd /Users/demakaev/ZCodeProject/DataCluster/.worktrees/feat-etcd-gateway && {
 - `git diff --check`: без вывода, `EXIT=0`.
 - `git diff --stat -- arch/`: ровно 1 файл — `arch/startup-panel/04-tls-zip.md | 11 ++++++-----`, `1 file changed, 6 insertions(+), 5 deletions(-)`.
 - `git status --short`: ` M arch/startup-panel/04-tls-zip.md`, `?? docs/superpowers/2026-12-20-etcd-gateway/stage-8/task-0-report.md` (этот отчёт), `?? src/.idea/` (чужой untracked, не трогался).
-- `git diff` показывает только 3 точечные замены: строки 20–21 таблицы §1, абзац 38–41 §1, строка 60 §2; иных изменений в `arch/` нет.
+- `git diff` показывает только 3 точечные замены: строки 20–21 таблицы §1, абзац 38–42 §1, строка 61 §2; иных изменений в `arch/` нет.
 
 ## 4. Гигиена диффа
 
