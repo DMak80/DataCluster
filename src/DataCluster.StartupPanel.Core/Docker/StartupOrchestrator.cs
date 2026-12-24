@@ -60,6 +60,7 @@ public sealed class StartupOrchestrator
     {
         _network = parameters.Network;
         _seedEnv = null;
+        _store.ClearBootstrap();
         await using IStartupDocker? docker = TryCreateEngine(parameters);
         try
         {
@@ -279,6 +280,7 @@ public sealed class StartupOrchestrator
         var host = await DockerHostResolver.ResolveAsync(docker, parameters.Docker, CancellationToken.None);
         var runtimeTls = TlsGenerator.WithPanelCertificate(tls, host, parameters.Network);
         _store.SetTls(runtimeTls);
+        _store.SetBootstrap(TlsGenerator.GenerateBootstrap());
         _seedEnv = SeedSpecBuilder.BuildEnv(parameters, runtimeTls);
         _state.MarkOk(step, $"TLS: {parameters.TlsMode}, N={parameters.NodeCount}");
     }

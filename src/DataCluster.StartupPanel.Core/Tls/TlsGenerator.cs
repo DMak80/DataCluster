@@ -16,6 +16,8 @@ public static class TlsGenerator
     public const int CaKeyBits = 4096;
     public const int LeafKeyBits = 2048;
     public const int Days = 3650;
+    public const string BootstrapCaCn = "datacluster-bootstrap-ca";
+    public const int BootstrapDays = 1;
 
     /// <summary>DNS-имена SAN серверного серта (1:1 с deploy/tls/gen.sh).</summary>
     public static readonly string[] ServerSanDns =
@@ -84,6 +86,47 @@ public static class TlsGenerator
             ClientCertPem: clientCert.ExportCertificatePem(),
             ClientKeyPem: clientRsa.ExportPkcs8PrivateKeyPem(),
             CaKeyPem: caRsa.ExportPkcs8PrivateKeyPem());
+    }
+
+    /// <summary>Временный бутстрап-материал прогона (arch/startup-panel/04-tls-zip.md §1):
+    /// CA CN `datacluster-bootstrap-ca` (RSA 4096, самоподписанный, 1 день) и
+    /// клиентский серт CN `seed`, EKU clientAuth (RSA 2048, 1 день), без SAN.
+    /// Генерируется каждым стартом; только в памяти прогона; в ZIP не входит.</summary>
+    public static BootstrapTlsPackage GenerateBootstrap()
+    {
+        var now = DateTimeOffset.UtcNow;
+        var notBefore = now.AddMinutes(-5);
+        var notAfter = notBefore.AddDays(BootstrapDays);
+
+        using var caRsa = RSA.Create(CaKeyBits);
+        var caRequest = new CertificateRequest(
+            $"CN={BootstrapCaCn}", caRsa, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
+        caRequest.CertificateExtensions.Add(
+            new X509BasicConstraintsExtension(true, false, 0, true));
+        caRequest.CertificateExtensions.Add(new X509KeyUsageExtension(
+            X509KeyUsageFlags.KeyCertSign | X509KeyUsageFlags.CrlSign, critical: true));
+        using var caCert = caRequest.CreateSelfSigned(notBefore, notAfter);
+
+        using var clientRsa = RSA.Create(LeafKeyBits);
+        var clientRequest = new CertificateRequest(
+            $"CN={ClientCn}", clientRsa, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
+        clientRequest.CertificateExtensions.Add(
+            new X509BasicConstraintsExtension(false, false, 0, true));
+        clientRequest.CertificateExtensions.Add(new X509KeyUsageExtension(
+            X509KeyUsageFlags.DigitalSignature | X509KeyUsageFlags.KeyEncipherment,
+            critical: true));
+        clientRequest.CertificateExtensions.Add(
+            new X509EnhancedKeyUsageExtension([new Oid("1.3.6.1.5.5.7.3.2")], critical: false));
+        using var clientCert = clientRequest.Create(
+            caCert.SubjectName,
+            X509SignatureGenerator.CreateForRSA(caRsa, RSASignaturePadding.Pkcs1),
+            notBefore, notAfter, GenerateSerial());
+
+        return new BootstrapTlsPackage(
+            BootstrapCaCertPem: caCert.ExportCertificatePem(),
+            BootstrapCaKeyPem: caRsa.ExportPkcs8PrivateKeyPem(),
+            BootstrapClientCertPem: clientCert.ExportCertificatePem(),
+            BootstrapClientKeyPem: clientRsa.ExportPkcs8PrivateKeyPem());
     }
 
     /// <summary>Самоподписанный HTTPS-серт панели под текущий docker-хост

@@ -140,6 +140,83 @@ public class TlsGeneratorTests
         ReadCert(first.PanelCertPem!).SerialNumber.Should().NotBe(ReadCert(second.PanelCertPem!).SerialNumber);
     }
 
+    [Fact]
+    public void GenerateBootstrap_Ca_IsCanonicalAndOneDay()
+    {
+        var bootstrap = TlsGenerator.GenerateBootstrap();
+        var ca = ReadCert(bootstrap.BootstrapCaCertPem);
+
+        ca.Subject.Should().Be("CN=datacluster-bootstrap-ca");
+        ca.Extensions.OfType<X509BasicConstraintsExtension>().Single()
+            .CertificateAuthority.Should().BeTrue();
+        ca.Extensions.OfType<X509KeyUsageExtension>().Single().KeyUsages
+            .Should().HaveFlag(X509KeyUsageFlags.KeyCertSign);
+        (ca.NotAfter - ca.NotBefore).Should().Be(TimeSpan.FromDays(1));
+        bootstrap.BootstrapCaKeyPem.Should().Contain("PRIVATE KEY");
+        using var rsa = RSA.Create();
+        rsa.ImportFromPem(bootstrap.BootstrapCaKeyPem);
+        rsa.KeySize.Should().Be(4096);
+        Validates(ca, ca).Should().BeTrue("временный CA самоподписан");
+    }
+
+    [Fact]
+    public void GenerateBootstrap_ClientCert_IsCanonicalAndOneDay()
+    {
+        var bootstrap = TlsGenerator.GenerateBootstrap();
+        var client = ReadCert(bootstrap.BootstrapClientCertPem);
+
+        client.Subject.Should().Be("CN=seed");
+        client.Extensions.OfType<X509EnhancedKeyUsageExtension>().Single()
+            .EnhancedKeyUsages.Cast<Oid>().Select(o => o.Value)
+            .Should().Contain("1.3.6.1.5.5.7.3.2");
+        client.Extensions.OfType<X509SubjectAlternativeNameExtension>().Should().BeEmpty();
+        client.Extensions.OfType<X509BasicConstraintsExtension>().Single()
+            .CertificateAuthority.Should().BeFalse();
+        (client.NotAfter - client.NotBefore).Should().Be(TimeSpan.FromDays(1));
+        bootstrap.BootstrapClientKeyPem.Should().Contain("PRIVATE KEY");
+        using var rsa = RSA.Create();
+        rsa.ImportFromPem(bootstrap.BootstrapClientKeyPem);
+        rsa.KeySize.Should().Be(2048);
+    }
+
+    [Fact]
+    public void GenerateBootstrap_ClientCert_ValidatesAgainstBootstrapCa_NotInstallCa()
+    {
+        var bootstrap = TlsGenerator.GenerateBootstrap();
+        var ca = ReadCert(bootstrap.BootstrapCaCertPem);
+        var client = ReadCert(bootstrap.BootstrapClientCertPem);
+
+        Validates(ca, client).Should().BeTrue("клиентский серт подписан временным CA");
+        Validates(ReadCert(TlsGenerator.Generate().CaPem), client)
+            .Should().BeFalse("временный серт не валидируется install CA контура");
+    }
+
+    [Fact]
+    public void GenerateBootstrap_IsFreshEveryCall()
+    {
+        var first = TlsGenerator.GenerateBootstrap();
+        var second = TlsGenerator.GenerateBootstrap();
+
+        ReadCert(first.BootstrapCaCertPem).SerialNumber
+            .Should().NotBe(ReadCert(second.BootstrapCaCertPem).SerialNumber);
+        ReadCert(first.BootstrapClientCertPem).SerialNumber
+            .Should().NotBe(ReadCert(second.BootstrapClientCertPem).SerialNumber);
+    }
+
+    private static bool Validates(X509Certificate2 ca, X509Certificate2 leaf)
+    {
+        using var chain = new X509Chain
+        {
+            ChainPolicy = new X509ChainPolicy
+            {
+                TrustMode = X509ChainTrustMode.CustomRootTrust,
+                RevocationMode = X509RevocationMode.NoCheck,
+                CustomTrustStore = { ca },
+            },
+        };
+        return chain.Build(leaf);
+    }
+
     private static X509Certificate2 ReadCert(string pem)
     {
         var base64 = string.Concat(pem
