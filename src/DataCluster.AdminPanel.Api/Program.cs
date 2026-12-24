@@ -22,11 +22,14 @@ var panelTlsStore = new PanelTlsStore();
 var builder = WebApplication.CreateBuilder(args);
 
 // ADMINPANEL_ETCD__ENDPOINTS__0 → AdminPanel:Etcd:Endpoints:0 (корень AdminPanel: сохраняется).
+// ADMINPANEL_API__ENDPOINTS__0 → AdminPanel:Api:Endpoints:0; ADMINPANEL_API__TLS__CLIENT_* → AdminPanel:Api:Tls:* (корень AdminPanel: сохраняется).
 builder.Configuration.AddAdminPanelEnvironment();
 
 builder.Services.Configure<EtcdOptions>(builder.Configuration.GetSection("AdminPanel:Etcd"));
 builder.Services.Configure<WorkerApiOptions>(builder.Configuration.GetSection("AdminPanel:Workers"));
 builder.Services.Configure<AuthOptions>(builder.Configuration.GetSection("AdminPanel:Auth"));
+builder.Services.Configure<ApiOptions>(builder.Configuration.GetSection("AdminPanel:Api"));
+builder.Services.Configure<ApiTlsOptions>(builder.Configuration.GetSection("AdminPanel:Api:Tls"));
 
 builder.Services.AddSingleton(TimeProvider.System);
 builder.Services.AddSingleton(panelTlsStore);
