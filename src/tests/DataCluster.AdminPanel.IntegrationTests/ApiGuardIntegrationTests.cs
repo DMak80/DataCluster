@@ -10,7 +10,9 @@ public class ApiGuardIntegrationTests(EtcdContainerFixture fixture) : IClassFixt
     {
         try
         {
-            await using var factory = new PanelFactory(fixture.Endpoint);
+            await using var agent = await FakeEtcdNodeAgent.StartAsync(
+                fixture.ServerCertPem, fixture.ServerKeyPem, fixture.CaPem, new FakeAdminPanelBackend(fixture.Keys));
+            await using var factory = new PanelFactory(agent.Url, fixture);
             await factory.EnsureRefreshedAsync(TestContext.Current.CancellationToken);
             using var client = factory.CreateClient(new Microsoft.AspNetCore.Mvc.Testing.WebApplicationFactoryClientOptions
             {

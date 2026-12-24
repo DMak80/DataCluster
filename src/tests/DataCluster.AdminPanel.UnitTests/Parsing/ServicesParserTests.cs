@@ -1,5 +1,5 @@
+using DataCluster.AdminPanel.Core;
 using DataCluster.AdminPanel.Etcd.Parsing;
-using DataCluster.Shared.Etcd.Client;
 
 namespace DataCluster.AdminPanel.UnitTests;
 
@@ -10,10 +10,10 @@ public class ServicesParserTests
     {
         var parsed = ServicesParser.Parse(
         [
-            new Kv("/settings/services/adminpanel/api-client", "true", 1),
-            new Kv("/settings/services/other/api-client", "false", 2),
-            new Kv("/settings/services/other/image", "x", 3),
-            new Kv("/settings/services/bad/api-client", "maybe", 4),
+            new PanelKey("/settings/services/adminpanel/api-client", "true", 1),
+            new PanelKey("/settings/services/other/api-client", "false", 2),
+            new PanelKey("/settings/services/other/image", "x", 3),
+            new PanelKey("/settings/services/bad/api-client", "maybe", 4),
         ]);
 
         parsed.ApiClientServices.Should().Equal("adminpanel");

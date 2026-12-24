@@ -2,7 +2,6 @@ using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
 using System.Text.Json;
 using DataCluster.AdminPanel.Core;
-using DataCluster.Shared.Etcd.Client;
 
 namespace DataCluster.AdminPanel.Etcd.Parsing;
 
@@ -20,7 +19,7 @@ public sealed record WorkerCertParseResult(
 /// </summary>
 public static class WorkerCertParser
 {
-    public static WorkerCertParseResult Parse(string key, Kv? kv, bool extractClientCa = false)
+    public static WorkerCertParseResult Parse(string key, PanelKey? kv, bool extractClientCa = false)
     {
         if (kv is null)
             return new(null, null, null, null);

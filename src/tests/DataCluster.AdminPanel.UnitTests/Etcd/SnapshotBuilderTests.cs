@@ -1,6 +1,5 @@
 using DataCluster.AdminPanel.Core;
 using DataCluster.AdminPanel.Etcd;
-using DataCluster.Shared.Etcd.Client;
 
 namespace DataCluster.AdminPanel.UnitTests;
 

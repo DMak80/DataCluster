@@ -1,6 +1,5 @@
 using DataCluster.AdminPanel.Api.Inspection;
 using DataCluster.AdminPanel.Core;
-using DataCluster.Shared.Etcd.Client;
 
 namespace DataCluster.AdminPanel.UnitTests;
 
@@ -14,7 +13,7 @@ public class EtcdMapperTests
         {
             EtcdStatus = TestSnapshots.HealthyEtcd(at, alive: 1, total: 2) with
             {
-                Alarms = [new EtcdAlarm(42, EtcdAlarmType.NoSpace)],
+                Alarms = [new PanelAlarm(42, PanelAlarmType.NoSpace)],
             },
         };
 

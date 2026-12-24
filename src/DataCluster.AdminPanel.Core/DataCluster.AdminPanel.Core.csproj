@@ -5,7 +5,6 @@
 
     <ItemGroup>
         <ProjectReference Include="..\DataCluster.Shared.Core\DataCluster.Shared.Core.csproj"/>
-        <ProjectReference Include="..\DataCluster.Shared.Etcd\DataCluster.Shared.Etcd.csproj"/>
     </ItemGroup>
 
     <ItemGroup>

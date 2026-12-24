@@ -3,6 +3,7 @@ using DataCluster.AdminPanel.Core;
 using DataCluster.AdminPanel.Core.Alerting;
 using DataCluster.AdminPanel.Core.Alerting.Rules;
 using DataCluster.AdminPanel.Etcd;
+using DataCluster.AdminPanel.Etcd.Api;
 using DataCluster.AdminPanel.Etcd.Discovery;
 using DataCluster.AdminPanel.Etcd.Settings;
 using DataCluster.AdminPanel.Etcd.Workers;
@@ -20,7 +21,7 @@ public class WorkerApiIntegrationTests(EtcdContainerFixture fixture) : IClassFix
         try
         {
             await using var agent = await FakeEtcdNodeAgent.StartAsync(
-                fixture.ServerCertPem, fixture.ServerKeyPem, fixture.CaPem);
+                fixture.ServerCertPem, fixture.ServerKeyPem, fixture.CaPem, new FakeAdminPanelBackend(fixture.Keys));
             var discovery = new DiscoveryStore();
             discovery.Replace([new WorkerEndpoint("etcd-node-1", agent.Url, 1759330000)]);
 
@@ -31,27 +32,15 @@ public class WorkerApiIntegrationTests(EtcdContainerFixture fixture) : IClassFix
                 NullLogger<PanelSettingsRefresher>.Instance);
             (await settingsRefresher.RefreshOnceAsync(TestContext.Current.CancellationToken)).IsSuccess.Should().BeTrue();
 
+            using var provider = PanelApiTestKit.Provider(fixture.ClientCertPem, fixture.ClientKeyPem, fixture.CaPem);
+            var gateway = PanelApiTestKit.Gateway(discovery, provider);
+            var data = new AdminPanelDataGateway(gateway);
             var store = new SnapshotStore();
             var snapshotRefresher = new SnapshotRefresher(
-                fixture.NewGateway(), new AlertEngine([new WorkerApiUnreachableRule()]), store, new EtcdNodeHealthStore(), discovery,
-                Options.Create(new EtcdOptions { Endpoints = [fixture.Endpoint] }),
+                data, new AlertEngine([new WorkerApiUnreachableRule()]), store, new EtcdNodeHealthStore(), discovery,
+                Options.Create(new EtcdOptions { RefreshIntervalSeconds = 1 }),
                 TimeProvider.System, NullLogger<SnapshotRefresher>.Instance);
             (await snapshotRefresher.RefreshOnceAsync(TestContext.Current.CancellationToken)).IsSuccess.Should().BeTrue();
-
-            var material = new WorkerTlsMaterial(
-                Options.Create(new ApiTlsOptions
-                {
-                    ClientCert = fixture.ClientCertPem,
-                    ClientKey = fixture.ClientKeyPem,
-                    ClientCaPem = fixture.CaPem,
-                }),
-                NullLogger<WorkerTlsMaterial>.Instance);
-            var services = new ServiceCollection();
-            services.AddHttpClient(WorkerApiGateway.HttpClientName)
-                .ConfigurePrimaryHttpMessageHandler(() => new WorkerTlsHandler(material));
-            await using var provider = services.BuildServiceProvider();
-            var gateway = new WorkerApiGateway(
-                Options.Create(new WorkerApiOptions()), provider.GetRequiredService<IHttpClientFactory>(), discovery);
 
             var restart = await gateway.SendToAsync(
                 "etcd-node-1", HttpMethod.Post, "/api/restart", null, "ops", TestContext.Current.CancellationToken);
@@ -83,9 +72,9 @@ public class WorkerApiIntegrationTests(EtcdContainerFixture fixture) : IClassFix
                 "etcd-node-1", HttpMethod.Post, "/api/restart", null, null, TestContext.Current.CancellationToken);
             await wrongCall.Should().ThrowAsync<WorkerApiUnavailableException>();
 
-            // Пустой последний список discovery → мутации 503 + critical-алерт target etcdnode.
+            // Пустой последний список discovery → API недоступен: тик неуспешен, но алерт target etcdnode.
             discovery.Replace([]);
-            (await snapshotRefresher.RefreshOnceAsync(TestContext.Current.CancellationToken)).IsSuccess.Should().BeTrue();
+            (await snapshotRefresher.RefreshOnceAsync(TestContext.Current.CancellationToken)).IsSuccess.Should().BeFalse();
             store.Current!.Alerts.Should().Contain(a => a.Id == "worker-api-unreachable:etcdnode");
 
             var commands = new WorkerCommands(gateway);

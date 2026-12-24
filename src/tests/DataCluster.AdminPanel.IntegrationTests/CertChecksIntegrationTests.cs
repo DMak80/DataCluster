@@ -2,6 +2,7 @@ using DataCluster.AdminPanel.Api.Certs;
 using DataCluster.AdminPanel.Core;
 using DataCluster.AdminPanel.Core.Alerting;
 using DataCluster.AdminPanel.Etcd;
+using DataCluster.AdminPanel.Etcd.Api;
 using DataCluster.AdminPanel.Etcd.Discovery;
 using DataCluster.AdminPanel.Etcd.Settings;
 using DataCluster.AdminPanel.Etcd.Workers;
@@ -17,6 +18,8 @@ public class CertChecksIntegrationTests(EtcdContainerFixture fixture) : IClassFi
     {
         try
         {
+            await using var agent = await FakeEtcdNodeAgent.StartAsync(
+                fixture.ServerCertPem, fixture.ServerKeyPem, fixture.CaPem, new FakeAdminPanelBackend(fixture.Keys));
             var settings = new PanelSettingsStore();
             var settingsRefresher = new PanelSettingsRefresher(
                 fixture.NewGateway(), settings,
@@ -24,10 +27,15 @@ public class CertChecksIntegrationTests(EtcdContainerFixture fixture) : IClassFi
                 NullLogger<PanelSettingsRefresher>.Instance);
             (await settingsRefresher.RefreshOnceAsync(TestContext.Current.CancellationToken)).IsSuccess.Should().BeTrue();
 
+            var discovery = new DiscoveryStore();
+            discovery.Replace([new WorkerEndpoint("etcd-node-1", agent.Url, 1759330000)]);
+            using var provider = PanelApiTestKit.Provider(fixture.ClientCertPem, fixture.ClientKeyPem, fixture.CaPem);
+            var gateway = PanelApiTestKit.Gateway(discovery, provider);
+            var data = new AdminPanelDataGateway(gateway);
             var store = new SnapshotStore();
             var snapshotRefresher = new SnapshotRefresher(
-                fixture.NewGateway(), new AlertEngine([]), store, new EtcdNodeHealthStore(), new DiscoveryStore(),
-                Options.Create(new EtcdOptions { Endpoints = [fixture.Endpoint] }),
+                data, new AlertEngine([]), store, new EtcdNodeHealthStore(), discovery,
+                Options.Create(new EtcdOptions { RefreshIntervalSeconds = 1 }),
                 TimeProvider.System, NullLogger<SnapshotRefresher>.Instance);
             (await snapshotRefresher.RefreshOnceAsync(TestContext.Current.CancellationToken)).IsSuccess.Should().BeTrue();
 

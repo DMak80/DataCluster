@@ -1,12 +1,12 @@
 using System.Diagnostics;
 using DataCluster.AdminPanel.Core;
 using DataCluster.AdminPanel.Core.Alerting;
+using DataCluster.AdminPanel.Etcd.Api;
 using DataCluster.AdminPanel.Etcd.Discovery;
 using DataCluster.AdminPanel.Etcd.Parsing;
 using DataCluster.AdminPanel.Etcd.Workers;
 using DataCluster.Shared.Core;
 using DataCluster.Shared.Core.HealthChecks;
-using DataCluster.Shared.Etcd.Client;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
@@ -20,7 +20,7 @@ namespace DataCluster.AdminPanel.Etcd;
 /// Отказ тика не затирает прежние данные, только EtcdStatus и счётчик отказов.
 /// </summary>
 public sealed class SnapshotRefresher(
-    IEtcdGateway gateway,
+    IAdminPanelDataGateway data,
     IAlertEngine alertEngine,
     ISnapshotStore store,
     IEtcdNodeHealthStore healthStore,
@@ -33,10 +33,9 @@ public sealed class SnapshotRefresher(
     private bool _inited;
     private bool _working;
     private Result _statusError = Result.Success();
-    private bool _endpointsWarned;
-    private Dictionary<string, IReadOnlyList<Kv>>? _lastRead;
+    private Dictionary<string, IReadOnlyList<PanelKey>>? _lastRead;
     private (ulong Id, string? Name, string PeerUrls, string ClientUrls, bool IsLearner)[]? _lastMemberFacts;
-    private IReadOnlyList<EtcdAlarm>? _lastAlarms;
+    private IReadOnlyList<PanelAlarm>? _lastAlarms;
     private (string Url, bool Reachable, string? Version, ulong? LeaderMemberId, ulong? RaftTerm, string Errors)[]? _lastStatusFacts;
 
     public bool Inited => _inited;
@@ -65,70 +64,46 @@ public sealed class SnapshotRefresher(
     /// <summary>Ядро одного тика — публично для unit/integration-тестов.</summary>
     public async Task<Result> RefreshOnceAsync(CancellationToken ct)
     {
-        var endpoints = options.Value.Endpoints.Where(IsValidEndpoint).ToArray();
-        if (!_endpointsWarned && endpoints.Length == 0)
-        {
-            logger.LogWarning("AdminPanel:Etcd:Endpoints is not set or invalid — etcd data unavailable");
-            _endpointsWarned = true;
-        }
-
         var now = time.GetUtcNow();
         var discovered = discovery.Current;
         var previous = store.Current;
-        if (endpoints.Length == 0)
-            return FailTick(previous, [], now, "AdminPanel:Etcd:Endpoints is not set or invalid");
 
-        var statuses = await Task.WhenAll(endpoints.Select(e => StatusOfAsync(e, ct)));
+        var started = Stopwatch.GetTimestamp();
+        var maintenance = await data.ReadMaintenanceAsync(ct);
+        var latencyMs = Stopwatch.GetElapsedTime(started).TotalMilliseconds;
+        if (!maintenance.IsSuccess)
+            return FailTick(previous, [], now, "EtcdNode cluster maintenance API unavailable", discovered);
+        var statuses = maintenance.Value.Select(m => ToEndpoint(m, latencyMs)).ToArray();
         var alive = statuses.Where(s => s.Reachable).ToArray();
         if (alive.Length == 0)
-            return FailTick(previous, statuses, now, "no alive etcd endpoints");
+            return FailTick(previous, statuses, now, "no alive etcd endpoints", discovered);
 
         var active = alive.FirstOrDefault(e => e.Url == _activeEndpoint) ?? alive[0];
         _activeEndpoint = active.Url;
-        var aliveUrls = alive.Select(e => e.Url).ToArray();
 
-        var configTask = ReadPrefixAsync(aliveUrls, active.Url, "/etcd/config", ct);
-        var nodesTask = ReadPrefixAsync(aliveUrls, active.Url, "/etcd/nodes/", ct);
-        var snapshotsTask = ReadPrefixAsync(aliveUrls, active.Url, "/etcd/snapshots", ct);
-        var serverCertTask = ReadPrefixAsync(aliveUrls, active.Url, "/workers/api_tls/etcdnode", ct);
-        var clientsTask = ReadPrefixAsync(aliveUrls, active.Url, "/workers/api_tls/clients/", ct);
-        var servicesTask = ReadPrefixAsync(aliveUrls, active.Url, "/settings/services/", ct);
-        var membersTask = WithFailoverAsync(aliveUrls, active.Url, (ep, t) => gateway.MemberListAsync(ep, t), ct);
-        var alarmsTask = WithFailoverAsync(aliveUrls, active.Url, (ep, t) => gateway.AlarmAsync(ep, t), ct);
-
-        var config = await configTask;
-        var nodes = await nodesTask;
-        var snapshots = await snapshotsTask;
-        var serverCert = await serverCertTask;
-        var clients = await clientsTask;
-        var services = await servicesTask;
+        var keysTask = data.ReadKeysAsync(PanelKeyPrefixes.All, ct);
+        var membersTask = data.ReadMembersAsync(ct);
+        var alarmsTask = data.ReadAlarmsAsync(ct);
+        await Task.WhenAll(keysTask, membersTask, alarmsTask);
+        var keys = await keysTask;
         var members = await membersTask;
         var alarms = await alarmsTask;
 
-        if (!config.IsSuccess || !nodes.IsSuccess || !snapshots.IsSuccess
-            || !serverCert.IsSuccess || !clients.IsSuccess || !services.IsSuccess)
-            return FailTick(previous, statuses, now, "etcd KV reads failed");
+        if (!keys.IsSuccess)
+            return FailTick(previous, statuses, now,
+                "EtcdNode keys API read failed: " + keys.Error!.Message, discovered);
 
-        var reads = new (string Prefix, IReadOnlyList<Kv> Items)[]
-        {
-            ("/etcd/config", config.Value),
-            ("/etcd/nodes/", nodes.Value),
-            ("/etcd/snapshots", snapshots.Value),
-            ("/workers/api_tls/etcdnode", serverCert.Value),
-            ("/workers/api_tls/clients/", clients.Value),
-            ("/settings/services/", services.Value),
-        };
-        IReadOnlyList<EtcdMember> appliedMembers = members.IsSuccess ? members.Value : [];
-        IReadOnlyList<EtcdAlarm> appliedAlarms = alarms.IsSuccess ? alarms.Value : [];
+        IReadOnlyList<PanelMember> appliedMembers = members.IsSuccess ? members.Value : [];
+        IReadOnlyList<PanelAlarm> appliedAlarms = alarms.IsSuccess ? alarms.Value : [];
 
         var quorumSuspected = alive.All(a => a.LeaderMemberId is not > 0 || a.RaftTerm is not > 0)
             || alive.Any(a => a.Errors.Any(IsRaftError));
 
         var metaErrors = new List<string>();
         if (!members.IsSuccess)
-            metaErrors.Add("member/list: " + members.Error!.Message);
+            metaErrors.Add("cluster/members: " + members.Error!.Message);
         if (!alarms.IsSuccess)
-            metaErrors.Add("alarm: " + alarms.Error!.Message);
+            metaErrors.Add("cluster/alarms: " + alarms.Error!.Message);
         EtcdEndpoint[] patchedStatuses = statuses;
         if (metaErrors.Count > 0)
         {
@@ -146,6 +121,23 @@ public sealed class SnapshotRefresher(
             quorumSuspected,
             now,
             0);
+
+        var items = keys.Value.Items;
+        var configItems = Prefix(items, "/etcd/config");
+        var nodeItems = Prefix(items, "/etcd/nodes/");
+        var snapshotItems = Prefix(items, "/etcd/snapshots");
+        var serverCertItems = Prefix(items, "/workers/api_tls/etcdnode");
+        var clientItems = Prefix(items, "/workers/api_tls/clients/");
+        var serviceItems = Prefix(items, "/settings/services/");
+        var reads = new (string Prefix, IReadOnlyList<PanelKey> Items)[]
+        {
+            ("/etcd/config", configItems),
+            ("/etcd/nodes/", nodeItems),
+            ("/etcd/snapshots", snapshotItems),
+            ("/workers/api_tls/etcdnode", serverCertItems),
+            ("/workers/api_tls/clients/", clientItems),
+            ("/settings/services/", serviceItems),
+        };
 
         if (previous is { } lastApplied && TickUnchanged(reads, appliedMembers, appliedAlarms, statuses))
         {
@@ -165,13 +157,13 @@ public sealed class SnapshotRefresher(
             return Finish(Result.Success(), working: true);
         }
 
-        var configKv = config.Value.FirstOrDefault(k => k.Key == "/etcd/config");
-        var (domain, domainErrors) = EtcdDomainParser.Parse(configKv, nodes.Value);
+        var configKv = configItems.FirstOrDefault(k => k.Key == "/etcd/config");
+        var (domain, domainErrors) = EtcdDomainParser.Parse(configKv, nodeItems);
         var (export, exportErrors) = EtcdSnapshotsParser.Parse(
-            snapshots.Value.FirstOrDefault(k => k.Key == "/etcd/snapshots"));
-        var serverCertKv = serverCert.Value.FirstOrDefault(k => k.Key == "/workers/api_tls/etcdnode");
+            snapshotItems.FirstOrDefault(k => k.Key == "/etcd/snapshots"));
+        var serverCertKv = serverCertItems.FirstOrDefault(k => k.Key == "/workers/api_tls/etcdnode");
         var serverCertParsed = WorkerCertParser.Parse("/workers/api_tls/etcdnode", serverCertKv, extractClientCa: true);
-        var servicesParsed = ServicesParser.Parse(services.Value);
+        var servicesParsed = ServicesParser.Parse(serviceItems);
 
         var certs = new List<WorkerCertEntry>();
         if (serverCertParsed.Cert is { } serverCertValue)
@@ -179,7 +171,7 @@ public sealed class SnapshotRefresher(
         var certErrors = new List<KeyParseError>();
         if (serverCertParsed.Error is { } serverError)
             certErrors.Add(serverError);
-        foreach (var kv in clients.Value)
+        foreach (var kv in clientItems)
         {
             var name = kv.Key[(kv.Key.LastIndexOf('/') + 1)..];
             var parsed = WorkerCertParser.Parse(kv.Key, kv);
@@ -190,6 +182,7 @@ public sealed class SnapshotRefresher(
         }
 
         var parseErrors = new List<KeyParseError>();
+        parseErrors.AddRange(keys.Value.Errors);
         parseErrors.AddRange(domainErrors);
         parseErrors.AddRange(exportErrors);
         parseErrors.AddRange(servicesParsed.Errors);
@@ -214,42 +207,31 @@ public sealed class SnapshotRefresher(
         return Finish(Result.Success(), working: true);
     }
 
-    private Task<Result<IReadOnlyList<Kv>>> ReadPrefixAsync(
-        string[] aliveUrls, string activeUrl, string prefix, CancellationToken ct)
-        => WithFailoverAsync(aliveUrls, activeUrl, (ep, token) => gateway.RangeAsync(ep, prefix, token), ct);
+    private static IReadOnlyList<PanelKey> Prefix(IReadOnlyList<PanelKey> items, string prefix)
+        => [.. items.Where(k => k.Key.StartsWith(prefix, StringComparison.Ordinal))];
 
-    private async Task<EtcdEndpoint> StatusOfAsync(string endpoint, CancellationToken ct)
-    {
-        var started = Stopwatch.GetTimestamp();
-        var result = await gateway.StatusAsync(endpoint, ct);
-        var latencyMs = Stopwatch.GetElapsedTime(started).TotalMilliseconds;
-        return result.IsSuccess
-            ? new EtcdEndpoint(endpoint, true, latencyMs, result.Value.Version, result.Value.DbSizeBytes,
-                result.Value.LeaderMemberId, result.Value.RaftIndex, result.Value.RaftTerm, [])
-            : new EtcdEndpoint(endpoint, false, null, null, null, null, null, null, [result.Error!.Message]);
-    }
-
-    private static async Task<Result<T>> WithFailoverAsync<T>(
-        string[] aliveUrls,
-        string activeUrl,
-        Func<string, CancellationToken, Task<Result<T>>> call,
-        CancellationToken ct)
-    {
-        var result = await EtcdEndpointFailover.CallAsync(
-            aliveUrls, call, ct, Math.Max(Array.IndexOf(aliveUrls, activeUrl), 0));
-        return result.IsSuccess
-            ? result
-            : Result<T>.Failed(new EtcdUnreachableException(
-                $"all alive endpoints failed to answer: {result.Error!.Message}"));
-    }
+    private static EtcdEndpoint ToEndpoint(MaintenanceMember m, double latencyMs)
+        => m.Reachable
+            ? new EtcdEndpoint(
+                m.Endpoint,
+                true,
+                latencyMs,
+                m.Version,
+                m.DbSizeBytes,
+                m.Leader ? m.Id : null,
+                null,
+                m.RaftTerm,
+                m.Errors)
+            : new EtcdEndpoint(m.Endpoint, false, null, null, null, null, null, null, m.Errors);
 
     private Result FailTick(
         EtcdSnapshot? previous,
         IReadOnlyList<EtcdEndpoint> statuses,
         DateTimeOffset now,
-        string reason)
+        string reason,
+        IReadOnlyList<WorkerEndpoint> discovered)
     {
-        var error = Result.Failed(new EtcdUnreachableException(reason));
+        var error = Result.Failed(new InvalidOperationException(reason));
         var etcd = new EtcdStatus(
             false,
             statuses,
@@ -267,8 +249,8 @@ public sealed class SnapshotRefresher(
             previous?.WorkerCerts ?? [],
             previous?.ApiClientServices ?? [],
             previous?.ServerClientCaPem,
-            previous?.WorkerEndpoints ?? [],
-            LiveHealth(previous?.WorkerEndpoints ?? [], healthStore.Current),
+            discovered,
+            LiveHealth(discovered, healthStore.Current),
             [],
             previous?.ParseErrors ?? []);
         store.Replace(failed with
@@ -287,9 +269,9 @@ public sealed class SnapshotRefresher(
     }
 
     private void RememberTick(
-        (string Prefix, IReadOnlyList<Kv> Items)[] reads,
-        IReadOnlyList<EtcdMember> members,
-        IReadOnlyList<EtcdAlarm> alarms,
+        (string Prefix, IReadOnlyList<PanelKey> Items)[] reads,
+        IReadOnlyList<PanelMember> members,
+        IReadOnlyList<PanelAlarm> alarms,
         IReadOnlyList<EtcdEndpoint> statuses)
     {
         _lastRead = reads.ToDictionary(r => r.Prefix, r => r.Items);
@@ -301,13 +283,13 @@ public sealed class SnapshotRefresher(
     private static (string Url, bool Reachable, string? Version, ulong? LeaderMemberId, ulong? RaftTerm, string Errors) StatusFact(EtcdEndpoint e)
         => (e.Url, e.Reachable, e.Version, e.LeaderMemberId, e.RaftTerm, string.Join(";", e.Errors));
 
-    private static (ulong Id, string? Name, string PeerUrls, string ClientUrls, bool IsLearner) MemberFact(EtcdMember m)
+    private static (ulong Id, string? Name, string PeerUrls, string ClientUrls, bool IsLearner) MemberFact(PanelMember m)
         => (m.Id, m.Name, string.Join(",", m.PeerUrls), string.Join(",", m.ClientUrls), m.IsLearner);
 
     private bool TickUnchanged(
-        (string Prefix, IReadOnlyList<Kv> Items)[] reads,
-        IReadOnlyList<EtcdMember> members,
-        IReadOnlyList<EtcdAlarm> alarms,
+        (string Prefix, IReadOnlyList<PanelKey> Items)[] reads,
+        IReadOnlyList<PanelMember> members,
+        IReadOnlyList<PanelAlarm> alarms,
         IReadOnlyList<EtcdEndpoint> statuses)
     {
         if (_lastRead is null || _lastMemberFacts is null || _lastAlarms is null || _lastStatusFacts is null)
@@ -328,11 +310,6 @@ public sealed class SnapshotRefresher(
         var live = endpoints.Select(e => e.InstanceId).ToHashSet(StringComparer.Ordinal);
         return [.. (health ?? []).Where(h => live.Contains(h.InstanceId))];
     }
-
-    private static bool IsValidEndpoint(string endpoint)
-        => Uri.TryCreate(endpoint, UriKind.Absolute, out var uri)
-            && uri.Scheme is "http" or "https"
-            && !string.IsNullOrEmpty(uri.Host);
 
     private double EffectiveIntervalSeconds()
     {

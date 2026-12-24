@@ -1,6 +1,7 @@
 using DataCluster.AdminPanel.Core;
 using DataCluster.AdminPanel.Core.Alerting;
 using DataCluster.AdminPanel.Etcd;
+using DataCluster.AdminPanel.Etcd.Api;
 using DataCluster.AdminPanel.Etcd.Discovery;
 using DataCluster.AdminPanel.Etcd.Workers;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -14,21 +15,26 @@ public class EtcdSnapshotIntegrationTests(EtcdContainerFixture fixture)
     [Fact]
     public async Task Refresher_Reads_SeededEtcd()
     {
-        var store = new SnapshotStore();
-        var discovery = new DiscoveryStore();
-        discovery.Replace([new WorkerEndpoint("etcd-node-1", "https://etcd-node-1:8080", 1)]);
-        var refresher = new SnapshotRefresher(
-            fixture.NewGateway(),
-            new AlertEngine([]),
-            store,
-            new EtcdNodeHealthStore(),
-            discovery,
-            Options.Create(new EtcdOptions { Endpoints = [fixture.Endpoint] }),
-            TimeProvider.System,
-            NullLogger<SnapshotRefresher>.Instance);
-
         try
         {
+            await using var agent = await FakeEtcdNodeAgent.StartAsync(
+                fixture.ServerCertPem, fixture.ServerKeyPem, fixture.CaPem, new FakeAdminPanelBackend(fixture.Keys));
+            var store = new SnapshotStore();
+            var discovery = new DiscoveryStore();
+            discovery.Replace([new WorkerEndpoint("etcd-node-1", agent.Url, 1)]);
+            using var provider = PanelApiTestKit.Provider(fixture.ClientCertPem, fixture.ClientKeyPem, fixture.CaPem);
+            var gateway = PanelApiTestKit.Gateway(discovery, provider);
+            var data = new AdminPanelDataGateway(gateway);
+            var refresher = new SnapshotRefresher(
+                data,
+                new AlertEngine([]),
+                store,
+                new EtcdNodeHealthStore(),
+                discovery,
+                Options.Create(new EtcdOptions { RefreshIntervalSeconds = 1 }),
+                TimeProvider.System,
+                NullLogger<SnapshotRefresher>.Instance);
+
             var result = await refresher.RefreshOnceAsync(TestContext.Current.CancellationToken);
 
             result.IsSuccess.Should().BeTrue(result.Error?.Message);

@@ -4,7 +4,6 @@ using DataCluster.AdminPanel.Core;
 using DataCluster.AdminPanel.Etcd;
 using DataCluster.AdminPanel.Etcd.Parsing;
 using DataCluster.AdminPanel.Etcd.Workers;
-using DataCluster.Shared.Etcd.Client;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 
@@ -27,7 +26,7 @@ public class CertificateCheckServiceTests
             updated_unix = updated,
             updated_by = "etcdnode",
         });
-        var parsed = WorkerCertParser.Parse($"/workers/api_tls/{name}", new Kv($"/workers/api_tls/{name}", json, 1));
+        var parsed = WorkerCertParser.Parse($"/workers/api_tls/{name}", new PanelKey($"/workers/api_tls/{name}", json, 1));
         return new WorkerCertEntry(name, parsed.Cert!, parsed.RawData);
     }
 

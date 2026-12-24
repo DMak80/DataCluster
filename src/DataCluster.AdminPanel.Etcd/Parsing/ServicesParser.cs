@@ -1,5 +1,4 @@
 using DataCluster.AdminPanel.Core;
-using DataCluster.Shared.Etcd.Client;
 
 namespace DataCluster.AdminPanel.Etcd.Parsing;
 
@@ -15,7 +14,7 @@ public sealed record ServicesParseResult(
 /// </summary>
 public static class ServicesParser
 {
-    public static ServicesParseResult Parse(IReadOnlyList<Kv> kvs)
+    public static ServicesParseResult Parse(IReadOnlyList<PanelKey> kvs)
     {
         var names = new SortedSet<string>(StringComparer.Ordinal);
         var errors = new List<KeyParseError>();

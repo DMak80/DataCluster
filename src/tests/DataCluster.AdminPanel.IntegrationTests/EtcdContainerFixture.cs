@@ -2,12 +2,15 @@ using System.Diagnostics;
 using System.Text;
 using System.Text.Json;
 using DataCluster.AdminPanel.Core;
+using DataCluster.AdminPanel.Etcd.Discovery;
 using DataCluster.Shared.Etcd.Client;
 using DotNet.Testcontainers.Builders;
 using DotNet.Testcontainers.Containers;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.TestHost;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
+using Microsoft.Extensions.Hosting;
 
 namespace DataCluster.AdminPanel.IntegrationTests;
 
@@ -21,6 +24,7 @@ public sealed class EtcdContainerFixture : IAsyncLifetime
 {
     private readonly IContainer _container;
     private readonly EtcdGateway _gateway = new(new HttpClient { Timeout = TimeSpan.FromSeconds(3) });
+    private readonly Dictionary<string, string> _keys = new(StringComparer.Ordinal);
     private bool _failed;
 
     public EtcdContainerFixture()
@@ -61,6 +65,8 @@ public sealed class EtcdContainerFixture : IAsyncLifetime
     public string Endpoint { get; private set; } = "";
 
     public HashSet<string> WrittenKeys { get; } = new(StringComparer.Ordinal);
+
+    public IReadOnlyDictionary<string, string> Keys => _keys;
 
     public string CaPem { get; }
 
@@ -103,6 +109,7 @@ public sealed class EtcdContainerFixture : IAsyncLifetime
     {
         var result = await _gateway.PutAsync(Endpoint, key, value, lease: null, ct);
         result.IsSuccess.Should().BeTrue(result.Error?.Message);
+        _keys[key] = value;
         WrittenKeys.Add(key);
     }
 
@@ -110,6 +117,7 @@ public sealed class EtcdContainerFixture : IAsyncLifetime
     {
         var result = await _gateway.DeleteAsync(Endpoint, key, prefix: false, ct);
         result.IsSuccess.Should().BeTrue(result.Error?.Message);
+        _keys.Remove(key);
         WrittenKeys.Remove(key);
     }
 
@@ -288,18 +296,26 @@ public sealed class EtcdContainerFixture : IAsyncLifetime
     }
 }
 
-/// <summary>Фабрика панели для интеграционных проверок: TestServer + реальный etcd.</summary>
-public sealed class PanelFactory(string etcdEndpoint) : Microsoft.AspNetCore.Mvc.Testing.WebApplicationFactory<Program>
+/// <summary>Фабрика панели для интеграционных проверок: TestServer + реальный etcd и фейковый API агента.</summary>
+public sealed class PanelFactory(string agentUrl, EtcdContainerFixture fixture)
+    : Microsoft.AspNetCore.Mvc.Testing.WebApplicationFactory<Program>
 {
     protected override void ConfigureWebHost(Microsoft.AspNetCore.Hosting.IWebHostBuilder builder)
     {
-        builder.UseSetting("AdminPanel:Etcd:Endpoints:0", etcdEndpoint);
+        builder.UseSetting("AdminPanel:Etcd:Endpoints:0", fixture.Endpoint);
+        builder.UseSetting("AdminPanel:Api:Endpoints:0", agentUrl);
+        builder.UseSetting("AdminPanel:Api:Tls:client_cert", fixture.ClientCertPem);
+        builder.UseSetting("AdminPanel:Api:Tls:client_key", fixture.ClientKeyPem);
+        builder.UseSetting("AdminPanel:Api:Tls:client_ca_pem", fixture.CaPem);
         builder.UseSetting("AdminPanel:Etcd:RefreshIntervalSeconds", "1");
         builder.UseSetting("AdminPanel:Auth:CookieSecurePolicy", "None");
         builder.ConfigureTestServices(services =>
         {
-            Microsoft.Extensions.DependencyInjection.Extensions.ServiceCollectionDescriptorExtensions
-                .RemoveAll<Microsoft.Extensions.Hosting.IHostedService>(services);
+            services.RemoveAll<IHostedService>();
+            services.RemoveAll<IDiscoveryStore>();
+            var discovery = new DiscoveryStore();
+            discovery.Replace([new WorkerEndpoint("etcd-node-1", agentUrl, 1759330000)]);
+            services.AddSingleton<IDiscoveryStore>(discovery);
         });
     }
 

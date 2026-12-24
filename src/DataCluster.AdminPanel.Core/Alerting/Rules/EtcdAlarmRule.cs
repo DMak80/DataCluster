@@ -1,19 +1,17 @@
-using DataCluster.Shared.Etcd.Client;
-
 namespace DataCluster.AdminPanel.Core.Alerting.Rules;
 
-/// <summary>etcd-alarm (critical): активные тревоги /v3/maintenance/alarm.</summary>
+/// <summary>etcd-alarm (critical): активные тревоги /api/admin-panel/cluster/alarms.</summary>
 public sealed class EtcdAlarmRule : IAlertRule
 {
     public const string KindName = "etcd-alarm";
 
     public string Kind => KindName;
 
-    public static string AlarmTypeName(EtcdAlarmType type)
+    public static string AlarmTypeName(PanelAlarmType type)
         => type switch
         {
-            EtcdAlarmType.NoSpace => "nospace",
-            EtcdAlarmType.Corrupt => "corrupt",
+            PanelAlarmType.NoSpace => "nospace",
+            PanelAlarmType.Corrupt => "corrupt",
             _ => "unknown",
         };
 

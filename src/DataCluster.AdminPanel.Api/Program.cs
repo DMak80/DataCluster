@@ -7,6 +7,7 @@ using DataCluster.AdminPanel.Api.Inspection;
 using DataCluster.AdminPanel.Api.Operations;
 using DataCluster.AdminPanel.Core;
 using DataCluster.AdminPanel.Etcd;
+using DataCluster.AdminPanel.Etcd.Api;
 using DataCluster.AdminPanel.Etcd.Discovery;
 using DataCluster.AdminPanel.Etcd.Settings;
 using DataCluster.AdminPanel.Etcd.Workers;
@@ -43,6 +44,8 @@ builder.Services.AddSingleton<IDiscoveryStore>(sp => sp.GetRequiredService<Disco
 builder.Services.AddSingleton<DiscoveryPoller>();
 builder.Services.AddHostedService(sp => sp.GetRequiredService<DiscoveryPoller>());
 builder.Services.AddSingleton<WorkerTlsMaterial>();
+builder.Services.AddSingleton<AdminPanelDataGateway>();
+builder.Services.AddSingleton<IAdminPanelDataGateway>(sp => sp.GetRequiredService<AdminPanelDataGateway>());
 
 builder.Services
    .AddHttpClient<EtcdGateway>(EtcdGateway.HttpClientName)
