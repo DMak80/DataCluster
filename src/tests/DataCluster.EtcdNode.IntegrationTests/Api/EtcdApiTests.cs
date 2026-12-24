@@ -110,7 +110,7 @@ public sealed class EtcdApiTests(EtcdApiFixture fx)
             services.RemoveAll<IEtcdGateway>();
             services.AddSingleton<IEtcdGateway>(_ =>
                 new RacingGetGateway(new LocalhostRewritingGateway(
-                    new EtcdGateway(new HttpClient { Timeout = TimeSpan.FromSeconds(7.5) }),
+                    env.Gateway,
                     () => env.Endpoint)));
         }) { EtcdEndpoint = env.Endpoint };
         using var client = racing.CreateClient();

@@ -20,6 +20,9 @@ public class EtcdNodeApiFactory(Action<IServiceCollection>? decorate = null) : W
     // (первый CreateClient), поле читается в ConfigureWebHost к этому моменту.
     public string EtcdEndpoint { get; set; } = "http://localhost:1";
 
+    // Пароль root тестового etcd (харнесс-роль seed): значение не логируется.
+    public string EtcdRootPassword { get; set; } = EtcdMembershipEnvironment.TestPassword;
+
     protected override void ConfigureWebHost(IWebHostBuilder builder)
     {
         builder.UseEnvironment("Development");
@@ -30,9 +33,14 @@ public class EtcdNodeApiFactory(Action<IServiceCollection>? decorate = null) : W
             services.RemoveAll<IContainerSelfStop>();
             services.AddSingleton<IContainerSelfStop>(new NoopSelfStop());
             services.RemoveAll<IEtcdGateway>();
-            services.AddSingleton<IEtcdGateway>(_ => new LocalhostRewritingGateway(
-                new EtcdGateway(new HttpClient { Timeout = TimeSpan.FromSeconds(7.5) }),
-                () => EtcdEndpoint));
+            services.AddSingleton<IEtcdGateway>(_ =>
+            {
+                var credentials = new EtcdCredentialStore();
+                credentials.Set("root", EtcdRootPassword);
+                return new LocalhostRewritingGateway(
+                    new EtcdGateway(new HttpClient { Timeout = TimeSpan.FromSeconds(7.5) }, credentials),
+                    () => EtcdEndpoint);
+            });
             decorate?.Invoke(services);
         });
     }
@@ -117,10 +125,9 @@ internal sealed class LocalhostRewritingGateway(IEtcdGateway inner, Func<string>
 // Collection-fixture API-тестов: один etcd + одна WAF-фабрика на Api-класс.
 public sealed class EtcdApiFixture : IAsyncLifetime
 {
-    // Голый etcd (enableAuth: false): сценарий EtcdApiTests не меняется —
-    // WAF-хост (AllowInsecureHttp) и его gateway работают без кредов; auth
-    // риг-etcd включается только в коллекции состава (задача 9, паттерн п.1).
-    public EtcdMembershipEnvironment Env { get; } = new(enableAuth: false);
+    // EtcdMembershipEnvironment поднимает etcd с auth (харнесс-роль seed):
+    // WAF-хост и его шлюз ходят с кредами root (тот же тестовый пароль).
+    public EtcdMembershipEnvironment Env { get; } = new();
 
     public EtcdNodeApiFactory Factory { get; } = new();
 

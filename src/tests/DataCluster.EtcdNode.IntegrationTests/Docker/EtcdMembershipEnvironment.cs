@@ -16,12 +16,11 @@ namespace DataCluster.EtcdNode.IntegrationTests.Docker;
 // контейнер → сеть; успех DisposeAsync сети/контейнера — ассерт чистоты
 // (удаление несуществующих объектов testcontainers падает).
 // Аутентификация (задача 9, паттерн п.1; ответ 8.1): харнесс в роли seed
-// (10-etcd-auth.md §3) включает auth риг-etcd — учётка root (решение 8.4,
+// (10-etcd-auth.md §3) включает auth риг-etcd всегда — учётка root (решение 8.4,
 // учётка ДО auth, 10 §6) + роль root + enable; креды (root + тестовый пароль)
 // получает Gateway фикстуры (через него ходят и риг-гейтвеи). ResetSeedAsync
-// пересоздаёт seed-контур и заново включает auth тем же паролем. Голый etcd
-// (WAF-хост EtcdApiFixture) — enableAuth: false: сценарий EtcdApiTests не
-// меняется (план: «голый etcd — запускает НОВЫЙ Program»).
+// пересоздаёт seed-контур и заново включает auth тем же паролем. WAF-хост
+// EtcdApiFixture получает auth-enabled etcd, его шлюз — те же креды.
 public sealed class EtcdMembershipEnvironment : IAsyncLifetime
 {
     // Уникальный тег прогона: имя сети уникально на каждый запуск.
@@ -51,29 +50,13 @@ public sealed class EtcdMembershipEnvironment : IAsyncLifetime
 
     public EtcdGateway Gateway { get; }
 
-    // enableAuth — включать ли auth риг-etcd (харнесс-паттерн задачи 9).
-    // false — голый etcd (WAF-хост EtcdApiFixture: сценарий EtcdApiTests не
-    // меняется); креды при этом устанавливаются (gateway с кредами на выключенном
-    // auth работает без токена — authenticate отвечает «authentication is not
-    // enabled», EtcdGateway идёт дальше без токена).
-    private readonly bool _enableAuth;
-
     // Публичный конструктор БЕЗ параметров — требование xUnit к collection
-    // fixture (активация рефлексией: необязательный bool-параметр xUnit не
-    // резолвит — «unresolved constructor arguments: Boolean enableAuth»).
-    // Штатная коллекция состава получает auth-enabled риг.
-    public EtcdMembershipEnvironment() : this(enableAuth: true)
-    {
-    }
-
-    // enableAuth=false — голый etcd для WAF-хоста EtcdApiFixture (internal:
-    // xUnit не должен выбирать этот конструктор для collection fixture).
-    internal EtcdMembershipEnvironment(bool enableAuth)
+    // fixture (активация рефлексией). Риг-etcd всегда с auth (харнесс в роли seed).
+    public EtcdMembershipEnvironment()
     {
         _network = new NetworkBuilder()
             .WithName(NetworkName)
             .Build();
-        _enableAuth = enableAuth;
         _etcd = new ContainerBuilder("192.168.0.1:5000/quay.io/coreos/etcd:v3.5.21")
             .WithNetwork(_network)
             .WithNetworkAliases("etcd-seed")
@@ -104,8 +87,7 @@ public sealed class EtcdMembershipEnvironment : IAsyncLifetime
         await _etcd.StartAsync(ct);
         Endpoint = $"http://localhost:{_etcd.GetMappedPublicPort(2379)}";
         await WaitReadyAsync(ct);
-        if (_enableAuth)
-            await EnableAuthAsync(ct);
+        await EnableAuthAsync(ct);
     }
 
     // Харнесс в роли seed (10-etcd-auth.md §3 «тестовый харнесс»): учётка root
@@ -210,8 +192,7 @@ public sealed class EtcdMembershipEnvironment : IAsyncLifetime
         await _etcd.StartAsync(ct);
         Endpoint = $"http://localhost:{_etcd.GetMappedPublicPort(2379)}";
         await WaitReadyAsync(ct);
-        if (_enableAuth)
-            await EnableAuthAsync(ct);
+        await EnableAuthAsync(ct);
     }
 
     // ownS3-нода (лениво): контейнер owns3:dev в сети контура, порт 9000 —

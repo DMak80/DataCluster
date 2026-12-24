@@ -6,8 +6,8 @@ using Xunit;
 namespace DataCluster.EtcdNode.IntegrationTests.Api;
 
 // GET /api/discovery/nodes на WAF-хосте с настоящим etcd (EtcdApiFixture):
-// LocalhostRewritingGateway перенаправляет localhost:2379 на голый etcd
-// фикстуры. Проверки: формат/порядок/необязательный thumbprint и отсечение
+// LocalhostRewritingGateway перенаправляет localhost:2379 на etcd
+// фикстуры (auth включён харнессом). Проверки: формат/порядок/необязательный thumbprint и отсечение
 // чужих ключей; пустой [] без ключей; пропуск битых записей; отсутствие кэша
 // (истечение lease TTL 3 с убирает узел); мёртвый etcd → 503 ProblemDetails.
 // Ключи — только свои и только точечное удаление в finally.
