@@ -266,6 +266,8 @@ builder.Services.AddSingleton(sp => new ManagedServiceProcess(
     () => sp.GetRequiredService<EtcdNodeOptionsProvider>().Current.Services,
     () => sp.GetRequiredService<EtcdProvisioningOptions>().Network,
     () => sp.GetRequiredService<EtcdProvisioningOptions>().Mode,
+    sp.GetRequiredService<IEtcdGateway>(),
+    localEndpoints,
     sp.GetRequiredService<ILoggerFactory>().CreateLogger<ManagedServiceProcess>()));
 builder.Services.AddSingleton<IContainerSelfStop>(sp => sp.GetRequiredService<IEtcdNodeDriver>());
 builder.Services.AddSingleton(sp => new NodeStopProcess(

@@ -105,4 +105,68 @@ public class ServiceDecisionTests
         var decision = ServiceDecision.Decide(Declaration, "sha256:image-id", actual);
         decision.Action.Should().Be(ServiceAction.None);
     }
+
+    [Fact]
+    public void InjectedEnvMatching_IsNotDrift()
+    {
+        var actual = Running(env: ["FLAG=on", "APP_API__TLS__CLIENT_CERT=cert"]);
+        var decision = ServiceDecision.Decide(
+            Declaration, "sha256:image-id", actual,
+            new Dictionary<string, string> { ["APP_API__TLS__CLIENT_CERT"] = "cert" });
+        decision.Action.Should().Be(ServiceAction.None);
+        decision.State.Should().Be("RUNNING");
+        decision.Reason.Should().BeNull();
+    }
+
+    [Fact]
+    public void InjectedEnvMissing_Replaces()
+    {
+        var decision = ServiceDecision.Decide(
+            Declaration, "sha256:image-id", Running(env: ["FLAG=on"]),
+            new Dictionary<string, string> { ["APP_API__TLS__CLIENT_CERT"] = "cert" });
+        decision.Action.Should().Be(ServiceAction.Replace);
+        decision.State.Should().Be("DRIFTED");
+        decision.Reason.Should().Contain("injected-env");
+    }
+
+    [Fact]
+    public void InjectedEnvStale_Replaces()
+    {
+        var decision = ServiceDecision.Decide(
+            Declaration, "sha256:image-id",
+            Running(env: ["FLAG=on", "APP_API__TLS__CLIENT_CERT=old"]),
+            new Dictionary<string, string> { ["APP_API__TLS__CLIENT_CERT"] = "new" });
+        decision.Action.Should().Be(ServiceAction.Replace);
+        decision.State.Should().Be("DRIFTED");
+        decision.Reason.Should().Contain("injected-env");
+    }
+
+    [Fact]
+    public void ExtraInjectedEnvNotExpected_IsNotDrift()
+    {
+        var actual = Running(env: ["FLAG=on", "APP_API__TLS__CLIENT_CERT=cert", "APP_API__TLS__CLIENT_KEY=key"]);
+        var decision = ServiceDecision.Decide(Declaration, "sha256:image-id", actual);
+        decision.Action.Should().Be(ServiceAction.None);
+        decision.State.Should().Be("RUNNING");
+    }
+
+    [Fact]
+    public void InjectedEnvOverridesDeclaredKey_IsNotDrift()
+    {
+        var declaration = new ServiceDeclaration(
+            "app", "probe:dev", 1,
+            [new ServicePort(8080, 18080)],
+            new Dictionary<string, string>
+            {
+                ["FLAG"] = "on",
+                ["APP_API__TLS__CLIENT_CERT"] = "declared",
+            },
+            false);
+        var actual = Running(env: ["FLAG=on", "APP_API__TLS__CLIENT_CERT=injected"]);
+        var decision = ServiceDecision.Decide(
+            declaration, "sha256:image-id", actual,
+            new Dictionary<string, string> { ["APP_API__TLS__CLIENT_CERT"] = "injected" });
+        decision.Action.Should().Be(ServiceAction.None);
+        decision.State.Should().Be("RUNNING");
+    }
 }

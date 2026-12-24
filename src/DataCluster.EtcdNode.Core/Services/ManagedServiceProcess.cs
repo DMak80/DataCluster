@@ -1,4 +1,5 @@
 using DataCluster.EtcdNode.Core.Etcd;
+using DataCluster.Shared.Etcd.Client;
 using Microsoft.Extensions.Logging;
 
 namespace DataCluster.EtcdNode.Core.Services;
@@ -21,8 +22,12 @@ public sealed class ManagedServiceProcess(
     Func<ServiceCatalog> services,
     Func<string> network,
     Func<string> dockerMode,
+    IEtcdGateway etcd,
+    string[] endpoints,
     ILogger<ManagedServiceProcess> logger)
 {
+    private readonly ServiceClientEnvReader _clientEnv = new(etcd, endpoints, logger);
+
     public async Task<Result> TickAsync(CancellationToken ct)
     {
         var mode = dockerMode();
@@ -99,7 +104,8 @@ public sealed class ManagedServiceProcess(
                 createStartRemove: false);
         }
 
-        var decision = ServiceDecision.Decide(declaration, imageId.Value, actual);
+        var injectedEnv = await _clientEnv.ReadAsync(declaration, ct);
+        var decision = ServiceDecision.Decide(declaration, imageId.Value, actual, injectedEnv);
         switch (decision.Action)
         {
             case ServiceAction.None:
@@ -109,7 +115,7 @@ public sealed class ManagedServiceProcess(
             case ServiceAction.CreateStart:
                 return await ApplyAsync(declaration, "create", ct, async _ =>
                 {
-                    var created = await docker.CreateContainerAsync(Spec(declaration, networkName), declaration.Name, ct);
+                    var created = await docker.CreateContainerAsync(Spec(declaration, networkName, injectedEnv), declaration.Name, ct);
                     if (!created.IsSuccess)
                         return created;
                     return await docker.StartContainerAsync(declaration.Name, ct);
@@ -120,7 +126,7 @@ public sealed class ManagedServiceProcess(
                     var removed = await docker.RemoveContainerAsync(declaration.Name, force: true, ct);
                     if (!removed.IsSuccess)
                         return removed;
-                    var created = await docker.CreateContainerAsync(Spec(declaration, networkName), declaration.Name, ct);
+                    var created = await docker.CreateContainerAsync(Spec(declaration, networkName, injectedEnv), declaration.Name, ct);
                     if (!created.IsSuccess)
                         return created;
                     return await docker.StartContainerAsync(declaration.Name, ct);
@@ -151,13 +157,21 @@ public sealed class ManagedServiceProcess(
         return false;
     }
 
-    private static ContainerSpec Spec(ServiceDeclaration declaration, string networkName)
-        => new(
+    private static ContainerSpec Spec(
+        ServiceDeclaration declaration,
+        string networkName,
+        IReadOnlyDictionary<string, string> injectedEnv)
+    {
+        var env = new Dictionary<string, string>(declaration.Env, StringComparer.Ordinal);
+        foreach (var (key, value) in injectedEnv)
+            env[key] = value;
+        return new(
             declaration.Image,
             [.. declaration.Ports.Select(p => new PortMap(p.Container, p.Host))],
             declaration.Name,
-            Env: declaration.Env,
+            Env: env,
             Network: networkName,
             NetworkAliases: [declaration.Name],
             RestartPolicy: "unless-stopped");
+    }
 }

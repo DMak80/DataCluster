@@ -1,7 +1,10 @@
 using DataCluster.EtcdNode.Core.Etcd;
 using DataCluster.EtcdNode.Core.Services;
+using DataCluster.EtcdNode.Core.Tls;
+using DataCluster.EtcdNode.IntegrationTests.Api;
 using DataCluster.EtcdNode.UnitTests.Fakes;
 using DataCluster.Shared.Core;
+using DataCluster.Shared.Etcd.Client;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 
@@ -158,6 +161,7 @@ public class ManagedServiceProcessTests
             () => new ServiceCatalog([Declaration()], []),
             () => Network,
             () => "Plain",
+            new FakeEtcdGateway(new Dictionary<string, string>()), ["http://localhost:2379"],
             logger);
 
         var result = await process.TickAsync(CancellationToken.None);
@@ -210,6 +214,7 @@ public class ManagedServiceProcessTests
             () => new ServiceCatalog([Declaration()], []),
             () => Network,
             () => "Plain",
+            new FakeEtcdGateway(new Dictionary<string, string>()), ["http://localhost:2379"],
             logger);
 
         var result = await process.TickAsync(CancellationToken.None);
@@ -238,6 +243,7 @@ public class ManagedServiceProcessTests
             () => new ServiceCatalog([Declaration()], []),
             () => Network,
             () => "Plain",
+            new FakeEtcdGateway(new Dictionary<string, string>()), ["http://localhost:2379"],
             logger);
 
         var result = await process.TickAsync(CancellationToken.None);
@@ -246,6 +252,446 @@ public class ManagedServiceProcessTests
         docker.Created.Should().BeEmpty();
         docker.Started.Should().BeEmpty();
         docker.Removed.Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task AbsentApiClientService_InjectsClientCertKeyAndCaEnv()
+    {
+        var docker = new FakeServiceDocker { InspectError = FakeServiceDocker.NotFound() };
+        var (gateway, cert, key, ca) = ValidApiTls();
+        var process = NewProcess(docker, [Declaration(apiClient: true)], etcd: gateway);
+
+        var result = await process.TickAsync(CancellationToken.None);
+
+        result.IsSuccess.Should().BeTrue();
+        docker.Created.Should().ContainSingle();
+        var spec = docker.Created.Single().Spec;
+        spec.Env.Should().NotBeNull();
+        spec.Env!["FLAG"].Should().Be("on");
+        spec.Env!["APP_API__TLS__CLIENT_CERT"].Should().Be(cert);
+        spec.Env!["APP_API__TLS__CLIENT_KEY"].Should().Be(key);
+        spec.Env!["APP_API__TLS__CLIENT_CA_PEM"].Should().Be(ca);
+        spec.RestartPolicy.Should().Be("unless-stopped");
+        docker.Started.Should().Equal("app");
+        gateway.GetCalls.Should().BeGreaterThan(0);
+    }
+
+    [Fact]
+    public async Task RunningApiClientService_MissingInjectedEnv_ReplacesAndInjects()
+    {
+        var docker = new FakeServiceDocker();
+        docker.Containers["app"] = Running(actualEnv: ["FLAG=on"]);
+        var (gateway, cert, key, ca) = ValidApiTls();
+        var process = NewProcess(docker, [Declaration(apiClient: true)], etcd: gateway);
+
+        var result = await process.TickAsync(CancellationToken.None);
+
+        result.IsSuccess.Should().BeTrue();
+        docker.Removed.Should().ContainSingle().Which.Force.Should().BeTrue();
+        docker.Created.Should().ContainSingle();
+        docker.Started.Should().ContainSingle();
+        var env = docker.Created.Single().Spec.Env!;
+        env["APP_API__TLS__CLIENT_CERT"].Should().Be(cert);
+        env["APP_API__TLS__CLIENT_KEY"].Should().Be(key);
+        env["APP_API__TLS__CLIENT_CA_PEM"].Should().Be(ca);
+    }
+
+    [Fact]
+    public async Task RunningApiClientService_MatchingInjectedEnv_DoesNotReplace()
+    {
+        var docker = new FakeServiceDocker();
+        var (gateway, cert, key, ca) = ValidApiTls();
+        docker.Containers["app"] = Running(actualEnv:
+        [
+            "FLAG=on",
+            "APP_API__TLS__CLIENT_CERT=" + cert,
+            "APP_API__TLS__CLIENT_KEY=" + key,
+            "APP_API__TLS__CLIENT_CA_PEM=" + ca,
+        ]);
+        var process = NewProcess(docker, [Declaration(apiClient: true)], etcd: gateway);
+
+        var result = await process.TickAsync(CancellationToken.None);
+
+        result.IsSuccess.Should().BeTrue();
+        docker.Created.Should().BeEmpty();
+        docker.Removed.Should().BeEmpty();
+        docker.Started.Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task AbsentApiClientService_MissingClientCert_CreatesWithoutCertAndLogs()
+    {
+        var docker = new FakeServiceDocker { InspectError = FakeServiceDocker.NotFound() };
+        var gateway = new FakeEtcdGateway(new Dictionary<string, string>());
+        var logger = new CapturingLogger<ManagedServiceProcess>();
+        var process = NewProcess(docker, [Declaration(apiClient: true)], etcd: gateway, logger: logger);
+
+        var result = await process.TickAsync(CancellationToken.None);
+
+        result.IsSuccess.Should().BeTrue();
+        docker.Created.Should().ContainSingle();
+        var env = docker.Created.Single().Spec.Env!;
+        env["FLAG"].Should().Be("on");
+        env.Keys.Should().NotContain(k => k.StartsWith("APP_API__TLS__", StringComparison.Ordinal));
+        logger.Entries.Should().Contain(e => e.Level == LogLevel.Warning
+            && e.Message.Contains("service=app")
+            && e.Message.Contains("operation=client-cert-read")
+            && e.Message.Contains("is missing"));
+    }
+
+    [Fact]
+    public async Task AbsentApiClientService_BrokenClientCert_CreatesWithoutCertAndLogs()
+    {
+        // Битый JSON клиентского ключа.
+        var docker = new FakeServiceDocker { InspectError = FakeServiceDocker.NotFound() };
+        var gateway = new FakeEtcdGateway(new Dictionary<string, string>
+        {
+            ["/workers/api_tls/clients/app"] = "{broken",
+        });
+        var logger = new CapturingLogger<ManagedServiceProcess>();
+        var process = NewProcess(docker, [Declaration(apiClient: true)], etcd: gateway, logger: logger);
+
+        var result = await process.TickAsync(CancellationToken.None);
+
+        result.IsSuccess.Should().BeTrue();
+        docker.Created.Should().ContainSingle();
+        var env = docker.Created.Single().Spec.Env!;
+        env["FLAG"].Should().Be("on");
+        env.Keys.Should().NotContain(k => k.StartsWith("APP_API__TLS__", StringComparison.Ordinal));
+        logger.Entries.Should().Contain(e => e.Level == LogLevel.Warning
+            && e.Message.Contains("operation=client-cert-read")
+            && e.Message.Contains("JSON is broken"));
+
+        // Валидный JSON с битой PEM-парой: значения не попадают в лог.
+        var docker2 = new FakeServiceDocker { InspectError = FakeServiceDocker.NotFound() };
+        var gateway2 = new FakeEtcdGateway(new Dictionary<string, string>
+        {
+            ["/workers/api_tls/clients/app"] = ApiTlsJson.SerializeClient(
+                new ApiTlsClientMaterial("SECRET-CERT", "SECRET-KEY", 1, "it")),
+        });
+        var logger2 = new CapturingLogger<ManagedServiceProcess>();
+        var process2 = NewProcess(docker2, [Declaration(apiClient: true)], etcd: gateway2, logger: logger2);
+
+        var result2 = await process2.TickAsync(CancellationToken.None);
+
+        result2.IsSuccess.Should().BeTrue();
+        docker2.Created.Should().ContainSingle();
+        docker2.Created.Single().Spec.Env!.Keys.Should()
+            .NotContain(k => k.StartsWith("APP_API__TLS__", StringComparison.Ordinal));
+        logger2.Entries.Should().Contain(e => e.Level == LogLevel.Warning
+            && e.Message.Contains("operation=client-cert-read")
+            && e.Message.Contains("PEM is invalid"));
+        logger2.Entries.Should().NotContain(e =>
+            e.Message.Contains("SECRET-CERT") || e.Message.Contains("SECRET-KEY"));
+    }
+
+    [Fact]
+    public async Task AbsentApiClientService_MissingClientCa_CreatesWithoutCertAndLogs()
+    {
+        // client_ca_pem отсутствует в серверном ключе.
+        var docker = new FakeServiceDocker { InspectError = FakeServiceDocker.NotFound() };
+        var ca = TestPki.GenerateCa("services");
+        var (serverCert, serverKey) = TestPki.IssueCertificate(ca.CaPem, ca.CaKeyPem, "etcdnode");
+        var (clientCert, clientKey) = TestPki.IssueCertificate(ca.CaPem, ca.CaKeyPem, "app");
+        var gateway = new FakeEtcdGateway(new Dictionary<string, string>
+        {
+            [EtcdDomainKeys.CertKey] = ApiTlsJson.SerializeServer(
+                new ApiTlsServerMaterial(serverCert, serverKey, null, null, 1, "it")),
+            ["/workers/api_tls/clients/app"] = ApiTlsJson.SerializeClient(
+                new ApiTlsClientMaterial(clientCert, clientKey, 1, "etcdnode")),
+        });
+        var logger = new CapturingLogger<ManagedServiceProcess>();
+        var process = NewProcess(docker, [Declaration(apiClient: true)], etcd: gateway, logger: logger);
+
+        var result = await process.TickAsync(CancellationToken.None);
+
+        result.IsSuccess.Should().BeTrue();
+        docker.Created.Should().ContainSingle();
+        docker.Created.Single().Spec.Env!.Keys.Should()
+            .NotContain(k => k.StartsWith("APP_API__TLS__", StringComparison.Ordinal));
+        logger.Entries.Should().Contain(e => e.Level == LogLevel.Warning
+            && e.Message.Contains("operation=client-ca-read")
+            && e.Message.Contains("client_ca_pem is missing"));
+
+        // client_ca_pem — битый PEM.
+        var docker2 = new FakeServiceDocker { InspectError = FakeServiceDocker.NotFound() };
+        var gateway2 = new FakeEtcdGateway(new Dictionary<string, string>
+        {
+            [EtcdDomainKeys.CertKey] = ApiTlsJson.SerializeServer(
+                new ApiTlsServerMaterial(serverCert, serverKey, "BROKEN-CA", null, 1, "it")),
+            ["/workers/api_tls/clients/app"] = ApiTlsJson.SerializeClient(
+                new ApiTlsClientMaterial(clientCert, clientKey, 1, "etcdnode")),
+        });
+        var logger2 = new CapturingLogger<ManagedServiceProcess>();
+        var process2 = NewProcess(docker2, [Declaration(apiClient: true)], etcd: gateway2, logger: logger2);
+
+        var result2 = await process2.TickAsync(CancellationToken.None);
+
+        result2.IsSuccess.Should().BeTrue();
+        docker2.Created.Should().ContainSingle();
+        docker2.Created.Single().Spec.Env!.Keys.Should()
+            .NotContain(k => k.StartsWith("APP_API__TLS__", StringComparison.Ordinal));
+        logger2.Entries.Should().Contain(e => e.Level == LogLevel.Warning
+            && e.Message.Contains("operation=client-ca-read")
+            && e.Message.Contains("client_ca_pem is invalid"));
+    }
+
+    [Fact]
+    public async Task AbsentApiClientService_EtcdReadError_CreatesWithoutCertAndLogs()
+    {
+        var docker = new FakeServiceDocker { InspectError = FakeServiceDocker.NotFound() };
+        var gateway = new FakeEtcdGateway(new Dictionary<string, string>())
+        {
+            GetError = new EtcdUnreachableException("etcd down"),
+        };
+        var logger = new CapturingLogger<ManagedServiceProcess>();
+        var process = NewProcess(docker, [Declaration(apiClient: true)], etcd: gateway, logger: logger);
+
+        var result = await process.TickAsync(CancellationToken.None);
+
+        result.IsSuccess.Should().BeTrue();
+        docker.Created.Should().ContainSingle();
+        docker.Started.Should().ContainSingle();
+        docker.Created.Single().Spec.Env!.Keys.Should()
+            .NotContain(k => k.StartsWith("APP_API__TLS__", StringComparison.Ordinal));
+        logger.Entries.Should().Contain(e => e.Level == LogLevel.Warning
+            && e.Message.Contains("operation=client-cert-read")
+            && e.Message.Contains("etcd down"));
+    }
+
+    [Fact]
+    public async Task NextTick_ClientCertAppears_ReplacesContainerToInject()
+    {
+        // InspectError не задаётся: отсутствие контейнера в Containers даёт 404,
+        // а после create/start следующий тик инспектирует уже созданный контейнер.
+        var docker = new FakeServiceDocker();
+        var (gateway, _, _, _) = ValidApiTls();
+        gateway.Store.Remove("/workers/api_tls/clients/app");
+        var process = NewProcess(docker, [Declaration(apiClient: true)], etcd: gateway);
+
+        var first = await process.TickAsync(CancellationToken.None);
+        first.IsSuccess.Should().BeTrue();
+        docker.Created.Should().ContainSingle();
+        docker.Created.Single().Spec.Env!.Keys.Should()
+            .NotContain(k => k.StartsWith("APP_API__TLS__", StringComparison.Ordinal));
+
+        // Материал появился: на следующем тике контейнер пересоздаётся с инжектом.
+        var restored = ValidApiTls();
+        gateway.Store["/workers/api_tls/clients/app"] = restored.Gateway.Store["/workers/api_tls/clients/app"];
+        gateway.Store[EtcdDomainKeys.CertKey] = restored.Gateway.Store[EtcdDomainKeys.CertKey];
+
+        var second = await process.TickAsync(CancellationToken.None);
+        second.IsSuccess.Should().BeTrue();
+        docker.Removed.Should().ContainSingle().Which.Force.Should().BeTrue();
+        docker.Created.Should().HaveCount(2);
+        docker.Started.Should().HaveCount(2);
+        var env = docker.Created.Last().Spec.Env!;
+        env["APP_API__TLS__CLIENT_CERT"].Should().Be(restored.CertPem);
+        env["APP_API__TLS__CLIENT_KEY"].Should().Be(restored.KeyPem);
+        env["APP_API__TLS__CLIENT_CA_PEM"].Should().Be(restored.CaPem);
+
+        var third = await process.TickAsync(CancellationToken.None);
+        third.IsSuccess.Should().BeTrue();
+        docker.Created.Should().HaveCount(2);
+        docker.Removed.Should().ContainSingle();
+        docker.Started.Should().HaveCount(2);
+    }
+
+    [Fact]
+    public async Task AdminPanelService_InjectsSettingsAndTlsEnv()
+    {
+        var docker = new FakeServiceDocker { InspectError = FakeServiceDocker.NotFound() };
+        var (gateway, cert, key, ca) = ValidApiTls("adminpanel");
+        gateway.Store[SettingsKeys.AdminPanelPasswordHash] = "$sha256$abc";
+        gateway.Store[SettingsKeys.AdminPanelTlsCert] = "PANEL-CERT";
+        gateway.Store[SettingsKeys.AdminPanelTlsKey] = "PANEL-KEY";
+        var declaration = new ServiceDeclaration(
+            "adminpanel", "probe:dev", 1,
+            [new ServicePort(8080, 18080)],
+            new Dictionary<string, string> { ["FLAG"] = "on" },
+            ApiClient: true);
+        var process = NewProcess(docker, [declaration], etcd: gateway);
+
+        var result = await process.TickAsync(CancellationToken.None);
+
+        result.IsSuccess.Should().BeTrue();
+        var env = docker.Created.Single().Spec.Env!;
+        env["ADMINPANEL_API__TLS__CLIENT_CERT"].Should().Be(cert);
+        env["ADMINPANEL_API__TLS__CLIENT_KEY"].Should().Be(key);
+        env["ADMINPANEL_API__TLS__CLIENT_CA_PEM"].Should().Be(ca);
+        env["ADMINPANEL_AUTH__PASSWORD_HASH"].Should().Be("$sha256$abc");
+        env["ADMINPANEL_TLS__CERT"].Should().Be("PANEL-CERT");
+        env["ADMINPANEL_TLS__KEY"].Should().Be("PANEL-KEY");
+        ServiceClientEnv.ClientCert("adminpanel").Should().Be("ADMINPANEL_API__TLS__CLIENT_CERT");
+        ServiceClientEnv.ClientKey("adminpanel").Should().Be("ADMINPANEL_API__TLS__CLIENT_KEY");
+        ServiceClientEnv.ClientCa("adminpanel").Should().Be("ADMINPANEL_API__TLS__CLIENT_CA_PEM");
+    }
+
+    [Fact]
+    public async Task NonApiClientService_DoesNotReadCertKeys_AndHasNoInjectedEnv()
+    {
+        var docker = new FakeServiceDocker { InspectError = FakeServiceDocker.NotFound() };
+        var (gateway, _, _, _) = ValidApiTls();
+        var process = NewProcess(docker, [Declaration(apiClient: false)], etcd: gateway);
+
+        var result = await process.TickAsync(CancellationToken.None);
+
+        result.IsSuccess.Should().BeTrue();
+        docker.Created.Should().ContainSingle();
+        var env = docker.Created.Single().Spec.Env!;
+        env.Should().ContainSingle();
+        env["FLAG"].Should().Be("on");
+        gateway.GetCalls.Should().Be(0);
+    }
+
+    [Fact]
+    public async Task Logs_DoNotLeakSecretValues()
+    {
+        var docker = new FakeServiceDocker { InspectError = FakeServiceDocker.NotFound() };
+        var (gateway, cert, key, ca) = ValidApiTls();
+        var logger = new CapturingLogger<ManagedServiceProcess>();
+        var process = NewProcess(docker, [Declaration(apiClient: true)], etcd: gateway, logger: logger);
+
+        var result = await process.TickAsync(CancellationToken.None);
+
+        result.IsSuccess.Should().BeTrue();
+        logger.Entries.Should().NotContain(e =>
+            e.Message.Contains("BEGIN CERTIFICATE")
+            || e.Message.Contains("BEGIN PRIVATE KEY")
+            || e.Message.Contains(cert)
+            || e.Message.Contains(key)
+            || e.Message.Contains(ca));
+
+        // Битый PEM-ключ с «секретными» значениями: warning есть, значений нет.
+        var docker2 = new FakeServiceDocker { InspectError = FakeServiceDocker.NotFound() };
+        var gateway2 = new FakeEtcdGateway(new Dictionary<string, string>
+        {
+            ["/workers/api_tls/clients/app"] = "{\"cert_pem\":\"SECRET-CERT\",\"key_pem\":\"SECRET-KEY\"}",
+        });
+        var logger2 = new CapturingLogger<ManagedServiceProcess>();
+        var process2 = NewProcess(docker2, [Declaration(apiClient: true)], etcd: gateway2, logger: logger2);
+
+        var result2 = await process2.TickAsync(CancellationToken.None);
+
+        result2.IsSuccess.Should().BeTrue();
+        logger2.Entries.Should().Contain(e => e.Level == LogLevel.Warning);
+        logger2.Entries.Should().NotContain(e =>
+            e.Message.Contains("SECRET-CERT") || e.Message.Contains("SECRET-KEY"));
+    }
+
+    [Fact]
+    public async Task AdminPanelService_ApiClientFalse_InjectsSettingsWithoutTlsEnv()
+    {
+        var docker = new FakeServiceDocker { InspectError = FakeServiceDocker.NotFound() };
+        var gateway = new FakeEtcdGateway(new Dictionary<string, string>
+        {
+            [SettingsKeys.AdminPanelPasswordHash] = "$sha256$abc",
+            [SettingsKeys.AdminPanelTlsCert] = "PANEL-CERT",
+            [SettingsKeys.AdminPanelTlsKey] = "PANEL-KEY",
+        });
+        var declaration = new ServiceDeclaration(
+            "adminpanel", "probe:dev", 1,
+            [new ServicePort(8080, 18080)],
+            new Dictionary<string, string> { ["FLAG"] = "on" },
+            ApiClient: false);
+        var process = NewProcess(docker, [declaration], etcd: gateway);
+
+        var result = await process.TickAsync(CancellationToken.None);
+
+        result.IsSuccess.Should().BeTrue();
+        var env = docker.Created.Single().Spec.Env!;
+        env["ADMINPANEL_AUTH__PASSWORD_HASH"].Should().Be("$sha256$abc");
+        env["ADMINPANEL_TLS__CERT"].Should().Be("PANEL-CERT");
+        env["ADMINPANEL_TLS__KEY"].Should().Be("PANEL-KEY");
+        env.Keys.Should().NotContain(k => k.StartsWith("ADMINPANEL_API__TLS__", StringComparison.Ordinal));
+        gateway.GetCalls.Should().Be(3);
+    }
+
+    [Fact]
+    public async Task AdminPanelService_ApiClientTrue_TlsUnavailable_StillInjectsSettings()
+    {
+        var docker = new FakeServiceDocker { InspectError = FakeServiceDocker.NotFound() };
+        var gateway = new FakeEtcdGateway(new Dictionary<string, string>
+        {
+            [SettingsKeys.AdminPanelPasswordHash] = "$sha256$abc",
+            [SettingsKeys.AdminPanelTlsCert] = "PANEL-CERT",
+            [SettingsKeys.AdminPanelTlsKey] = "PANEL-KEY",
+        });
+        var logger = new CapturingLogger<ManagedServiceProcess>();
+        var declaration = new ServiceDeclaration(
+            "adminpanel", "probe:dev", 1,
+            [new ServicePort(8080, 18080)],
+            new Dictionary<string, string> { ["FLAG"] = "on" },
+            ApiClient: true);
+        var process = NewProcess(docker, [declaration], etcd: gateway, logger: logger);
+
+        var result = await process.TickAsync(CancellationToken.None);
+
+        result.IsSuccess.Should().BeTrue();
+        var env = docker.Created.Single().Spec.Env!;
+        env["ADMINPANEL_AUTH__PASSWORD_HASH"].Should().Be("$sha256$abc");
+        env["ADMINPANEL_TLS__CERT"].Should().Be("PANEL-CERT");
+        env["ADMINPANEL_TLS__KEY"].Should().Be("PANEL-KEY");
+        env.Keys.Should().NotContain(k => k.StartsWith("ADMINPANEL_API__TLS__", StringComparison.Ordinal));
+        logger.Entries.Should().Contain(e => e.Level == LogLevel.Warning
+            && e.Message.Contains("operation=client-cert-read")
+            && e.Message.Contains("is missing"));
+    }
+
+    [Fact]
+    public async Task AbsentApiClientService_ServerKeyMissingOrBroken_CreatesWithoutCertAndLogs()
+    {
+        // Серверный ключ отсутствует.
+        var docker = new FakeServiceDocker { InspectError = FakeServiceDocker.NotFound() };
+        var (gateway, _, _, _) = ValidApiTls();
+        gateway.Store.Remove(EtcdDomainKeys.CertKey);
+        var logger = new CapturingLogger<ManagedServiceProcess>();
+        var process = NewProcess(docker, [Declaration(apiClient: true)], etcd: gateway, logger: logger);
+
+        var result = await process.TickAsync(CancellationToken.None);
+
+        result.IsSuccess.Should().BeTrue();
+        docker.Created.Should().ContainSingle();
+        docker.Created.Single().Spec.Env!.Keys.Should()
+            .NotContain(k => k.StartsWith("APP_API__TLS__", StringComparison.Ordinal));
+        logger.Entries.Should().Contain(e => e.Level == LogLevel.Warning
+            && e.Message.Contains("operation=client-ca-read")
+            && e.Message.Contains("/workers/api_tls/etcdnode is missing"));
+
+        // Серверный ключ — битый JSON.
+        var docker2 = new FakeServiceDocker { InspectError = FakeServiceDocker.NotFound() };
+        var (gateway2, _, _, _) = ValidApiTls();
+        gateway2.Store[EtcdDomainKeys.CertKey] = "{broken";
+        var logger2 = new CapturingLogger<ManagedServiceProcess>();
+        var process2 = NewProcess(docker2, [Declaration(apiClient: true)], etcd: gateway2, logger: logger2);
+
+        var result2 = await process2.TickAsync(CancellationToken.None);
+
+        result2.IsSuccess.Should().BeTrue();
+        docker2.Created.Should().ContainSingle();
+        docker2.Created.Single().Spec.Env!.Keys.Should()
+            .NotContain(k => k.StartsWith("APP_API__TLS__", StringComparison.Ordinal));
+        logger2.Entries.Should().Contain(e => e.Level == LogLevel.Warning
+            && e.Message.Contains("operation=client-ca-read")
+            && e.Message.Contains("server API TLS JSON is broken"));
+        logger2.Entries.Should().NotContain(e =>
+            e.Message.Contains("BEGIN CERTIFICATE") || e.Message.Contains("BEGIN PRIVATE KEY"));
+    }
+
+    private static (FakeEtcdGateway Gateway, string CertPem, string KeyPem, string CaPem)
+        ValidApiTls(string serviceName = "app")
+    {
+        var ca = TestPki.GenerateCa("services");
+        var (serverCert, serverKey) = TestPki.IssueCertificate(ca.CaPem, ca.CaKeyPem, "etcdnode");
+        var (clientCert, clientKey) = TestPki.IssueCertificate(ca.CaPem, ca.CaKeyPem, serviceName);
+        var gateway = new FakeEtcdGateway(new Dictionary<string, string>
+        {
+            [EtcdDomainKeys.CertKey] = ApiTlsJson.SerializeServer(
+                new ApiTlsServerMaterial(serverCert, serverKey, ca.CaPem, ca.CaKeyPem, 1, "it")),
+            [$"/workers/api_tls/clients/{serviceName}"] = ApiTlsJson.SerializeClient(
+                new ApiTlsClientMaterial(clientCert, clientKey, 1, "etcdnode")),
+        });
+        return (gateway, clientCert, clientKey, ca.CaPem);
     }
 
     private static ManagedServiceProcess NewProcess(
@@ -257,13 +703,17 @@ public class ManagedServiceProcessTests
         FakeServiceDocker docker,
         IReadOnlyList<ServiceDeclaration> services,
         string mode = "Plain",
-        string network = Network)
+        string network = Network,
+        FakeEtcdGateway? etcd = null,
+        ILogger<ManagedServiceProcess>? logger = null)
         => new(
             docker,
             () => new ServiceCatalog(services, []),
             () => network,
             () => mode,
-            NullLogger<ManagedServiceProcess>.Instance);
+            etcd ?? new FakeEtcdGateway(new Dictionary<string, string>()),
+            ["http://localhost:2379"],
+            logger ?? NullLogger<ManagedServiceProcess>.Instance);
 
     private static DockerContainerInspect Running(
         string imageId = ImageId,
@@ -333,7 +783,7 @@ public class ManagedServiceProcessTests
             Created.Add((name, spec));
             Containers[name] = new DockerContainerInspect(
                 $"id-{name}", spec.Hostname, spec.NetworkAliases?.ToArray() ?? [], [.. env(spec.Env)], [.. spec.Ports],
-                Running: false, ImageId: "probe:dev");
+                Running: false, ImageId: "sha256:image-id");
             return Task.FromResult(Result.Success());
         }
 

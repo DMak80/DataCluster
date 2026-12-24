@@ -17,7 +17,8 @@ public sealed record ServiceDecision(ServiceAction Action, string State, string?
     public static ServiceDecision Decide(
         ServiceDeclaration declaration,
         string? expectedImageId,
-        DockerContainerInspect? actual)
+        DockerContainerInspect? actual,
+        IReadOnlyDictionary<string, string>? injectedEnv = null)
     {
         if (actual is null)
             return new(ServiceAction.CreateStart, "ABSENT", null);
@@ -37,12 +38,24 @@ public sealed record ServiceDecision(ServiceAction Action, string State, string?
         if (!actualPorts.SetEquals(expectedPorts))
             reasons.Add("ports");
 
+        var injected = injectedEnv ?? new Dictionary<string, string>();
         foreach (var (key, expectedValue) in declaration.Env)
         {
+            if (injected.ContainsKey(key))
+                continue; // инжектированное значение перекрывает декларацию
             var actualCount = actual.Env.Count(e => e == $"{key}={expectedValue}");
             if (actualCount != 1)
             {
                 reasons.Add("env");
+                break;
+            }
+        }
+        foreach (var (key, expectedValue) in injected)
+        {
+            var actualCount = actual.Env.Count(e => e == $"{key}={expectedValue}");
+            if (actualCount != 1)
+            {
+                reasons.Add("injected-env");
                 break;
             }
         }

@@ -51,6 +51,13 @@ internal sealed class FakeEtcdGateway(IReadOnlyDictionary<string, string> kv) : 
     // до получения кредов и fail-fast прочих отказов чтения etcd).
     public Exception? RangeError { get; set; }
 
+    // Управляемый отказ GetAsync (юниты e-services: ошибка чтения ключа/CA).
+    public Exception? GetError { get; set; }
+
+    // Число фактических чтений GetAsync (регрессия: не-api-client сервис
+    // не читает etcd).
+    public int GetCalls { get; private set; }
+
     public Task<Result<IReadOnlyList<Kv>>> RangeAsync(string endpoint, string prefix, CancellationToken ct)
     {
         RangeCalls++;
@@ -67,8 +74,13 @@ internal sealed class FakeEtcdGateway(IReadOnlyDictionary<string, string> kv) : 
     }
 
     public Task<Result<Kv?>> GetAsync(string endpoint, string key, CancellationToken ct)
-        => Task.FromResult(Result<Kv?>.Success(
+    {
+        GetCalls++;
+        if (GetError is { } error)
+            return Task.FromResult(Result<Kv?>.Failed(error));
+        return Task.FromResult(Result<Kv?>.Success(
             Store.TryGetValue(key, out var value) ? new Kv(key, value, Revision, Version) : null));
+    }
 
     public Task<Result> PutAsync(string endpoint, string key, string value, long? lease, CancellationToken ct)
     {
