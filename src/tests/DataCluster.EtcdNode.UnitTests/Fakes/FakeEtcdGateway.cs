@@ -9,8 +9,14 @@ namespace DataCluster.EtcdNode.UnitTests.Fakes;
 // совпадает: ревизии фейк не моделирует); member list возвращает список Members.
 internal sealed class FakeEtcdGateway(IReadOnlyDictionary<string, string> kv) : IEtcdGateway
 {
-    // Константная ревизия засеянных ключей: юнитам история изменений не нужна.
-    private const ulong Revision = 1;
+    // Управляемые ревизия/версия засеянных ключей: по умолчанию 1 (старые тесты
+    // их не проверяют), юниты панели задают явные значения.
+    public ulong Revision { get; set; } = 1;
+    public ulong Version { get; set; } = 1;
+
+    // Фактические запросы RangeAsync (endpoint, prefix) — для проверки фильтра
+    // политики и адреса локального etcd агента в юнитах панели.
+    public List<(string Endpoint, string Prefix)> RangeRequests { get; } = [];
 
     // Мутируемое хранилище (засеивается из словаря конструктора): тесты проверяют
     // формат записи чтением значений отсюда (fake.Store[key]). Member list —
@@ -35,20 +41,21 @@ internal sealed class FakeEtcdGateway(IReadOnlyDictionary<string, string> kv) : 
     public Task<Result<IReadOnlyList<Kv>>> RangeAsync(string endpoint, string prefix, CancellationToken ct)
     {
         RangeCalls++;
+        RangeRequests.Add((endpoint, prefix));
         if (RangeError is { } error)
             return Task.FromResult(Result<IReadOnlyList<Kv>>.Failed(error));
         // Все ключи с данным префиксом, детерминированный порядок — по ключу.
         IReadOnlyList<Kv> found = Store
             .Where(p => p.Key.StartsWith(prefix, StringComparison.Ordinal))
             .OrderBy(p => p.Key, StringComparer.Ordinal)
-            .Select(p => new Kv(p.Key, p.Value, Revision))
+            .Select(p => new Kv(p.Key, p.Value, Revision, Version))
             .ToArray();
         return Task.FromResult(Result<IReadOnlyList<Kv>>.Success(found));
     }
 
     public Task<Result<Kv?>> GetAsync(string endpoint, string key, CancellationToken ct)
         => Task.FromResult(Result<Kv?>.Success(
-            Store.TryGetValue(key, out var value) ? new Kv(key, value, Revision) : null));
+            Store.TryGetValue(key, out var value) ? new Kv(key, value, Revision, Version) : null));
 
     public Task<Result> PutAsync(string endpoint, string key, string value, long? lease, CancellationToken ct)
     {
