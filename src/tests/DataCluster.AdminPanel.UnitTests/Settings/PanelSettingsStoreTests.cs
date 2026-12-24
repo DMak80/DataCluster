@@ -10,7 +10,7 @@ public class PanelSettingsStoreTests
         var store = new PanelSettingsStore();
         store.Current.Should().BeNull();
 
-        var snapshot = new PanelSettingsSnapshot("net", null, null, null, null, null, null);
+        var snapshot = new PanelSettingsSnapshot("net", null, null, null);
         store.Replace(snapshot);
 
         store.Current.Should().BeSameAs(snapshot);
@@ -20,7 +20,7 @@ public class PanelSettingsStoreTests
     public void FailedRefresh_KeepsPreviousSnapshot()
     {
         var store = new PanelSettingsStore();
-        var snapshot = new PanelSettingsSnapshot("net", null, null, null, null, null, null);
+        var snapshot = new PanelSettingsSnapshot("net", null, null, null);
         store.Replace(snapshot);
 
         store.Current.Should().BeSameAs(snapshot);

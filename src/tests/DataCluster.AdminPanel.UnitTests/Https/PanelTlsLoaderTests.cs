@@ -16,7 +16,7 @@ public class PanelTlsLoaderTests
     {
         var (certPem, keyPem) = TestPki.SelfSigned("panel");
         var settings = new PanelSettingsStore();
-        settings.Replace(new PanelSettingsSnapshot("net", null, certPem, keyPem, null, null, null));
+        settings.Replace(new PanelSettingsSnapshot("net", null, certPem, keyPem));
         var store = new PanelTlsStore();
         var loader = Make(settings, store);
 
@@ -29,7 +29,7 @@ public class PanelTlsLoaderTests
     public void BrokenPair_IsNotPublished()
     {
         var settings = new PanelSettingsStore();
-        settings.Replace(new PanelSettingsSnapshot("net", null, "bad", "bad", null, null, null));
+        settings.Replace(new PanelSettingsSnapshot("net", null, "bad", "bad"));
         var store = new PanelTlsStore();
         var loader = Make(settings, store);
 
@@ -44,13 +44,13 @@ public class PanelTlsLoaderTests
         var (firstPem, firstKey) = TestPki.SelfSigned("panel-1");
         var (secondPem, secondKey) = TestPki.SelfSigned("panel-2");
         var settings = new PanelSettingsStore();
-        settings.Replace(new PanelSettingsSnapshot("net", null, firstPem, firstKey, null, null, null));
+        settings.Replace(new PanelSettingsSnapshot("net", null, firstPem, firstKey));
         var store = new PanelTlsStore();
         var loader = Make(settings, store);
         loader.LoadOnce();
         var first = store.ActiveCertificate!.Thumbprint;
 
-        settings.Replace(new PanelSettingsSnapshot("net", null, secondPem, secondKey, null, null, null));
+        settings.Replace(new PanelSettingsSnapshot("net", null, secondPem, secondKey));
         loader.LoadOnce();
 
         store.ActiveCertificate!.Thumbprint.Should().NotBe(first);

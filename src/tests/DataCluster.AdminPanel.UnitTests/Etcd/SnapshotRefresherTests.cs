@@ -2,6 +2,7 @@ using DataCluster.AdminPanel.Core;
 using DataCluster.AdminPanel.Core.Alerting;
 using DataCluster.AdminPanel.Core.Alerting.Rules;
 using DataCluster.AdminPanel.Etcd;
+using DataCluster.AdminPanel.Etcd.Discovery;
 using DataCluster.AdminPanel.Etcd.Workers;
 using DataCluster.Shared.Core;
 using DataCluster.Shared.Etcd.Client;
@@ -25,7 +26,6 @@ public class SnapshotRefresherTests
             ["/etcd/nodes/1/placed_on"] = "local",
             ["/etcd/nodes/2/state"] = "RUNNING",
             ["/etcd/nodes/3/state"] = "RUNNING",
-            ["/etcd/api/etcd-node-1"] = """{"url":"https://etcd-node-1:8080","instance":"etcd-node-1","since_unix":1}""",
             ["/workers/api_tls/etcdnode"] = CertJson(serverPem, serverKey, caPem),
             ["/workers/api_tls/clients/adminpanel"] = CertJson(clientPem, clientKey, null),
             ["/settings/services/adminpanel/api-client"] = "true",
@@ -34,8 +34,10 @@ public class SnapshotRefresherTests
         var store = new SnapshotStore();
         var health = new EtcdNodeHealthStore();
         health.Replace([new WorkerHealth("etcd-node-1", "https://etcd-node-1:8080", WorkerHealthStatus.Healthy, DateTimeOffset.UtcNow, null)]);
+        var discovery = new DiscoveryStore();
+        discovery.Replace([new WorkerEndpoint("etcd-node-1", "https://etcd-node-1:8080", 1)]);
         var refresher = new SnapshotRefresher(
-            gateway, new AlertEngine([]), store, health,
+            gateway, new AlertEngine([]), store, health, discovery,
             Options.Create(new EtcdOptions { Endpoints = ["http://etcd:2379"] }),
             new FixedTimeProvider(), NullLogger<SnapshotRefresher>.Instance);
 
@@ -64,7 +66,7 @@ public class SnapshotRefresherTests
         }) { FailEndpoint = "http://dead:2379" };
         var store = new SnapshotStore();
         var refresher = new SnapshotRefresher(
-            gateway, new AlertEngine([]), store, new EtcdNodeHealthStore(),
+            gateway, new AlertEngine([]), store, new EtcdNodeHealthStore(), new DiscoveryStore(),
             Options.Create(new EtcdOptions { Endpoints = ["http://dead:2379", "http://etcd:2379"] }),
             new FixedTimeProvider(), NullLogger<SnapshotRefresher>.Instance);
 
@@ -84,7 +86,7 @@ public class SnapshotRefresherTests
         });
         var store = new SnapshotStore();
         var refresher = new SnapshotRefresher(
-            gateway, new AlertEngine([]), store, new EtcdNodeHealthStore(),
+            gateway, new AlertEngine([]), store, new EtcdNodeHealthStore(), new DiscoveryStore(),
             Options.Create(new EtcdOptions { Endpoints = ["http://etcd:2379"] }),
             new FixedTimeProvider(), NullLogger<SnapshotRefresher>.Instance);
         await refresher.RefreshOnceAsync(CancellationToken.None);
@@ -112,7 +114,7 @@ public class SnapshotRefresherTests
         });
         var store = new SnapshotStore();
         var refresher = new SnapshotRefresher(
-            gateway, new AlertEngine([]), store, new EtcdNodeHealthStore(),
+            gateway, new AlertEngine([]), store, new EtcdNodeHealthStore(), new DiscoveryStore(),
             Options.Create(new EtcdOptions { Endpoints = ["http://etcd:2379"] }),
             new FixedTimeProvider(), NullLogger<SnapshotRefresher>.Instance);
 
@@ -129,12 +131,13 @@ public class SnapshotRefresherTests
         var gateway = new StubEtcdGateway(new Dictionary<string, string>
         {
             ["/etcd/config"] = """{"nodes":1}""",
-            ["/etcd/api/etcd-node-1"] = """{"url":"https://etcd-node-1:8080","instance":"etcd-node-1","since_unix":1}""",
         });
         var store = new SnapshotStore();
         var health = new EtcdNodeHealthStore();
+        var discovery = new DiscoveryStore();
+        discovery.Replace([new WorkerEndpoint("etcd-node-1", "https://etcd-node-1:8080", 1)]);
         var refresher = new SnapshotRefresher(
-            gateway, new AlertEngine([new WorkerUnhealthyRule()]), store, health,
+            gateway, new AlertEngine([new WorkerUnhealthyRule()]), store, health, discovery,
             Options.Create(new EtcdOptions { Endpoints = ["http://etcd:2379"] }),
             new FixedTimeProvider(), NullLogger<SnapshotRefresher>.Instance);
         await refresher.RefreshOnceAsync(CancellationToken.None);
@@ -151,6 +154,50 @@ public class SnapshotRefresherTests
         store.Current!.WorkerHealth.Should().ContainSingle(w => w.Status == WorkerHealthStatus.Degraded);
         store.Current.WorkerHealth.Should().NotContain(w => w.InstanceId == "gone");
         store.Current.Alerts.Should().Contain(a => a.Id == "worker-unhealthy:etcdnode/etcd-node-1");
+    }
+
+    [Fact]
+    public async Task DiscoveryListChange_IsAppliedOnUnchangedTick()
+    {
+        var gateway = new StubEtcdGateway(new Dictionary<string, string>
+        {
+            ["/etcd/config"] = """{"nodes":1}""",
+        });
+        var store = new SnapshotStore();
+        var health = new EtcdNodeHealthStore();
+        var discovery = new DiscoveryStore();
+        var n1 = new WorkerEndpoint("etcd-node-1", "https://etcd-node-1:8080", 1);
+        var n2 = new WorkerEndpoint("etcd-node-2", "https://etcd-node-2:8080", 2);
+        discovery.Replace([n1]);
+        health.Replace(
+        [
+            new WorkerHealth("etcd-node-1", "https://etcd-node-1:8080",
+                WorkerHealthStatus.Healthy, DateTimeOffset.UtcNow, null),
+            new WorkerHealth("gone", "https://gone:8080",
+                WorkerHealthStatus.Unreachable, DateTimeOffset.UtcNow, "timeout"),
+        ]);
+        var refresher = new SnapshotRefresher(
+            gateway, new AlertEngine([]), store, health, discovery,
+            Options.Create(new EtcdOptions { Endpoints = ["http://etcd:2379"] }),
+            new FixedTimeProvider(), NullLogger<SnapshotRefresher>.Instance);
+
+        (await refresher.RefreshOnceAsync(CancellationToken.None)).IsSuccess.Should().BeTrue();
+        store.Current!.WorkerEndpoints.Should().Equal(n1);
+
+        discovery.Replace([n2]);
+        health.Replace(
+        [
+            new WorkerHealth("etcd-node-1", "https://etcd-node-1:8080",
+                WorkerHealthStatus.Unreachable, DateTimeOffset.UtcNow, "timeout"),
+            new WorkerHealth("etcd-node-2", "https://etcd-node-2:8080",
+                WorkerHealthStatus.Healthy, DateTimeOffset.UtcNow, null),
+        ]);
+        var second = await refresher.RefreshOnceAsync(CancellationToken.None);
+
+        second.IsSuccess.Should().BeTrue();
+        store.Current!.WorkerEndpoints.Should().Equal(n2);
+        store.Current.WorkerHealth.Should().Contain(w => w.InstanceId == "etcd-node-2");
+        store.Current.WorkerHealth.Should().NotContain(w => w.InstanceId == "etcd-node-1");
     }
 
     internal static string CertJson(string certPem, string keyPem, string? caPem)
@@ -173,6 +220,7 @@ internal sealed class StubEtcdGateway(IReadOnlyDictionary<string, string> keys) 
 {
     public bool FailAll { get; set; }
     public string? FailEndpoint { get; set; }
+    public List<string> GetCalls { get; } = [];
 
     public Task<Result<IReadOnlyList<Kv>>> RangeAsync(string endpoint, string prefix, CancellationToken ct)
     {
@@ -186,6 +234,7 @@ internal sealed class StubEtcdGateway(IReadOnlyDictionary<string, string> keys) 
 
     public Task<Result<Kv?>> GetAsync(string endpoint, string key, CancellationToken ct)
     {
+        GetCalls.Add(key);
         if (FailAll || endpoint == FailEndpoint)
             return Task.FromResult(Result<Kv?>.Failed(new HttpRequestException("down")));
         return Task.FromResult(Result<Kv?>.Success(keys.TryGetValue(key, out var value)

@@ -11,14 +11,14 @@ public class PanelSettingsRefresherTests
     [Fact]
     public async Task ReadsSettings_AndPublishesSnapshot()
     {
-        var (caPem, caKeyPem) = TestPki.GenerateCa();
-        var (clientPem, clientKey) = TestPki.Issue(caPem, caKeyPem, "adminpanel", TestPki.ClientAuth);
+        var (panelPem, panelKey) = TestPki.SelfSigned("panel");
         var hash = PasswordHasher.Compute("pw", "net");
         var gateway = new StubEtcdGateway(new Dictionary<string, string>
         {
             ["/settings/docker/network"] = "net",
             ["/settings/adminpanel/auth/passwordHash"] = hash,
-            ["/workers/api_tls/clients/adminpanel"] = SnapshotRefresherTests.CertJson(clientPem, clientKey, null),
+            ["/settings/adminpanel/tls/cert"] = panelPem,
+            ["/settings/adminpanel/tls/key"] = panelKey,
         });
         var store = new PanelSettingsStore();
         var refresher = new PanelSettingsRefresher(
@@ -30,7 +30,32 @@ public class PanelSettingsRefresherTests
         result.IsSuccess.Should().BeTrue();
         store.Current!.Network.Should().Be("net");
         store.Current.PasswordHashValid.Should().BeTrue();
-        store.Current.OwnClientMaterialValid.Should().BeTrue();
+        store.Current.PanelCertPem.Should().Be(panelPem);
+        store.Current.PanelKeyPem.Should().Be(panelKey);
+    }
+
+    [Fact]
+    public async Task DoesNotReadOwnClientKey_FromEtcd()
+    {
+        var (panelPem, panelKey) = TestPki.SelfSigned("panel");
+        var hash = PasswordHasher.Compute("pw", "net");
+        var gateway = new StubEtcdGateway(new Dictionary<string, string>
+        {
+            ["/settings/docker/network"] = "net",
+            ["/settings/adminpanel/auth/passwordHash"] = hash,
+            ["/settings/adminpanel/tls/cert"] = panelPem,
+            ["/settings/adminpanel/tls/key"] = panelKey,
+        });
+        var store = new PanelSettingsStore();
+        var refresher = new PanelSettingsRefresher(
+            gateway, store, Options.Create(new EtcdOptions { Endpoints = ["http://etcd:2379"] }),
+            NullLogger<PanelSettingsRefresher>.Instance);
+
+        var result = await refresher.RefreshOnceAsync(CancellationToken.None);
+
+        result.IsSuccess.Should().BeTrue();
+        store.Current!.Network.Should().Be("net");
+        gateway.GetCalls.Should().NotContain("/workers/api_tls/clients/adminpanel");
     }
 
     [Fact]

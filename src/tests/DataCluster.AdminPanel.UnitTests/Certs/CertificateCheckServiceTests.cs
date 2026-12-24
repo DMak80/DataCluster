@@ -3,8 +3,10 @@ using DataCluster.AdminPanel.Api.Certs;
 using DataCluster.AdminPanel.Core;
 using DataCluster.AdminPanel.Etcd;
 using DataCluster.AdminPanel.Etcd.Parsing;
-using DataCluster.AdminPanel.Etcd.Settings;
+using DataCluster.AdminPanel.Etcd.Workers;
 using DataCluster.Shared.Etcd.Client;
+using Microsoft.Extensions.Logging.Abstractions;
+using Microsoft.Extensions.Options;
 
 namespace DataCluster.AdminPanel.UnitTests;
 
@@ -30,7 +32,7 @@ public class CertificateCheckServiceTests
     }
 
     private static CertificateCheckService Make(
-        IReadOnlyList<WorkerCertEntry> certs, string caPem, PanelSettingsSnapshot? settings = null)
+        IReadOnlyList<WorkerCertEntry> certs, string? caPem, string? ownCertPem = null, string? ownKeyPem = null)
     {
         var store = new SettableStore
         {
@@ -38,17 +40,18 @@ public class CertificateCheckServiceTests
             {
                 WorkerCerts = certs,
                 ApiClientServices = ["adminpanel"],
-                ServerClientCaPem = caPem,
             },
         };
-        var panel = new PanelSettingsStore();
-        if (settings is not null)
-            panel.Replace(settings);
-        return new CertificateCheckService(store, panel, new FixedTimeProvider { Utc = DateTimeOffset.UtcNow });
+        var material = new WorkerTlsMaterial(
+            Options.Create(new ApiTlsOptions
+            {
+                ClientCert = ownCertPem,
+                ClientKey = ownKeyPem,
+                ClientCaPem = caPem,
+            }),
+            NullLogger<WorkerTlsMaterial>.Instance);
+        return new CertificateCheckService(store, material, new FixedTimeProvider { Utc = DateTimeOffset.UtcNow });
     }
-
-    private static PanelSettingsSnapshot OwnSettings(string certPem, string keyPem)
-        => new("net", null, null, null, certPem, keyPem, 1);
 
     [Fact]
     public void ValidServerAndClient_AreGreen()
@@ -58,7 +61,7 @@ public class CertificateCheckServiceTests
         var (clientPem, clientKey) = TestPki.Issue(caPem, caKeyPem, "adminpanel", TestPki.ClientAuth);
         var service = Make(
             [Entry("etcdnode", serverPem, serverKey), Entry("adminpanel", clientPem, clientKey)],
-            caPem, OwnSettings(clientPem, clientKey));
+            caPem, clientPem, clientKey);
 
         var checks = service.Check();
 
@@ -72,11 +75,30 @@ public class CertificateCheckServiceTests
     {
         var (caPem, caKeyPem) = TestPki.GenerateCa();
         var (serverPem, serverKey) = TestPki.Issue(caPem, caKeyPem, "etcdnode", TestPki.ServerAuth);
-        var service = Make([Entry("etcdnode", serverPem, serverKey)], caPem);
+        var (clientPem, clientKey) = TestPki.Issue(caPem, caKeyPem, "adminpanel", TestPki.ClientAuth);
+        var service = Make(
+            [Entry("etcdnode", serverPem, serverKey), Entry("adminpanel", clientPem, clientKey)], caPem);
 
         var checks = service.Check();
 
+        checks.Should().Contain(c => c.Name == "adminpanel" && !c.Valid && c.Reason!.Contains("env"));
+    }
+
+    [Fact]
+    public void MissingEnvCa_IsRed()
+    {
+        var (caPem, caKeyPem) = TestPki.GenerateCa();
+        var (serverPem, serverKey) = TestPki.Issue(caPem, caKeyPem, "etcdnode", TestPki.ServerAuth);
+        var (clientPem, clientKey) = TestPki.Issue(caPem, caKeyPem, "adminpanel", TestPki.ClientAuth);
+        var service = Make(
+            [Entry("etcdnode", serverPem, serverKey), Entry("adminpanel", clientPem, clientKey)],
+            caPem: null, ownCertPem: clientPem, ownKeyPem: clientKey);
+
+        var checks = service.Check();
+
+        checks.Should().Contain(c => c.Name == "etcdnode" && !c.Valid);
         checks.Should().Contain(c => c.Name == "adminpanel" && !c.Valid);
+        checks.Where(c => !c.Valid).Should().OnlyContain(c => c.Reason!.Contains("client CA"));
     }
 
     [Fact]
@@ -87,7 +109,7 @@ public class CertificateCheckServiceTests
         var (clientPem, clientKey) = TestPki.Issue(caPem, caKeyPem, "adminpanel", TestPki.ClientAuth);
         var service = Make(
             [Entry("etcdnode", serverPem, serverKey), Entry("adminpanel", clientPem, clientKey)],
-            caPem, OwnSettings(clientPem, clientKey));
+            caPem, clientPem, clientKey);
 
         var checks = service.Check();
 
@@ -103,7 +125,7 @@ public class CertificateCheckServiceTests
         var (clientPem, clientKey) = TestPki.Issue(otherCa, otherKey, "adminpanel", TestPki.ClientAuth);
         var service = Make(
             [Entry("etcdnode", serverPem, serverKey), Entry("adminpanel", clientPem, clientKey)],
-            caPem, OwnSettings(clientPem, clientKey));
+            caPem, clientPem, clientKey);
 
         var checks = service.Check();
 
@@ -119,7 +141,7 @@ public class CertificateCheckServiceTests
         var (clientPem, clientKey) = TestPki.Issue(caPem, caKeyPem, "adminpanel", TestPki.ClientAuth);
         var service = Make(
             [Entry("etcdnode", serverPem, serverKey), Entry("adminpanel", clientPem, clientKey)],
-            caPem, OwnSettings(clientPem, clientKey));
+            caPem, clientPem, clientKey);
 
         var checks = service.Check();
 

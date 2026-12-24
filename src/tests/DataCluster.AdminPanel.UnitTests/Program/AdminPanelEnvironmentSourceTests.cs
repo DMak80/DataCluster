@@ -3,6 +3,10 @@ using Microsoft.Extensions.Configuration;
 
 namespace DataCluster.AdminPanel.UnitTests;
 
+[CollectionDefinition("AdminPanelEnvironment", DisableParallelization = true)]
+public sealed class AdminPanelEnvironmentCollection;
+
+[Collection("AdminPanelEnvironment")]
 public class AdminPanelEnvironmentSourceTests
 {
     [Fact]
@@ -38,6 +42,21 @@ public class AdminPanelEnvironmentSourceTests
         finally
         {
             Environment.SetEnvironmentVariable("ADMINPANEL_WORKERS__TIMEOUTSEC", null);
+        }
+    }
+
+    [Fact]
+    public void Maps_ApiEndpointsArray()
+    {
+        Environment.SetEnvironmentVariable("ADMINPANEL_API__ENDPOINTS__0", "https://etcd-node-1:8080");
+        try
+        {
+            var config = new ConfigurationBuilder().AddAdminPanelEnvironment().Build();
+            config["AdminPanel:Api:Endpoints:0"].Should().Be("https://etcd-node-1:8080");
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable("ADMINPANEL_API__ENDPOINTS__0", null);
         }
     }
 }

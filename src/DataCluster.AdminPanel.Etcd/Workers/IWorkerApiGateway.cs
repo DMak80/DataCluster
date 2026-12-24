@@ -4,8 +4,8 @@ namespace DataCluster.AdminPanel.Etcd.Workers;
 public sealed record WorkerApiResult(int StatusCode, string? Body);
 
 /// <summary>
-/// Нет живых ключей /etcd/api/*, конкретного instance или агент отверг mTLS
-/// (401/403) — 503-ветка панели, не 401 её cookie-сессии.
+/// Нет живых endpoints последнего списка discovery, конкретного instance или
+/// агент отверг mTLS (401/403) — 503-ветка панели, не 401 её cookie-сессии.
 /// </summary>
 public sealed class WorkerApiUnavailableException(string instance)
     : Exception($"EtcdNode API unavailable: {instance}");

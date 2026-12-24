@@ -1,4 +1,5 @@
 using DataCluster.AdminPanel.Core;
+using DataCluster.AdminPanel.Etcd.Discovery;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
@@ -6,11 +7,12 @@ using Microsoft.Extensions.Options;
 namespace DataCluster.AdminPanel.Etcd.Workers;
 
 /// <summary>
-/// Фоновый опрос /healthz живых агентов EtcdNode (AdminPanel:Workers:HealthIntervalSec;
-/// 15 c): 200 → Healthy, 503 → Degraded, сеть/таймаут → Unreachable. /healthz — за mTLS.
+/// Фоновый опрос /healthz агентов EtcdNode по последнему списку discovery
+/// (AdminPanel:Workers:HealthIntervalSec; 15 c): 200 → Healthy, 503 → Degraded,
+/// сеть/таймаут → Unreachable. /healthz — за mTLS.
 /// </summary>
 public sealed class WorkerHealthPoller(
-    ISnapshotStore store,
+    IDiscoveryStore discovery,
     IEtcdNodeHealthStore healthStore,
     IHttpClientFactory factory,
     IOptions<WorkerApiOptions> options,
@@ -38,7 +40,7 @@ public sealed class WorkerHealthPoller(
     /// <summary>Ядро одного тика — публично для unit/integration-тестов.</summary>
     public async Task RunOnceAsync(CancellationToken ct)
     {
-        var endpoints = (store.Current?.WorkerEndpoints ?? [])
+        var endpoints = discovery.Current
             .Where(e => TryUri(e.Url, out _))
             .ToArray();
         var at = time.GetUtcNow();

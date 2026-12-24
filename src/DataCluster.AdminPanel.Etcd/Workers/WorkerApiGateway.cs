@@ -2,20 +2,21 @@ using System.Net.Http.Headers;
 using System.Text;
 using System.Text.Json;
 using DataCluster.AdminPanel.Core;
+using DataCluster.AdminPanel.Etcd.Discovery;
 using Microsoft.Extensions.Options;
 
 namespace DataCluster.AdminPanel.Etcd.Workers;
 
 /// <summary>
-/// Шлюз в API агентов EtcdNode: URL резолвит по живым lease-ключам /etcd/api/*
-/// из снапшота. Сетевой сбой/таймаут/401-403 агента (mTLS) — следующий живой
-/// ключ (failover); ответ любого прочего статуса — результат; живых нет —
+/// Шлюз в API агентов EtcdNode: URL резолвит по последнему списку discovery
+/// (IDiscoveryStore). Сетевой сбой/таймаут/401-403 агента (mTLS) — следующий
+/// endpoint (failover); ответ любого прочего статуса — результат; живых нет —
 /// WorkerApiUnavailableException (503 панели, cookie-сессия не гасится).
 /// </summary>
 public sealed class WorkerApiGateway(
     IOptions<WorkerApiOptions> options,
     IHttpClientFactory factory,
-    ISnapshotStore store) : IWorkerApiGateway
+    IDiscoveryStore discovery) : IWorkerApiGateway
 {
     public const string HttpClientName = "workers";
 
@@ -86,7 +87,7 @@ public sealed class WorkerApiGateway(
     }
 
     private WorkerEndpoint[] OrderedEndpoints()
-        => [.. (store.Current?.WorkerEndpoints ?? []).OrderBy(e => e.InstanceId, StringComparer.Ordinal)];
+        => [.. discovery.Current.OrderBy(e => e.InstanceId, StringComparer.Ordinal)];
 
     private static bool TryEndpointUri(WorkerEndpoint endpoint, out Uri? baseUri)
         => Uri.TryCreate(endpoint.Url, UriKind.Absolute, out baseUri)

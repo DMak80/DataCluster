@@ -11,7 +11,7 @@ public class AdminLoginServiceTests
     {
         var settings = new PanelSettingsStore();
         settings.Replace(new PanelSettingsSnapshot(
-            "net", PasswordHasher.Compute("pw", "net"), null, null, null, null, null));
+            "net", PasswordHasher.Compute("pw", "net"), null, null));
         var authenticator = new AdminAuthenticator(settings, NullLogger<AdminAuthenticator>.Instance);
         return new AdminLoginService(new LoginRateLimiter(new FixedTimeProvider()), authenticator);
     }

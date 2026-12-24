@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using DataCluster.AdminPanel.Core;
 using DataCluster.AdminPanel.Core.Alerting;
+using DataCluster.AdminPanel.Etcd.Discovery;
 using DataCluster.AdminPanel.Etcd.Parsing;
 using DataCluster.AdminPanel.Etcd.Workers;
 using DataCluster.Shared.Core;
@@ -23,6 +24,7 @@ public sealed class SnapshotRefresher(
     IAlertEngine alertEngine,
     ISnapshotStore store,
     IEtcdNodeHealthStore healthStore,
+    IDiscoveryStore discovery,
     IOptions<EtcdOptions> options,
     TimeProvider time,
     ILogger<SnapshotRefresher> logger) : BackgroundService, IHealthCheckService
@@ -71,6 +73,7 @@ public sealed class SnapshotRefresher(
         }
 
         var now = time.GetUtcNow();
+        var discovered = discovery.Current;
         var previous = store.Current;
         if (endpoints.Length == 0)
             return FailTick(previous, [], now, "AdminPanel:Etcd:Endpoints is not set or invalid");
@@ -87,7 +90,6 @@ public sealed class SnapshotRefresher(
         var configTask = ReadPrefixAsync(aliveUrls, active.Url, "/etcd/config", ct);
         var nodesTask = ReadPrefixAsync(aliveUrls, active.Url, "/etcd/nodes/", ct);
         var snapshotsTask = ReadPrefixAsync(aliveUrls, active.Url, "/etcd/snapshots", ct);
-        var apiTask = ReadPrefixAsync(aliveUrls, active.Url, "/etcd/api/", ct);
         var serverCertTask = ReadPrefixAsync(aliveUrls, active.Url, "/workers/api_tls/etcdnode", ct);
         var clientsTask = ReadPrefixAsync(aliveUrls, active.Url, "/workers/api_tls/clients/", ct);
         var servicesTask = ReadPrefixAsync(aliveUrls, active.Url, "/settings/services/", ct);
@@ -97,14 +99,13 @@ public sealed class SnapshotRefresher(
         var config = await configTask;
         var nodes = await nodesTask;
         var snapshots = await snapshotsTask;
-        var api = await apiTask;
         var serverCert = await serverCertTask;
         var clients = await clientsTask;
         var services = await servicesTask;
         var members = await membersTask;
         var alarms = await alarmsTask;
 
-        if (!config.IsSuccess || !nodes.IsSuccess || !snapshots.IsSuccess || !api.IsSuccess
+        if (!config.IsSuccess || !nodes.IsSuccess || !snapshots.IsSuccess
             || !serverCert.IsSuccess || !clients.IsSuccess || !services.IsSuccess)
             return FailTick(previous, statuses, now, "etcd KV reads failed");
 
@@ -113,7 +114,6 @@ public sealed class SnapshotRefresher(
             ("/etcd/config", config.Value),
             ("/etcd/nodes/", nodes.Value),
             ("/etcd/snapshots", snapshots.Value),
-            ("/etcd/api/", api.Value),
             ("/workers/api_tls/etcdnode", serverCert.Value),
             ("/workers/api_tls/clients/", clients.Value),
             ("/settings/services/", services.Value),
@@ -155,7 +155,8 @@ public sealed class SnapshotRefresher(
             {
                 BuiltAtUtc = now,
                 EtcdStatus = etcd,
-                WorkerHealth = LiveHealth(lastApplied.WorkerEndpoints, healthStore.Current),
+                WorkerEndpoints = discovered,
+                WorkerHealth = LiveHealth(discovered, healthStore.Current),
             };
             store.Replace(refreshed with
             {
@@ -168,7 +169,6 @@ public sealed class SnapshotRefresher(
         var (domain, domainErrors) = EtcdDomainParser.Parse(configKv, nodes.Value);
         var (export, exportErrors) = EtcdSnapshotsParser.Parse(
             snapshots.Value.FirstOrDefault(k => k.Key == "/etcd/snapshots"));
-        var apiParsed = WorkerEndpointsParser.Parse(api.Value);
         var serverCertKv = serverCert.Value.FirstOrDefault(k => k.Key == "/workers/api_tls/etcdnode");
         var serverCertParsed = WorkerCertParser.Parse("/workers/api_tls/etcdnode", serverCertKv, extractClientCa: true);
         var servicesParsed = ServicesParser.Parse(services.Value);
@@ -192,7 +192,6 @@ public sealed class SnapshotRefresher(
         var parseErrors = new List<KeyParseError>();
         parseErrors.AddRange(domainErrors);
         parseErrors.AddRange(exportErrors);
-        parseErrors.AddRange(apiParsed.Errors);
         parseErrors.AddRange(servicesParsed.Errors);
         parseErrors.AddRange(certErrors);
 
@@ -204,8 +203,8 @@ public sealed class SnapshotRefresher(
             certs,
             servicesParsed.ApiClientServices,
             serverCertParsed.ClientCaPem,
-            apiParsed.Endpoints,
-            LiveHealth(apiParsed.Endpoints, healthStore.Current),
+            discovered,
+            LiveHealth(discovered, healthStore.Current),
             parseErrors);
         store.Replace(built with
         {

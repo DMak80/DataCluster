@@ -1,6 +1,6 @@
 namespace DataCluster.AdminPanel.Core.Alerting.Rules;
 
-/// <summary>worker-api-unreachable (critical): нет живых /etcd/api/*; target etcdnode.</summary>
+/// <summary>worker-api-unreachable (critical): последний список discovery пуст; target etcdnode.</summary>
 public sealed class WorkerApiUnreachableRule : IAlertRule
 {
     public const string KindName = "worker-api-unreachable";
@@ -17,10 +17,10 @@ public sealed class WorkerApiUnreachableRule : IAlertRule
             AlertSeverity.Critical,
             KindName,
             "etcdnode",
-            "EtcdNode API unreachable: no live /etcd/api/ keys — contour membership mutations return 503; data reads are unaffected",
+            "EtcdNode API unreachable: discovery list is empty — contour membership mutations return 503; data reads are unaffected",
             null,
             null,
-            Hint: "each agent writes its lease key at startup; no key = no agent started or all died ≤15 s ago",
+            Hint: "no live EtcdNode API endpoints in discovery list — all entry points unanswered",
             Remedy: AlertRemedy.OperatorRunbook,
             RemedyText: "start the etcdNode containers and check their /healthz and the API advertise URL");
     }
