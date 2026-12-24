@@ -319,7 +319,7 @@
     `ReadPrefixAsync(aliveUrls, active.Url, "/etcd/api/", ct)`;
   - строки 97–105 — ожидание задач; строка 100 `var api = await apiTask;`;
   - строки 111–120 — список `reads` включает `("/etcd/api/", api.Value)`
-    (строка 115);
+    (строка 116);
   - строки 150–165 — ветка неизменного KV-тика: обновляет `BuiltAtUtc`,
     `EtcdStatus`, `WorkerHealth` (строки 154–159), но `WorkerEndpoints` не
     обновляет;
@@ -455,14 +455,14 @@
 | `src/DataCluster.AdminPanel.Etcd/Settings/PanelSettingsRefresher.cs` | убрать чтение/ошибку `OwnClientKey` (строки 26, 58, 59); `Parse` с 4 аргументами | 2 |
 | `src/DataCluster.AdminPanel.Etcd/Settings/PanelSettingsSnapshot.cs` | убрать `OwnClientCertPem/OwnClientKeyPem/OwnClientUpdatedUnix/OwnClientMaterialValid` (остаётся 4 поля) | 2 |
 | `src/DataCluster.AdminPanel.Etcd/Settings/PanelSettingsParser.cs` | убрать 5-й аргумент `ownClient` и разбор JSON/PEM (строки 28–61); вернуть `(snapshot, errors)` с пустым errors | 2 |
-| `src/DataCluster.AdminPanel.Api/Program.cs:49–52` | `new WorkerTlsHandler(sp.GetRequiredService<WorkerTlsMaterial>())` | 2 |
+| `src/DataCluster.AdminPanel.Api/Program.cs:48–52` | заменить весь блок `builder.Services .AddHttpClient(...)...` на вариант с `new WorkerTlsHandler(sp.GetRequiredService<WorkerTlsMaterial>())` | 2 |
 | `src/DataCluster.AdminPanel.Etcd/Discovery/DiscoveryStore.cs` | создаётся: `IDiscoveryStore` + `DiscoveryStore` (volatile-замена) | 3 |
 | `src/DataCluster.AdminPanel.Etcd/Discovery/DiscoveryResponseParser.cs` | создаётся: толерантный разбор JSON-массива discovery | 3 |
 | `src/DataCluster.AdminPanel.Etcd/Discovery/DiscoveryPoller.cs` | создаётся: `BackgroundService`/`PollOnceAsync`, `PeriodicTimer` 5 с, кандидаты = последний список + входные точки, лог без секретов | 3 |
 | `src/DataCluster.AdminPanel.Etcd/Workers/WorkerApiGateway.cs` | конструктор `IDiscoveryStore`; `OrderedEndpoints` из `discovery.Current`; комментарии | 4 |
 | `src/DataCluster.AdminPanel.Etcd/Workers/WorkerHealthPoller.cs` | конструктор `IDiscoveryStore`; `RunOnceAsync` из `discovery.Current` | 4 |
 | `src/DataCluster.AdminPanel.Etcd/Workers/IWorkerApiGateway.cs` | комментарий о discovery вместо `/etcd/api/*` (строки 6–12) | 4 |
-| `src/DataCluster.AdminPanel.Etcd/SnapshotRefresher.cs` | конструктор `IDiscoveryStore`; убрать чтение `/etcd/api/`/`WorkerEndpointsParser` (строки 90, 100, 115, 171, 195, 207–208); `WorkerEndpoints`/`WorkerHealth` из discovery, в т.ч. в неизменном тике (строки 154–159) | 4 |
+| `src/DataCluster.AdminPanel.Etcd/SnapshotRefresher.cs` | конструктор `IDiscoveryStore`; убрать чтение `/etcd/api/`/`WorkerEndpointsParser` (строки 90, 100, 116, 171, 195, 207–208); `WorkerEndpoints`/`WorkerHealth` из discovery, в т.ч. в неизменном тике (строки 154–159) | 4 |
 | `src/DataCluster.AdminPanel.Etcd/Parsing/WorkerEndpointsParser.cs` + его тест | удалить (парсер KV `/etcd/api/*` больше не нужен) | 4 |
 | `src/DataCluster.AdminPanel.Core/WorkerEndpoint.cs:3–5` | только комментарий: элемент последнего списка discovery вместо lease-ключа `/etcd/api/<id>` | 4 |
 | `src/DataCluster.AdminPanel.Core/Alerting/Rules/WorkerApiUnreachableRule.cs` | текст сообщения/hint/комментария — про discovery (условие/`Id` те же) | 4 |
@@ -682,7 +682,7 @@ logger)` — разбор в конструкторе один раз (env ко�
   `AdminPanelEnvironmentSourceTests.cs`, новый `ApiOptionsTests.cs`.
 - **Задача 2** — после задачи 1: mTLS-материал из env и удаление
   `OwnClient*`; файлы `WorkerTlsMaterial`, `WorkerTlsHandler`,
-  `CertificateCheckService`, `PanelSettings*`, `Program.cs` (строки 49–52),
+  `CertificateCheckService`, `PanelSettings*`, `Program.cs` (строки 48–52),
   тесты.
 - **Задача 3** — после задачи 1; **файлы не пересекаются с задачей 2**
   (только новые `Discovery/Discovery*.cs` и `Discovery/*Tests.cs`; `Program.cs`
@@ -863,9 +863,19 @@ logger)` — разбор в конструкторе один раз (env ко�
      builder.Services.Configure<ApiOptions>(builder.Configuration.GetSection("AdminPanel:Api"));
      builder.Services.Configure<ApiTlsOptions>(builder.Configuration.GetSection("AdminPanel:Api:Tls"));
      ```
-4. `AdminPanelEnvironmentSourceTests.cs`: добавить факт (имена env — только
-   этот тест использует `ADMINPANEL_API__ENDPOINTS__0`, чтобы не гоняться с
-   `ApiOptionsTests` за переменные процесса):
+4. Изоляция env-тестов от параллельного запуска xUnit: `Provider.Load`
+   перебирает **все** переменные процесса `ADMINPANEL_*`, поэтому отдельные
+   индексы env-имён не являются изоляцией. В `AdminPanelEnvironmentSourceTests.cs`
+   (в том же файле, без нового пути) объявить коллекцию с отключённой
+   параллельностью и пометить ею класс:
+   ```csharp
+   [CollectionDefinition("AdminPanelEnvironment", DisableParallelization = true)]
+   public sealed class AdminPanelEnvironmentCollection;
+
+   [Collection("AdminPanelEnvironment")]
+   public class AdminPanelEnvironmentSourceTests
+   ```
+   В `AdminPanelEnvironmentSourceTests.cs` добавить факт:
    ```csharp
    [Fact]
    public void Maps_ApiEndpointsArray()
@@ -882,8 +892,10 @@ logger)` — разбор в конструкторе один раз (env ко�
        }
    }
    ```
-5. `ApiOptionsTests.cs` (использует `__1`/`__2`, чтобы не пересекаться с
-   `AdminPanelEnvironmentSourceTests` по env-именам):
+5. `ApiOptionsTests.cs` — пометить класс `[Collection("AdminPanelEnvironment")]`
+   (та же непараллельная коллекция, что и `AdminPanelEnvironmentSourceTests`),
+   использовать канонические имена `ADMINPANEL_API__ENDPOINTS__0`/`__1` и
+   сохранить снятие переменных в `finally`:
    ```csharp
    using DataCluster.AdminPanel.Api.Configuration;
    using DataCluster.AdminPanel.Etcd;
@@ -891,6 +903,7 @@ logger)` — разбор в конструкторе один раз (env ко�
 
    namespace DataCluster.AdminPanel.UnitTests;
 
+   [Collection("AdminPanelEnvironment")]
    public class ApiOptionsTests
    {
        [Fact]
@@ -898,8 +911,8 @@ logger)` — разбор в конструкторе один раз (env ко�
        {
            var names = new[]
            {
+               "ADMINPANEL_API__ENDPOINTS__0",
                "ADMINPANEL_API__ENDPOINTS__1",
-               "ADMINPANEL_API__ENDPOINTS__2",
                "ADMINPANEL_API__TLS__CLIENT_CERT",
                "ADMINPANEL_API__TLS__CLIENT_KEY",
                "ADMINPANEL_API__TLS__CLIENT_CA_PEM",
@@ -970,7 +983,7 @@ logger)` — разбор в конструкторе один раз (env ко�
 - `src/DataCluster.AdminPanel.Etcd/Settings/PanelSettingsRefresher.cs`;
 - `src/DataCluster.AdminPanel.Etcd/Settings/PanelSettingsSnapshot.cs`;
 - `src/DataCluster.AdminPanel.Etcd/Settings/PanelSettingsParser.cs`;
-- `src/DataCluster.AdminPanel.Api/Program.cs` (строки 49–52);
+- `src/DataCluster.AdminPanel.Api/Program.cs` (строки 48–52);
 - тесты: `Workers/WorkerTlsHandlerTests.cs` (3→2), новый
   `Workers/WorkerTlsMaterialTests.cs` (+4), `Certs/CertificateCheckServiceTests.cs`
   (5→6), `Settings/PanelSettingsParserTests.cs` (3→3),
@@ -988,7 +1001,7 @@ logger)` — разбор в конструкторе один раз (env ко�
 (комментарий обновляется в задаче 4),
 `PanelTlsLoader.cs`, `AdminAuthenticator.cs`, `AdminLoginService.cs`,
 `PanelSettingsStore.cs` (кроме тестовых литералов), `Inspection/**`,
-`Program.cs:24–46,53–133` (кроме указанных строк 49–52).
+`Program.cs:24–46,53–133` (кроме указанных строк 48–52).
 
 **Точный состав изменений:**
 
@@ -1098,7 +1111,9 @@ logger)` — разбор в конструкторе один раз (env ко�
        }
    }
    ```
-3. `Program.cs` строки 49–52:
+3. `Program.cs` строки 48–52 (заменить весь блок целиком, включая строку 48
+   `builder.Services`; иначе при замене только 49–52 останется дубль
+   `builder.Services`):
    ```csharp
    builder.Services
       .AddHttpClient(WorkerApiGateway.HttpClientName)
@@ -1204,20 +1219,32 @@ logger)` — разбор в конструкторе один раз (env ко�
         `ClientKey="KEY"` → конструктор не бросает, `ClientCertificate` null.
      4. `MissingCa_YieldsNullServerCa` — валидная пара + `ClientCaPem=" "` →
         `ServerCaPem.Should().BeNull()`, `ClientCertificate.Should().NotBeNull()`.
-   - `CertificateCheckServiceTests.cs`: `Make(certs, caPem, ownCertPem = null,
-     ownKeyPem = null)` строит `WorkerTlsMaterial` из
+   - `CertificateCheckServiceTests.cs`: изменить сигнатуру helper на
+     `Make(IReadOnlyList<WorkerCertEntry> certs, string? caPem, string? ownCertPem = null,
+     string? ownKeyPem = null)` (nullable `caPem` обязателен: `MissingEnvCa_IsRed`
+     вызывает `caPem: null`; иначе `CS8625` при `Nullable=enable`/
+     `TreatWarningsAsErrors=true`) и строит `WorkerTlsMaterial` из
      `Options.Create(new ApiTlsOptions { ClientCert = ownCertPem, ClientKey =
      ownKeyPem, ClientCaPem = caPem })` (+`NullLogger<WorkerTlsMaterial>.Instance`)
      и `new CertificateCheckService(store, material, new FixedTimeProvider { Utc = ... })`;
      в `store.Current` **не** задавать `ServerClientCaPem` (CA должен браться из
      env-материала). `ValidServerAndClient_AreGreen`, `NoEku_IsRed`,
      `WrongChain_IsRed`, `Expired_IsRed` передают `OwnSettings` → ownCert/ownKey
-     (вместо `PanelSettingsStore`); `Missing_ClientCert_IsRed` — добавить
-     `Entry("adminpanel", clientPem, clientKey)` и не передавать ownCert/ownKey
-     (красный из-за env-материала, причина содержит `"env"`); новый факт
-     6. `MissingEnvCa_IsRed` — `Make([etcdnode, adminpanel], caPem: null,
-     ownCertPem: clientPem, ownKeyPem: clientKey)` → `etcdnode`/`adminpanel`
-     красные (`c.Valid == false`), причина содержит `"client CA"`.
+     (вместо `PanelSettingsStore`); `Missing_ClientCert_IsRed` — перед вызовом
+     `Make` добавить
+     `var (clientPem, clientKey) = TestPki.Issue(caPem, caKeyPem, "adminpanel", TestPki.ClientAuth);`
+     и вызвать
+     `Make([Entry("etcdnode", serverPem, serverKey), Entry("adminpanel", clientPem, clientKey)], caPem)`
+     без ownCert/ownKey (красный из-за env-материала, причина содержит `"env"`);
+     новый факт 6. `MissingEnvCa_IsRed` — в тесте выпустить
+     `var (caPem, caKeyPem) = TestPki.GenerateCa(); var (serverPem, serverKey) =
+     TestPki.Issue(caPem, caKeyPem, "etcdnode", TestPki.ServerAuth); var
+     (clientPem, clientKey) = TestPki.Issue(caPem, caKeyPem, "adminpanel",
+     TestPki.ClientAuth);` и вызвать
+     `Make([Entry("etcdnode", serverPem, serverKey), Entry("adminpanel", clientPem,
+     clientKey)], caPem: null, ownCertPem: clientPem, ownKeyPem: clientKey)` →
+     `etcdnode`/`adminpanel` красные (`c.Valid == false`), причина содержит
+     `"client CA"`.
    - `PanelSettingsParserTests.cs`: тест 1 переименовать в
      `Parses_PanelTls_And_Auth` (4 аргумента `Parse`: network, hash, panelPem,
      panelKey; без own JSON; проверки Network/PasswordHashValid/PanelCertPem/
@@ -1687,7 +1714,7 @@ integration-тесты (чтобы дерево оставалось собир�
    - после `var now = time.GetUtcNow();` (строка 73) захватить
      `var discovered = discovery.Current;`;
    - удалить строку 90 (`apiTask`), строку 100 (`var api = await apiTask;`),
-     строку 115 (`("/etcd/api/", api.Value)` в `reads`), строку 171
+     строку 116 (`("/etcd/api/", api.Value)` в `reads`), строку 171
      (`apiParsed`), строку 195 (`parseErrors.AddRange(apiParsed.Errors);`);
    - в условии отказа тика (строки 107–108) удалить `|| !api.IsSuccess`,
      оставив остальные проверки:
