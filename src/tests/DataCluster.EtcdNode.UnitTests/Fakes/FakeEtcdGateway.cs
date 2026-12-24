@@ -30,6 +30,19 @@ internal sealed class FakeEtcdGateway(IReadOnlyDictionary<string, string> kv) : 
 
     public List<DataCluster.Shared.Etcd.Client.EtcdMember> Members { get; } = [];
 
+    // Управляемые отказы/данные member list, alarm и maintenance/status
+    // (юниты AdminPanelClusterHandler); по умолчанию — успешный пустой ответ,
+    // поведение старых тестов сохраняется.
+    public Exception? MemberListError { get; set; }
+    public Exception? AlarmError { get; set; }
+    public List<EtcdAlarm> Alarms { get; } = [];
+    public List<string> MemberListEndpoints { get; } = [];
+    public List<string> AlarmEndpoints { get; } = [];
+    public List<string> StatusEndpoints { get; } = [];
+    public Func<string, Result<EtcdStatusPayload>>? StatusHandler { get; set; }
+    public EtcdStatusPayload StatusPayload { get; set; } =
+        new(null, null, null, null, null, null);
+
     // Число фактических чтений префикса /settings/** (регрессия порядка загрузки:
     // managed-узел обязан прочитать etcd ДО валидации env).
     public int RangeCalls { get; private set; }
@@ -134,11 +147,20 @@ internal sealed class FakeEtcdGateway(IReadOnlyDictionary<string, string> kv) : 
         => Task.FromResult(Result<byte[]>.Success([]));
 
     public Task<Result<EtcdStatusPayload>> StatusAsync(string endpoint, CancellationToken ct)
-        => Task.FromResult(Result<EtcdStatusPayload>.Success(
-            new EtcdStatusPayload(null, null, null, null, null, null)));
+    {
+        StatusEndpoints.Add(endpoint);
+        return Task.FromResult(StatusHandler is { } handler
+            ? handler(endpoint)
+            : Result<EtcdStatusPayload>.Success(StatusPayload));
+    }
 
     public Task<Result<IReadOnlyList<EtcdMember>>> MemberListAsync(string endpoint, CancellationToken ct)
-        => Task.FromResult(Result<IReadOnlyList<EtcdMember>>.Success(Members.ToList()));
+    {
+        MemberListEndpoints.Add(endpoint);
+        return Task.FromResult(MemberListError is { } error
+            ? Result<IReadOnlyList<EtcdMember>>.Failed(error)
+            : Result<IReadOnlyList<EtcdMember>>.Success(Members.ToList()));
+    }
 
     public Task<Result<EtcdMember>> MemberAddAsync(
         string endpoint, IReadOnlyList<string> peerUrls, bool isLearner, CancellationToken ct)
@@ -151,7 +173,12 @@ internal sealed class FakeEtcdGateway(IReadOnlyDictionary<string, string> kv) : 
         => throw new NotSupportedException("member-API фейком не поддерживается");
 
     public Task<Result<IReadOnlyList<EtcdAlarm>>> AlarmAsync(string endpoint, CancellationToken ct)
-        => Task.FromResult(Result<IReadOnlyList<EtcdAlarm>>.Success([]));
+    {
+        AlarmEndpoints.Add(endpoint);
+        return Task.FromResult(AlarmError is { } error
+            ? Result<IReadOnlyList<EtcdAlarm>>.Failed(error)
+            : Result<IReadOnlyList<EtcdAlarm>>.Success(Alarms.ToList()));
+    }
 
     public Task<Result> CompactAsync(string endpoint, long revision, CancellationToken ct)
         => Task.FromResult(Result.Success());
