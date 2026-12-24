@@ -153,7 +153,18 @@ seed/external — владелец
 `[{"url":"https://etcd-node-1:8080","instance":"etcd-node-1","since_unix":0,"cert_thumbprint":"…"}]`;
 URL — из `EtcdNode:Api:AdvertiseUrl` (env `ETCDNODE_API_ADVERTISE_URL`,
 `https`). Etcd недоступен / агент не аутентифицирован — 503. Мёртвые агенты
-выпадают вместе с истечением lease (TTL 15 с). Клиенты (панель, будущие
+выпадают вместе с истечением lease (TTL 15 с).
+Чтение выполняется на каждый запрос (без кэша) из локального etcd агента
+(`http://localhost:2379`) через gateway агента с его кредами
+([10-etcd-auth.md](10-etcd-auth.md) §2). Порядок
+элементов массива — по ключу `/etcd/api/<id>` по возрастанию (`Ordinal`).
+Пустой набор ключей — 200 и `[]`. Ключи с пустым `<id>` и значения, не
+являющиеся JSON-объектом с непустым строковым полем `url` — абсолютным
+`https`-URL с хостом, пропускаются (ответ не роняется); остальные элементы
+возвращаются в формате значения ключа
+([00-etcd-contract.md](00-etcd-contract.md) §1). Операция учитывается
+счётчиком `etcdnode_api_operations_total{operation="discovery-nodes",code}`
+([08-operability.md](08-operability.md) §4). Клиенты (панель, будущие
 воркеры) опрашивают discovery раз в 5 с и хранят последний полученный
 список; панель больше не читает
 `/etcd/api/*` напрямую из etcd — источник —
