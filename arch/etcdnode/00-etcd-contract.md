@@ -27,7 +27,7 @@
 | `/etcd/work` | JSON `{"op","phase","updated_unix","instance","last_error"?}` | агент-лидер | диагностика | журнал фаз состава и надзора (journal-before-manipulations) |
 | `/etcd/snapshots` | JSON `{"state":"OK"\|"FAILED","last_uploaded_unix"?,"last_object"?,"last_sha256"?,"size_bytes"?,"interval_min"?,"error"?}` | агент-лидер | агент-лидер; API-обработчик `admin-panel` (`keys`) | статус DR-выгрузки (семантика покрытия — §3) |
 | `/workers/api_tls/etcdnode` | JSON `{"cert_pem":"<PEM>","key_pem":"<PEM>","client_ca_pem"?:"<PEM>","client_ca_key_pem"?:"<PEM>","updated_unix":<unix>,"updated_by":"<etcdnode-seed|etcdnode>"}` | seed (bootstrap — §5) и лидер EtcdNode (перевыпуск серверного серта) | каждый агент; API-обработчик `admin-panel` — только метаданные и `client_ca_pem` (redaction — [09-api-sections.md](09-api-sections.md) §5) | серверный серт mTLS API; `client_ca_pem` — CA клиентских сертов для mTLS; `client_ca_key_pem` — ключ выпуска этих сертов. Закрытые ключи серверного серта (`key_pem`, `client_ca_key_pem`) панель не читает и не отдаёт; свой клиентский серт панель получает через env (этап 2/7); redaction — 09 §5. Отсутствующее `client_ca_pem` — env-фоллбек ([01-agent.md](01-agent.md) §3) |
-| `/workers/api_tls/clients/<name>` | JSON `{"cert_pem":"<PEM>","key_pem":"<PEM>","updated_unix":<unix>,"updated_by":"etcdnode"}` | лидер EtcdNode | сам сервис (`<name>`) — получает `cert_pem`+`key_pem` через env при создании контейнера (лидер читает из etcd и подставляет в env; панель — этап 2/7); API-обработчик `admin-panel` — redaction по [09-api-sections.md](09-api-sections.md) §5 | клиентский серт mTLS API для сервиса с `api-client=true` (§6); удаление сервиса из декларации ключ не удаляет |
+| `/workers/api_tls/clients/<name>` | JSON `{"cert_pem":"<PEM>","key_pem":"<PEM>","updated_unix":<unix>,"updated_by":"etcdnode"}` | лидер EtcdNode | сам сервис (`<name>`) — получает `cert_pem`+`key_pem` через env при создании контейнера (лидер читает из etcd и подставляет в env; панель — этап 2/7; имена env — `processes/e-services.md` §3; для `adminpanel` — `../adminpanel/01-architecture.md` §8); API-обработчик `admin-panel` — redaction по [09-api-sections.md](09-api-sections.md) §5 | клиентский серт mTLS API для сервиса с `api-client=true` (§6); удаление сервиса из декларации ключ не удаляет |
 | `/workers/api_tls/clients/etcdnode` | JSON `{"cert_pem":"<PEM>","key_pem":"<PEM>","updated_unix":<unix>,"updated_by":"etcdnode"}` | лидер EtcdNode (seed — на бутстрапе, если ключа нет) | каждый агент (вызовы другого EtcdNode); API-обработчик `admin-panel` (redaction) | внутренний клиентский серт CN `etcdnode` ([09-api-sections.md](09-api-sections.md) §3) |
 
 Единственный клиент etcd — агенты EtcdNode; панель и прочие клиенты
@@ -253,7 +253,16 @@ seed.
 | `/settings/adminpanel/tls/key` | PEM ключа (PKCS#8) | seed (bootstrap) | API-обработчик `admin-panel` (`keys`) |
 
 Форматы ключей не меняются; меняются только читатели и способ доставки:
-значения доставляются панели через env контейнера (этап 2).
+значения доставляются панели через env контейнера при создании/пересоздании
+контейнера сервиса `adminpanel` лидером EtcdNode (процесс e-services читает
+эти ключи из etcd через аутентифицированный gateway и инжектирует env;
+имена и правило сверки — [processes/e-services.md](processes/e-services.md)
+§3, §5; имена env панели — канон
+`arch/adminpanel/01-architecture.md` §8 (приняты по конвенции
+`AdminPanelEnvironmentSource`: `ADMINPANEL_<NAME__...>` →
+`AdminPanel:<Name>:...`); при отсутствии/битом ключе — лог
+без значений, контейнер создаётся без этой переменной, повтор на следующем
+тике).
 
 Инварианты: seed пишет только отсутствующие ключи; открытый пароль в etcd
 не хранится; битый/отсутствующий хэш или отсутствие имени сети — вход панели

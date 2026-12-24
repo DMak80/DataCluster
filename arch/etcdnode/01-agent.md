@@ -60,8 +60,13 @@ supervisord, роли узла, env-конфигурация, API и адрес�
   `/workers/api_tls/clients/etcdnode` (env-фоллбек
   `ETCDNODE_API_TLS_CLIENT_CERT/KEY`) и вызывает соседей по секции
   `/api/etcd/*` ([09-api-sections.md](09-api-sections.md) §3); клиентские
-  серты сервисов агент не читает. Клиентский серт обязателен для закрытых
-  `/api/*` (открытая зона — [09-api-sections.md](09-api-sections.md) §1).
+  серты сервисов читают только лидерские процессы EtcdNode — `f-api-tls`
+  (проверка/выпуск/перевыпуск) и `e-services` (инжект в env контейнера
+  сервиса с `api-client=true` при создании/пересоздании вместе с
+  `client_ca_pem` ключа `/workers/api_tls/etcdnode`); не-лидеры их не
+  читают; API-обработчик секции `admin-panel` читает ключи для redaction
+  ([09-api-sections.md](09-api-sections.md) §5). Клиентский серт обязателен
+  для закрытых `/api/*` (открытая зона — [09-api-sections.md](09-api-sections.md) §1).
 - **Дискавери API**: каждый агент пишет свой lease-ключ `/etcd/api/<id>`
   (`<id>` — имя узла: `etcd-node-<k>`, `etcd-seed`, `etcd1/2/3`) и свой ключ
   живости `/etcd/instances/<id>` со значением — именем узла

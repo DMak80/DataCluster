@@ -49,7 +49,11 @@
   [../etcdnode/00-etcd-contract.md](../etcdnode/00-etcd-contract.md) §7;
   сравнение constant-time.
 - Источник хэша пароля и TLS-сертов панели — env контейнера
-  ([../etcdnode/00-etcd-contract.md](../etcdnode/00-etcd-contract.md) §7).
+  (`ADMINPANEL_AUTH__PASSWORD_HASH`, `ADMINPANEL_TLS__CERT`,
+  `ADMINPANEL_TLS__KEY`; доставка — [../etcdnode/00-etcd-contract.md](../etcdnode/00-etcd-contract.md)
+  §7; инжектирует лидер EtcdNode — процесс e-services; имена по
+  конвенции `AdminPanelEnvironmentSource`: `ADMINPANEL_<NAME__...>` →
+  `AdminPanel:<Name>:...`).
 - Отсутствие/битый хэш или отсутствие имени сети — fail-closed: вход
   невозможен.
 - ASP.NET Core cookie auth: срок 8 ч, `Secure`, `HttpOnly`,
@@ -63,7 +67,7 @@
 
 - Серт и ключ панели читаются из env контейнера при старте (доставка —
   [../etcdnode/00-etcd-contract.md](../etcdnode/00-etcd-contract.md)
-  §7; имена — вопрос 8.1).
+  §7; имена — `ADMINPANEL_TLS__CERT`, `ADMINPANEL_TLS__KEY`).
 - Внутри контейнера панель слушает `8080`; публикация `0.0.0.0:7080`
   выполняется EtcdNode по декларации сервиса
   ([../etcdnode/00-etcd-contract.md](../etcdnode/00-etcd-contract.md) §6.1).
@@ -76,7 +80,8 @@
 
 - Клиентский серт панели — env контейнера
   ([../etcdnode/09-api-sections.md](../etcdnode/09-api-sections.md) §3).
-- Доверие серверным сертам агентов — `client_ca_pem` (источник — вопрос 8.2);
+- Доверие серверным сертам агентов — `client_ca_pem`
+  (`ADMINPANEL_API__TLS__CLIENT_CA_PEM`, инжектирует лидер EtcdNode);
   `key_pem`/`client_ca_key_pem` панель не получает (redaction —
   [../etcdnode/09-api-sections.md](../etcdnode/09-api-sections.md) §5).
 - URL агентов — список discovery
@@ -100,9 +105,9 @@
 | Секция/ключи | Значение | Назначение |
 |---|---|---|
 | `ADMINPANEL_API__ENDPOINTS__0..N` | env из декларации seed ([../etcdnode/00-etcd-contract.md](../etcdnode/00-etcd-contract.md) §6.1) | входные точки API EtcdNode |
-| `ADMINPANEL_API__TLS__CLIENT_CERT`, `ADMINPANEL_API__TLS__CLIENT_KEY` (вопрос 8.1) | инжектирует лидер EtcdNode при создании контейнера | mTLS-клиент панели к агентам |
-| `ADMINPANEL_API__TLS__CLIENT_CA_PEM` (вопрос 8.2) | инжектирует лидер EtcdNode при создании контейнера | доверие серверным сертам агентов |
-| значения `/settings/adminpanel/**` (хэш пароля, TLS-серты панели) | env-доставка ([../etcdnode/00-etcd-contract.md](../etcdnode/00-etcd-contract.md) §7 — единственное место) | login fail-closed, HTTPS |
+| `ADMINPANEL_API__TLS__CLIENT_CERT`, `ADMINPANEL_API__TLS__CLIENT_KEY` | инжектирует лидер EtcdNode при создании/пересоздании контейнера (e-services §3) из `/workers/api_tls/clients/adminpanel` | mTLS-клиент панели к агентам |
+| `ADMINPANEL_API__TLS__CLIENT_CA_PEM` | инжектирует лидер EtcdNode из `client_ca_pem` ключа `/workers/api_tls/etcdnode` | доверие серверным сертам агентов |
+| `ADMINPANEL_AUTH__PASSWORD_HASH`, `ADMINPANEL_TLS__CERT`, `ADMINPANEL_TLS__KEY` | инжектирует лидер EtcdNode при создании/пересоздании контейнера из `/settings/adminpanel/**` ([../etcdnode/00-etcd-contract.md](../etcdnode/00-etcd-contract.md) §7) | login fail-closed, HTTPS (имена по конвенции `AdminPanelEnvironmentSource`, решение лида 2026-12-24) |
 | `AdminPanel:Etcd:RefreshIntervalSeconds` | 3 c | тик опроса EtcdNode API |
 | `AdminPanel:Etcd:RequestTimeoutSeconds` | 2 c | таймаут gateway |
 | `AdminPanel:Workers:HealthIntervalSec` | 15 c | тик `/healthz` агентов |

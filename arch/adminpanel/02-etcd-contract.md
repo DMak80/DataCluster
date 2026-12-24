@@ -15,9 +15,10 @@
   использует lease-ключи живости агентов; единственный источник — API
   EtcdNode, секция `/api/admin-panel/*`, mTLS, CN `adminpanel`
   ([../etcdnode/09-api-sections.md](../etcdnode/09-api-sections.md) §2).
-- Клиентский серт — из env (§2 «Читаемые ключи», строка
-  `/workers/api_tls/clients/<name>`); доверие серверным сертам —
-  `client_ca_pem` (источник — вопрос 8.2).
+- Клиентский серт — из env (`ADMINPANEL_API__TLS__CLIENT_CERT`, `ADMINPANEL_API__TLS__CLIENT_KEY`;
+  §2 «Читаемые ключи», строка `/workers/api_tls/clients/<name>`); доверие
+  серверным сертам — `client_ca_pem` (`ADMINPANEL_API__TLS__CLIENT_CA_PEM`,
+  инжектирует лидер EtcdNode).
 - Watch нет: обновление снапшота — poll-цикл (§5).
 
 ## 2. Читаемые ключи
@@ -35,7 +36,7 @@
 | `/workers/api_tls/etcdnode` | `WorkerApiCert` | серверный серт: только метаданные и `client_ca_pem`; `key_pem` и `client_ca_key_pem` панель не читает и не отдаёт | [../etcdnode/00-etcd-contract.md](../etcdnode/00-etcd-contract.md) §1 |
 | `/workers/api_tls/clients/<name>` | `WorkerApiCert` | свой `adminpanel` — `cert_pem`+`key_pem` получаются через env при создании контейнера ([../etcdnode/00-etcd-contract.md](../etcdnode/00-etcd-contract.md) §1); чужие клиенты — только `cert_pem` через `keys` с redaction ([../etcdnode/09-api-sections.md](../etcdnode/09-api-sections.md) §5) | [../etcdnode/00-etcd-contract.md](../etcdnode/00-etcd-contract.md) §1 |
 | `/settings/services/**` | проверка сертов | только имена сервисов и `api-client` | [../etcdnode/00-etcd-contract.md](../etcdnode/00-etcd-contract.md) §6 |
-| `/settings/adminpanel/**` | auth/HTTPS | хэш пароля, серт и ключ панели | [../etcdnode/00-etcd-contract.md](../etcdnode/00-etcd-contract.md) §7 |
+| `/settings/adminpanel/**` | auth/HTTPS | хэш пароля, серт и ключ панели; env панели: `ADMINPANEL_AUTH__PASSWORD_HASH`, `ADMINPANEL_TLS__CERT`, `ADMINPANEL_TLS__KEY` | [../etcdnode/00-etcd-contract.md](../etcdnode/00-etcd-contract.md) §7 |
 | `/settings/docker/network` | auth/сеть | имя сети для проверки пароля и отображения | [../etcdnode/00-etcd-contract.md](../etcdnode/00-etcd-contract.md) §5 |
 
 Панель не пишет etcd: свой `key_pem` живёт только в env контейнера и в API,
