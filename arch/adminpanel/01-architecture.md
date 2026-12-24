@@ -90,6 +90,12 @@
   ([03-panels.md](03-panels.md) §4).
 - Периодический `/healthz` агентов даёт `worker-unhealthy`
   ([03-panels.md](03-panels.md) §4).
+- Клиентский серт/ключ и `client_ca_pem` читаются из env один раз при старте
+  контейнера; на лету env не меняется — перевыпуск серта применяется
+  пересозданием контейнера лидером EtcdNode (процесс e-services).
+  Отсутствие/битый серт или ключ — клиентский серт не отправляется
+  (mTLS-вызовы недоступны); отсутствие/битый CA — серверный серт
+  отклоняется, HTTP-фоллбека нет.
 
 ## 7. Обработка отказов
 
@@ -112,6 +118,13 @@
 | `AdminPanel:Etcd:RequestTimeoutSeconds` | 2 c | таймаут gateway |
 | `AdminPanel:Workers:HealthIntervalSec` | 15 c | тик `/healthz` агентов |
 | `AdminPanel:Auth:SessionHours` | 8 | срок cookie |
+
+Секции новых параметров панели: `AdminPanel:Api` (`ApiOptions.Endpoints`)
+и `AdminPanel:Api:Tls` (`ApiTlsOptions.ClientCert`, `ClientKey`,
+`ClientCaPem`); ключи сегмента `client_cert`/`client_key`/`client_ca_pem`
+сохраняют `_` и связываются с полями через `[ConfigurationKeyName]` (имена
+env и правило `AdminPanelEnvironmentSource` — §4 и таблица §8 выше, здесь
+не повторяются).
 
 Пароль и TLS-ключи в конфигурации не хранятся: их источники — env контейнера
 ([../etcdnode/00-etcd-contract.md](../etcdnode/00-etcd-contract.md) §7).
