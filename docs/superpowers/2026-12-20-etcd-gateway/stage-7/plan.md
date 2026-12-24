@@ -2005,10 +2005,10 @@ Env-префикс (в каждой команде ниже записан ли�
    `Passed!  - Failed:     0, Passed:    93, Skipped:     0, Total:    93, Duration: ... - DataCluster.EtcdNode.IntegrationTests.dll (net11.0)`
    (`Failed: 0`, `Passed: 93`, `Skipped: 0`, `Total: 93`), `EXIT=0`;
    `grep -nE '^(Passed|Failed)!' /tmp/datacluster-stage7-checks/gate-integration-etcdnode.log`
-   — ровно одна строка `Passed!` с этими числами; база — 77 тестов ~4 м
-   42 с; новый 1 живой тест добавляет несколько секунд (ожидаемая
-   длительность ~4 м 45–55 с, в пределах 5 мин); при длительности > 5 мин —
-   онлайн-анализ логов по TESTS.md §2, не перезапуск.
+   — ровно одна строка `Passed!` с этими числами; база после этапа 6 — 92
+   теста (фактическая база задачи 1); новый 1 живой тест добавляет несколько
+   секунд (ожидаемая длительность — в пределах 5 мин; при длительности
+   > 5 мин — онлайн-анализ логов по TESTS.md §2, не перезапуск).
    Телеметрия: артефакты фикстур в `/tmp/datacluster-etcdn-it-*`,
    `/tmp/datacluster-etcdl-it-*`, `/tmp/datacluster-etcds-it-*`,
    `/tmp/datacluster-etcdn-services-*`, `/tmp/datacluster-etcdm-it-*`;
