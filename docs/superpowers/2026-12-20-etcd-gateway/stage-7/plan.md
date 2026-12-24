@@ -442,7 +442,7 @@ untracked `src/.idea/` и планы этапов 6/7, HEAD
 - `src/tests/DataCluster.EtcdNode.UnitTests/Services/ApiTlsProcessTests.cs`:
   образец генерации валидного TLS через `TestPki` (`TestPki.cs` подключается
   в UnitTests link'ом из IntegrationTests, см.
-  `DataCluster.EtcdNode.UnitTests.csproj:11`) и `ApiTlsJson`.
+  `DataCluster.EtcdNode.UnitTests.csproj:9`) и `ApiTlsJson`.
 - `src/tests/DataCluster.EtcdNode.IntegrationTests/Services/ManagedServicesLiveTests.cs`
   (223 строки): 6 фактов; `Leader_CreatesAndStartsService` строки 14–48
   (inspect через `env.InspectServiceAsync`, `Config.Env` проверяется строка
@@ -1756,19 +1756,32 @@ restart-политики, managed-сервис сохраняет `unless-stoppe
    (на базе `b81e26c` — строки 156–157) остаётся регрессией `""`/`"no"`.)
 
 **TDD-фазы:**
+- Подготовка каталога артефактов (выполнить до красной команды задачи 3;
+  без этого перенаправление в `/tmp/datacluster-stage7-checks/` упадёт до
+  запуска `dotnet`, а `DOCKER_CONFIG` будет указывать на несуществующий
+  каталог — N15):
+  ```
+  mkdir -p /tmp/datacluster-stage7-checks/docker-config
+  ln -sfn ~/.docker/cli-plugins /tmp/datacluster-stage7-checks/docker-config/cli-plugins
+  ```
 - Красная (в начале задачи 3, до `E2ePrepare` задачи 3: локальный образ
   `datacluster/etcdnode:dev` ещё от предыдущей приёмки/базы `b81e26c`, код
   задач 1–2 уже в дереве, но в образ не упакован):
   ```
-  dotnet test src/tests/DataCluster.EtcdNode.IntegrationTests/DataCluster.EtcdNode.IntegrationTests.csproj -c Release --filter "FullyQualifiedName~ManagedServicesLiveTests.Leader_InjectsClientCertKeyAndCaIntoApiClientServiceEnv|FullyQualifiedName~SingleLeaderTests.OneLeaderAgent_RunsMembershipAndSnapshots_NoSecondLeaderClaim" > /tmp/datacluster-stage7-checks/red-task3-live.log 2>&1; echo EXIT=$? >> /tmp/datacluster-stage7-checks/red-task3-live.log
+  NUGET_HTTP_CACHE_PATH=/tmp/datacluster-stage7-checks/nuget-http-cache NUGET_PLUGINS_CACHE_PATH=/tmp/datacluster-stage7-checks/nuget-plugins-cache NUGET_SCRATCH=/tmp/datacluster-stage7-checks/nuget-scratch DOCKER_CONFIG=/tmp/datacluster-stage7-checks/docker-config DOCKER_HOST=unix:///Users/demakaev/.docker/run/docker.sock dotnet test src/tests/DataCluster.EtcdNode.IntegrationTests/DataCluster.EtcdNode.IntegrationTests.csproj -c Release --filter "FullyQualifiedName~ManagedServicesLiveTests.Leader_InjectsClientCertKeyAndCaIntoApiClientServiceEnv|FullyQualifiedName~SingleLeaderTests.OneLeaderAgent_RunsMembershipAndSnapshots_NoSecondLeaderClaim" > /tmp/datacluster-stage7-checks/red-task3-live.log 2>&1; echo EXIT=$? >> /tmp/datacluster-stage7-checks/red-task3-live.log
   ```
+  (обязательный env-префикс — тот же, что в зелёной фазе и §6, записан
+  литерально при самой команде, не `export` — N16).
   — ожидается 2 failed / 0 passed (`EXIT=1`): новый тест
   `Leader_InjectsClientCertKeyAndCaIntoApiClientServiceEnv` падает по
   таймауту `TimeoutException: injected client cert/key/CA env in service
   container was not reached within 30 s` (в `Config.Env` контейнера сервиса
   нет инжектированных ключей); дополненный ассерт
   `SingleLeaderTests.OneLeaderAgent_...` падает:
-  `Expected restartPolicy to be one of {"", "no"}, but found "unless-stopped".`
+  `Expected restartPolicy to be one of {"", "no"} because managed etcd-node-1 must have no docker restart policy (06-node-supervision.md §5), but found "unless-stopped".`
+  (FluentAssertions 7.2.1 выводит `because`-хвост переданного
+  `BeOneOf(IEnumerable<string>, because)`; для другого `k` меняется номер
+  узла — N14).
   (образ базы ставит `unless-stopped`). Красный лог сохраняется как артефакт;
   если образ уже был пересобран после задач 1–2, красный прогон выполняется
   на образе, собранном из `b81e26c` (до `E2ePrepare` задачи 3), иначе
