@@ -19,6 +19,7 @@ Openssl/CLI и P/Invoke не используются. Конвенции `deplo
 | серт панели | самоподписанный, CN = хост docker-подключения, SAN = DNS-имя или IP хоста, Organization = имя docker-сети, EKU `serverAuth`, RSA 2048, 3650 дней |
 | временный CA (бутстрап) | CN `datacluster-bootstrap-ca`, RSA 4096, самоподписанный, срок 1 день; генерируется КАЖДЫМ стартом; только в памяти прогона; в ZIP не входит; правила приёма seed — [../etcdnode/09](../etcdnode/09-api-sections.md) §4 |
 | бутстрап-клиентский серт панели | подписывается временным CA; CN `seed`, EKU `clientAuth` (единственное место — [../etcdnode/09](../etcdnode/09-api-sections.md) §4), RSA 2048, срок 1 день; только в памяти прогона; в ZIP не входит |
+| внутренний клиентский серт etcdnode (runtime, env seed) | подписывается install CA из `CaKeyPem`; CN `etcdnode`, EKU `clientAuth`, SAN нет, RSA 2048, срок 3650 дней; генерируется КАЖДЫМ стартом нового контура (включая `Import`), хранится только в памяти панели (runtime-пакет), в ZIP не входит; передаётся seed в env `ETCDNODE_API_TLS_CLIENT_CERT`/`ETCDNODE_API_TLS_CLIENT_KEY` |
 
 Хост для серта панели:
 
@@ -40,6 +41,16 @@ Openssl/CLI и P/Invoke не используются. Конвенции `deplo
 часть временного CA, `BootstrapCaKeyPem`, `BootstrapClientCertPem`,
 `BootstrapClientKeyPem`); приватные ключи — в
 логи не пишутся (общее правило §4 [01-module.md](01-module.md)).
+
+Runtime-поля `TlsPackage` `InternalClientCertPem`/`InternalClientKeyPem`
+(внутренний клиент CN `etcdnode`, подписан install CA) заполняются на
+`tls-settings` методом `WithInternalClient`; в ZIP не сериализуются (в архиве
+по-прежнему ровно `settings.json` + 6 файлов `tls/*`). Временный
+бутстрап-материал панели очищается по завершении прогона (успех или ошибка);
+в env seed передаются только `BootstrapCaCertPem`, серверный TLS
+install-пакета и внутренний клиент CN `etcdnode`; `BootstrapCaKeyPem`,
+`BootstrapClientCertPem`/`BootstrapClientKeyPem` остаются только у панели и в
+seed не передаются.
 
 ## 2. Формат ZIP
 

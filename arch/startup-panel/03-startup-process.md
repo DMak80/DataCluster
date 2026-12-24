@@ -37,8 +37,8 @@ endpoints — [02-api.md](02-api.md); модуль — [01-module.md](01-module.
 | 3 | `cleanup-repeat` | own-only зачистка остатков прежней неудачи: контейнеры/тома/сеть (§4), идемпотентно | зачистка завершилась без ошибки |
 | 4 | `network` | ensure сети из формы | сеть существует/создана (409 = успех) |
 | 5 | `tls-settings` | проверка ДВУХ паролей нового контура (пароль контура и пароль etcd); TLS: генерация пакета ([04-tls-zip.md](04-tls-zip.md)) или уже импортированный; временный CA и бутстрап-клиентский серт ([04-tls-zip.md](04-tls-zip.md) §1); сборка env seed'а (`SeedSpecBuilder`) | пакет и временный CA в памяти готовы, env seed'а собран |
-| 6 | `seed-create` | создание и старт контейнера `etcd-seed` (env `ETCDNODE_*` + TLS PEM — состав env, включая `ETCDNODE_BOOTSTRAP_CA_PEM`, — [../etcdnode/01-agent.md](../etcdnode/01-agent.md) §3; сеть формы; docker.sock; временные тома seed'а; ПУБЛИКАЦИЯ API только на host loopback `127.0.0.1:<host-port>:8080`, host-port — динамический свободный; иных host-портов нет) | контейнер создан и стартован (start 304 = успех) |
-| 7 | `etcd-password` | вызов `POST /api/etcd/password` к API seed по host loopback через хост-шлюз ([05-deployment.md](05-deployment.md) §2) с бутстрап-клиентским сертом и временным CA (правила приёма — [../etcdnode/09-api-sections.md](../etcdnode/09-api-sections.md) §4; тело и коды — [../etcdnode/07-api.md](../etcdnode/07-api.md) §2); повторный вызов при том же прогоне не требуется: 200 идемпотентен ([../etcdnode/10-etcd-auth.md](../etcdnode/10-etcd-auth.md) §5); дедлайн `nodeBootSec`, опрос `scanIntervalSec`; 400/409/сеть — `Failed` с `detail` БЕЗ пароля | HTTP 200 на вызов |
+| 6 | `seed-create` | создание и старт контейнера `etcd-seed` (env `ETCDNODE_*` + TLS PEM — состав env, включая `ETCDNODE_BOOTSTRAP_CA_PEM`, — [../etcdnode/01-agent.md](../etcdnode/01-agent.md) §3; сеть формы; docker.sock; временные тома seed'а; ПУБЛИКАЦИЯ API только на host loopback `127.0.0.1:<host-port>:8080`, host-port — динамический свободный; иных host-портов нет; хост-порт выделяет docker эфемерной привязкой `HostIp=127.0.0.1`, `HostPort=""`; фактический порт панель читает из inspect `NetworkSettings.Ports["8080/tcp"]`; привязка 8080 вне `127.0.0.1` — `Failed` шага `etcd-password` без вызова API; отсутствие loopback-привязки — повтор inspect в шаге `etcd-password` до дедлайна, затем `Failed`) | контейнер создан и стартован (start 304 = успех) |
+| 7 | `etcd-password` | вызов `POST /api/etcd/password` к API seed по `https://host.docker.internal:<host-port>/api/etcd/password` через хост-шлюз ([05-deployment.md](05-deployment.md) §2) с бутстрап-клиентским сертом CN `seed`, подписанным временным CA (клиентская сторона mTLS; правила приёма — [../etcdnode/09-api-sections.md](../etcdnode/09-api-sections.md) §4); серверный серт seed проверяется бутстрап-клиентом по CA контура из install-пакета (не по временному CA, системное доверие не используется), имя — `host.docker.internal`; тело и коды — [../etcdnode/07-api.md](../etcdnode/07-api.md) §2; повторный вызов при том же прогоне не требуется: 200 идемпотентен ([../etcdnode/10-etcd-auth.md](../etcdnode/10-etcd-auth.md) §5); дедлайн `nodeBootSec`, опрос `scanIntervalSec`: 200 → `Ok`; 400/409 и любой иной не-200 HTTP-ответ → `Failed` сразу; сетевые/TLS-ошибки без HTTP-ответа и отсутствие фактической loopback-привязки порта в inspect — повтор до дедлайна, исчерпание → `Failed`; `detail` БЕЗ пароля и PEM | HTTP 200 на вызов |
 | 8 | `etcd-init` | ожидание: bootstrap seed'а дошёл до доводки состава | появился первый РАБОТАЮЩИЙ managed-контейнер `etcd-node-*` (bootstrap-запись сделана, лидер доводит состав); дедлайн `nodeBootSec`, опрос `scanIntervalSec` |
 | 9 | `managed-nodes` | ожидание | все N контейнеров `etcd-node-<k>` (k=1..N) Running; дедлайн `nodeBootSec`, опрос `scanIntervalSec` |
 | 10 | `panel-ready` | ожидание управляемой панели | контейнер `adminpanel` Running И docker-health `healthy`; дедлайн `nodeBootSec`, опрос `scanIntervalSec` |
@@ -55,6 +55,13 @@ endpoints — [02-api.md](02-api.md); модуль — [01-module.md](01-module.
 только host loopback; правила приёма на стороне seed —
 [../etcdnode/01-agent.md](../etcdnode/01-agent.md) §2.
 
+Временный бутстрап-материал панели (`BootstrapTlsPackage`: временный CA, его
+закрытый ключ, бутстрап-клиентский серт/ключ CN `seed`) очищается из памяти
+панели по завершении прогона — и при успехе, и при ошибке (`ClearBootstrap` в
+завершении `RunAsync`); seed получает в env только публичную часть временного
+CA и держит её в памяти до своей остановки. При `already-running` шаг
+`etcd-password`, как и `tls-settings`, не исполняется; API seed не вызывается.
+
 Детализация шага `tls-settings`: пустой пароль при новом контуре →
 `Failed` с `detail` «пароль обязателен»; пароль etcd (`etcdPassword`) —
 второй обязательный пароль нового контура (пустой — `Failed`, `detail`
@@ -70,6 +77,16 @@ endpoints — [02-api.md](02-api.md); модуль — [01-module.md](01-module.
 ([../etcdnode/00-etcd-contract.md](../etcdnode/00-etcd-contract.md)
 §1 «Параметры выпуска сертов API»;
 [04-tls-zip.md](04-tls-zip.md) §1). Пароль etcd в env НЕ входит.
+
+Внутренний клиентский серт CN `etcdnode` (EKU `clientAuth`, подписан CA
+контура) выпускается панелью из `CaKeyPem` на КАЖДОМ `tls-settings` (включая
+режим `Import`) и передаётся seed'у в env
+`ETCDNODE_API_TLS_CLIENT_CERT`/`ETCDNODE_API_TLS_CLIENT_KEY`; в ZIP он не
+входит ([04-tls-zip.md](04-tls-zip.md) §1). Серверный TLS-материал
+(`ETCDNODE_API_TLS_CERT/KEY/CLIENT_CA`) и `ETCDNODE_API_TLS_CLIENT_CA_KEY`
+остаются в env seed'а; `ETCDNODE_BOOTSTRAP_CA_PEM` — публичная часть
+временного CA. Приватный ключ временного CA (`BootstrapCaKeyPem`) и
+бутстрап-клиентский серт/ключ панели CN `seed` в env seed'а не передаются.
 
 Ветви шага `already-running`:
 
