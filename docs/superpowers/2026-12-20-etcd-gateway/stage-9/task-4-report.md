@@ -262,3 +262,149 @@ NUGET_HTTP_CACHE_PATH=/tmp/datacluster-stage9-checks/nuget-http-cache NUGET_PLUG
 
 - Статус задачи 4: **гейт §6 п.7 не зелёный; приёмка не завершена по внешнему дефекту, требуется решение лида** (отдельная задача/исправление EtcdNode↔AdminPanel или иное указание; повтор приёмки — только после письменного анализа и согласия).
 - Отчёт — единственный созданный файл в репозитории (`docs/superpowers/2026-12-20-etcd-gateway/stage-9/task-4-report.md`); коммиты не делались. `review.md` не трогался (на момент §6 п.1 был ` M` — параллельный ревьюер; к финальной проверке 17:09 UTC в `git status` уже не числился — его изменения вне этого отчёта). Артефакты — в `/tmp/datacluster-stage9-checks/` (в репозиторий не коммитить; тестовые пароли только в `/tmp`-артефактах).
+
+> **Обновление после мержа этапа 11 (HEAD `6743b82`):** гейт §6 п.7 повторно пройден полностью (13/13 `Ok`, `panel-ready` healthy, все проверки 7.3–7.7 зелёные); обновлённые результаты и таблица — в разделе «Повторный прогон после мержа этапа 11» (R7).
+
+---
+
+# Повторный прогон после мержа этапа 11
+
+- Дата: 2026-12-24/25 (Europe/Moscow)
+- Основание: решение лида; этап 11 (AdminPanel: AUTH__PASSWORD_HASH и TLS__CERT/KEY из env, etcd-клиент удалён) принят ревью и смержен в `feat-etcd-gateway`; HEAD `6743b82` «Merge branch 'feat-adminpanel' into feat-etcd-gateway».
+- История выше не переписывается; этот раздел — только дополнение.
+- Артефакты повторного прогона: `/tmp/datacluster-stage9-checks/rerun-merged/` (гейты) и `/tmp/datacluster-stage9-checks/accept-merged/` (приёмка).
+- Код/канон/тесты/бюджеты не меняются; единственный файл в репозитории — этот отчёт. Коммиты не делались.
+
+## Чек-лист повторного прогона
+
+- [x] R1. Границы объединённого диффа 9efb693 → 6743b82 (этап 9 + этап 11), чужие области, docs stage-9/stage-11, гигиена
+- [x] R2. Свежая Release-сборка 0/0
+- [x] R3. Семь юнит-серий `--no-build`: 126/511/70/85/28/160/154
+- [x] R4. `DataCluster.E2ePrepare` (три образа, `[PHASE]`, `EXIT=0`)
+- [x] R5. Интеграционные серии `--no-build`: EtcdNode 93/0/0, AdminPanel 10/0/0 + зачистка/телеметрия
+- [x] R6. Полный приёмочный прогон §6 п.7 на merged HEAD (артефакты `accept-merged/`) — **PASS**: run=Completed, 13 шагов Ok, `panel-ready` Ok «adminpanel Running, health healthy», все проверки 7.3–7.7 пройдены, зачистка чистая
+- [x] R7. Обновление итоговой таблицы §8 и непроверенного
+
+## R1. Границы объединённого диффа и гигиена
+
+Логи: `/tmp/datacluster-stage9-checks/rerun-merged/r1-*.log`, сводка `r1-review.txt`, сверка состава `r1-composition.log`. База `9efb693a187722041b95394c30da7b12856da264` → HEAD `6743b825e6d35ec3b93ade9e77fe92c3c97da137`.
+
+- `git diff --name-status 9efb693 6743b82 -- arch/ src/ deploy/ docker/ frontend/` (`r1-paths-all.log`) — **ровно 104 пути** (86 M, 18 A, удалённых нет): 28 путей этапа 9 (все 28 присутствуют без изменений состава — python `old_stage9_all_present_in_combined: True`, `missing_from_combined: []`) + 76 путей этапа 11: `arch/adminpanel` 4, `frontend` 2, production `AdminPanel.*` 35, `AdminPanel.UnitTests` 23, `AdminPanel.IntegrationTests` 12. Категории объединения: AdminPanel.prod 35, AdminPanel.UnitTests 23, AdminPanel.IntegrationTests 12, arch/adminpanel 4, frontend 2, StartupPanel.prod 11, StartupPanel.UnitTests 11, Shared.Docker.prod 2, Shared.Docker.UnitTests 1, arch/startup-panel 2, deploy 1; `extra_other: []`, лишнего нет.
+- `git diff --name-status 9efb693 6743b82 -- docs/.../stage-9 docs/.../stage-11` (`r1-docs-stage9-11.log`) — только допустимые артефакты: stage-9 `M plan.md`, `A review.md`, `A task-0..4-report.md` (наш отчёт уже в HEAD как `A`; текущие правки отчёта — сверху рабочего дерева); stage-11 `A plan.md`, `A review.md`, `A task-0..6-report.md`. `stage-1..8` и `stage-10` — пусто (`r1-docs-foreign.log`, EXIT=0); прочие `docs/` — пусто (`r1-docs-other.log`, EXIT=0).
+- Чужие области объединённого состояния (`src/DataCluster.EtcdNode.*`, `Shared.Core/Etcd/Metrics/Tls`, `docker`, `deploy/etcd`, `deploy/tls`, `arch/etcdnode`, `arch/startup-panel/01,02,05`, `Zip`, `PasswordHasher`, `StartupDefaults`, `StartupParameters*`, `IStartupDocker`, `ContourDocker`, `ContourCleanup`, `AdminPanelSpecBuilder`, `EtcdNode.IntegrationTests`, `EtcdNode.UnitTests`) — `r1-foreign.log` пусто, EXIT=0. (AdminPanel.* и arch/adminpanel законно изменены этапом 11.)
+- `git diff --check 9efb693 6743b82` — пусто, EXIT=0 (`r1-diff-check.log`); `git status --short` — только ` M docs/.../stage-9/task-4-report.md` (этот отчёт) и чужой untracked `src/.idea/` (`r1-git-status.log`).
+- `git diff 9efb693 6743b82 -- src | grep -E '^\+.*(TODO|FIXME)'` — пусто, EXIT=1 (`r1-diff-todo.log`); `grep -E '^\+.*(skip|Skip|Ignore)'` — только 2 совпадения `StringComparison.OrdinalIgnoreCase` в существующих `SeedEnvTests.cs` (не скипы; `r1-diff-skip.log`).
+
+**R1 итог: PASS** — 104 пути = 28 (этап 9) + 76 (этап 11), лишнего/чужого нет.
+
+## R2. Release-сборка объединённого HEAD
+
+Команда (литерально):
+```
+NUGET_HTTP_CACHE_PATH=/tmp/datacluster-stage9-checks/nuget-http-cache NUGET_PLUGINS_CACHE_PATH=/tmp/datacluster-stage9-checks/nuget-plugins-cache NUGET_SCRATCH=/tmp/datacluster-stage9-checks/nuget-scratch DOCKER_CONFIG=/tmp/datacluster-stage9-checks/docker-config DOCKER_HOST=unix:///Users/demakaev/.docker/run/docker.sock dotnet build src/DataCluster.slnx -c Release > /tmp/datacluster-stage9-checks/rerun-merged/r2-build-release.log 2>&1; echo EXIT=$? >> /tmp/datacluster-stage9-checks/rerun-merged/r2-build-release.log
+```
+- Лог: `/tmp/datacluster-stage9-checks/rerun-merged/r2-build-release.log`; UTC 18:36:34–18:36:46 (11.33 с), `EXIT=0`.
+- `Сборка успешно завершена.` / `Предупреждений: 0` / `Ошибок: 0`; строк с warning/error нет. NuGet-обход не потребовался (restore штатный). **R2 PASS.**
+
+## R3. Юнит-серии объединённого HEAD
+
+Скрипт `/tmp/datacluster-stage9-checks/rerun-merged/run-units.sh`; семь отдельных команд подряд, `-c Release --no-build`, env-префикс литерально; прогресс `rerun-merged/r3-units-progress.log`, сводка `rerun-merged/r3-all.txt`. После сборки R2 ничего не пересобиралось.
+
+| Серия | Лог | Результат | EXIT |
+|---|---|---|---|
+| Shared.Etcd.UnitTests | `rerun-merged/r3-unit-DataCluster.Shared.Etcd.UnitTests.log` | `Passed! - Failed: 0, Passed: 126, Skipped: 0, Total: 126` (933 ms) | 0 |
+| EtcdNode.UnitTests | `rerun-merged/r3-unit-DataCluster.EtcdNode.UnitTests.log` | `Passed! - Failed: 0, Passed: 511, Skipped: 0, Total: 511` (20 s) | 0 |
+| Shared.Core.UnitTests | `rerun-merged/r3-unit-DataCluster.Shared.Core.UnitTests.log` | `Passed! - Failed: 0, Passed: 70, Skipped: 0, Total: 70` (8 s) | 0 |
+| Shared.Docker.UnitTests | `rerun-merged/r3-unit-DataCluster.Shared.Docker.UnitTests.log` | `Passed! - Failed: 0, Passed: 85, Skipped: 0, Total: 85` (2 s) | 0 |
+| Shared.Metrics.UnitTests | `rerun-merged/r3-unit-DataCluster.Shared.Metrics.UnitTests.log` | `Passed! - Failed: 0, Passed: 28, Skipped: 0, Total: 28` (190 ms) | 0 |
+| AdminPanel.UnitTests | `rerun-merged/r3-unit-DataCluster.AdminPanel.UnitTests.log` | `Passed! - Failed: 0, Passed: 160, Skipped: 0, Total: 160` (3 s) | 0 |
+| StartupPanel.UnitTests | `rerun-merged/r3-unit-DataCluster.StartupPanel.UnitTests.log` | `Passed! - Failed: 0, Passed: 154, Skipped: 0, Total: 154` (34 s) | 0 |
+
+Счётчики 126/511/70/85/28/**160**/**154** совпали с ожидаемыми объединённого состояния; `Failed: 0`, `Skipped: 0`, `EXIT=0`, в каждом логе ровно одна строка результата (`result_lines=1`); строк `Failed!`/иных чисел нет. Тайминги 18:37:05–18:38:26 UTC, ни одна серия не длилась >60 с (максимум 34 с). Скипов нет. **R3 PASS.**
+
+## R4. `DataCluster.E2ePrepare` на merged HEAD
+
+Команда (штатные env §6 + разрешённый `/tmp`-обход `NUGET_PACKAGES`, как в первом прогоне; причина та же — запись в `~/.nuget/packages` запрещена, клон уже существовал):
+```
+NUGET_PACKAGES=/tmp/datacluster-stage9-checks/nuget-packages NUGET_HTTP_CACHE_PATH=/tmp/datacluster-stage9-checks/nuget-http-cache NUGET_PLUGINS_CACHE_PATH=/tmp/datacluster-stage9-checks/nuget-plugins-cache NUGET_SCRATCH=/tmp/datacluster-stage9-checks/nuget-scratch DOCKER_CONFIG=/tmp/datacluster-stage9-checks/docker-config DOCKER_HOST=unix:///Users/demakaev/.docker/run/docker.sock dotnet run --project src/tests/DataCluster.E2ePrepare -c Release > /tmp/datacluster-stage9-checks/rerun-merged/r4-e2eprepare.log 2>&1; echo EXIT=$? >> /tmp/datacluster-stage9-checks/rerun-merged/r4-e2eprepare.log
+```
+- Лог: `/tmp/datacluster-stage9-checks/rerun-merged/r4-e2eprepare.log` (16 строк), UTC 18:38:38–18:39:23, `[PHASE] e2e-prepare: done in 44 s — tests can be run`, `EXIT=0`.
+- `[PHASE]`/тайминги: etcdnode publish 7 с → build → `ready in 7 s`; startup-panel publish 5 с → build → `ready in 5 s`; adminpanel `npm ci` 2 с → `npm run build` 1 с → `dotnet publish` 6 с → docker build → `ready in 11 s`; service probe уже локально.
+- `docker image inspect` (`r4-summary.log`): три образа пересобраны на merged HEAD — `datacluster/etcdnode:dev` sha256:6533eb73f6574af8033eb8ccfb61a8d6c7a0048904310a33623296919db18c5c (18:38:50Z), `datacluster/startup-panel:dev` sha256:6009e71820218912d813525f04278155aeca9fe249d2aa49eb42b4e010dc44db (18:38:59Z), `datacluster/adminpanel:dev` sha256:f5e3d2b9d1f994a592f14ac62a307a76a1d68eab2df0a23e532d78db0227222a (18:39:20Z).
+- Prepare ничего не запускал: `docker ps -a` пуст до и после, сети `bridge/host/none`, новых томов нет (в diff томов только исчезнувший `bae95d…` от удалённого лидом чужого `some-postgres` — не нашим прогоном).
+- **Побочный эффект E2ePrepare (как на этапе 11, зафиксировано):** `npm run build` админ-панели пишет SPA в `src/DataCluster.AdminPanel.Api/wwwroot`, из-за чего отслеживаемый `src/DataCluster.AdminPanel.Api/wwwroot/index.html` изменился (`r4-wwwroot-side-effect.diff`). Не является правкой задачи; изменение откатано к HEAD `git restore -- src/DataCluster.AdminPanel.Api/wwwroot/index.html` (`r4-wwwroot-restore.log`, `RESTORE_EXIT=0`), после чего `git status --short` снова содержит только ` M docs/.../stage-9/task-4-report.md` и чужой `?? src/.idea/`. Ignored-артефакты `wwwroot/assets/` не коммитятся. **R4 PASS.**
+
+## R5. Интеграционные серии на merged HEAD
+
+Серии строго последовательно на свежем Release (`--no-build`), артефакты `rerun-merged/`. Свежий docker-baseline до серий: контейнеров 0, сети `bridge/host/none`, 241 том (`pre-integration-*.sorted.txt`; чужие `some-postgres`/`some-redis` к этому моменту уже отсутствовали — удалены лидом при очистке, нами не трогались).
+
+### R5.1. EtcdNode.IntegrationTests — 93/0/0, `EXIT=0`
+Команда:
+```
+NUGET_HTTP_CACHE_PATH=/tmp/datacluster-stage9-checks/nuget-http-cache NUGET_PLUGINS_CACHE_PATH=/tmp/datacluster-stage9-checks/nuget-plugins-cache NUGET_SCRATCH=/tmp/datacluster-stage9-checks/nuget-scratch DOCKER_CONFIG=/tmp/datacluster-stage9-checks/docker-config DOCKER_HOST=unix:///Users/demakaev/.docker/run/docker.sock dotnet test src/tests/DataCluster.EtcdNode.IntegrationTests/DataCluster.EtcdNode.IntegrationTests.csproj -c Release --no-build > /tmp/datacluster-stage9-checks/rerun-merged/r5-integration-etcdnode.log 2>&1; echo EXIT=$? >> /tmp/datacluster-stage9-checks/rerun-merged/r5-integration-etcdnode.log
+```
+- Лог `rerun-merged/r5-integration-etcdnode.log`: `Passed! - Failed: 0, Passed: 93, Skipped: 0, Total: 93, Duration: 4 m 30 s`, `EXIT=0`; ровно одна строка результата, скипов нет. UTC 18:39:54–18:44:30.
+- Монитор `rerun-merged/monitor-etcdnode.sh` (`r5-integration-etcdnode-monitor.log`, снапшоты каждые ~10 с): контейнеры сценариев живы/сменяются, зависаний нет; старт подтверждён по логу в течение 3 с.
+- `[PHASE]`: `rerun-merged/commands.log` — `[PHASE] series=integration-etcdnode elapsed=62s — сняты logs/inspect контейнеров серии: .../rerun-merged/phase-integration-etcdnode-184056-logs.log, .../phase-integration-etcdnode-184056-inspect.log` (снято в 18:40:56 UTC до удаления).
+- Телеметрия фикстур (новые `/tmp`-каталоги): `/tmp/datacluster-etcdl-it-2cf37594`, `/tmp/datacluster-etcdn-it-49d40c1a`, `/tmp/datacluster-etcdn-services-288dddc8`, `/tmp/datacluster-etcds-it-8d383415`. Упавших сценариев нет.
+- Зачистка (`rerun-merged/r5-etcdnode-cleanup.log`): после финиша Ryuk завершился, контейнеров нет; как и прежде, появились 2 анонимных тома sentinel-контейнера (`49a4446d…`, `e4d30047…`, `CreatedAt 18:41:30Z`, метка anonymous; `r5-etcdnode-new-volumes-inspect.json`) — существующий код EtcdNode-тестов вне этапа 9; удалены own-only `docker volume rm` (`EXIT=0` оба). После: `CONTAINERS_DIFF=0`, `NETWORKS_DIFF=0`, `VOLUMES_DIFF=0`, `GREP_CONTAINERS=1`, `GREP_VOLUMES=1` — чисто.
+
+### R5.2. AdminPanel.IntegrationTests — 10/0/0, `EXIT=0`
+Команда:
+```
+NUGET_HTTP_CACHE_PATH=/tmp/datacluster-stage9-checks/nuget-http-cache NUGET_PLUGINS_CACHE_PATH=/tmp/datacluster-stage9-checks/nuget-plugins-cache NUGET_SCRATCH=/tmp/datacluster-stage9-checks/nuget-scratch DOCKER_CONFIG=/tmp/datacluster-stage9-checks/docker-config DOCKER_HOST=unix:///Users/demakaev/.docker/run/docker.sock dotnet test src/tests/DataCluster.AdminPanel.IntegrationTests/DataCluster.AdminPanel.IntegrationTests.csproj -c Release --no-build > /tmp/datacluster-stage9-checks/rerun-merged/r5-integration-adminpanel.log 2>&1; echo EXIT=$? >> /tmp/datacluster-stage9-checks/rerun-merged/r5-integration-adminpanel.log
+```
+- Лог `rerun-merged/r5-integration-adminpanel.log`: `Passed! - Failed: 0, Passed: 10, Skipped: 0, Total: 10, Duration: 3 s`, `EXIT=0`; ровно одна строка результата, скипов нет. UTC 18:44:50–18:44:55; фаза <60 с — `[PHASE]` не требовался.
+- Телеметрия фикстур: `/tmp/datacluster-adminpanel-it-dcadm-05b0c6a4d820`, `-0d3c6d6a0e3c`, `-0d93998b3a00`, `-2ceeda1a301a`, `-36ea0912e41c`, `-8b4553410838`, `-cdabeee8c8d4`. Упавших нет.
+- Зачистка: контейнеров нет, сети `bridge/host/none`, томов после серии ровно как в baseline (`VOL_DIFF=0`), grep имён прогона пуст. **R5 PASS** (93/0/0 и 10/0/0).
+
+## R6. Полный приёмочный прогон стартовой панели на merged HEAD
+
+Скрипты: `/tmp/datacluster-stage9-checks/rerun-merged/run-accept-merged.sh`, `continue-accept-merged.sh`, `phase_monitor.py`; проверки — `accept_checks.py` (исправлены шероховатости харнесса, см. R6.4). Артефакты чистого прогона: `/tmp/datacluster-stage9-checks/accept-merged/` (`run.log`, `run-continuation.log`, `commands.log`, `summary-artifacts.log`). Env docker — штатный префикс §6. Перед прогоном: контейнеров 0 (чужие `some-postgres`/`some-redis` уже удалены лидом при очистке — не нами), сети `bridge/host/none`, 241 том, `lsof` 5080/7080 пуст.
+
+### R6.1. Попытка merged-1 (харнесс-баг, не продукт) — фактический прогон Completed 13/13 Ok
+- 18:45:17–18:45:49 UTC скрипт из-за моей ошибки путей (`ACC=$L/accept` при жёстко заменённых путях поллинга на `accept-merged`, плюс старые файлы в переиспользованном `accept/`) скопировал старый `state-latest.json` и преждевременно вышел с `run=Failed` через 30 с, хотя реальный прогон продолжался.
+- Фактическое состояние панели: `GET /api/state` в 18:46:07 UTC — `run=Completed`, `startedAt=1798137919`, `finishedAt=1798137965` (46 с), все 13 шагов `Ok`, включая `panel-ready Ok 'adminpanel Running, health healthy'`, `seed-exit Ok`, `seed-remove Ok`, `verify Ok '3 работающих etcdNode, adminpanel healthy, seed удалён'`; `etcd-password Ok 'пароль etcd принят seed'`, `managed-nodes Ok '3 из 3 работают'`. Снимок сохранён: `/tmp/datacluster-stage9-checks/accept-merged-attempt1/state-completed-now.json`; прочие артефакты попытки — `accept-merged-attempt1/accept-raw/`, `run.log`.
+- Зачистка попытки 1 выполнена own-only вручную (`accept-merged-attempt1/cleanup-attempt1.log`): `/api/stop` 200 `{"stopping":true}`, `startup-panel` exited, `compose down --remove-orphans` EXIT=0, `docker rm -f` `etcd-node-1..3`/`adminpanel` EXIT=0, `docker volume rm` 6 томов EXIT=0 (`etcd-seed-data/snapshots` — `no such volume`, их уже удалила панель), `docker network rm dc-net-stage9-accept-1798137917` EXIT=0; после — контейнеров 0, сети `bridge/host/none`, `VOL_DIFF=0`, `lsof` 5080 пуст. Дефектов продукта нет; причина — только харнесс (старые файлы в каталоге + несовпадение `ACC` и путей поллинга).
+
+### R6.2. Чистый прогон в пустом `accept-merged/` (18:47:03–18:48:56 UTC) — ВСЕ ПРОВЕРКИ ПРОЙДЕНЫ
+- **7.1 Precheck/compose:** `precheck-*.sorted.txt` (0 контейнеров, 241 том, `bridge/host/none`), grep своих имён/префиксов пуст EXIT=1, `lsof` 5080/7080 пуст EXIT=1; `docker compose ... -p datacluster-stage9-accept up -d` → `compose-up.log` EXIT=0, `startup-panel` running; `wait-panel-1.log` EXIT=0; `panel-index.html`: `id="etcd-password"` и `type="password"` найдены (EXIT=0); `check.json` → `verify-check.log`: `docker.ok=true`, оба образа present=true. `NET=dc-net-stage9-accept-1798138023` (`net.txt`).
+- **7.2 PUT/GET/старт:** `PUT /api/startup` HTTP 200 (`put-startup.status`), `GET` — `verify-put-get.log` EXIT=0 (network/nodeCount=3/tlsMode=Generate/пароли/docker unix). Коллекторы: events pid 32756, seed-watcher 32758, phase-monitor 32759. `POST /api/start` HTTP 202, `start.json run=Running`, 13 шагов, секретов нет (`verify-start.log` EXIT=0). Поллинг `GET /api/state` порциями ≤30 с: `poll-summary.log` — `POLL_CHUNK n=1 rc=124`, `POLL_DONE n=2 run=Completed poll_rc=0`. `state-completed.json` (`verify-state.log` EXIT=0): `run=Completed`, 13 шагов в каноническом порядке, **все 13 `Ok`**; `etcd-password` detail «пароль etcd принят seed»; `etcd-init` Ok «первый managed-узел работает»; `managed-nodes` Ok «3 из 3 работают»; **`panel-ready` Ok «adminpanel Running, health healthy»**; `seed-exit` Ok «etcd-seed остановлен штатно»; `seed-remove` Ok; `verify` Ok «3 работающих etcdNode, adminpanel healthy, seed удалён»; `etcd-secret`/`panel-secret` в state нет. Тайминг прогона: `startedAt=1798138025`, `finishedAt=1798138072` — **47 с**.
+- **`[PHASE]` по фактическим переходам (исправленный `phase_monitor.py`, опрос ~0.5 с):** `live/phase-timeline.json` — `totalSec=47`; фактические длительности: `already-running 0.5 с`, `tls-settings 1.5 с`, `etcd-password 5.1 с`, `etcd-init 5.0 с`, `managed-nodes 15.1 с`, `panel-ready 15.2 с`, `seed-exit 5.0 с`; слишком быстрые для 0.5-с опроса шаги (`docker-check`, `cleanup-repeat`, `network`, `seed-create`, `seed-remove`, `verify`) — `durationSec=null`; ни один шаг и весь прогон не превысили 60 с → `captured=[]`, строк `[PHASE]` в `accept-merged/commands.log` нет (корректно; эвристика по границе чанка больше не используется).
+- **7.3 Live seed:** свежий watcher сохранил непустые `live/seed-running-inspect.json` и `live/seed-running-port.txt` (`live/verify-files.log` оба `test -s EXIT=0`); `verify-live.log` EXIT=0: `Running=true; only 8080/tcp; single loopback binding 127.0.0.1:59697; Hostname/Name exact; port file matches`; `seed-running-port.txt` = `8080/tcp -> 127.0.0.1:59697` (фактический динамический порт, не литерал). Логи seed (`live/seed-logs-latest.txt`): секреты/PEM grep EXIT=1; `etcd auth: пароль предложен (значение не логируется)` — ровно 1 (строка 75); `BOOTSTRAP_WRITE: записано ключей: 32; доверие API переключено на CA контура` — ровно 1 (строка 470). После `Completed`: `etcd-seed` в `docker ps -a` отсутствует (`seed-absent.log` EXIT=1); `etcd-node-1..3` running в сети `$NET` (`verify-nodes.log` EXIT=0); `adminpanel` `running healthy` (`adminpanel-after-completed.txt`); host-публикаций managed нет (`verify-managed-ports.log` EXIT=0: `NetworkSettings.Ports` — ключи `2379/2380/8080` со значениями `null`, `HostConfig.PortBindings` — `{}` у всех трёх); `docker port etcd-seed` → `Error response from daemon: No such container: etcd-seed` EXIT=1. **etcd auth:** без кредов — `EXIT=1`, `Error: etcdserver: user name is empty` (пароля в логе нет); с `--user=root:etcd-secret` — `EXIT=0`, `/etcd/config` = `{"nodes":3,"created_unix":1798138030}` (`verify-etcd-auth.log` EXIT=0).
+- **7.4 Повторный старт (`already-running`):** `POST /api/start` HTTP 202 (`start-repeat.status`), `state-repeat.json` (`verify-state-repeat.log` EXIT=0): `run=Completed`, `docker-check Ok`, `already-running Ok` detail ровно «Контур уже запущен — действий не требуется», шаги 3–13 `Pending`, секретов нет; `etcd-seed` отсутствует. ID контейнеров контура до/после совпали (`contour-ids-repeat.diff` EXIT=0), полный набор ID контейнеров до/после совпал (`all-ids-repeat.diff` EXIT=0) — контейнеры не пересоздавались.
+- **7.5 Export ZIP:** `GET /api/export` HTTP 200 (`export.status`); `export-entries.txt` — ровно 7 записей: `settings.json`, `tls/ca.pem`, `tls/ca.key`, `tls/server.crt`, `tls/server.key`, `tls/client.crt`, `tls/client.key` (`verify-export-entries.log` EXIT=0; `export-list.log` `7 files`); `exported/settings.json`: `etcdPassword=etcd-secret`, `network=dc-net-stage9-accept-1798138023`, `nodeCount=3` (`verify-export-settings.log` EXIT=0); `grep -Rna 'datacluster-bootstrap-ca\|InternalClient\|BOOTSTRAP_CA_KEY\|bootstrap' exported` — пусто EXIT=1; `tls/ca.key` непустой; SAN `server.crt`: `DNS:etcdnode, DNS:etcd-seed, DNS:etcd-node-1..7, DNS:localhost, DNS:host.docker.internal, IP Address:127.0.0.1` (`export-server-san.log` EXIT=0).
+- **7.6 Телеметрия и self-stop:** до удаления сняты `panel-logs.txt`/`panel-inspect.json`, `contour-etcd-node-1..3.log/.json`, `contour-adminpanel.log/.json`; `panel-logs.txt` без секретов/PEM (grep EXIT=1), `state-*.json` без паролей (grep EXIT=1); `panel-inspect.json` (`verify-panel-inspect.log` EXIT=0): порт только `127.0.0.1:5080:8080`, mount `docker.sock`, `RestartPolicy=no`, `extra_hosts host.docker.internal:host-gateway`. `POST /api/stop` HTTP 200 `{"stopping":true}` (`stop.status`, `stop.json`); `startup-panel` перешёл в `exited` ≤30 с (`wait-stop.log` EXIT=0, `panel-status-after-stop.txt` = exited); контур жив: `etcd-node-1..3 running true`, `adminpanel running true healthy` (`contour-after-stop.txt`, `verify-after-stop.log` EXIT=0).
+- **7.7 Own-only зачистка и чистота:** после панели `etcd-seed` и его тома отсутствуют (`panel-seed-removed-*.log` grep EXIT=1); `compose down --remove-orphans` EXIT=0; `cleanup.log`/`verify-cleanup.log` EXIT=0: 11 own-only удалений `EXIT=0` (4 контейнера `etcd-node-1..3`/`adminpanel`, 6 томов `etcd-node-1..3-data/snapshots`, сеть `$NET`), 6 `volume inspect` после rm — 404 EXIT=1. Три попарных diff: `diff-containers.log`, `diff-volumes.log`, `diff-networks.log` — пусто, `EXIT=0` каждый; grep своих имён/префиксов и сети — пусто EXIT=1 (`post-containers-grep.log`, `post-volumes-grep.log`, `post-networks-grep.log`); `lsof` 5080/7080 — пусто EXIT=1 (`post-lsof-*.log`). Финально: `docker ps -a` пуст, сети `bridge/host/none`, тома совпадают с precheck (`FINAL_VOL_DIFF=0`, `final-verification.log`), чужие контейнеры отсутствовали до и после (удалены лидом ранее, нами не трогались).
+
+### R6.3. Харнесс-шероховатости, исправленные в `/tmp` (продукт не менялся)
+1. `run=unknown` в ветке Failed — исправлено: `run` берётся из фактического финального `state-<n>.json`; в попытке merged-1 (до фикса ACC) ветка Failed уже корректно печатала `run=Failed`; чистый прогон — `Completed`.
+2. `[PHASE]` по границе чанка — заменено на `phase_monitor.py` с опросом состояния ~0.5 с и фиксацией фактических переходов Running→Ok/Failed; `phase-timeline.json` в `accept-merged/live/` (результат — §R6.2; ложных строк нет).
+3. `accept_checks.py`: диспетчер не находил `managed-ports` (дефис vs `cmd_managed_ports`) — исправлен (`fn.replace('-','_')`); проверка `managed_ports` была чрезмерно строгой (Docker печатает EXPOSE-порты как `{"2379/tcp":null,...}` при отсутствии host-биндингов) — исправлена на семантику «все значения null, `HostConfig.PortBindings` пуст; любой непустой биндинг — провал»; `verify-managed-ports.log` EXIT=0. Это была единственная причина остановки скрипта в 18:47:53 UTC; контур при этом был сохранён, продолжение с 7.3 выполнено `continue-accept-merged.sh` (18:48:48–18:48:59) на том же Completed-прогоне, без перезапуска старта.
+4. `foreign.diff` в конце продолжения дал EXIT=1 только из-за разных пояснений в скобках в двух файлах: оба `precheck-foreign.txt`/`post-foreign.txt` = `NO_FOREIGN_CONTAINERS_PRESENT` (чужих контейнеров не было ни до, ни после); нормализованный `foreign-check-normalized.log` — пустой diff EXIT=0. Это косметика харнесса, не продукт; итоговая строка `[RESULT]` дописана в `commands.log` вручную после проверки `final-verification.log`.
+
+### R6.4. Артефакты приёмки (merged)
+`accept-merged/`: `run.log` (7.1–7.3 до harness-остановки), `run-continuation.log` (7.3–7.7), `commands.log` (журнал фаз, `[RESULT]`/`[FAIL]`), `summary-artifacts.log` (сводка всех verify-логов), `state-completed.json`, `state-repeat.json`, `live/` (свежие `seed-running-inspect.json`, `seed-running-port.txt`, `seed-logs-latest.txt`, `docker-events.jsonl` — 93 события, `phase-timeline.json`, `phase-monitor.log`), `export.zip`/`exported/`, `panel-logs.txt`/`panel-inspect.json`, `contour-*`, `cleanup.log`, `diff-*.log`, `post-*`, `final-verification.log`. Попытка merged-1 — `accept-merged-attempt1/`.
+
+## R7. Итог повторного прогона
+
+### R7.1. Обновлённая сводная таблица гейтов (merged HEAD `6743b82`, база `9efb693`)
+| Гейт §6 | Результат на merged HEAD |
+|---|---|
+| п.1 Границы | **PASS**: 104 пути = 28 (этап 9) + 76 (этап 11: arch/adminpanel 4, frontend 2, AdminPanel.prod 35, AdminPanel.UnitTests 23, AdminPanel.IntegrationTests 12), лишнего/чужого нет; docs stage-9/stage-11 только допустимые; `git diff --check` EXIT=0; `git status` — только этот отчёт и чужой `src/.idea/` |
+| п.2 Канон/код/секреты/гигиена | **PASS** (первый прогон §1; на merged HEAD grep-гигиена R1: TODO/FIXME пусто, скипов нет; объединённый код AdminPanel этапа 11 принят ревью) |
+| п.3 Release-сборка | **PASS**: 0 ошибок / 0 предупреждений, `EXIT=0` (`rerun-merged/r2-build-release.log`, 11.33 с) |
+| п.4 Семь юнит-серий (`--no-build`) | **PASS**: 126/511/70/85/28/**160**/**154**, `Failed: 0`, `Skipped: 0`, `EXIT=0` у всех семи (`rerun-merged/r3-*`) |
+| п.5 `DataCluster.E2ePrepare` | **PASS**: три образа с merged HEAD (`etcdnode` 6533eb73…, `startup-panel` 6009e718…, `adminpanel` f5e3d2b9…), `[PHASE]`/44 с, `EXIT=0`; `/tmp`-обход `NUGET_PACKAGES` зафиксирован; побочный эффект `wwwroot/index.html` откатан к HEAD |
+| п.6 Интеграционные серии | **PASS**: EtcdNode **93/0/0** `EXIT=0` (4 м 30 с, `[PHASE] elapsed=62s`), AdminPanel **10/0/0** `EXIT=0` (3 с); зачистка чистая (2 анонимных тома sentinel удалены own-only), baseline совпал |
+| п.7 Полный приёмочный прогон панели | **PASS**: `run=Completed` (47 с), **13/13 шагов `Ok`**, `etcd-password Ok 'пароль etcd принят seed'`, `managed-nodes Ok '3 из 3'`, `panel-ready Ok 'adminpanel Running, health healthy'`, `seed-exit Ok`, `seed-remove Ok`, `verify Ok`; live seed только `127.0.0.1:59697`; auth etcd без кредов EXIT=1 «user name is empty», с `root:etcd-secret` EXIT=0 `nodes:3`; `already-running` Ok точный detail, ID контейнеров неизменны; export ZIP 7 записей, settings/без bootstrap/SAN ок; `/api/stop` 200, панель exited, контур жив; own-only зачистка 11×EXIT=0, три diff EXIT=0, grep/lsof пусто, финально контейнеров 0, тома = precheck, сети `bridge/host/none` |
+
+### R7.2. Непроверенное после повторного прогона
+- Ранее непроверенные пункты приёмки (7.3 после Completed, 7.4 repeat, 7.5 export, 7.6 self-stop/контур жив, 7.7 own-only зачистка/три diff) **теперь проверены и зелёные** на merged HEAD (§R6.2).
+- Остаётся непроверенным (вне объёма/гейта): браузерный UI-драйвер (UI проверен HTTP/HTML и юнит-тестами); docker-подключения `tcp://`/`ssh://` и удалённый Docker-хост; поведение `host.docker.internal` на Linux; полные интеграционные покрытия спеки §6.2 (этап 13); прямая интроспекция памяти панели по bootstrap (очистка подтверждена кодом `finally` и юнит-тестами; в state/логах секретов нет).
+- Наблюдение вне области этапа 9 (повторение этапа 8): EtcdNode-интеграция оставляет 2 анонимных тома sentinel-контейнера; удалены own-only после фиксации; не чинилось.
+
+### R7.3. Дефекты/замечания
+- Дефектов этапа 9 и merged-состояния в повторном прогоне **не выявлено**; код/канон/тесты/бюджеты не менялись, проверки не ослаблялись.
+- Все остановки в ходе повторного прогона были только дефектами моего `/tmp`-харнесса (пути/старые файлы в попытке merged-1; диспетчер/семантика `managed-ports`; косметика `foreign.diff`), исправлены/учтены, продукт не затронут; оба фактических запуска продукта завершились `Completed` 13/13 `Ok`.
+- Итог: **все гейты §6 на объединённом HEAD `6743b82` зелёные**; единственный изменённый файл репозитория — этот отчёт; артефакты — в `/tmp/datacluster-stage9-checks/` (`rerun-merged/`, `accept-merged/`, `accept-merged-attempt1/`), в репозиторий не коммитились; коммиты не делались.
