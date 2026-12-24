@@ -1,5 +1,6 @@
 using DataCluster.Shared.Core.DI;
 using Microsoft.AspNetCore.Http;
+using Microsoft.Extensions.Configuration;
 
 namespace DataCluster.AdminPanel.Api.Auth;
 
@@ -12,4 +13,8 @@ public sealed class AuthOptions
 
     /// <summary>Production — Always; тестовая фабрика задаёт Never (TestServer без TLS).</summary>
     public CookieSecurePolicy CookieSecurePolicy { get; set; } = CookieSecurePolicy.Always;
+
+    /// <summary>Хэш пароля из env ADMINPANEL_AUTH__PASSWORD_HASH (ключ password_hash).</summary>
+    [ConfigurationKeyName("password_hash")]
+    public string? PasswordHash { get; set; }
 }

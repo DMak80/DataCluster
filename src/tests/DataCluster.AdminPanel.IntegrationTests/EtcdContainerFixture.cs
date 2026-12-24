@@ -302,11 +302,13 @@ public sealed class PanelFactory(string agentUrl, EtcdContainerFixture fixture)
 {
     protected override void ConfigureWebHost(Microsoft.AspNetCore.Hosting.IWebHostBuilder builder)
     {
-        builder.UseSetting("AdminPanel:Etcd:Endpoints:0", fixture.Endpoint);
         builder.UseSetting("AdminPanel:Api:Endpoints:0", agentUrl);
         builder.UseSetting("AdminPanel:Api:Tls:client_cert", fixture.ClientCertPem);
         builder.UseSetting("AdminPanel:Api:Tls:client_key", fixture.ClientKeyPem);
         builder.UseSetting("AdminPanel:Api:Tls:client_ca_pem", fixture.CaPem);
+        builder.UseSetting("AdminPanel:Auth:password_hash", fixture.PasswordHash);
+        builder.UseSetting("AdminPanel:Tls:cert", fixture.PanelCertPem);
+        builder.UseSetting("AdminPanel:Tls:key", fixture.PanelKeyPem);
         builder.UseSetting("AdminPanel:Etcd:RefreshIntervalSeconds", "1");
         builder.UseSetting("AdminPanel:Auth:CookieSecurePolicy", "None");
         builder.ConfigureTestServices(services =>

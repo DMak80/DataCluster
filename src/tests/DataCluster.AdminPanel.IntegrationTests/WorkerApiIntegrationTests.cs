@@ -25,16 +25,16 @@ public class WorkerApiIntegrationTests(EtcdContainerFixture fixture) : IClassFix
             var discovery = new DiscoveryStore();
             discovery.Replace([new WorkerEndpoint("etcd-node-1", agent.Url, 1759330000)]);
 
-            var settings = new PanelSettingsStore();
-            var settingsRefresher = new PanelSettingsRefresher(
-                fixture.NewGateway(), settings,
-                Options.Create(new EtcdOptions { Endpoints = [fixture.Endpoint] }),
-                NullLogger<PanelSettingsRefresher>.Instance);
-            (await settingsRefresher.RefreshOnceAsync(TestContext.Current.CancellationToken)).IsSuccess.Should().BeTrue();
-
             using var provider = PanelApiTestKit.Provider(fixture.ClientCertPem, fixture.ClientKeyPem, fixture.CaPem);
             var gateway = PanelApiTestKit.Gateway(discovery, provider);
             var data = new AdminPanelDataGateway(gateway);
+            var settings = new PanelSettingsStore();
+            var settingsRefresher = new PanelSettingsRefresher(
+                data, settings,
+                Options.Create(new EtcdOptions { RefreshIntervalSeconds = 1 }),
+                NullLogger<PanelSettingsRefresher>.Instance);
+            (await settingsRefresher.RefreshOnceAsync(TestContext.Current.CancellationToken)).IsSuccess.Should().BeTrue();
+
             var store = new SnapshotStore();
             var snapshotRefresher = new SnapshotRefresher(
                 data, new AlertEngine([new WorkerApiUnreachableRule()]), store, new EtcdNodeHealthStore(), discovery,

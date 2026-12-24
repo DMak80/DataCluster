@@ -6,7 +6,6 @@ using DataCluster.AdminPanel.Etcd.Api;
 using DataCluster.AdminPanel.Etcd.Discovery;
 using DataCluster.AdminPanel.Etcd.Workers;
 using DataCluster.Shared.Core;
-using DataCluster.Shared.Etcd.Client;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 
@@ -518,83 +517,4 @@ internal sealed class StubAdminPanelDataGateway(IReadOnlyDictionary<string, stri
         => Task.FromResult(FailMaintenance
             ? Result<IReadOnlyList<MaintenanceMember>>.Failed(new InvalidOperationException("maintenance unavailable"))
             : Result<IReadOnlyList<MaintenanceMember>>.Success(Maintenance));
-}
-
-/// <summary>In-memory etcd gateway для юнит-тестов тика/настроек.</summary>
-internal sealed class StubEtcdGateway(IReadOnlyDictionary<string, string> keys) : IEtcdGateway
-{
-    public bool FailAll { get; set; }
-    public string? FailEndpoint { get; set; }
-    public List<string> GetCalls { get; } = [];
-
-    public Task<Result<IReadOnlyList<Kv>>> RangeAsync(string endpoint, string prefix, CancellationToken ct)
-    {
-        if (FailAll || endpoint == FailEndpoint)
-            return Task.FromResult(Result<IReadOnlyList<Kv>>.Failed(new HttpRequestException("down")));
-        IReadOnlyList<Kv> result = [.. keys
-            .Where(kv => kv.Key.StartsWith(prefix, StringComparison.Ordinal))
-            .Select(kv => new Kv(kv.Key, kv.Value, 1))];
-        return Task.FromResult(Result<IReadOnlyList<Kv>>.Success(result));
-    }
-
-    public Task<Result<Kv?>> GetAsync(string endpoint, string key, CancellationToken ct)
-    {
-        GetCalls.Add(key);
-        if (FailAll || endpoint == FailEndpoint)
-            return Task.FromResult(Result<Kv?>.Failed(new HttpRequestException("down")));
-        return Task.FromResult(Result<Kv?>.Success(keys.TryGetValue(key, out var value)
-            ? new Kv(key, value, 1)
-            : null));
-    }
-
-    public Task<Result<EtcdStatusPayload>> StatusAsync(string endpoint, CancellationToken ct)
-        => Task.FromResult(FailAll || endpoint == FailEndpoint
-            ? Result<EtcdStatusPayload>.Failed(new HttpRequestException("down"))
-            : Result<EtcdStatusPayload>.Success(new EtcdStatusPayload("3.5.21", 1, 42, 1, 1, 1)));
-
-    public Task<Result<IReadOnlyList<EtcdMember>>> MemberListAsync(string endpoint, CancellationToken ct)
-        => Task.FromResult(Result<IReadOnlyList<EtcdMember>>.Success(
-            [new EtcdMember(42, "etcd1", ["http://peer"], ["http://client"])]));
-
-    public Task<Result<IReadOnlyList<EtcdAlarm>>> AlarmAsync(string endpoint, CancellationToken ct)
-        => Task.FromResult(Result<IReadOnlyList<EtcdAlarm>>.Success([]));
-
-    public Task<Result> PutAsync(string endpoint, string key, string value, long? lease, CancellationToken ct)
-        => throw new NotSupportedException();
-
-    public Task<Result> DeleteAsync(string endpoint, string keyOrPrefix, bool prefix, CancellationToken ct)
-        => throw new NotSupportedException();
-
-    public Task<Result<TxnResult>> TxnAsync(string endpoint, TxnRequest req, CancellationToken ct)
-        => throw new NotSupportedException();
-
-    public Task<Result<long>> LeaseGrantAsync(string endpoint, int ttlSec, CancellationToken ct)
-        => throw new NotSupportedException();
-
-    public Task<Result> LeaseRevokeAsync(string endpoint, long lease, CancellationToken ct)
-        => throw new NotSupportedException();
-
-    public Task<Result> LeaseKeepaliveAsync(string endpoint, long lease, CancellationToken ct)
-        => throw new NotSupportedException();
-
-    public Task<Result<byte[]>> SnapshotSaveAsync(string endpoint, CancellationToken ct)
-        => throw new NotSupportedException();
-
-    public Task<Result<EtcdMember>> MemberAddAsync(string endpoint, IReadOnlyList<string> peerUrls, bool isLearner, CancellationToken ct)
-        => throw new NotSupportedException();
-
-    public Task<Result> MemberRemoveAsync(string endpoint, ulong memberId, CancellationToken ct)
-        => throw new NotSupportedException();
-
-    public Task<Result> MemberPromoteAsync(string endpoint, ulong memberId, CancellationToken ct)
-        => throw new NotSupportedException();
-
-    public Task<Result> MoveLeaderAsync(string endpoint, ulong targetMemberId, CancellationToken ct)
-        => throw new NotSupportedException();
-
-    public Task<Result> CompactAsync(string endpoint, long revision, CancellationToken ct)
-        => throw new NotSupportedException();
-
-    public Task<Result> DefragmentAsync(string endpoint, CancellationToken ct)
-        => throw new NotSupportedException();
 }

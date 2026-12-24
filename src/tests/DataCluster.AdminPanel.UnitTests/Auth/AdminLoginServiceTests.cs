@@ -2,6 +2,7 @@ using DataCluster.AdminPanel.Api.Auth;
 using DataCluster.AdminPanel.Core;
 using DataCluster.AdminPanel.Etcd.Settings;
 using Microsoft.Extensions.Logging.Abstractions;
+using Microsoft.Extensions.Options;
 
 namespace DataCluster.AdminPanel.UnitTests;
 
@@ -10,9 +11,11 @@ public class AdminLoginServiceTests
     private static AdminLoginService Make()
     {
         var settings = new PanelSettingsStore();
-        settings.Replace(new PanelSettingsSnapshot(
-            "net", PasswordHasher.Compute("pw", "net"), null, null));
-        var authenticator = new AdminAuthenticator(settings, NullLogger<AdminAuthenticator>.Instance);
+        settings.Replace(new PanelSettingsSnapshot("net"));
+        var authenticator = new AdminAuthenticator(
+            settings,
+            Options.Create(new AuthOptions { PasswordHash = PasswordHasher.Compute("pw", "net") }),
+            NullLogger<AdminAuthenticator>.Instance);
         return new AdminLoginService(new LoginRateLimiter(new FixedTimeProvider()), authenticator);
     }
 

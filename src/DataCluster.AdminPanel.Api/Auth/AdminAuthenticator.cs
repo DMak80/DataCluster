@@ -1,10 +1,11 @@
 using DataCluster.AdminPanel.Core;
 using DataCluster.AdminPanel.Etcd.Settings;
 using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Options;
 
 namespace DataCluster.AdminPanel.Api.Auth;
 
-/// <summary>Проверка пароля единственного админа; хэш и сеть — только из etcd.</summary>
+/// <summary>Проверка пароля единственного админа; хэш — из env (`AuthOptions.PasswordHash`), сеть — из API EtcdNode (`PanelSettingsStore`).</summary>
 public interface IAdminAuthenticator
 {
     bool Authenticate(string? password);
@@ -16,6 +17,7 @@ public interface IAdminAuthenticator
 /// </summary>
 public sealed class AdminAuthenticator(
     PanelSettingsStore settings,
+    IOptions<AuthOptions> auth,
     ILogger<AdminAuthenticator> logger) : IAdminAuthenticator
 {
     public bool Authenticate(string? password)
@@ -27,7 +29,8 @@ public sealed class AdminAuthenticator(
             return false;
         }
 
-        if (!current.NetworkValid || !current.PasswordHashValid)
+        var hash = auth.Value.PasswordHash;
+        if (!current.NetworkValid || !PasswordHasher.IsCanonical(hash))
         {
             logger.LogWarning("AdminPanel auth hash or network is missing/invalid — login is rejected (fail-closed)");
             return false;
@@ -36,6 +39,6 @@ public sealed class AdminAuthenticator(
         if (password is null)
             return false;
 
-        return PasswordHasher.Matches(current.PasswordHash, password, current.Network!);
+        return PasswordHasher.Matches(hash, password, current.Network!);
     }
 }

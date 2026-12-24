@@ -31,6 +31,7 @@
         <ProjectReference Include="..\..\DataCluster.AdminPanel.Api\DataCluster.AdminPanel.Api.csproj"/>
         <ProjectReference Include="..\..\DataCluster.AdminPanel.Core\DataCluster.AdminPanel.Core.csproj"/>
         <ProjectReference Include="..\..\DataCluster.AdminPanel.Etcd\DataCluster.AdminPanel.Etcd.csproj"/>
+        <ProjectReference Include="..\..\DataCluster.Shared.Etcd\DataCluster.Shared.Etcd.csproj"/>
     </ItemGroup>
 
 </Project>
