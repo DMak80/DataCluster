@@ -19,7 +19,7 @@ public class AdminAuthenticatorTests
     public void CorrectPassword_ReturnsTrue()
     {
         var hash = PasswordHasher.Compute("pw", "net");
-        var auth = Make(new PanelSettingsSnapshot("net", hash, null, null, null, null, null));
+        var auth = Make(new PanelSettingsSnapshot("net", hash, null, null));
 
         auth.Authenticate("pw").Should().BeTrue();
         auth.Authenticate("wrong").Should().BeFalse();
@@ -30,7 +30,7 @@ public class AdminAuthenticatorTests
     {
         var hash = PasswordHasher.Compute("pw", "net");
         Make(null).Authenticate("pw").Should().BeFalse();
-        Make(new PanelSettingsSnapshot(null, hash, null, null, null, null, null)).Authenticate("pw").Should().BeFalse();
-        Make(new PanelSettingsSnapshot("net", "$sha256$bad", null, null, null, null, null)).Authenticate("pw").Should().BeFalse();
+        Make(new PanelSettingsSnapshot(null, hash, null, null)).Authenticate("pw").Should().BeFalse();
+        Make(new PanelSettingsSnapshot("net", "$sha256$bad", null, null)).Authenticate("pw").Should().BeFalse();
     }
 }

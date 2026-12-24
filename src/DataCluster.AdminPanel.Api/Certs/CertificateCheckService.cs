@@ -2,7 +2,7 @@ using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
 using DataCluster.AdminPanel.Core;
 using DataCluster.AdminPanel.Etcd;
-using DataCluster.AdminPanel.Etcd.Settings;
+using DataCluster.AdminPanel.Etcd.Workers;
 using DataCluster.Shared.Tls;
 
 namespace DataCluster.AdminPanel.Api.Certs;
@@ -11,11 +11,11 @@ namespace DataCluster.AdminPanel.Api.Certs;
 /// Read-only проверка сертов mTLS-грани (arch/adminpanel/03-panels.md §3):
 /// серверный /workers/api_tls/etcdnode и все сервисы api-client=true.
 /// Источник публичных сертов — только EtcdSnapshot.WorkerCerts; собственный
-/// клиентский ключ панели проверяется по PanelSettingsStore.Current.
+/// клиентский серт/ключ и CA проверки — из env (WorkerTlsMaterial).
 /// </summary>
 public sealed class CertificateCheckService(
     ISnapshotStore store,
-    PanelSettingsStore panelSettings,
+    WorkerTlsMaterial material,
     TimeProvider time)
 {
     private const string ServerAuthOid = "1.3.6.1.5.5.7.3.1";
@@ -24,16 +24,17 @@ public sealed class CertificateCheckService(
     public IReadOnlyList<CertCheck> Check()
     {
         var snapshot = store.Current;
-        var settings = panelSettings.Current;
+        var caPem = material.ServerCaPem;
+        var hasClientCertificate = material.ClientCertificate is not null;
         var checks = new List<CertCheck>
         {
-            CheckOne("etcdnode", Find(snapshot, "etcdnode"), snapshot?.ServerClientCaPem,
-                isServer: true, isOwn: false, settings),
+            CheckOne("etcdnode", Find(snapshot, "etcdnode"), caPem,
+                isServer: true, isOwn: false, hasClientCertificate),
         };
         foreach (var name in snapshot?.ApiClientServices ?? [])
         {
-            checks.Add(CheckOne(name, Find(snapshot, name), snapshot?.ServerClientCaPem,
-                isServer: false, isOwn: name == "adminpanel", settings));
+            checks.Add(CheckOne(name, Find(snapshot, name), caPem,
+                isServer: false, isOwn: name == "adminpanel", hasClientCertificate));
         }
 
         return checks;
@@ -48,13 +49,13 @@ public sealed class CertificateCheckService(
         string? caPem,
         bool isServer,
         bool isOwn,
-        PanelSettingsSnapshot? settings)
+        bool hasClientCertificate)
     {
         if (entry is null)
             return new CertCheck(name, false, "certificate missing in etcd", isServer, isOwn);
 
-        if (isOwn && settings?.OwnClientMaterialValid != true)
-            return new CertCheck(name, false, "own client key is missing in etcd", isServer, isOwn);
+        if (isOwn && !hasClientCertificate)
+            return new CertCheck(name, false, "own client certificate is missing in env", isServer, isOwn);
 
         var now = time.GetUtcNow();
         if (now < entry.Cert.NotBefore || now > entry.Cert.NotAfter)

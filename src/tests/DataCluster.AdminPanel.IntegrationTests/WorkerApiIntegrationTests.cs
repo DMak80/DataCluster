@@ -38,10 +38,17 @@ public class WorkerApiIntegrationTests(EtcdContainerFixture fixture) : IClassFix
                 TimeProvider.System, NullLogger<SnapshotRefresher>.Instance);
             (await snapshotRefresher.RefreshOnceAsync(TestContext.Current.CancellationToken)).IsSuccess.Should().BeTrue();
 
-            var material = new WorkerTlsMaterial(settings);
+            var material = new WorkerTlsMaterial(
+                Options.Create(new ApiTlsOptions
+                {
+                    ClientCert = fixture.ClientCertPem,
+                    ClientKey = fixture.ClientKeyPem,
+                    ClientCaPem = fixture.CaPem,
+                }),
+                NullLogger<WorkerTlsMaterial>.Instance);
             var services = new ServiceCollection();
             services.AddHttpClient(WorkerApiGateway.HttpClientName)
-                .ConfigurePrimaryHttpMessageHandler(() => new WorkerTlsHandler(material, store));
+                .ConfigurePrimaryHttpMessageHandler(() => new WorkerTlsHandler(material));
             await using var provider = services.BuildServiceProvider();
             var gateway = new WorkerApiGateway(
                 Options.Create(new WorkerApiOptions()), provider.GetRequiredService<IHttpClientFactory>(), store);
@@ -58,12 +65,17 @@ public class WorkerApiIntegrationTests(EtcdContainerFixture fixture) : IClassFix
             // Чужой клиентский серт: агент отвергает mTLS, HTTP-фоллбека нет.
             var (otherCa, otherKey) = TestPki.GenerateCa();
             var (otherCert, otherClientKey) = TestPki.Issue(otherCa, otherKey, "adminpanel", TestPki.ClientAuth);
-            var wrongSettings = new PanelSettingsStore();
-            wrongSettings.Replace(new PanelSettingsSnapshot("net", null, null, null, otherCert, otherClientKey, 1));
-            var wrongMaterial = new WorkerTlsMaterial(wrongSettings);
+            var wrongMaterial = new WorkerTlsMaterial(
+                Options.Create(new ApiTlsOptions
+                {
+                    ClientCert = otherCert,
+                    ClientKey = otherClientKey,
+                    ClientCaPem = fixture.CaPem,
+                }),
+                NullLogger<WorkerTlsMaterial>.Instance);
             var wrongServices = new ServiceCollection();
             wrongServices.AddHttpClient(WorkerApiGateway.HttpClientName)
-                .ConfigurePrimaryHttpMessageHandler(() => new WorkerTlsHandler(wrongMaterial, store));
+                .ConfigurePrimaryHttpMessageHandler(() => new WorkerTlsHandler(wrongMaterial));
             await using var wrongProvider = wrongServices.BuildServiceProvider();
             var wrongGateway = new WorkerApiGateway(
                 Options.Create(new WorkerApiOptions()), wrongProvider.GetRequiredService<IHttpClientFactory>(), store);

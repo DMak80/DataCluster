@@ -51,8 +51,7 @@ builder.Services.AddSingleton<IEtcdGateway>(sp => sp.GetRequiredService<EtcdGate
 builder.Services
    .AddHttpClient(WorkerApiGateway.HttpClientName)
    .ConfigurePrimaryHttpMessageHandler(sp => new WorkerTlsHandler(
-        sp.GetRequiredService<WorkerTlsMaterial>(),
-        sp.GetRequiredService<ISnapshotStore>()));
+        sp.GetRequiredService<WorkerTlsMaterial>()));
 builder.Services.AddSingleton<WorkerApiGateway>();
 builder.Services.AddSingleton<IWorkerApiGateway>(sp => sp.GetRequiredService<WorkerApiGateway>());
 

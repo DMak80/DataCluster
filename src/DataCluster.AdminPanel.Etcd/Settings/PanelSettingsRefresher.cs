@@ -10,8 +10,8 @@ namespace DataCluster.AdminPanel.Etcd.Settings;
 
 /// <summary>
 /// Фоновый тик настроек панели (AdminPanel:Etcd:RefreshIntervalSeconds): читает
-/// только auth/HTTPS/собственный mTLS-серт. При отказе etcd прежний снапшот
-/// настроек сохраняется; записей в etcd нет.
+/// только auth/HTTPS (4 ключа); собственный клиентский серт — из env. При отказе
+/// etcd прежний снапшот настроек сохраняется; записей в etcd нет.
 /// </summary>
 public sealed class PanelSettingsRefresher(
     IEtcdGateway gateway,
@@ -23,7 +23,6 @@ public sealed class PanelSettingsRefresher(
     private const string PasswordHashKey = "/settings/adminpanel/auth/passwordHash";
     private const string PanelCertKey = "/settings/adminpanel/tls/cert";
     private const string PanelKeyKey = "/settings/adminpanel/tls/key";
-    private const string OwnClientKey = "/workers/api_tls/clients/adminpanel";
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
@@ -55,8 +54,7 @@ public sealed class PanelSettingsRefresher(
         var hash = await ReadAsync(endpoints, PasswordHashKey, ct);
         var cert = await ReadAsync(endpoints, PanelCertKey, ct);
         var key = await ReadAsync(endpoints, PanelKeyKey, ct);
-        var own = await ReadAsync(endpoints, OwnClientKey, ct);
-        var error = new[] { network.Error, hash.Error, cert.Error, key.Error, own.Error }
+        var error = new[] { network.Error, hash.Error, cert.Error, key.Error }
             .FirstOrDefault(e => e is not null);
         if (error is not null)
         {
@@ -65,7 +63,7 @@ public sealed class PanelSettingsRefresher(
         }
 
         var (snapshot, _) = PanelSettingsParser.Parse(
-            network.Value, hash.Value, cert.Value, key.Value, own.Value);
+            network.Value, hash.Value, cert.Value, key.Value);
         store.Replace(snapshot);
         var elapsed = Stopwatch.GetElapsedTime(started);
         if (elapsed > TimeSpan.FromSeconds(60))

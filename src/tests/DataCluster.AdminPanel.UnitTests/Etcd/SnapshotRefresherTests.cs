@@ -173,6 +173,7 @@ internal sealed class StubEtcdGateway(IReadOnlyDictionary<string, string> keys) 
 {
     public bool FailAll { get; set; }
     public string? FailEndpoint { get; set; }
+    public List<string> GetCalls { get; } = [];
 
     public Task<Result<IReadOnlyList<Kv>>> RangeAsync(string endpoint, string prefix, CancellationToken ct)
     {
@@ -186,6 +187,7 @@ internal sealed class StubEtcdGateway(IReadOnlyDictionary<string, string> keys) 
 
     public Task<Result<Kv?>> GetAsync(string endpoint, string key, CancellationToken ct)
     {
+        GetCalls.Add(key);
         if (FailAll || endpoint == FailEndpoint)
             return Task.FromResult(Result<Kv?>.Failed(new HttpRequestException("down")));
         return Task.FromResult(Result<Kv?>.Success(keys.TryGetValue(key, out var value)

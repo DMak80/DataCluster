@@ -1,79 +1,42 @@
+using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
-using DataCluster.AdminPanel.Etcd.Settings;
 using DataCluster.Shared.Tls;
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Options;
 
 namespace DataCluster.AdminPanel.Etcd.Workers;
 
 /// <summary>
-/// Клиентский серт панели для mTLS к агентам EtcdNode. Источник —
-/// /workers/api_tls/clients/adminpanel; материал перечитывается по
-/// updated_unix, а не по факту тика настроек.
+/// mTLS-материал панели из env контейнера (ADMINPANEL_API__TLS__CLIENT_CERT/KEY/
+/// CLIENT_CA_PEM; arch/adminpanel/01-architecture.md §6, §8): читается один раз
+/// при старте; перевыпуск — пересозданием контейнера (e-services). Ошибки — без
+/// секретов в логе.
 /// </summary>
-public sealed class WorkerTlsMaterial(PanelSettingsStore settings)
+public sealed class WorkerTlsMaterial
 {
-    private sealed record State(X509Certificate2 Certificate, long UpdatedUnix);
-
-    private readonly Lock _gate = new();
-    private State? _state;
-    private PanelSettingsSnapshot? _lastSyncedSettings;
-
-    public long UpdatedUnix
+    public WorkerTlsMaterial(IOptions<ApiTlsOptions> options, ILogger<WorkerTlsMaterial> logger)
     {
-        get
+        var value = options.Value;
+        ServerCaPem = string.IsNullOrWhiteSpace(value.ClientCaPem) ? null : value.ClientCaPem;
+        if (string.IsNullOrWhiteSpace(value.ClientCert) || string.IsNullOrWhiteSpace(value.ClientKey))
         {
-            Sync();
-            lock (_gate)
-                return _state?.UpdatedUnix ?? 0;
-        }
-    }
-
-    public X509Certificate2? ClientCertificate
-    {
-        get
-        {
-            Sync();
-            lock (_gate)
-                return _state?.Certificate;
-        }
-    }
-
-    /// <summary>
-    /// Обновляет материал, если updated_unix изменился. Нет серта/ключа —
-    /// материал снимается (мутации не пойдут, HTTP-фоллбека нет).
-    /// </summary>
-    public void Update(string? certPem, string? keyPem, long? updatedUnix)
-    {
-        var nextUnix = updatedUnix ?? 0;
-        lock (_gate)
-        {
-            if (_state?.UpdatedUnix == nextUnix)
-                return;
-            if (string.IsNullOrWhiteSpace(certPem) || string.IsNullOrWhiteSpace(keyPem))
-            {
-                _state = null;
-                return;
-            }
-
-            try
-            {
-                _state = new State(TlsMaterial.LoadPemPair(certPem, keyPem), nextUnix);
-            }
-            catch (Exception e) when (e is ArgumentException or System.Security.Cryptography.CryptographicException or FormatException)
-            {
-                _state = null;
-            }
-        }
-    }
-
-    private void Sync()
-    {
-        var current = settings.Current;
-        if (ReferenceEquals(current, _lastSyncedSettings))
+            if (!string.IsNullOrWhiteSpace(value.ClientCert) || !string.IsNullOrWhiteSpace(value.ClientKey))
+                logger.LogWarning("ADMINPANEL_API__TLS__CLIENT_CERT/CLIENT_KEY is incomplete — mTLS client certificate is not used");
             return;
-        _lastSyncedSettings = current;
-        UpdateFrom(current);
+        }
+        try
+        {
+            ClientCertificate = TlsMaterial.LoadPemPair(value.ClientCert, value.ClientKey);
+        }
+        catch (Exception e) when (e is ArgumentException or CryptographicException or FormatException)
+        {
+            logger.LogWarning("ADMINPANEL_API__TLS__CLIENT_CERT/CLIENT_KEY is broken — mTLS client certificate is not used");
+        }
     }
 
-    private void UpdateFrom(PanelSettingsSnapshot? snapshot)
-        => Update(snapshot?.OwnClientCertPem, snapshot?.OwnClientKeyPem, snapshot?.OwnClientUpdatedUnix);
+    /// <summary>Клиентский серт из env; null — нет/битый (mTLS-вызовы недоступны).</summary>
+    public X509Certificate2? ClientCertificate { get; }
+
+    /// <summary>CA из env для проверки серверных сертов; null — доверия нет.</summary>
+    public string? ServerCaPem { get; }
 }

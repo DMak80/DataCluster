@@ -30,7 +30,15 @@ public class CertChecksIntegrationTests(EtcdContainerFixture fixture) : IClassFi
                 TimeProvider.System, NullLogger<SnapshotRefresher>.Instance);
             (await snapshotRefresher.RefreshOnceAsync(TestContext.Current.CancellationToken)).IsSuccess.Should().BeTrue();
 
-            var service = new CertificateCheckService(store, settings, TimeProvider.System);
+            var material = new WorkerTlsMaterial(
+                Options.Create(new ApiTlsOptions
+                {
+                    ClientCert = fixture.ClientCertPem,
+                    ClientKey = fixture.ClientKeyPem,
+                    ClientCaPem = fixture.CaPem,
+                }),
+                NullLogger<WorkerTlsMaterial>.Instance);
+            var service = new CertificateCheckService(store, material, TimeProvider.System);
             service.Check().Should().OnlyContain(c => c.Valid);
 
             await fixture.DeleteKeyAsync("/workers/api_tls/clients/adminpanel", TestContext.Current.CancellationToken);
