@@ -279,9 +279,11 @@ public sealed class StartupOrchestrator
 
         var host = await DockerHostResolver.ResolveAsync(docker, parameters.Docker, CancellationToken.None);
         var runtimeTls = TlsGenerator.WithPanelCertificate(tls, host, parameters.Network);
+        runtimeTls = TlsGenerator.WithInternalClient(runtimeTls);
+        var bootstrap = TlsGenerator.GenerateBootstrap();
         _store.SetTls(runtimeTls);
-        _store.SetBootstrap(TlsGenerator.GenerateBootstrap());
-        _seedEnv = SeedSpecBuilder.BuildEnv(parameters, runtimeTls);
+        _store.SetBootstrap(bootstrap);
+        _seedEnv = SeedSpecBuilder.BuildEnv(parameters, runtimeTls, bootstrap);
         _state.MarkOk(step, $"TLS: {parameters.TlsMode}, N={parameters.NodeCount}");
     }
 

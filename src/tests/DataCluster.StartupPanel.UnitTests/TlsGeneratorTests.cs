@@ -1,3 +1,4 @@
+using System.IO.Compression;
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
 
@@ -201,6 +202,72 @@ public class TlsGeneratorTests
             .Should().NotBe(ReadCert(second.BootstrapCaCertPem).SerialNumber);
         ReadCert(first.BootstrapClientCertPem).SerialNumber
             .Should().NotBe(ReadCert(second.BootstrapClientCertPem).SerialNumber);
+    }
+
+    [Fact]
+    public void WithInternalClient_IssuesCanonicalEtcdNodeClientCert_SignedByInstallCa()
+    {
+        var runtime = TlsGenerator.WithInternalClient(TlsGenerator.Generate());
+        var cert = ReadCert(runtime.InternalClientCertPem!);
+
+        cert.Subject.Should().Be("CN=etcdnode");
+        cert.Extensions.OfType<X509BasicConstraintsExtension>().Single()
+            .CertificateAuthority.Should().BeFalse();
+        cert.Extensions.OfType<X509KeyUsageExtension>().Single().KeyUsages
+            .Should().HaveFlag(X509KeyUsageFlags.DigitalSignature)
+            .And.HaveFlag(X509KeyUsageFlags.KeyEncipherment);
+        cert.Extensions.OfType<X509EnhancedKeyUsageExtension>().Single()
+            .EnhancedKeyUsages.Cast<Oid>().Select(o => o.Value)
+            .Should().Contain("1.3.6.1.5.5.7.3.2");
+        cert.Extensions.OfType<X509SubjectAlternativeNameExtension>().Should().BeEmpty();
+        (cert.NotAfter - cert.NotBefore).Should().BeGreaterThan(TimeSpan.FromDays(3649));
+        runtime.InternalClientKeyPem.Should().Contain("PRIVATE KEY");
+        using var rsa = RSA.Create();
+        rsa.ImportFromPem(runtime.InternalClientKeyPem!);
+        rsa.KeySize.Should().Be(2048);
+        Validates(ReadCert(runtime.CaPem), cert).Should().BeTrue("клиент подписан install CA контура");
+    }
+
+    [Fact]
+    public void WithInternalClient_Cert_ValidatesAgainstInstallCa_NotBootstrapCa()
+    {
+        var runtime = TlsGenerator.WithInternalClient(TlsGenerator.Generate());
+        var client = ReadCert(runtime.InternalClientCertPem!);
+        var bootstrap = TlsGenerator.GenerateBootstrap();
+
+        Validates(ReadCert(runtime.CaPem), client).Should().BeTrue();
+        Validates(ReadCert(bootstrap.BootstrapCaCertPem), client)
+            .Should().BeFalse("временный CA не подписывает внутренний клиент seed");
+    }
+
+    [Fact]
+    public void WithInternalClient_IsFreshEachCall_PreservesPackage_AndIsAbsentFromZip()
+    {
+        var first = TlsGenerator.WithInternalClient(TlsGenerator.Generate());
+        var second = TlsGenerator.WithInternalClient(first);
+
+        ReadCert(first.InternalClientCertPem!).SerialNumber
+            .Should().NotBe(ReadCert(second.InternalClientCertPem!).SerialNumber);
+        second.InternalClientKeyPem.Should().NotBe(first.InternalClientKeyPem);
+        second.CaPem.Should().Be(first.CaPem);
+        second.ServerCertPem.Should().Be(first.ServerCertPem);
+        second.ClientCertPem.Should().Be(first.ClientCertPem);
+        second.PanelCertPem.Should().Be(first.PanelCertPem);
+        using var archive = new ZipArchive(
+            new MemoryStream(StartupZipCodec.Export(new StartupParameters(), second)), ZipArchiveMode.Read);
+        archive.Entries.Select(e => e.FullName).Should().Equal(
+            "settings.json", "tls/ca.pem", "tls/ca.key", "tls/server.crt", "tls/server.key",
+            "tls/client.crt", "tls/client.key");
+    }
+
+    [Fact]
+    public void WithInternalClient_WithoutCaKey_Throws()
+    {
+        var noKey = TlsGenerator.Generate() with { CaKeyPem = null };
+        var act = () => TlsGenerator.WithInternalClient(noKey);
+
+        act.Should().Throw<ApplicationException>()
+            .WithMessage("*CA key*");
     }
 
     private static bool Validates(X509Certificate2 ca, X509Certificate2 leaf)

@@ -125,8 +125,11 @@ public class PanelReadyTests
         store.Tls!.CaKeyPem.Should().NotBeNullOrEmpty();
         store.Tls.PanelCertPem.Should().NotBeNullOrEmpty();
         store.Tls.PanelKeyPem.Should().NotBeNullOrEmpty();
+        store.Tls.InternalClientCertPem.Should().NotBeNullOrEmpty();
+        store.Tls.InternalClientKeyPem.Should().NotBeNullOrEmpty();
+        store.Bootstrap.Should().NotBeNull();
         docker.CreateAttempts.Should().ContainSingle();
-        var expected = SeedSpecBuilder.BuildEnv(Valid(), store.Tls);
+        var expected = SeedSpecBuilder.BuildEnv(Valid(), store.Tls!, store.Bootstrap!);
         docker.CreateAttempts[0].Spec.Env.Should().NotBeNull().And.Equal(expected);
     }
 

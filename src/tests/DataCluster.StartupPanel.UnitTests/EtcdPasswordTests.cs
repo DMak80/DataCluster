@@ -16,11 +16,13 @@ public class EtcdPasswordTests
     {
         var tls = new TlsPackage(
             "CA-PEM", "SERVER-CRT", "SERVER-KEY", "CLIENT-CRT", "CLIENT-KEY",
-            "CA-KEY", "PANEL-CRT", "PANEL-KEY");
+            "CA-KEY", "PANEL-CRT", "PANEL-KEY", "INTERNAL-CERT", "INTERNAL-KEY");
+        var bootstrap = new BootstrapTlsPackage(
+            "BOOTSTRAP-CA", "BOOTSTRAP-CA-KEY", "TEMP-CLIENT-CERT", "TEMP-CLIENT-KEY");
         var first = new StartupParameters { Network = "dc-net", Password = "secret", EtcdPassword = "etcd-a" };
         var second = new StartupParameters { Network = "dc-net", Password = "secret", EtcdPassword = "etcd-b" };
-        var firstEnv = SeedSpecBuilder.BuildEnv(first, tls);
-        var secondEnv = SeedSpecBuilder.BuildEnv(second, tls);
+        var firstEnv = SeedSpecBuilder.BuildEnv(first, tls, bootstrap);
+        var secondEnv = SeedSpecBuilder.BuildEnv(second, tls, bootstrap);
 
         firstEnv["ETCDNODE_ADMINPANEL__AUTH__PASSWORD_HASH"]
             .Should().Be(PasswordHasher.Compute("secret", "dc-net"));

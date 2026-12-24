@@ -13,6 +13,7 @@ public static class TlsGenerator
     public const string CaCn = "datacluster-install-ca";
     public const string ServerCn = "etcdnode";
     public const string ClientCn = "seed";
+    public const string InternalClientCn = "etcdnode";
     public const int CaKeyBits = 4096;
     public const int LeafKeyBits = 2048;
     public const int Days = 3650;
@@ -127,6 +128,37 @@ public static class TlsGenerator
             BootstrapCaKeyPem: caRsa.ExportPkcs8PrivateKeyPem(),
             BootstrapClientCertPem: clientCert.ExportCertificatePem(),
             BootstrapClientKeyPem: clientRsa.ExportPkcs8PrivateKeyPem());
+    }
+
+    /// <summary>Внутренний клиентский серт seed CN `etcdnode` (EKU clientAuth,
+    /// RSA 2048, 3650 дней), подписанный CA контура из CaKeyPem
+    /// (arch/startup-panel/04-tls-zip.md §1, arch/etcdnode/09-api-sections.md §3).
+    /// Только в памяти панели (runtime-пакет); в ZIP не входит; каждый вызов — новый ключ/серийный.</summary>
+    public static TlsPackage WithInternalClient(TlsPackage tls)
+    {
+        if (tls.CaKeyPem is not { Length: > 0 } caKeyPem)
+            throw new ApplicationException("TLS runtime package incomplete: CA key is missing");
+
+        using var caCert = X509Certificate2.CreateFromPem(tls.CaPem);
+        using var caRsa = RSA.Create();
+        caRsa.ImportFromPem(caKeyPem);
+        using var rsa = RSA.Create(LeafKeyBits);
+        var request = new CertificateRequest(
+            $"CN={InternalClientCn}", rsa, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
+        request.CertificateExtensions.Add(new X509BasicConstraintsExtension(false, false, 0, true));
+        request.CertificateExtensions.Add(new X509KeyUsageExtension(
+            X509KeyUsageFlags.DigitalSignature | X509KeyUsageFlags.KeyEncipherment, critical: true));
+        request.CertificateExtensions.Add(new X509EnhancedKeyUsageExtension(
+            [new Oid("1.3.6.1.5.5.7.3.2")], critical: false));
+        using var cert = request.Create(
+            caCert.SubjectName,
+            X509SignatureGenerator.CreateForRSA(caRsa, RSASignaturePadding.Pkcs1),
+            DateTimeOffset.UtcNow.AddDays(-1), DateTimeOffset.UtcNow.AddDays(Days), GenerateSerial());
+        return tls with
+        {
+            InternalClientCertPem = cert.ExportCertificatePem(),
+            InternalClientKeyPem = rsa.ExportPkcs8PrivateKeyPem(),
+        };
     }
 
     /// <summary>Самоподписанный HTTPS-серт панели под текущий docker-хост

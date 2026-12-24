@@ -7,17 +7,26 @@ namespace DataCluster.StartupPanel.Core.Docker;
 /// ВСЕ настройки ETCDNODE_* из StartupDefaults (панель — источник дефолтов,
 /// draft.md §2.23), docker-транспорт Plain через docker.sock, TLS PEM env
 /// (ETCDNODE_API_TLS_CERT/KEY/CLIENT_CA, draft.md §2.3), сеть из формы,
-/// docker.sock bind, временные тома данных/слепков, БЕЗ host-портов.</summary>
+/// docker.sock bind, временные тома данных/слепков; единственная host-публикация —
+/// API seed только на loopback с эфемерным портом.</summary>
 public static class SeedSpecBuilder
 {
     public const string SeedName = "etcd-seed";
     public const string SeedDataVolume = "etcd-seed-data";
     public const string SeedSnapshotsVolume = "etcd-seed-snapshots";
+    public const int ApiContainerPort = 8080;
+    public const string BootstrapHostIp = "127.0.0.1";
 
     /// <summary>Собрать env seed-контейнера (полный перечень ETCDNODE_*).</summary>
     public static IReadOnlyDictionary<string, string> BuildEnv(
-        StartupParameters parameters, Tls.TlsPackage tls)
+        StartupParameters parameters, Tls.TlsPackage tls, Tls.BootstrapTlsPackage bootstrap)
     {
+        var internalClientCert = tls.InternalClientCertPem
+            ?? throw new ApplicationException("TLS runtime package incomplete: InternalClientCertPem is missing");
+        var internalClientKey = tls.InternalClientKeyPem
+            ?? throw new ApplicationException("TLS runtime package incomplete: InternalClientKeyPem is missing");
+        ArgumentNullException.ThrowIfNull(bootstrap);
+
         // ETCD_ARGS new-кластера: seed — первый etcd сети (адресация по DNS-именам,
         // arch/etcdnode/04-placement.md); флаги квот/таймингов — 1:1 с managed-узлами.
         var args = new List<string>
@@ -104,6 +113,9 @@ public static class SeedSpecBuilder
             ["ETCDNODE_API_TLS_CERT"] = tls.ServerCertPem,
             ["ETCDNODE_API_TLS_KEY"] = tls.ServerKeyPem,
             ["ETCDNODE_API_TLS_CLIENT_CA"] = tls.CaPem,
+            ["ETCDNODE_BOOTSTRAP_CA_PEM"] = bootstrap.BootstrapCaCertPem,
+            ["ETCDNODE_API_TLS_CLIENT_CERT"] = internalClientCert,
+            ["ETCDNODE_API_TLS_CLIENT_KEY"] = internalClientKey,
 
             // Adminpanel: ключ CA, хэш пароля (пароль сам не передаётся) и
             // самоподписанный HTTPS-серт панели (etcdnode/00-etcd-contract.md §6.1/§7).
@@ -115,11 +127,12 @@ public static class SeedSpecBuilder
         };
     }
 
-    /// <summary>Спека контейнера etcd-seed: сеть из формы, docker.sock bind,
-    /// временные тома (данные + слепки), hostname = имени, БЕЗ host-портов,
-    /// Cmd пуст (CMD образа — supervisord).</summary>
     /// <summary>Спека seed-контейнера с уже готовым env (панель собирает env
-    /// на шаге tls-settings; повторная сборка на seed-create запрещена).</summary>
+    /// на шаге tls-settings; повторная сборка на seed-create запрещена):
+    /// сеть из формы, docker.sock bind, временные тома (данные + слепки),
+    /// hostname = имени, единственная публикация API 8080 только на host loopback
+    /// 127.0.0.1 с эфемерным портом, RestartPolicy "no", Cmd пуст
+    /// (CMD образа — supervisord).</summary>
     public static ContainerSpec BuildSpec(
         StartupParameters parameters,
         Tls.TlsPackage tls,
@@ -128,7 +141,7 @@ public static class SeedSpecBuilder
         var binds = new List<string> { "/var/run/docker.sock:/var/run/docker.sock" };
         return new ContainerSpec(
             Image: StartupDefaults.Image,
-            Ports: [],
+            Ports: [new PortMap(ApiContainerPort, HostPort: 0, HostIp: BootstrapHostIp)],
             Hostname: SeedName,
             Env: env,
             Cmd: null,
@@ -143,24 +156,9 @@ public static class SeedSpecBuilder
             RestartPolicy: "no");
     }
 
-    /// <summary>Спека seed-контейнера (совместимый API вне оркестратора).</summary>
-    public static ContainerSpec BuildSpec(StartupParameters parameters, Tls.TlsPackage tls)
-    {
-        var binds = new List<string> { "/var/run/docker.sock:/var/run/docker.sock" };
-        return new ContainerSpec(
-            Image: StartupDefaults.Image,
-            Ports: [], // host-публикаций у контура нет
-            Hostname: SeedName,
-            Env: BuildEnv(parameters, tls),
-            Cmd: null,
-            ResetEntrypoint: false,
-            VolumeName: SeedDataVolume,
-            VolumeDest: "/etcd-data",
-            SnapshotsVolumeName: SeedSnapshotsVolume,
-            SnapshotsVolumeDest: "/snapshots",
-            Binds: binds,
-            Network: parameters.Network,
-            NetworkAliases: [SeedName],
-            RestartPolicy: "no");
-    }
+    /// <summary>Спека seed-контейнера с env, собранным из TLS-пакета и
+    /// бутстрап-материала (совместимый API вне оркестратора).</summary>
+    public static ContainerSpec BuildSpec(
+        StartupParameters parameters, Tls.TlsPackage tls, Tls.BootstrapTlsPackage bootstrap)
+        => BuildSpec(parameters, tls, BuildEnv(parameters, tls, bootstrap));
 }
