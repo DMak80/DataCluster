@@ -55,10 +55,6 @@ export async function putEtcdConfig(nodes: number): Promise<{ nodes: number }> {
   return apiFetch<{ nodes: number }>('/api/etcd/config', { method: 'PUT', body: { nodes } });
 }
 
-export async function restartEtcdNode(id: string): Promise<void> {
-  await apiFetch<void>(`/api/workers/etcdnode/${encodeURIComponent(id)}/restart`, { method: 'POST' });
-}
-
 export async function effectiveConfig(): Promise<unknown> {
   return apiFetch<unknown>('/api/workers/etcdnode/effective-config');
 }
