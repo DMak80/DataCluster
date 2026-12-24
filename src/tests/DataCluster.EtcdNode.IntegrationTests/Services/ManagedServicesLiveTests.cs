@@ -236,6 +236,8 @@ public sealed class ManagedServicesLiveTests(EtcdNodeServicesEnvironment env)
             }, "client certificate issued");
 
             await env.DeleteServiceDeclarationAsync(name);
+            await EtcdNodeServicesEnvironment.PollUntilAsync(
+                async () => await env.ServiceRunningAsync(name), "service Running after declaration removal");
             var containerAfterDelete = await env.InspectServiceAsync(name);
             var certAfterDelete = await env.Gateway.GetAsync(
                 env.Endpoint, $"/workers/api_tls/clients/{name}", TestContext.Current.CancellationToken);
