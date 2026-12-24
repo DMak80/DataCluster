@@ -204,11 +204,11 @@ untracked `src/.idea/` и планы этапов 6/7, HEAD
    значения (не считая их лишними/декларированными) и возвращает replace с
    причиной `injected-env` при отсутствии/устаревании; `Program.cs`
    регистрирует `ManagedServiceProcess` с `IEtcdGateway` и `localEndpoints`.
-3. Тесты: `DataCluster.EtcdNode.UnitTests` — 489 passed / 0 failed / 0
-   skipped (база 469: +1 `EtcdNodeDriverContainerSpecTests`, +14
-   `ManagedServiceProcessTests`, +5 `ServiceDecisionTests`);
-   `DataCluster.EtcdNode.IntegrationTests` — 78 passed / 0 failed / 0 skipped
-   (база 77: +1 живой тест `ManagedServicesLiveTests`; существующие тесты
+3. Тесты: `DataCluster.EtcdNode.UnitTests` — 511 passed / 0 failed / 0
+   skipped (база после этапа 6 — 491: +1 `EtcdNodeDriverContainerSpecTests`,
+   +14 `ManagedServiceProcessTests`, +5 `ServiceDecisionTests`);
+   `DataCluster.EtcdNode.IntegrationTests` — 93 passed / 0 failed / 0 skipped
+   (база после этапа 6 — 92: +1 живой тест `ManagedServicesLiveTests`; существующие тесты
    `ManagedServicesLiveTests.Leader_CreatesAndStartsService` и
    `SingleLeaderTests.OneLeaderAgent_...` дополнены проверками без изменения
    счётчика); `DataCluster.StartupPanel.UnitTests` — 111 passed / 0 failed / 0
@@ -464,11 +464,13 @@ untracked `src/.idea/` и планы этапов 6/7, HEAD
   `StopApi_ExternalNode_...` строки 131–183 (external-политика строки
   156–157).
 - База гейтов после этапа 5 / `b81e26c`: Release-сборка 0 ошибок / 0
-  предупреждений; юнит-серии Shared.Etcd 126, EtcdNode 469, Shared.Core 70,
-  Shared.Docker 82, Shared.Metrics 28, AdminPanel 96, StartupPanel 110;
-  `DataCluster.E2ePrepare` — три образа; интеграция EtcdNode 77 passed / 0
-  failed / 0 skipped (~4 м 42 с). `b81e26c` изменил только `ApiTlsProcessTests.cs`
-  (перевод на .NET 11), счётчики не менялись.
+   предупреждений. После принятого этапа 6 (фактическая база задачи 1):
+   юнит-серии Shared.Etcd 126, EtcdNode 491, Shared.Core 70, Shared.Docker 82,
+   Shared.Metrics 28, AdminPanel 96, StartupPanel 110; интеграция EtcdNode
+   92 passed / 0 failed / 0 skipped (лог гейтов этапа 6 `f1084b6`). На
+   исторической базе `b81e26c` было EtcdNode 469 и интеграция 77;
+   `b81e26c` изменил только `ApiTlsProcessTests.cs` (перевод на .NET 11),
+   счётчики не менялись.
 
 ### 2.2. Что переделывается, переносится, добавляется
 
@@ -676,12 +678,12 @@ ephemeral-джобов (`ContainerSpecTests.cs:28–41`) и принимает
 
 | Точка | EtcdNode.UnitTests | EtcdNode.IntegrationTests | Прочие юнит-серии |
 |---|---|---|---|
-| База `b81e26c` | 469 | 77 | 126 / 70 / 82 / 28 / 96 / 110 |
-| После задачи 0 (канон) | 469 | 77 | без изменений |
-| После задачи 1 (restart, включая seed) | 470 (469 + 1) | 77 | StartupPanel 111 (110 + 1), остальные без изменений |
-| После задачи 2 (инжект + юниты) | 489 (470 + 14 + 5) | 77 | StartupPanel 111 |
-| После задачи 3 (живой тест) | 489 | 78 (77 + 1) | StartupPanel 111 |
-| После задачи 4 (гейты) | 489 | 78 | StartupPanel 111 |
+| База после этапа 6 (HEAD задачи 1; номера строк — по `b81e26c`) | 491 | 92 | 126 / 70 / 82 / 28 / 96 / 110 |
+| После задачи 0 (канон) | 491 | 92 | без изменений |
+| После задачи 1 (restart, включая seed) | 492 (491 + 1) | 92 | StartupPanel 111 (110 + 1), остальные без изменений |
+| После задачи 2 (инжект + юниты) | 511 (492 + 14 + 5) | 92 | StartupPanel 111 |
+| После задачи 3 (живой тест) | 511 | 93 (92 + 1) | StartupPanel 111 |
+| После задачи 4 (гейты) | 511 | 93 | StartupPanel 111 |
 
 ## 4. Карта «спека → задачи»
 
@@ -693,7 +695,7 @@ ephemeral-джобов (`ContainerSpecTests.cs:28–41`) и принимает
 | §5.1–§5.2 / `00` §7 / `adminpanel/01` §4–§5,§8 | Значения `/settings/adminpanel/**` доставляются панели через env контейнера; панель теряет etcd-клиент | 0 (фиксация имён `ADMINPANEL_AUTH__PASSWORD_HASH`, `ADMINPANEL_TLS__CERT`, `ADMINPANEL_TLS__KEY` и доставки лидером), 2 (чтение ключей и инжект для `adminpanel`, юнит-тест) | чтение env в панели и удаление etcd-клиента — этапы 10–11; приёмочный прогон — 13 |
 | §6.2 «Политика перезапуска» | У контейнеров EtcdNode нет `restart`; остановленный managed поднимает надзор лидера | 1 (Plain `"no"`, тест), 3 (живой ассерт политики managed; существующий тест остановки external — регрессия) | живой сценарий stop+repair managed — этап 13 (или отдельный живой тест вне бюджета этапа 7) |
 | §6.2 / `e-services.md` §3–§5 | e-services: создание/замена, дрифт, идемпотентность/takeover; клиентский серт в env при создании | 2 (инжект при create/replace, drift `injected-env`, отсутствие/битый ключ, лог без секретов), 3 (живой тест) | takeover-живой сценарий уже есть (`ManagedServicesLiveTests.LeaderTakenOver_FinishesServiceOperation`), не меняется; общий харнесс — этап 12 |
-| §6.3 | Юнит-серии EtcdNode/панелей; `E2ePrepare` три образа → интеграция на свежем Release | 4 (гейты этапа 7: Release 0/0, юниты 126/489/70/82/28/96/111, `E2ePrepare`, интеграция 78/0/0, зачистка) | приёмочный прогон стартовой панели — этап 13 |
+| §6.3 | Юнит-серии EtcdNode/панелей; `E2ePrepare` три образа → интеграция на свежем Release | 4 (гейты этапа 7: Release 0/0, юниты 126/511/70/82/28/96/111, `E2ePrepare`, интеграция 93/0/0, зачистка) | приёмочный прогон стартовой панели — этап 13 |
 | §7 «Этап 7» | Политика контейнеров и сертификат: отсутствие docker restart у EtcdNode; клиентский серт панели через env (e-services) `[→ 3]` | 0, 1, 2, 3, 4 (весь объём) | — |
 | §7 «Этапы 6, 8–13» | Операции панели, StartupPanel, AdminPanel, харнесс, приёмка | — | этапы 6, 8–13 |
 | §1.3 «Вне объёма» | s3worker/pg, `/settings/**` из UI, утилизация, сужение префиксов, восстановление из бэкапа | — | roadmap `t04`–`t06`, `feat-s3worker`, будущие задачи |
@@ -1053,8 +1055,8 @@ docker-политики перезапуска (`RestartPolicy: "no"`); Swarm-ш
   `Expected SeedSpecBuilder.BuildSpec(Parameters, Tls).RestartPolicy to be "no", but found <null>`
   (1 failed, 0 passed; `EXIT=1`).
 - Зелёная: после правки пп. 1–2 тот же фильтр EtcdNode — 3 passed / 0
-  failed / 0 skipped; полный `EtcdNode.UnitTests` после сборки Release — 470
-  passed (469 + 1) / 0 failed / 0 skipped. После правки пп. 4–6 фильтр
+  failed / 0 skipped; полный `EtcdNode.UnitTests` после сборки Release — 492
+  passed (491 + 1) / 0 failed / 0 skipped. После правки пп. 4–6 фильтр
   StartupPanel `SeedSpecBuilderTests` — 1 passed / 0 failed / 0 skipped;
   полный `StartupPanel.UnitTests` после Release-сборки — 111 passed
   (110 + 1) / 0 failed / 0 skipped. `ManagedServiceProcessTests` (12) и
@@ -1074,7 +1076,7 @@ Swarm `BuildServiceBody` не сериализует `RestartPolicy` — не д
 **Критерий готовности/провала:** готово — managed Plain `"no"`, Swarm null,
 seed `"no"` в обоих `BuildSpec`, `restart` в `deploy/etcd` отсутствует,
 сервисы `"unless-stopped"`, EtcdNode-тест 3/0/0, StartupPanel-тест 1/0/0,
-полные unit 470 и 111; провал — политика `"no"` не доехала до
+полные unit 492 и 111; провал — политика `"no"` не доехала до
 `ContainerSpec`/`DockerEngine` тела, seed остался `unless-stopped`/`restart`,
 сервисы потеряли `unless-stopped` или изменены файлы вне списка.
 
@@ -1616,8 +1618,8 @@ seed `"no"` в обоих `BuildSpec`, `restart` в `deploy/etcd` отсутст
     (12 + 14);
   - фильтр `ServiceDecisionTests` — 15 passed / 0 failed / 0 skipped
     (10 + 5);
-  - полный `EtcdNode.UnitTests` после Release-сборки — 489 passed / 0 failed
-    / 0 skipped (470 + 14 + 5);
+  - полный `EtcdNode.UnitTests` после Release-сборки — 511 passed / 0 failed
+    / 0 skipped (492 + 14 + 5);
   - `ApiTlsProcessTests` 11 без изменений; `DiscoveryHandlerTests` 5,
     `PasswordHandlerTests` 12 без изменений.
 
@@ -1633,7 +1635,7 @@ seed `"no"` в обоих `BuildSpec`, `restart` в `deploy/etcd` отсутст
 
 **Проверка:** команды выше; `grep -n '_API__TLS__CLIENT_' src/DataCluster.EtcdNode.Core/Services/ServiceClientEnv.cs` — 3 метода (`ClientCert`/`ClientKey`/`ClientCa`; литералов `ADMINPANEL_API__TLS*` в этом файле нет — они строятся через `Prefix`); `grep -n 'ADMINPANEL_AUTH__PASSWORD_HASH\|ADMINPANEL_TLS__CERT\|ADMINPANEL_TLS__KEY' src/DataCluster.EtcdNode.Core/Services/ServiceClientEnv.cs` — 3 константы; точные имена `ADMINPANEL_API__TLS__CLIENT_CERT/KEY/CLIENT_CA_PEM` проверяются юнит-ассертами факта 9 в `ManagedServiceProcessTests.cs`; `grep -n 'injected-env' src/DataCluster.EtcdNode.Core/Services/ServiceDecision.cs` — 1; `grep -n 'new ManagedServiceProcess' -A 10 src/DataCluster.EtcdNode.App/Program.cs` — есть `IEtcdGateway` и `localEndpoints`; `git diff --check`.
 
-**Критерий готовности/провала:** готово — 26/15/489 зелёные, инжект при
+**Критерий готовности/провала:** готово — 26/15/511 зелёные, инжект при
 create/replace, отсутствие/битый ключ создаёт без серта с логом и повтором,
 совпадающий/лишний инжект не вызывает replace, отсутствие/устаревание
 вызывает replace `injected-env`, секреты не в логе; провал — зацикленный
@@ -1802,7 +1804,7 @@ restart-политики, managed-сервис сохраняет `unless-stoppe
   failed / 0 skipped; `task3-api-tls.log`: `ApiTlsLiveTests` — 6/0/0
   (регрессия); `task3-single-leader.log`: `SingleLeaderTests` — 2/0/0
   (существующий живой тест с новым ассертом). Полная интеграционная серия —
-  78 passed / 0 failed / 0 skipped — выполняется в задаче 4 после свежих
+  93 passed / 0 failed / 0 skipped — выполняется в задаче 4 после свежих
   Release-сборки/`E2ePrepare` (повторный гейт, не отменяет зелёную фазу
   задачи 3). При провале после задач 1–2 — разбор логов/телеметрии, не
   ослабление теста.
@@ -1820,7 +1822,7 @@ PEM-значения в env сравниваются как есть (docker ins
 
 **Критерий готовности/провала:** готово — живой инжект cert/key/CA
 подтверждён, managed-сервис `unless-stopped`, managed EtcdNode `"no"`/`""`,
-полная интеграция 78/0/0; провал — таймаут инжекта/неверные значения env,
+полная интеграция 93/0/0; провал — таймаут инжекта/неверные значения env,
 политика managed `unless-stopped`, падение существующих живых тестов,
 остатки контейнеров/сетей/томов после серии.
 
@@ -1850,7 +1852,7 @@ PEM-значения в env сравниваются как есть (docker ins
 2. Выполнить гейты §6 по порядку (команды — отдельными вызовами, вывод
    полностью в файлы `/tmp/datacluster-stage7-checks/gate-*.log`, env-префикс
    литерально при команде, не `export`).
-3. Проверить счётчики: EtcdNode unit 489, EtcdNode integration 78,
+3. Проверить счётчики: EtcdNode unit 511, EtcdNode integration 93,
    StartupPanel unit 111, прочие серии — базовые 126/70/82/28/96; в каждом
    логе одна компактная строка
    `Passed! - Failed: 0, Passed: N, Skipped: 0, Total: N` и `EXIT=0`.
@@ -1978,13 +1980,13 @@ Env-префикс (в каждой команде ниже записан ли�
    NUGET_HTTP_CACHE_PATH=/tmp/datacluster-stage7-checks/nuget-http-cache NUGET_PLUGINS_CACHE_PATH=/tmp/datacluster-stage7-checks/nuget-plugins-cache NUGET_SCRATCH=/tmp/datacluster-stage7-checks/nuget-scratch DOCKER_CONFIG=/tmp/datacluster-stage7-checks/docker-config DOCKER_HOST=unix:///Users/demakaev/.docker/run/docker.sock dotnet test src/tests/DataCluster.AdminPanel.UnitTests/DataCluster.AdminPanel.UnitTests.csproj -c Release --no-build > /tmp/datacluster-stage7-checks/gate-unit-DataCluster.AdminPanel.UnitTests.log 2>&1; echo EXIT=$? >> /tmp/datacluster-stage7-checks/gate-unit-DataCluster.AdminPanel.UnitTests.log
    NUGET_HTTP_CACHE_PATH=/tmp/datacluster-stage7-checks/nuget-http-cache NUGET_PLUGINS_CACHE_PATH=/tmp/datacluster-stage7-checks/nuget-plugins-cache NUGET_SCRATCH=/tmp/datacluster-stage7-checks/nuget-scratch DOCKER_CONFIG=/tmp/datacluster-stage7-checks/docker-config DOCKER_HOST=unix:///Users/demakaev/.docker/run/docker.sock dotnet test src/tests/DataCluster.StartupPanel.UnitTests/DataCluster.StartupPanel.UnitTests.csproj -c Release --no-build > /tmp/datacluster-stage7-checks/gate-unit-DataCluster.StartupPanel.UnitTests.log 2>&1; echo EXIT=$? >> /tmp/datacluster-stage7-checks/gate-unit-DataCluster.StartupPanel.UnitTests.log
    ```
-   Ожидаемые счётчики: Shared.Etcd 126, EtcdNode 489, Shared.Core 70,
+   Ожидаемые счётчики: Shared.Etcd 126, EtcdNode 511, Shared.Core 70,
    Shared.Docker 82, Shared.Metrics 28, AdminPanel 96, StartupPanel 111.
    Фактический вывод .NET 11 (MTP) — одна компактная строка
    `Passed!  - Failed:     0, Passed: N, Skipped:     0, Total: N, Duration: ... - <dll> (net11.0)`
    и `EXIT=0` в последней строке лога; в каждом логе ровно одна строка
    результата `Passed! - Failed: 0, Passed: N, Skipped: 0, Total: N`
-   (`Passed` = `Total` = 126/489/70/82/28/96/111, `Failed: 0`,
+   (`Passed` = `Total` = 126/511/70/82/28/96/111, `Failed: 0`,
    `Skipped: 0`); строк `Failed!`/`Passed!` с иными числами нет:
    `grep -nE '^(Passed|Failed)!' /tmp/datacluster-stage7-checks/gate-unit-*.log`
    — ровно по одной строке `Passed!` на лог с ожидаемыми счётчиками.
@@ -2000,8 +2002,8 @@ Env-префикс (в каждой команде ниже записан ли�
    NUGET_HTTP_CACHE_PATH=/tmp/datacluster-stage7-checks/nuget-http-cache NUGET_PLUGINS_CACHE_PATH=/tmp/datacluster-stage7-checks/nuget-plugins-cache NUGET_SCRATCH=/tmp/datacluster-stage7-checks/nuget-scratch DOCKER_CONFIG=/tmp/datacluster-stage7-checks/docker-config DOCKER_HOST=unix:///Users/demakaev/.docker/run/docker.sock dotnet test src/tests/DataCluster.EtcdNode.IntegrationTests/DataCluster.EtcdNode.IntegrationTests.csproj -c Release --no-build > /tmp/datacluster-stage7-checks/gate-integration-etcdnode.log 2>&1; echo EXIT=$? >> /tmp/datacluster-stage7-checks/gate-integration-etcdnode.log
    ```
    — одна компактная строка результата
-   `Passed!  - Failed:     0, Passed:    78, Skipped:     0, Total:    78, Duration: ... - DataCluster.EtcdNode.IntegrationTests.dll (net11.0)`
-   (`Failed: 0`, `Passed: 78`, `Skipped: 0`, `Total: 78`), `EXIT=0`;
+   `Passed!  - Failed:     0, Passed:    93, Skipped:     0, Total:    93, Duration: ... - DataCluster.EtcdNode.IntegrationTests.dll (net11.0)`
+   (`Failed: 0`, `Passed: 93`, `Skipped: 0`, `Total: 93`), `EXIT=0`;
    `grep -nE '^(Passed|Failed)!' /tmp/datacluster-stage7-checks/gate-integration-etcdnode.log`
    — ровно одна строка `Passed!` с этими числами; база — 77 тестов ~4 м
    42 с; новый 1 живой тест добавляет несколько секунд (ожидаемая
@@ -2027,8 +2029,8 @@ Env-префикс (в каждой команде ниже записан ли�
    TTL 15 с/keepalive 5 с не менялись.
 9. **Скипы/секреты/TODO:** во всех логах прогонов одна компактная строка
    `Passed! - Failed: 0, Passed: N, Skipped: 0, Total: N` с `Failed: 0`,
-   `Skipped: 0`, `Passed` = `Total` = ожидаемому счётчику (126/489/70/82/
-   28/96/111; 78), `EXIT=0`; строк `Failed!`/`Passed!` с иными числами нет:
+   `Skipped: 0`, `Passed` = `Total` = ожидаемому счётчику (126/511/70/82/
+   28/96/111; 93), `EXIT=0`; строк `Failed!`/`Passed!` с иными числами нет:
    `grep -nE '^(Passed|Failed)!' /tmp/datacluster-stage7-checks/gate-unit-*.log /tmp/datacluster-stage7-checks/gate-integration-etcdnode.log`
    — ровно одна строка `Passed!` на лог; `grep -rn 'ETCDNODE_ETCD_PASSWORD' src/`
    — пусто; в диффе `src/**` нет логирования значений `cert_pem`/`key_pem`/
@@ -2114,7 +2116,7 @@ Env-префикс (в каждой команде ниже записан ли�
    ~2–5 с. Если таймаут — анализ логов/телеметрии, не увеличение бюджета
    без согласования. Длительность серии может превысить 5 мин — обязателен
    онлайн-анализ (TESTS.md §2).
-10. **Счётчики тестов.** Ожидаемые 489/78 (EtcdNode unit/integration) и 111
+10. **Счётчики тестов.** Ожидаемые 511/93 (EtcdNode unit/integration) и 111
     (StartupPanel unit) выведены из §3.5; отклонение
     состава тестов — дефект плана/исполнения; расхождение без изменения
     состава — разбор, не подгонка. `ManagedServiceProcessTests` 12→26,
