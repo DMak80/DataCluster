@@ -85,10 +85,37 @@
   - `/tmp/datacluster-stage14-checks/task4-fix-gates.log`, job `bash-8bcf28afb5624314`, `EXIT=0`: grep задачи 4 (2 команды) и гейты §6.1 (3 команды) — пусто (`EXIT_GREP1=1`, `EXIT_GREP2=1`, `EXIT_G1=1`, `EXIT_G2=1`, `EXIT_G3=1`), `git diff --check` — `EXIT_DIFFCHECK=0`.
   - `/tmp/datacluster-stage14-checks/task4-fix-build.log`, job `bash-6c74aaf633cc4192`, `EXIT=0`: `EtcdNode.App`, `AdminPanel.Api`, `StartupPanel.Api` — `Предупреждений: 0, Ошибок: 0` (`EXIT_BUILD_...=0`).
 
+## Правка по решению №5 (активные объекты и удаление `used`)
+
+База: `5251384` (канон), `1a437ec` (спека), production `26120a4`. План: `stage-14/plan.md` §5 задача 4, §6.1.
+
+### Красная фаза
+
+- Временная мутация `EtcdNodeName.Generate` → `return Format(installationId, 0);` (игнорирует `occupiedNames`), файл восстановлен из git.
+- `<env-префикс> dotnet test src/tests/DataCluster.EtcdNode.UnitTests/DataCluster.EtcdNode.UnitTests.csproj -c Release --filter Generate_AvoidsOccupiedNames`: `Failed! - Failed: 1, Passed: 0, Skipped: 0, Total: 1`, `EXIT_RED=1`, ожидаемое сообщение `Expected occupied {...} to not contain "etcd-node-00a3-0000000000000000"` — лог `/tmp/datacluster-stage14-checks/task4-fix2-red.log`, jobs `bash-f4728170db124a00` (первая попытка, `CS0162`) и `bash-e60dfe8e923d4359` (итоговая).
+- Базовая сборка `EtcdNode.UnitTests` перед мутацией: `0 warning / 0 error`, `EXIT_BASELINE=0`, `/tmp/datacluster-stage14-checks/task4-fix2-baseline.log`.
+- Красные фазы для удаления `used` и `ListRunningNodeIdsAsync` — в задаче 5 после добавления assertions (по плану).
+
+### Изменения по файлам
+
+| Файл | Результат |
+|---|---|
+| `EtcdNodesParser.cs` | `UsedName(string Name, string NodeId, ulong ModRevision)`; `ParseUsed` извлекает `NodeId` из значения `<n>` (16 hex) с фоллбеком `EtcdNodeName.TryParse(name)` → `x16`; добавлены `using System.Globalization;` и `using DataCluster.EtcdNode.Core.Membership;`; комментарии без «append-only». |
+| `EtcdNodeDriver.cs` | Добавлен `IEtcdNodeDriver.ListRunningNodeIdsAsync(ct)`: Plain — `ListContainersAsync(prefix, all: false)` + `HasMemberLabel` + `EtcdNodeName.TryParse` → `<n>`; Swarm — `ListServiceRecordsAsync("etcd-node-")` + `HasMemberLabel` + `ListTasksAsync(svc.Name)` с `State == "running"` → `<n>`; stopped/exited и одни тома не попадают. |
+| `SettingsAwareEtcdNodeDriver.cs` | Прокси `ListRunningNodeIdsAsync(ct) => Inner.ListRunningNodeIdsAsync(ct)`. |
+| `MembershipProcess.cs` | `AddAsync`: `UsedNameKey(nodeName)` пишет `nodeId` (`<n>`) вместо `string.Empty`, `occupiedNames` из текущих ключей/ member list/ docker-объектов; `CleanupKeysAsync(string nodeId, IReadOnlyList<UsedName> used, ct)` удаляет `StateKey`, `PlacedOnKey` и `UsedNameKey(name)` для записей `used` с этим `<n>`; `RemoveAsync(keepTombstone:false)` получает свежий `used` из range `/etcd/nodes/` тем же тиком (или `ReadUsedAsync`) и передаёт в `CleanupKeysAsync`; `CleanupOrphanKeysAsync` (fail-closed при `InstallationId is null` сохранён) защищает ключи **только** через `driver.ListRunningNodeIdsAsync(ct)` и включает в кандидаты `<n>` из `nodes` и `used`; комментарии обновлены. |
+| `NodeSupervisor.cs` | Комментарии `OrphanCleanupAsync` под решение №5: остановленные/неактивные объекты и осиротевшие атрибутированные тома удаляются через `RemoveNodeAsync(fullName, removeVolume: true, ct)`, `/etcd/nodes/used/` сироты не защищает. |
+| `EtcdDomainKeys.cs`, `EtcdContourMembers.cs` | Комментарии: `/etcd/nodes/used/<name>` — текущий реестр со значением `<n>`, удаляется при очистке; «append-only» убрано. |
+
+### Повторные проверки
+
+- `/tmp/datacluster-stage14-checks/task4-fix2-gates.log`, job `bash-b46ad7edfe0d4cec`, `EXIT=0`: гейт §6.1 `append-only|никогда не удаляется|история выданных имён|все когда-либо выданные|CleanupOrphanKeysAsync.*не трогает.*used` по `arch/ src/ spec.md` — **только 2 совпадения в `src/tests/**`** (задача 5: `EtcdContourMembersTests.cs:9`, `MembershipProcessLeaderEndpointTests.cs:563`), production/arch/spec чисты; гейты §6.1 №1–3 и grep задачи 4 по `arch/`, `src/DataCluster.*`, `deploy/`, `docker/` — пусто (`EXIT=1`); гейт №5 (`ListRunningNodeIdsAsync` / `RemoveNodeAsync(fullName, removeVolume: true`) — непусто (`EXIT=0`); `git diff --check` — `EXIT_DIFFCHECK=0`.
+- `/tmp/datacluster-stage14-checks/task4-fix2-build.log`, job `bash-e85e208a0eac48ac`, `EXIT=0`: `EtcdNode.App`, `AdminPanel.Api`, `StartupPanel.Api` — **Предупреждений: 0, Ошибок: 0** (`EXIT_BUILD_...=0`).
+
 ## Отклонения и непроверенное
 
 - Отклонений от таблицы §5 задачи 4 нет; N1 ревью закрыт точечной правкой без расширения скоупа (см. «Правка по ревью (N1)»), повторное ревью будет делать новый субагент. Дополнительно затронуты 5 production-файлов в скоупе `src/DataCluster.EtcdNode.App/**` и `EtcdNodeName.cs` — только для согласования сигнатур/DI (`SettingsAwareEtcdNodeDriver`, `Program`, `PutEtcdConfigHandler`, `SnapshotLoop`, внутренний `TryParseDockerObjectName`); тестовые файлы не трогались.
 - `MembershipProcess` принимает `ApiTlsProcess? apiTls = null` опциональным последним аргументом: в production DI (`Program.cs`) он всегда инъецируется; в_unit-ригах без TLS-процесса перевыпуск SAN пропускается (чтобы не ломать существующие риги до задачи 5).
 - `SeedLifecycleProcess` дополнительно принимает `Func<ushort?>? installationIdProvider` (живой installation ID из снапшота `/settings/**`), прежний необязательный `ushort? installationId` сохранён.
-- Финальная зелёная сборка решения, 7 юнит-серий, `DataCluster.E2ePrepare`, интеграционные прогоны и приёмочный прогон панели **не проверялись** в задаче 4: ожидаемая промежуточная несобираемость из-за ещё не адаптированных тестов (задачи 5–6), приёмка — в задаче 7.
+- Финальная зелёная сборка решения, 7 юнит-серий, `DataCluster.E2ePrepare`, интеграционные прогоны и приёмочный прогон панели **не проверялись** в задаче 4: ожидаемая промежуточная несобираемость из-за ещё не адаптированных тестов (задачи 5–6; в т.ч. 3-аргументный `UsedName` и `ListRunningNodeIdsAsync`), приёмка — в задаче 7.
 - Живое поведение новых путей (однократная NotExists-запись с `CreatedRevision`, перевыпуск SAN до контейнера, orphan-cleanup по свежему member list, запись `ADMINPANEL_API__ENDPOINTS__0..N`, парсинг `<n>` в AdminPanel) проверено только сборкой и соответствием канону; runtime-прогоны — за задачами 5–7.

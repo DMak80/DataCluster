@@ -1,8 +1,10 @@
+using System.Globalization;
+using DataCluster.EtcdNode.Core.Membership;
 using DataCluster.Shared.Etcd.Client;
 
 namespace DataCluster.EtcdNode.Core.Etcd;
 
-/// <summary>Разбор листов /etcd/nodes/&lt;n&gt;/{state,placed_on} и append-only
+/// <summary>Разбор листов /etcd/nodes/&lt;n&gt;/{state,placed_on} и текущего
 /// реестра /etcd/nodes/used/&lt;name&gt; (arch/etcdnode/00-etcd-contract.md §1):
 /// &lt;n&gt; — 64-битный идентификатор ноды (16 строчных hex);
 /// Kv[] префикса → узлы/имена; толерантно (битые идентификаторы/чужие листы —
@@ -11,9 +13,10 @@ public static class EtcdNodesParser
 {
     public sealed record ManagedNodeState(string NodeId, string? State, string? PlacedOn);
 
-    /// <summary>Запись append-only реестра выданных имён; CreatedRevision =
-    /// ModRevision однократной NotExists-записи /etcd/nodes/used/&lt;name&gt;.</summary>
-    public sealed record UsedName(string Name, ulong ModRevision);
+    /// <summary>Запись текущего реестра выданных имён: полное имя, идентификатор
+    /// ноды &lt;n&gt; (из значения ключа) и CreatedRevision = ModRevision
+    /// однократной NotExists-записи /etcd/nodes/used/&lt;name&gt;.</summary>
+    public sealed record UsedName(string Name, string NodeId, ulong ModRevision);
 
     public static IReadOnlyList<ManagedNodeState> Parse(IReadOnlyList<Kv> kvs)
     {
@@ -48,7 +51,8 @@ public static class EtcdNodesParser
         return nodes.Values.OrderBy(n => n.NodeId, StringComparer.Ordinal).ToList();
     }
 
-    /// <summary>Разбор /etcd/nodes/used/&lt;name&gt;: имя и ModRevision записи.</summary>
+    /// <summary>Разбор /etcd/nodes/used/&lt;name&gt;: имя, &lt;n&gt; из значения
+    /// (с фоллбеком на разбор имени) и ModRevision записи.</summary>
     public static IReadOnlyList<UsedName> ParseUsed(IReadOnlyList<Kv> kvs)
     {
         var used = new List<UsedName>();
@@ -58,7 +62,16 @@ public static class EtcdNodesParser
             if (segments.Length != 5 || segments[1] != "etcd" || segments[2] != "nodes"
                 || segments[3] != "used" || segments[4].Length == 0)
                 continue;
-            used.Add(new UsedName(segments[4], kv.ModRevision));
+            var name = segments[4];
+            var raw = kv.Value?.Trim().Trim('"') ?? string.Empty;
+            string nodeId;
+            if (IsNodeId(raw))
+                nodeId = raw;
+            else if (EtcdNodeName.TryParse(name, out var parts))
+                nodeId = parts.NodeId.ToString("x16", CultureInfo.InvariantCulture);
+            else
+                nodeId = string.Empty;
+            used.Add(new UsedName(name, nodeId, kv.ModRevision));
         }
 
         return used.OrderBy(u => u.ModRevision).ThenBy(u => u.Name, StringComparer.Ordinal).ToList();

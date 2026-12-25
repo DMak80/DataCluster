@@ -12,7 +12,7 @@ public sealed record ManagedMember(string Name, string NodeId, ulong CreatedRevi
 
 /// <summary>Классификация member list на managed/external по строгому peer-URL
 /// http://etcd-node-&lt;i&gt;-&lt;n&gt;:2380 (&lt;i&gt; == эффективный installation ID)
-/// и наличию &lt;name&gt; в append-only реестре /etcd/nodes/used/ (откуда
+/// и наличию &lt;name&gt; в текущем реестре /etcd/nodes/used/ (откуда
 /// CreatedRevision = Kv.ModRevision). Всё прочее (чужой &lt;i&gt;, старый формат,
 /// отсутствие в used, отсутствие installation ID) — external.</summary>
 public static class EtcdContourMembers

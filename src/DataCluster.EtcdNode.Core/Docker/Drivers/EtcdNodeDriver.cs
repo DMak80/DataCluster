@@ -1,3 +1,5 @@
+using System.Globalization;
+using DataCluster.EtcdNode.Core.Membership;
 using DataCluster.Shared.Docker;
 
 namespace DataCluster.EtcdNode.Core.Docker.Drivers;
@@ -60,6 +62,12 @@ public interface IEtcdNodeDriver : IContainerSelfStop
     // Имена объектов узла (etcd-node-*: контейнеры/сервисы + тома
     // -data/-snapshots): сверка декларации + сироты.
     Task<Result<IReadOnlyList<string>>> ListNodeObjectsAsync(CancellationToken ct);
+
+    // Идентификаторы <n> ТОЛЬКО активных/запущенных managed-объектов
+    // (Plain: running-контейнеры; Swarm: сервисы с running-таском):
+    // защита ключей /etcd/nodes/<n>/{state,placed_on} и /etcd/nodes/used/<name>
+    // при очистке (arch/etcdnode/processes/a-membership.md A6).
+    Task<Result<IReadOnlyList<string>>> ListRunningNodeIdsAsync(CancellationToken ct);
 }
 
 // Plain-режим: контейнеры на перечисленных хостах, per-host Engine API.
@@ -260,6 +268,33 @@ public sealed class PlainEtcdNodeDriver(
             }
 
             return (IReadOnlyList<string>)names.Distinct().OrderBy(n => n, StringComparer.Ordinal).ToList();
+        });
+    }
+
+    // Только running-контейнеры с меткой etcdnode=member (all: false — stopped/
+    // exited и одни тома не защищают ключи); <n> из полного имени.
+    public async Task<Result<IReadOnlyList<string>>> ListRunningNodeIdsAsync(CancellationToken ct)
+    {
+        return await Result<IReadOnlyList<string>>.FromAsync(async () =>
+        {
+            var ids = new HashSet<string>(StringComparer.Ordinal);
+            const string prefix = "etcd-node-";
+            foreach (var engine in _engines.Values)
+            {
+                var containers = await engine.ListContainersAsync(prefix, all: false, ct);
+                if (!containers.IsSuccess)
+                    throw containers.Error!;
+                foreach (var c in containers.Value)
+                {
+                    if (!HasMemberLabel(c.Labels)) continue;
+                    foreach (var name in c.Names)
+                        if (name.StartsWith(prefix, StringComparison.Ordinal)
+                            && EtcdNodeName.TryParse(name, out var parts))
+                            ids.Add(parts.NodeId.ToString("x16", CultureInfo.InvariantCulture));
+                }
+            }
+
+            return (IReadOnlyList<string>)ids.OrderBy(n => n, StringComparer.Ordinal).ToList();
         });
     }
 
@@ -560,5 +595,29 @@ public sealed class SwarmEtcdNodeDriver(
 
         return Result<IReadOnlyList<string>>.Success(
             names.Distinct().OrderBy(n => n, StringComparer.Ordinal).ToList());
+    }
+
+    // Только сервисы с меткой etcdnode=member и хотя бы одним running-таском;
+    // <n> из имени сервиса. Сервисы без running-таска и тома не защищают ключи.
+    public async Task<Result<IReadOnlyList<string>>> ListRunningNodeIdsAsync(CancellationToken ct)
+    {
+        var services = await _engine.ListServiceRecordsAsync("etcd-node-", ct);
+        if (!services.IsSuccess)
+            return Result<IReadOnlyList<string>>.Failed(services.Error!);
+
+        var ids = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var svc in services.Value)
+        {
+            if (!PlainEtcdNodeDriver.HasMemberLabel(svc.Labels)) continue;
+            if (!EtcdNodeName.TryParse(svc.Name, out var parts)) continue;
+            var tasks = await _engine.ListTasksAsync(svc.Name, ct);
+            if (!tasks.IsSuccess)
+                return Result<IReadOnlyList<string>>.Failed(tasks.Error!);
+            if (!tasks.Value.Any(t => t.State == "running")) continue;
+            ids.Add(parts.NodeId.ToString("x16", CultureInfo.InvariantCulture));
+        }
+
+        return Result<IReadOnlyList<string>>.Success(
+            ids.OrderBy(n => n, StringComparer.Ordinal).ToList());
     }
 }
