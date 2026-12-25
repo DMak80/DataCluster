@@ -33,7 +33,7 @@ Bootstrap-фазы (member check, auth, записи) исполняет про�
 3. в member list присутствуют ровно N managed-членов с peer-URL
    `http://etcd-node-<i>-<n>:2380` (формат — [../04-placement.md](../04-placement.md)
    §2.1; `<i>` == эффективный installation ID, peer-URL точно совпадает со
-   строгим паттерном, `<name>` присутствует в `/etcd/nodes/used/`), и все они
+   строгим паттерном, `<name>` присутствует в текущем реестре `/etcd/nodes/used/`), и все они
    голосующие (voting, не learner);
 4. для каждого из этих N managed-членов `/etcd/nodes/<n>/state` = `RUNNING`;
 5. seed-член (`etcd-seed`, peer-URL `http://etcd-seed:2380`) ещё присутствует

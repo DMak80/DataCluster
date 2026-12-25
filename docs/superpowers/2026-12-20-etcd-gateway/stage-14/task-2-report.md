@@ -92,9 +92,53 @@
 
 Итог: все grep-гейты на `arch/` зелёные (пусто, EXIT 1), `git diff --check` чист (EXIT 0), `git diff --name-status` — ровно 20 файлов `arch/**`, в `git status` добавлен только untracked `task-2-report.md` (остальные untracked — пресуществовавшие).
 
-## 4. Отклонения / непроверенное
+## 4. Правка по решению №5 (used + активные docker-объекты)
 
-- **Отклонение от числа файлов в заголовке плана:** план §5 задача 2 говорит «21 документ», но в его таблице перечислено 19 путей; красная фаза выявила 20-й файл с косвенным следом `k` — `arch/roadmap/infrastructure.md:37` (плюс `arch/etcdnode/07-api.md:191`, `arch/etcdnode/01-agent.md:94` и др. внутри уже перечисленных файлов). Обработаны все 20 файлов; `arch/startup-panel/04-tls-zip.md` и `arch/etcdnode/processes/e-services.md` правились по SAN/декларации endpoint-ов.
+**База:** HEAD `1a437ec` (спека обновлена в `1a437ec`, канон — `e8e5fde`), план §5 задача 2 переоткрыта.
+**Логи:** `/tmp/datacluster-stage14-checks/task2-fix-*.log`.
+
+### 4.1. Красная фаза (до правок)
+
+Лог `/tmp/datacluster-stage14-checks/task2-fix-red.log` (job `bash-bd5d3dbbfbdf4acf`):
+
+| Команда | EXIT | Факт |
+|---|---|---|
+| `grep -rnE 'append-only\|никогда не удаляется\|история ВСЕХ' arch/etcdnode/` | 0 | 4 строки: `00-etcd-contract.md:24`, `04-placement.md:49,55`, `processes/b-node-supervisor.md:56` |
+| §6.1 gate 4 (`append-only\|никогда не удаляется\|история выданных имён\|все когда-либо выданные\|CleanupOrphanKeysAsync.*не трогает.*used` по `arch/`, `src/`, `spec.md`) | 0 | 5 строк в `arch/etcdnode/` + 5 строк в `src/` (задача 4) |
+| Дополнительный скан `история\|когда-либо\|пустая строка\|не очищается\|не трогает\|CleanupOrphanKeys\|occupiedNames` по `arch/` | 0 | дополнительно `06-node-supervision.md:70–72`, `05-membership.md:38–39,100,161`, `00-etcd-contract.md:75–81`, `processes/a-membership.md:81–82,92,123–125`, `processes/enums.md:17` |
+
+### 4.2. Правки по файлам (8 файлов `arch/etcdnode/**`)
+
+| Файл | Что исправлено |
+|---|---|
+| `arch/etcdnode/00-etcd-contract.md` (§1, §2) | `/etcd/nodes/used/<name>` — значение `<n>`, **текущий реестр** выданных имён; удаляется вместе с `/etcd/nodes/<n>/{state,placed_on}` при `CleanupOrphanKeysAsync` (тик `managed.Count == config.Nodes`) и при переборе (`keepTombstone:false`); tombstone `REMOVING` (`keepTombstone:true`) сохраняет все три ключа до успешного нового члена; `Kv.ModRevision` = `CreatedRevision` для текущих узлов; §2 — инвариант реестра и защиты ключей только по активным/запущенным docker-объектам (Plain: running-контейнеры; Swarm: running-таски; stopped/exited и одни тома не защищают ключи) |
+| `arch/etcdnode/04-placement.md` (§2.1) | В таблице `<n>`: CSPRNG, до 16 попыток, проверка отсутствия имени среди текущих ключей etcd (`used`, `state`/`placed_on`), member list и docker-объектов; текст §2.1 — текущий реестр `used` со значением `<n>`, удаление всех трёх ключей после успешного нового члена, tombstone до этой очистки, `CleanupOrphanKeysAsync` защищает ключи только по активным/запущенным docker-объектам |
+| `arch/etcdnode/05-membership.md` (§2, §3, §5) | Генерация `<name>`: до 16 попыток, проверка текущих ключей etcd/member list/docker-объектов; запись `used` со значением `<n>`; отказы и tombstone сохраняют все три ключа; §3 (`keepTombstone:false`) — удаление `used` сразу; §5 `CleanupOrphanKeysAsync` удаляет `state`/`placed_on` + `used` при отсутствии члена и активных/запущенных docker-объектов; остановленные/неактивные managed-объекты и сервисы без running-таска удаляются через `driver.RemoveNodeAsync(fullName, removeVolume: true, ct)` с атрибутированными томами `etcdnode=member` |
+| `arch/etcdnode/06-node-supervision.md` (§3) | Убраны «append-only» и «все когда-либо выданные»: реестр `used` не защищает сироты; остановленные/неактивные контейнеры и сервисы без running-таска удаляются с атрибутированными томами (`etcdnode=member`), чужие/неатрибутированные не трогаются; защита ключей в `CleanupOrphanKeysAsync` — только активные/запущенные объекты |
+| `arch/etcdnode/processes/a-membership.md` (A4–A6) | A4: `keepTombstone:false` удаляет `state`/`placed_on` и `used` сразу; A5: `occupiedNames` из текущих ключей etcd/member list/docker-объектов, до 16 попыток, `used=<n>`; A6: `CleanupOrphanKeysAsync` в тике `managed.Count == config.Nodes` удаляет все три ключа для `<n>` без члена и без активных/запущенных docker-объектов, tombstone сохраняется до успешного нового члена; остановленные/неактивные объекты удаляются с атрибутированными томами в B3/замене |
+| `arch/etcdnode/processes/b-node-supervisor.md` (B3) | Убран «append-only»; остановленные/неактивные managed-контейнеры и сервисы без running-таска удаляются через `driver.RemoveNodeAsync(fullName, removeVolume: true, ct)` вместе с атрибутированными томами `etcdnode=member`, чужие/неатрибутированные не трогаются; ключи защищают только активные/запущенные объекты (согласование с A6) |
+| `arch/etcdnode/processes/enums.md` (§1, строка `REMOVING`) | Tombstone `<n>` сохраняет все три ключа (`state`, `placed_on`, `used`) до успешного нового члена; удаление при переборе (`keepTombstone:false`) сразу либо в A6 после успешного нового члена при отсутствии члена и активных/запущенных docker-объектов |
+| `arch/etcdnode/processes/d-seed-lifecycle.md` (§1) | Уточнение «текущий реестр `/etcd/nodes/used/`» в условии вывода seed |
+
+### 4.3. Зелёные гейты
+
+Лог `/tmp/datacluster-stage14-checks/task2-fix-green.log` (job `bash-ef779f45591e41c2`):
+
+| Проверка | EXIT | Результат |
+|---|---|---|
+| `grep -rnE 'append-only\|никогда не удаляется\|история ВСЕХ' arch/etcdnode/` (проверка задачи 2) | 1 | пусто |
+| §6.1 gate 4 по `arch/` | 1 | пусто |
+| §5 задача 2 grep 1 / grep 2 по `arch/` | 1 / 1 | пусто |
+| §5 задача 2 grep 3 (`installationId\|/etcd/nodes/<n>/\|/etcd/nodes/used/`) | 0 | только определения в `00-etcd-contract.md` §1/§5, `04-placement.md` §2.1 и ссылки/использование в каноне |
+| §6.1 gate 1 / gate 2 / gate 3 по `arch/` | 1 / 1 / 1 | пусто |
+| `git diff --check` | 0 | пусто |
+| Проверка иерархии ссылок `arch/` (G13) + ограничение `04-tls-zip.md` без `processes/*` (G14) | 0 / 1 | `BAD_LINKS=0`; `processes/` в `04-tls-zip.md` нет |
+| Скоуп правок | — | 8 файлов `arch/etcdnode/**` + `task-2-report.md`; остальные `M` в `git diff --name-status` — пресуществовавшие правки тестов других задач, не трогались |
+
+## 5. Отклонения / непроверенное
+
+- **Отклонение от числа файлов в заголовке плана (первый проход):** план §5 задача 2 говорит «21 документ», но в его таблице перечислено 19 путей; красная фаза выявила 20-й файл с косвенным следом `k` — `arch/roadmap/infrastructure.md:37` (плюс `arch/etcdnode/07-api.md:191`, `arch/etcdnode/01-agent.md:94` и др. внутри уже перечисленных файлов). Обработаны все 20 файлов; `arch/startup-panel/04-tls-zip.md` и `arch/etcdnode/processes/e-services.md` правились по SAN/декларации endpoint-ов.
 - **Гейты §6.1 gate 2 и gate 3 в полном объёме (`arch/ src/ deploy/ docker/`) НЕ зелёные:** 16 и 28 совпадений соответственно остаются в `src/` и `deploy/` (production-код, тесты и `deploy/tls/gen.sh`) — это скооп задач 4, 5, 6 и финального гейта 7, в задачу 2 не входит. По `arch/` обе команды пусты (EXIT 1).
+- **§6.1 gate 4 в полном объёме (`arch/ src/ spec.md`) НЕ зелёный:** 7 совпадений `append-only` остаются в `src/` (`MembershipProcess.cs:122,169`, `EtcdNodesParser.cs:5,14`, `EtcdContourMembers.cs:15`, `EtcdContourMembersTests.cs:9`, `MembershipProcessLeaderEndpointTests.cs:563`) — скооп задач 4 и 5; по `arch/` и `spec.md` пусто (EXIT 1).
 - **Не проверено:** сборка/тесты/P/Invoke-гейт/`Skip`-гейт — не запускались (не требуются для arch-only задачи и вне скоупа).
 - **Коммиты не делались** — передаётся лиду после ревью.

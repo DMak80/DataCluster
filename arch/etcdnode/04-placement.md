@@ -38,7 +38,7 @@ managed-узла); текущая операция завершается на �
 |---|---|---|
 | `etcd-node` | префикс компонента | имя компонента EtcdNode; зарезервировано в `/settings/services/**` ([00-etcd-contract.md](00-etcd-contract.md) §6) |
 | `<i>` | `[0-9a-f]{4}` (4 строчных hex, 16 бит, ведущие нули сохраняются) | идентификатор установки `0x0000..0xffff`, один на кластер; генерируется seed-контейнером **при его старте** из `RandomNumberGenerator.GetBytes(2)` (`ushort`), публикуется через `/settings/etcdnode/installationId` (контракт ключа — [00-etcd-contract.md](00-etcd-contract.md) §5) |
-| `<n>` | `[0-9a-f]{16}` (16 строчных hex, 64 бит) | полностью случайный идентификатор ноды: `RandomNumberGenerator.GetBytes(8)` → `ulong`, формат `x16`; генерируется **заново при каждом добавлении члена** (включая полную замену) и проверяется на уникальность |
+| `<n>` | `[0-9a-f]{16}` (16 строчных hex, 64 бит) | полностью случайный идентификатор ноды: `RandomNumberGenerator.GetBytes(8)` → `ulong`, формат `x16`; генерируется **заново при каждом добавлении члена** (включая полную замену); при генерации проверяется отсутствие имени среди текущих ключей etcd (`/etcd/nodes/used/`, `/etcd/nodes/<n>/{state,placed_on}`), member list и docker-объектов, до 16 попыток, при совпадении `<n>` генерируется заново |
 
 Полная формальная грамматика: `^etcd-node-([0-9a-f]{4})-([0-9a-f]{16})$` —
 ровно три части, порядковый номер не используется. Пример:
@@ -46,16 +46,19 @@ managed-узла); текущая операция завершается на �
 `…-snapshots` = 41 ≤ 63 по RFC 1123 DNS-label; `<n>` = `7f3c9a21b4e60d58`).
 
 Состояние и размещение узла привязаны к `<n>`
-(`/etcd/nodes/<n>/{state,placed_on}`), история выданных имён — append-only
-`/etcd/nodes/used/<name>` (определения ключей и SAN-набор —
+(`/etcd/nodes/<n>/{state,placed_on}`), реестр **текущих** выданных имён —
+`/etcd/nodes/used/<name>` со значением `<n>` (определения ключей и SAN-набор —
 [00-etcd-contract.md](00-etcd-contract.md) §1/§5). Отдельного ключа
 `/etcd/nodes/<n>/name` нет: `<n>` однозначно задаёт `<name>` при известном
 `<i>` через формат настоящего раздела. Tombstone `REMOVING` по `<n>` и
-`/etcd/nodes/used/<name>` сохраняются до успешного нового члена; реестр
-`/etcd/nodes/used/` никогда не удаляется в пределах установки.
+`/etcd/nodes/used/<name>` сохраняются до успешного добавления нового члена,
+после чего `CleanupOrphanKeysAsync` удаляет все три ключа для `<n>` без члена в
+member list и без **активных/запущенных** docker-объектов (Plain:
+running-контейнеры; Swarm: running-таски; stopped/exited и одни тома не
+защищают ключи; [processes/a-membership.md](processes/a-membership.md) A6).
 Детерминированный критерий выбора кандидата (перебор, полная замена,
 move-leader, порядок endpoint-декларации) — минимальный `CreatedRevision` =
-`Kv.ModRevision` однократной NotExists-записи `/etcd/nodes/used/<name>`
+`Kv.ModRevision` текущей записи `/etcd/nodes/used/<name>`
 ([processes/a-membership.md](processes/a-membership.md) A0/A4/A5/A6,
 [processes/b-node-supervisor.md](processes/b-node-supervisor.md) B3,
 [processes/d-seed-lifecycle.md](processes/d-seed-lifecycle.md) §1).

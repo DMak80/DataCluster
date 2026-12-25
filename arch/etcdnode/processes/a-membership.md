@@ -78,18 +78,19 @@ A4 перебор (managed > N): кандидат — не лидер с мин�
     (Kv.ModRevision записи /etcd/nodes/used/<name>, самый старый по порядку
     добавления); гвард «итог external+managed−1 ≥ 3»; вывод (фаза removing,
     removeVolume:true, удаление контейнера/атрибутированных томов,
-    keepTombstone:false — удаляются только /etcd/nodes/<n>/{state,placed_on},
-    /etcd/nodes/used/ НЕ удаляется)
+    keepTombstone:false — RemoveAsync сразу удаляет
+    /etcd/nodes/<n>/{state,placed_on} и /etcd/nodes/used/<name>)
 A5 недобор (managed < N): добавление —
     фаза add-learner:
       <name> = EtcdNodeName.Generate(installationId, occupiedNames) из
-      /etcd/nodes/used/, nodes[].NodeId (активные и tombstones), свежего member
-      list, docker-объектов и имён этого тика; <n> из частей имени
+      текущих ключей etcd (/etcd/nodes/used/, /etcd/nodes/<n>/{state,placed_on}),
+      свежего member list, docker-объектов и имён этого тика (до 16 попыток,
+      при совпадении <n> генерируется заново); <n> из частей имени
       ([04-placement.md](../04-placement.md) §2.1);
       placement (Plain — единственный хост; Swarm — анти-аффинити/least-loaded);
       однократной NotExists-записью до member add:
       /etcd/nodes/<n>/state=NOT_INITIALIZED, /etcd/nodes/<n>/placed_on=<host>,
-      /etcd/nodes/used/<name>="" (CreatedRevision = Kv.ModRevision;
+      /etcd/nodes/used/<name>=<n> (CreatedRevision = Kv.ModRevision;
       [00-etcd-contract.md](../00-etcd-contract.md) §1) →
       перевыпуск серверного серта API с покрытием ожидаемого <name> ДО
       создания контейнера ([f-api-tls.md](f-api-tls.md) §3) →
@@ -117,12 +118,16 @@ A5 недобор (managed < N): добавление —
    откат только при исчезнувшем члене/постоянном отказе etcd →
    state=RUNNING (voting; агент подтверждает креды — ETCD_AUTHENTICATED —
    и пишет /etcd/instances/<id> после promote) → фаза done
-A6 состав сошёлся: очистка осиротевших КЛЮЧЕЙ — после успешной доводки
-    нового члена удаляются старый tombstone REMOVING и листы
-    /etcd/nodes/<n>/{state,placed_on} без члена в составе и без docker-объекта
-    (краш-окно вывода не оставляет вечных ключей); /etcd/nodes/used/ НЕ
-    удаляется; при отказе добавления tombstone сохраняется до успешного нового
-    члена; фаза cleanup-orphans
+A6 состав сошёлся (тик managed.Count == config.Nodes): CleanupOrphanKeysAsync —
+    после успешной доводки нового члена удаляются старый tombstone REMOVING,
+    /etcd/nodes/<n>/{state,placed_on} и /etcd/nodes/used/<name> (имя из used по
+    <n>) для <n> без члена в member list и без АКТИВНЫХ/ЗАПУЩЕННЫХ
+    docker-объектов (Plain: running-контейнеры; Swarm: running-таски;
+    stopped/exited и одни тома не защищают ключи); при отказе добавления
+    tombstone REMOVING (keepTombstone:true) сохраняет все три ключа до
+    успешного нового члена; фаза cleanup-orphans; остановленные/неактивные
+    managed-объекты и сервисы без running-таска удаляются с атрибутированными
+    томами (etcdnode=member) в B3/замене
 ```
 
 Идемпотентность: каждый шаг сверяет факт (member в списке? контейнер жив?

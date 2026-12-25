@@ -51,12 +51,17 @@ B3 orphan-cleanup: полные имена docker-объектов с префи
     эффективный installation ID → <n> ([04-placement.md](../04-placement.md)
     §2.1); объект считается сиротой ТОЛЬКО если его <n>/полное имя отсутствует
     в свежем member list (ManagedMember.Name, перечитанном на момент решения):
-    снос по полному имени driver.RemoveNodeAsync(fullName, true, ct) вместе с
+    остановленные/неактивные managed-контейнеры и сервисы без running-таска,
+    а также осиротевшие тома с меткой etcdnode=member удаляются по полному
+    имени driver.RemoveNodeAsync(fullName, removeVolume: true, ct) вместе с
     атрибутированными volume (-data, -snapshots), включая snapshots-only
-    сироту; append-only /etcd/nodes/used/ НЕ защищает сироты (он содержит все
-    когда-либо выданные имена и не отражает текущий состав,
-    [00-etcd-contract.md](../00-etcd-contract.md) §1); состав нечитаем —
-    мусорщик молчит (снос без факта небезопасен)
+    сироту; чужие и неатрибутированные тома не трогаются; реестр
+    /etcd/nodes/used/ НЕ защищает сироты (текущие выданные имена не отражают
+    состав member list, [00-etcd-contract.md](../00-etcd-contract.md) §1);
+    согласованно с A6: при CleanupOrphanKeysAsync ключи защищают только
+    активные/запущенные объекты (Plain: running-контейнеры; Swarm:
+    running-таски); состав нечитаем — мусорщик молчит (снос без факта
+    небезопасен)
 ```
 
 Слепая docker-инспекция — Failed-тик без действий; слепая health-проба —

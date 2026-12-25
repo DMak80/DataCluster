@@ -21,7 +21,7 @@
 | `/etcd/config` | JSON `{"nodes":N,"created_unix":T}` | API-обработчик любого агента (`PUT /api/etcd/config`) | каждый агент (в т.ч. seed вне зависимости от лидер-клейма); API-обработчики секций `etcd` и `admin-panel` | декларация числа managed-узлов; 0/отсутствие — только наблюдение (external-контур, стенд) |
 | `/etcd/nodes/<n>/state` | строка `NOT_INITIALIZED\|PROVISIONING\|RUNNING\|UNREACHABLE\|REMOVING`; `<n>` — 64-битный идентификатор ноды из имени managed-узла (формат — [04-placement.md](04-placement.md) §2.1) | агент-лидер | агент-лидер; API-обработчик `admin-panel` (`keys`) | жизненный цикл managed-узла; tombstone `REMOVING` по `<n>` сохраняется до успешного нового члена |
 | `/etcd/nodes/<n>/placed_on` | строка — имя docker-хоста (Plain — единственный; Swarm — swarm-нода) | агент-лидер | агент-лидер; API-обработчик `admin-panel` (`keys`) | фактическое размещение (после резолва размещения, [04-placement.md](04-placement.md) §4) |
-| `/etcd/nodes/used/<name>` | пустая строка; `<name>` — полное имя managed-узла ([04-placement.md](04-placement.md) §2.1); `segments[3]="used"` парсером узлов игнорируется | агент-лидер (однократная NotExists-запись в `AddAsync` до `member add`) | агент-лидер; классификация managed/external и `SeedLifecycleProcess` | append-only история ВСЕХ когда-либо выданных имён; **никогда не удаляется** в пределах установки (запрещает переиспользование имени после очистки tombstones); `Kv.ModRevision` этой записи = `CreatedRevision` узла — детерминированный порядок добавления для перебора, замены, move-leader и endpoint-декларации ([processes/a-membership.md](processes/a-membership.md) A0/A4/A5/A6, [processes/b-node-supervisor.md](processes/b-node-supervisor.md) B3, [processes/d-seed-lifecycle.md](processes/d-seed-lifecycle.md) §1). Защита docker-сирот по этому реестру НЕ выполняется — только по свежему member list |
+| `/etcd/nodes/used/<name>` | `<n>` (16-hex идентификатор ноды из имени); `<name>` — полное имя managed-узла ([04-placement.md](04-placement.md) §2.1); `segments[3]="used"` парсером узлов игнорируется | агент-лидер (однократная NotExists-запись в `AddAsync` до `member add`) | агент-лидер; классификация managed/external и `SeedLifecycleProcess` | **текущий реестр** выданных имён: удаляется вместе с `/etcd/nodes/<n>/{state,placed_on}` при `CleanupOrphanKeysAsync` (тик `managed.Count == config.Nodes`) и при переборе (`keepTombstone:false`); tombstone `REMOVING` (`keepTombstone:true`) сохраняет все три ключа до успешного нового члена; `Kv.ModRevision` этой записи = `CreatedRevision` узла — детерминированный порядок добавления для текущих узлов (перебор, замена, move-leader, endpoint-декларация; [processes/a-membership.md](processes/a-membership.md) A0/A4/A5/A6, [processes/b-node-supervisor.md](processes/b-node-supervisor.md) B3, [processes/d-seed-lifecycle.md](processes/d-seed-lifecycle.md) §1). Защита docker-сирот по этому реестру НЕ выполняется — только по свежему member list |
 | `/etcd/leader` | lease TTL 15 с | агент-лидер | агент | единый лидер-клейм на кластер: состав/надзор, сопровождение сервисов, сверка/выпуск сертов API и DR-слепки/обслуживание |
 | `/etcd/instances/<id>` | lease TTL 15 с; значение — имя узла (`<name>`, `etcd-seed`, внешние `etcdN`) | каждый агент — свой `<id>` | диагностика | живость агента; `<id>` — имя узла (формат — [04-placement.md](04-placement.md) §2.1) |
 | `/etcd/api/<id>` | lease TTL 15 с, JSON `{"url","instance","since_unix","cert_thumbprint"?}` | каждый агент — свой `<id>` | discovery-обработчик любого агента | источник `GET /api/discovery/nodes`; URL — `https://<имя узла>:8080` (`https://<name>:8080`, `https://etcd-seed:8080`), `instance` = `<name>` |
@@ -72,13 +72,18 @@ bootstrap — `etcdnode-seed`; лидер при перевыпуске серв
   вслепую. Ключ журнала — БЕЗ суффикса кластера (домен один).
 - **Состояния узла** — пишет только агент-лидер; переходы описаны в
   [processes/enums.md](processes/enums.md).
-- **История выданных имён и порядок добавления** — `/etcd/nodes/used/<name>`
-  пишется только однократной NotExists-записью до `member add`, не удаляется
-  и не перезаписывается; `CreatedRevision` = `Kv.ModRevision` этой записи.
-  `CleanupOrphanKeysAsync` удаляет только `state`/`placed_on` по `<n>`, но не
-  `/etcd/nodes/used/`; при отсутствии/невалидном installation ID `AddAsync`
-  возвращает transient-ошибку тика до записи листов и `member add`,
-  а `WriteMissingAsync` bootstrap не падает (fail-closed для добавления).
+- **Реестр текущих выданных имён и порядок добавления** —
+  `/etcd/nodes/used/<name>` со значением `<n>` пишется однократной
+  NotExists-записью до `member add`; `CreatedRevision` = `Kv.ModRevision` этой
+  записи. `CleanupOrphanKeysAsync` (тик `managed.Count == config.Nodes`) и
+  перебор (`keepTombstone:false`) удаляют `/etcd/nodes/<n>/{state,placed_on}`
+  и `/etcd/nodes/used/<name>` для `<n>` без члена в member list и без
+  **активных/запущенных** docker-объектов (Plain: running-контейнеры; Swarm:
+  running-таски; stopped/exited и одни тома не защищают ключи); tombstone
+  `REMOVING` (`keepTombstone:true`) сохраняет все три ключа до успешного нового
+  члена. При отсутствии/невалидном installation ID `AddAsync` возвращает
+  transient-ошибку тика до записи листов и `member add`, а `WriteMissingAsync`
+  bootstrap не падает (fail-closed для добавления).
 - **Единый лидер** — txn-захват `/etcd/leader` `version==0` под lease TTL
   15 с; под ним исполняются состав/надзор, сопровождение сервисов,
   сверка/выпуск сертов API и DR-слепки/обслуживание. Потеря lease прерывает
