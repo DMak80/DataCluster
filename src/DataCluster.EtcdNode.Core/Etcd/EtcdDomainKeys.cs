@@ -18,9 +18,15 @@ public static class EtcdDomainKeys
     public const string ClientCertKey = "/workers/api_tls/clients/etcdnode";
     public const string LocalEndpoint = "http://localhost:2379";
 
-    public static string StateKey(int k) => $"{NodesPrefix}{k}/state";
+    /// <summary>Append-only реестр всех выданных имён; ModRevision записи =
+    /// CreatedRevision узла (arch/etcdnode/00-etcd-contract.md §1).</summary>
+    public const string UsedNamesPrefix = NodesPrefix + "used/";
 
-    public static string PlacedOnKey(int k) => $"{NodesPrefix}{k}/placed_on";
+    public static string StateKey(string nodeId) => $"{NodesPrefix}{nodeId}/state";
+
+    public static string PlacedOnKey(string nodeId) => $"{NodesPrefix}{nodeId}/placed_on";
+
+    public static string UsedNameKey(string name) => $"{UsedNamesPrefix}{name}";
 }
 
 /// <summary>JSON /etcd/config {"nodes":N,"created_unix":T}: serialize +

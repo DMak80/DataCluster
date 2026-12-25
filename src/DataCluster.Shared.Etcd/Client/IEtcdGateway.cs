@@ -41,8 +41,10 @@ public interface IEtcdGateway
     Task<Result<IReadOnlyList<EtcdMember>>> MemberListAsync(string endpoint, CancellationToken ct);
 
     // POST /v3/cluster/member/add — член по peer-URL (isLearner=true: безголосый
-    // learner до promote); имя члена etcd выводит из hostname peer-URL.
-    Task<Result<EtcdMember>> MemberAddAsync(string endpoint, IReadOnlyList<string> peerUrls, bool isLearner, CancellationToken ct);
+    // learner до promote); name — имя managed-узла (arch/etcdnode/04-placement.md
+    // §2.1), при непустом значении передаётся полем name в тело запроса.
+    Task<Result<EtcdMember>> MemberAddAsync(
+        string endpoint, IReadOnlyList<string> peerUrls, bool isLearner, string? name, CancellationToken ct);
 
     // POST /v3/cluster/member/remove — вывод члена (ID — decimal-строка protojson).
     Task<Result> MemberRemoveAsync(string endpoint, ulong memberId, CancellationToken ct);

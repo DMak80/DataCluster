@@ -2,7 +2,7 @@ using DataCluster.Shared.Etcd.Client;
 
 namespace DataCluster.EtcdNode.Core.Membership;
 
-/// <summary>Спецификация managed-узла etcd-node-&lt;k&gt; (arch/etcdnode/04-placement.md §2):
+/// <summary>Спецификация managed-узла &lt;name&gt; (arch/etcdnode/04-placement.md §2):
 /// CMD образа — supervisord; ETCD_ARGS — флаги etcd; env — РОВНО 7 ключей
 /// (arch/etcdnode/01-agent.md §3): ETCD_ARGS, ETCDNODE_ROLE, TLS-материал API
 /// (ETCDNODE_API_TLS_{CERT,KEY,CLIENT_CA,CLIENT_CERT,CLIENT_KEY} из
@@ -13,18 +13,18 @@ namespace DataCluster.EtcdNode.Core.Membership;
 public static class EtcdNodeSpecBuilder
 {
     public static (bool HasMaterial, string[] Cmd, IReadOnlyDictionary<string, string> Env) Build(
-        int k, EtcdProvisioningOptions options, string? initialCluster = null)
+        string nodeName, EtcdProvisioningOptions options, string? initialCluster = null)
     {
-        // client advertise — имя узла сети контура (arch/etcdnode/04-placement.md):
+        // client advertise — имя узла сети контура (arch/etcdnode/04-placement.md §2.1):
         // публикаций нет, наружных host-адресов нет.
-        var clientAdvertise = $"http://etcd-node-{k}:2379";
+        var clientAdvertise = $"http://{nodeName}:2379";
         var args = new List<string>
         {
-            $"--name=etcd-node-{k}",
+            $"--name={nodeName}",
             "--data-dir=/etcd-data",
             "--listen-peer-urls=http://0.0.0.0:2380",
             "--listen-client-urls=http://0.0.0.0:2379",
-            $"--initial-advertise-peer-urls=http://etcd-node-{k}:2380",
+            $"--initial-advertise-peer-urls=http://{nodeName}:2380",
             $"--advertise-client-urls={clientAdvertise}",
             "--initial-cluster-state=existing",
         };
@@ -73,13 +73,13 @@ public static class EtcdNodeSpecBuilder
             env[key] = value;
     }
 
-    public static string InitialCluster(IReadOnlyList<EtcdMember> members, int k)
+    public static string InitialCluster(IReadOnlyList<EtcdMember> members, string nodeName)
     {
         var entries = members
             .Where(m => m.Name is { Length: > 0 })
             .Select(m => $"{m.Name}={m.PeerUrls.FirstOrDefault()}")
             .Where(e => !e.EndsWith("=", StringComparison.Ordinal))
-            .Append($"etcd-node-{k}=http://etcd-node-{k}:2380");
+            .Append($"{nodeName}=http://{nodeName}:2380");
         return string.Join(",", entries.Distinct(StringComparer.Ordinal));
     }
 }

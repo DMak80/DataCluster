@@ -31,6 +31,11 @@ public static class SettingsKeys
     public const string ThresholdsNodeDeadSec = Prefix + "etcdnode/thresholds/nodeDeadSec";
     public const string ThresholdsHealthIntervalSec = Prefix + "etcdnode/thresholds/healthIntervalSec";
 
+    /// <summary>16-битный идентификатор установки (4 строчных hex), генерируется
+    /// seed-контейнером при старте, txn NotExists, env-фоллбека нет
+    /// (arch/etcdnode/00-etcd-contract.md §5).</summary>
+    public const string InstallationId = Prefix + "etcdnode/installationId";
+
     public const string LoopsScanIntervalSec = Prefix + "etcdnode/loops/scanIntervalSec";
     public const string LoopsKeepaliveSec = Prefix + "etcdnode/loops/keepaliveSec";
     public const string LoopsWatchdogEnabled = Prefix + "etcdnode/loops/watchdog/enabled";

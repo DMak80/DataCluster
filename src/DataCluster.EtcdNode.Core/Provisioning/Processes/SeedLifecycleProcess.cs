@@ -63,7 +63,8 @@ public static class SeedLifecycleRules
 public sealed class SeedLifecycleProcess(
     IEtcdGateway gateway, IContainerSelfStop selfStop, string nodeName,
     string etcdEndpoint = EtcdDomainKeys.LocalEndpoint,
-    DataCluster.Shared.Core.Hosting.ILoopProgress? progress = null)
+    DataCluster.Shared.Core.Hosting.ILoopProgress? progress = null,
+    ushort? installationId = null)
 {
     public SeedLifecycleState State { get; private set; } = SeedLifecycleState.Observing;
 
@@ -124,7 +125,26 @@ public sealed class SeedLifecycleProcess(
         var nodesRes = await MarkedAsync(() => gateway.RangeAsync(etcdEndpoint, EtcdDomainKeys.NodesPrefix, ct));
         if (!nodesRes.IsSuccess) return State;
         var nodes = EtcdNodesParser.Parse(nodesRes.Value);
+        var used = EtcdNodesParser.ParseUsed(nodesRes.Value);
         var condition = SeedLifecycleRules.Evaluate(config, etcdLeaderId, members, nodes);
+
+        // Декларация входных точек adminpanel (00-etcd-contract.md §6.1,
+        // d-seed-lifecycle.md §1–§2): при выполнении условия вывода, ДО
+        // TRANSFERRING_LEADER/REMOVING_SELF, записать txn NotExists
+        // ADMINPANEL_API__ENDPOINTS__0..N = managed-имена в порядке
+        // CreatedRevision из /etcd/nodes/used/ + https://etcd-seed:8080.
+        // Источник — used и member list, прочитанные тем же тиком.
+        if (condition.Met
+            && installationId is { } id
+            && State is SeedLifecycleState.WaitingComposition
+                or SeedLifecycleState.TransferringLeader
+                or SeedLifecycleState.RemovingSelf)
+        {
+            var endpoints = BuildAdminPanelEndpoints(members, used, id);
+            var declared = await MarkedAsync(() => SettingsStore.WriteMissingAsync(
+                gateway, etcdEndpoint, endpoints, ct));
+            if (!declared.IsSuccess) return State;
+        }
 
         switch (State)
         {
@@ -179,6 +199,35 @@ public sealed class SeedLifecycleProcess(
 
     private static bool IsSeedEtcdLeader(EtcdMember seed, ulong? etcdLeaderId)
         => etcdLeaderId is { } id && id == seed.Id;
+
+    // Managed-имена в порядке возрастания CreatedRevision (ModRevision записи
+    // /etcd/nodes/used/<name>), затем https://etcd-seed:8080 (00 §6.1).
+    private static IReadOnlyDictionary<string, string> BuildAdminPanelEndpoints(
+        IReadOnlyList<EtcdMember> members,
+        IReadOnlyList<EtcdNodesParser.UsedName> used,
+        ushort installationId)
+    {
+        var revisions = new Dictionary<string, ulong>(StringComparer.Ordinal);
+        foreach (var u in used)
+            revisions.TryAdd(u.Name, u.ModRevision);
+
+        var managed = new List<ManagedMember>();
+        foreach (var m in members)
+            if (EtcdContourMembers.TryResolve(m, installationId, revisions, out var resolved))
+                managed.Add(resolved);
+
+        var ordered = managed
+            .OrderBy(m => m.CreatedRevision)
+            .ThenBy(m => m.Name, StringComparer.Ordinal)
+            .ToList();
+        var endpoints = new Dictionary<string, string>(StringComparer.Ordinal);
+        for (var i = 0; i < ordered.Count; i++)
+            endpoints[SettingsKeys.ServiceEnv("adminpanel", $"ADMINPANEL_API__ENDPOINTS__{i}")]
+                = $"https://{ordered[i].Name}:8080";
+        endpoints[SettingsKeys.ServiceEnv("adminpanel", $"ADMINPANEL_API__ENDPOINTS__{ordered.Count}")]
+            = "https://etcd-seed:8080";
+        return endpoints;
+    }
 
     // Здоровый managed-кандидат: voting, /etcd/nodes/<k>/state=RUNNING, отвечает
     // /v3/maintenance/status; детерминированно — с наименьшим k.

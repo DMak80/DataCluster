@@ -607,6 +607,48 @@ public class EtcdGatewayTests
     }
 
     [Fact]
+    public async Task MemberAddAsync_WithName_SendsNameInBody()
+    {
+        // Arrange — имя managed-члена передаётся в /v3/cluster/member/add (04-placement.md §2.1)
+        const string name = "etcd-node-00a3-7f3c9a21b4e60d58";
+        var handler = new FakeHandler(_ => Json(
+            """{"header":{},"member":{"ID":"123","name":"etcd-node-00a3-7f3c9a21b4e60d58","peerURLs":["http://etcd-node-00a3-7f3c9a21b4e60d58:2380"],"clientURLs":[],"isLearner":true}}"""));
+        var gateway = NewGateway(handler);
+
+        // Act
+        var result = await gateway.MemberAddAsync(
+            "http://etcd:2379", [$"http://{name}:2380"], true, name, CancellationToken.None);
+
+        // Assert
+        result.IsSuccess.Should().BeTrue();
+        var request = handler.Requests.Should().ContainSingle().Subject;
+        request.Url.Should().Be("http://etcd:2379/v3/cluster/member/add");
+        var body = JsonDocument.Parse(request.Body).RootElement;
+        body.GetProperty("peerURLs")[0].GetString().Should().Be($"http://{name}:2380");
+        body.GetProperty("isLearner").GetBoolean().Should().BeTrue();
+        body.GetProperty("name").GetString().Should().Be(name);
+    }
+
+    [Fact]
+    public async Task MemberAddAsync_WithoutName_OmitsNameInBody()
+    {
+        // Arrange — name=null: поле name в тело не включается (обратная совместимость)
+        var handler = new FakeHandler(_ => Json(
+            """{"header":{},"member":{"ID":"123","name":"","peerURLs":["http://etcdw-node-1:2380"],"clientURLs":[],"isLearner":true}}"""));
+        var gateway = NewGateway(handler);
+
+        // Act
+        var result = await gateway.MemberAddAsync(
+            "http://etcd:2379", ["http://etcdw-node-1:2380"], true, null, CancellationToken.None);
+
+        // Assert
+        result.IsSuccess.Should().BeTrue();
+        var body = JsonDocument.Parse(handler.Requests.Should().ContainSingle().Subject.Body).RootElement;
+        body.TryGetProperty("name", out _).Should().BeFalse();
+        body.GetProperty("peerURLs")[0].GetString().Should().Be("http://etcdw-node-1:2380");
+    }
+
+    [Fact]
     public async Task MemberRemove_BodyHasDecimalId()
     {
         // Arrange — remove/promote получают ID десятичным числом (protojson int64)

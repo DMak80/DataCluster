@@ -83,6 +83,9 @@ public sealed class EtcdNodeSettingsApplier(
         provisioning.NodeDeadSec = candidate.Thresholds.NodeDeadSec;
         provisioning.HealthIntervalSec = candidate.Thresholds.HealthIntervalSec;
         provisioning.AgentEnv = EtcdNodeEnv.RenderAgentEnv(candidate);
+        // Installation ID: невалидное значение не применяется (fail-closed
+        // для MembershipProcess.AddAsync, 00-etcd-contract.md §5).
+        provisioning.InstallationId = candidate.InstallationId;
         // API TLS-материал (задача 7): live-обновление до инжекта в env новых
         // managed-узлов + клиентского серта/доверия исходящих вызовов.
         provisioning.ApiTlsMaterial = new ApiTlsMaterial(

@@ -1,5 +1,6 @@
 using System.Text.Json;
 using DataCluster.EtcdNode.Core.Etcd;
+using DataCluster.EtcdNode.Core.Membership;
 using DataCluster.EtcdNode.Core.Tls;
 using DataCluster.Shared.Etcd.Client;
 using Microsoft.Extensions.Logging;
@@ -34,6 +35,12 @@ public sealed class SeedBootstrapProcess(
     ApiTlsCaMaterial? caMaterial = null,
     ILogger<SeedBootstrapProcess>? logger = null)
 {
+    /// <summary>Фактический installation ID из /settings/etcdnode/installationId
+    /// после bootstrap-записи: при повторном seed с сохранёнными данными
+    /// перенимается существующий ключ; null — отсутствует/невалиден
+    /// (bootstrap не падает, добавление fail-closed — 00-etcd-contract.md §5).</summary>
+    public ushort? InstallationId { get; private set; }
+
     /// <summary>Фаза MEMBER_CHECK (g §2): чтение member list ДО любых записей.
     /// Другие члены есть — OthersPresent=true (вызывающий исполняет GRACEFUL_STOP;
     /// здесь НЕ пишется ничего). Ошибка чтения — Failed (автомат остаётся в
@@ -59,6 +66,22 @@ public sealed class SeedBootstrapProcess(
         var written = await SettingsStore.WriteMissingAsync(gateway, endpoint, settings, ct);
         if (!written.IsSuccess)
             return Result<int>.Failed(written.Error!);
+
+        // Installation ID (00-etcd-contract.md §5): перенимаем фактическое
+        // значение после идемпотентной записи. Отсутствие/невалидность ключа
+        // НЕ делает bootstrap Failed (fail-closed выполняется в AddAsync).
+        var installation = await gateway.GetAsync(endpoint, SettingsKeys.InstallationId, ct);
+        if (!installation.IsSuccess)
+            return Result<int>.Failed(installation.Error!);
+        if (EtcdNodeName.TryParseInstallationId(installation.Value?.Value, out var installationId))
+            InstallationId = installationId;
+        else
+        {
+            InstallationId = null;
+            logger?.LogWarning(
+                "seed bootstrap: /settings/etcdnode/installationId отсутствует или невалиден — "
+                + "добавление членов fail-closed до явной правки ключа оператором (00 §5)");
+        }
 
         // Сертификат API: ключа нет — запись (существующий не перезаписывается).
         if (apiCertJson is { Length: > 0 } certJson)

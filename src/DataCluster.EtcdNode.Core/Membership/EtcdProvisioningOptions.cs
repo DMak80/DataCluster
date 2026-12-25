@@ -21,6 +21,12 @@ public sealed class EtcdProvisioningOptions(
     public int HealthIntervalSec { get; set; } = healthIntervalSec;
     public IReadOnlyDictionary<string, string> AgentEnv { get; set; } = agentEnv;
 
+    /// <summary>Эффективный идентификатор установки из
+    /// /settings/etcdnode/installationId (4 строчных hex, 16 бит); null —
+    /// ключ отсутствует/невалиден, добавление члена fail-closed
+    /// (arch/etcdnode/00-etcd-contract.md §5).</summary>
+    public ushort? InstallationId { get; set; }
+
     /// <summary>API TLS-материал (задача 7): инжект в env managed-узла
     /// (EtcdNodeSpecBuilder.Build, 01-agent.md §3) и клиентский серт/доверие
     /// для исходящих вызовов (EtcdNodeNeighborClient). Заполняется из

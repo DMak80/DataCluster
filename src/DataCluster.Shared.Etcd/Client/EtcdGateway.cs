@@ -284,9 +284,13 @@ public sealed class EtcdGateway(HttpClient httpClient, EtcdCredentialStore? cred
     }
 
     public async Task<Result<EtcdMember>> MemberAddAsync(
-        string endpoint, IReadOnlyList<string> peerUrls, bool isLearner, CancellationToken ct)
+        string endpoint, IReadOnlyList<string> peerUrls, bool isLearner, string? name, CancellationToken ct)
     {
-        var body = new { peerURLs = peerUrls, isLearner };
+        // Имя managed-узла передаётся полем name только при непустом значении
+        // (arch/etcdnode/04-placement.md §2.1, 05-membership.md §2).
+        object body = name is { Length: > 0 }
+            ? new { peerURLs = peerUrls, isLearner, name }
+            : new { peerURLs = peerUrls, isLearner };
         var result = await Result<MemberAddResponse>.FromAsync(
             async () => await PostAsync<MemberAddResponse>(endpoint, "/v3/cluster/member/add", body, ct));
         // Добавленный член — поле "member" (порядок "members" в ответе

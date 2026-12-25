@@ -1,4 +1,8 @@
+using System.Buffers.Binary;
+using System.Globalization;
+using System.Security.Cryptography;
 using DataCluster.EtcdNode.Core.Etcd;
+using DataCluster.EtcdNode.Core.Membership;
 using S = DataCluster.EtcdNode.Core.Etcd.SettingsKeys;
 
 namespace DataCluster.EtcdNode.App;
@@ -17,6 +21,11 @@ public sealed class EtcdNodeOptions
     /// <summary>Источник эффективного конфигурации (arch/etcdnode/07-api.md §2):
     /// etcd — значения из /settings/**; env-fallback — ключей нет, env/дефолты.</summary>
     public string ConfigSource { get; set; } = "env-fallback";
+
+    /// <summary>Идентификатор установки из /settings/etcdnode/installationId
+    /// (4 строчных hex, 16 бит); env-фоллбека нет, невалидное значение не
+    /// применяется (arch/etcdnode/00-etcd-contract.md §5).</summary>
+    public ushort? InstallationId { get; set; }
     public string? S3CaPemPath { get; set; }
     public string? S3CaPem { get; set; }
     public ThresholdsOptions Thresholds { get; set; } = new();
@@ -393,6 +402,12 @@ public static class EtcdNodeEnv
         o.ConfigSource = doc.Values.Count > 0 ? "etcd" : "env-fallback";
 
         var d = doc;
+        // Installation ID: только 4 строчных hex; невалидное значение не
+        // применяется (fail-closed для добавления члена, 00 §5).
+        o.InstallationId = EtcdNodeName.TryParseInstallationId(d.GetString(S.InstallationId), out var installationId)
+            ? installationId
+            : null;
+
         var t = o.Thresholds;
         t.NodeBootSec = d.GetInt(DataCluster.EtcdNode.Core.Etcd.SettingsKeys.ThresholdsNodeBootSec) ?? t.NodeBootSec;
         t.NodeDeadSec = d.GetInt(DataCluster.EtcdNode.Core.Etcd.SettingsKeys.ThresholdsNodeDeadSec) ?? t.NodeDeadSec;
@@ -468,6 +483,7 @@ public static class EtcdNodeEnv
         Role = o.Role,
         NodeName = o.NodeName,
         ConfigSource = o.ConfigSource,
+        InstallationId = o.InstallationId,
         S3CaPemPath = o.S3CaPemPath,
         S3CaPem = o.S3CaPem,
         Thresholds = new ThresholdsOptions
@@ -553,8 +569,12 @@ public static class EtcdNodeEnv
         int? declaredNodes = null,
         Microsoft.Extensions.Logging.ILogger? logger = null)
     {
+        // Идентификатор установки: 16 бит CSPRNG, 4 строчных hex, один на
+        // кластер; WriteMissingAsync пишет только отсутствующий ключ (00 §5).
+        var installationId = BinaryPrimitives.ReadUInt16BigEndian(RandomNumberGenerator.GetBytes(2));
         var dict = new Dictionary<string, string>
         {
+            [S.InstallationId] = installationId.ToString("x4", CultureInfo.InvariantCulture),
             [S.Mode] = "docker",
             [S.DockerNetwork] = o.Docker.Network,
             [S.DockerImage] = o.Docker.Images.EtcdNode,
@@ -601,11 +621,8 @@ public static class EtcdNodeEnv
             dict[S.ServicePortContainer(name, 0)] = "8080";
             dict[S.ServicePortHost(name, 0)] = "7080";
             dict[S.ServiceApiClient(name)] = "true";
-            // API-входные точки (00-etcd-contract.md §6.1): 0..N-1 — managed
-            // https://etcd-node-<k>:8080 (k=1..N), N — seed https://etcd-seed:8080.
-            for (var k = 1; k <= declaredNodes.Value; k++)
-                dict[S.ServiceEnv(name, $"ADMINPANEL_API__ENDPOINTS__{k - 1}")] = $"https://etcd-node-{k}:8080";
-            dict[S.ServiceEnv(name, $"ADMINPANEL_API__ENDPOINTS__{declaredNodes.Value}")] = "https://etcd-seed:8080";
+            // API-входные точки (00-etcd-contract.md §6.1) объявляет seed позже,
+            // когда случайные имена managed-узлов известны (SeedLifecycleProcess).
         }
         else if (declaredNodes == 0)
         {
