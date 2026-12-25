@@ -37,13 +37,13 @@ public sealed class MembershipProcessTests(EtcdMembershipEnvironment env)
     // тест «AddAsync — бюджет и откат», задача 8).
     private sealed class RecordingPasswordDelivery(bool fail = false) : IEtcdNodePasswordDelivery
     {
-        public List<int> Delivered { get; } = [];
+        public List<string> Delivered { get; } = [];
 
-        public Task<Result> DeliverAndConfirmAsync(int k, ILoopProgress? progress, CancellationToken ct)
+        public Task<Result> DeliverAndConfirmAsync(string nodeName, ILoopProgress? progress, CancellationToken ct)
         {
-            Delivered.Add(k);
+            Delivered.Add(nodeName);
             return Task.FromResult(fail
-                ? Result.Failed(new ApplicationException($"etcd-node-{k}: delivery failed (test double)"))
+                ? Result.Failed(new ApplicationException($"{nodeName}: delivery failed (test double)"))
                 : Result.Success());
         }
 
@@ -55,7 +55,7 @@ public sealed class MembershipProcessTests(EtcdMembershipEnvironment env)
     {
         var apiCa = Api.TestPki.GenerateCa("etcdnode-member-it");
         var (apiCert, apiKey) = Api.TestPki.IssueCertificate(apiCa.CaPem, apiCa.CaKeyPem, "etcd-node-it",
-            Enumerable.Range(1, 7).Select(i => $"etcd-node-{i}").Append("etcd-seed").Append("localhost").ToArray());
+            "etcdnode", "etcd-seed", "localhost", "host.docker.internal");
         // Внутренний клиентский серт CN etcdnode (задача 9 п.5): материал
         // ApiTlsMaterial — созданный агент получает TLS-env задачи 7
         // (EtcdNodeSpecBuilder: ровно 7 ключей 01 §3; без материала Build
@@ -92,6 +92,7 @@ public sealed class MembershipProcessTests(EtcdMembershipEnvironment env)
             "Plain", env.NetworkName, "datacluster/etcdnode:dev", "local",
             60, nodeDeadSec, 1, agentEnv,
             new ApiTlsMaterial(apiCert, apiKey, apiCa.CaPem, nodeClientCert, nodeClientKey));
+        options.InstallationId = env.InstallationId;
         var driver = new PlainEtcdNodeDriver(
             [new HostEndpoint("local", "unix:///var/run/docker.sock")],
             new DataCluster.Shared.Docker.DockerEngineFactory());
@@ -102,7 +103,7 @@ public sealed class MembershipProcessTests(EtcdMembershipEnvironment env)
         // штатные etcd-операции — рерайтер на endpoint риг-среды.
         var gateway = new RigGateway(env.Gateway, env.Endpoint, driver);
         var provisioner = new EtcdNodeProvisioner(driver, gateway, options);
-        SeedSettingsAsync(env, options, apiCert, apiKey, apiCa.CaPem).GetAwaiter().GetResult();
+        SeedSettingsAsync(env, options, apiCert, apiKey, apiCa.CaPem, apiCa.CaKeyPem).GetAwaiter().GetResult();
         var delivery = new RecordingPasswordDelivery(passwordDeliveryFails);
         var membership = new MembershipProcess(
             gateway, [env.Endpoint], journal, driver, provisioner, claims, options,
@@ -122,8 +123,35 @@ public sealed class MembershipProcessTests(EtcdMembershipEnvironment env)
         var ct = TestContext.Current.CancellationToken;
         var list = await env.Gateway.MemberListAsync(env.Endpoint, ct);
         list.IsSuccess.Should().BeTrue(list.Error?.Message);
-        var (managed, _) = EtcdContourMembers.Build(list.Value);
+        var (_, used) = await ReadNodesAsync(env);
+        var (managed, _) = EtcdContourMembers.Build(list.Value, used, env.InstallationId);
         return [.. managed];
+    }
+
+    private bool IsOwnManagedName(string name)
+        => EtcdNodeName.TryParse(name, out var parts) && parts.InstallationId == env.InstallationId;
+
+    // Свежий срез /etcd/nodes/ за один тик: state/placed_on и реестр used.
+    private static async Task<(IReadOnlyList<EtcdNodesParser.ManagedNodeState> Nodes, IReadOnlyList<EtcdNodesParser.UsedName> Used)> ReadNodesAsync(
+        EtcdMembershipEnvironment env)
+    {
+        var range = await env.Gateway.RangeAsync(
+            env.Endpoint, EtcdDomainKeys.NodesPrefix, TestContext.Current.CancellationToken);
+        range.IsSuccess.Should().BeTrue(range.Error?.Message);
+        var kvs = range.Value ?? [];
+        return (EtcdNodesParser.Parse(kvs), EtcdNodesParser.ParseUsed(kvs));
+    }
+
+    // Ассерт удаления ключей выведенного узла: /etcd/nodes/<n>/{state,placed_on}
+    // и /etcd/nodes/used/<name> (текущий реестр, решение №5).
+    private static async Task AssertNodeKeysRemovedAsync(
+        EtcdMembershipEnvironment env, string nodeId, string nodeName)
+    {
+        var (nodes, used) = await ReadNodesAsync(env);
+        nodes.Should().NotContain(n => n.NodeId == nodeId,
+            "state/placed_on of the removed member are cleaned up after the new member succeeds");
+        used.Should().NotContain(u => u.Name == nodeName,
+            "used name of the removed member is cleaned up together with its node keys");
     }
 
     // Цикл тиков состава до условия (бюджет секунд); каждый тик — как
@@ -141,6 +169,7 @@ public sealed class MembershipProcessTests(EtcdMembershipEnvironment env)
         var startedUtc = DateTimeOffset.UtcNow;
         var deadline = startedUtc.AddSeconds(budgetSec);
         string? lastError = null;
+        string? lastTickView = null;
         Result<IReadOnlyList<ManagedDeadFact>>? lastFacts = null;
         var samples = new StringBuilder();
         var tick = 0;
@@ -162,10 +191,13 @@ public sealed class MembershipProcessTests(EtcdMembershipEnvironment env)
 
             // История тиков: первые 2, затем каждый 8-й (≈12 c) — срез
             // состояния на моменты промахов предиката (mid-кейс телеметрия).
-            if (tick <= 2 || tick % 8 == 0)
-                AppendTickSample(samples, tick, startedUtc, env, managed, facts, nodes, ct);
+            var sampled = tick <= 2 || tick % 8 == 0;
 
-            await rig.Membership.TickAsync(facts.Value, ct);
+            var tickResult = await rig.Membership.TickAsync(facts.Value, ct);
+            lastTickView = TickResultView(tickResult);
+            if (sampled)
+                AppendTickSample(samples, tick, startedUtc, env, managed, facts, nodes, ct,
+                    tickResultView: lastTickView);
             if (await done())
                 return;
             await Task.Delay(300, ct);
@@ -173,21 +205,32 @@ public sealed class MembershipProcessTests(EtcdMembershipEnvironment env)
 
         // Хвост истории — срез на момент таймаута.
         AppendTickSample(samples, tick, startedUtc, env,
-            await ManagedAsync(env), lastFacts, null, ct, final: true);
+            await ManagedAsync(env), lastFacts, null, ct, final: true,
+            tickResultView: lastTickView ?? "<none>");
 
         var diagnosis = await DiagnoseAsync(env, startedUtc);
         IReadOnlyList<ManagedDeadFact> deadFacts = lastFacts is { IsSuccess: true } f ? f.Value : [];
         var factsView = lastFacts is { IsSuccess: true }
             ? string.Join(",", deadFacts.Select(f =>
-                $"k{f.Member.K}:since={(f.ProblemSinceUnix is { } s ? DateTimeOffset.UtcNow.ToUnixTimeSeconds() - s + "s ago" : "null")},envMissing={f.EnvironmentMissing}"))
+                $"{f.Member.Name ?? f.Member.NodeId}:since={(f.ProblemSinceUnix is { } s ? DateTimeOffset.UtcNow.ToUnixTimeSeconds() - s + "s ago" : "null")},envMissing={f.EnvironmentMissing}"))
             : lastFacts?.Error?.Message ?? "<no facts>";
         var leader = await env.Gateway.StatusAsync(env.Endpoint, ct);
         var leaderView = leader.IsSuccess
             ? leader.Value?.LeaderMemberId?.ToString() ?? "none"
             : leader.Error!.Message;
         throw new TimeoutException(
-            $"membership did not converge: {because}; last range error: {lastError}; deadFacts=[{factsView}]; leader={leaderView};{diagnosis}"
+            $"membership did not converge: {because}; last range error: {lastError}; last tick: {lastTickView ?? "<none>"}; deadFacts=[{factsView}]; leader={leaderView};{diagnosis}"
             + $"; ticks[{samples}]");
+    }
+
+    // Телеметрия результата тика: успех/тип+сообщение ошибки без секретов/PEM.
+    private static string TickResultView(Result tick)
+    {
+        var view = tick.IsSuccess ? "ok" : $"err:{tick.Error!.GetType().Name}: {tick.Error.Message}";
+        var pem = view.IndexOf("-----BEGIN", StringComparison.Ordinal);
+        if (pem >= 0) view = view[..pem] + "<pem omitted>";
+        view = view.Replace('\n', ' ').Replace('\r', ' ');
+        return view.Length > 400 ? view[..400] + "..." : view;
     }
 
     // Сэмпл истории тиков: managed (k:имя:V/L), факты надзора, state-листы
@@ -198,18 +241,19 @@ public sealed class MembershipProcessTests(EtcdMembershipEnvironment env)
         Result<IReadOnlyList<ManagedDeadFact>>? facts,
         IReadOnlyList<EtcdNodesParser.ManagedNodeState>? nodes,
         CancellationToken ct,
-        bool final = false)
+        bool final = false,
+        string? tickResultView = null)
     {
         try
         {
             var elapsed = (int)(DateTimeOffset.UtcNow - startedUtc).TotalSeconds;
             sb.Append($"\n  t{tick:+0000;-0000}").Append(final ? "+timeout " : " ").Append($"{elapsed}s managed=[");
             foreach (var m in managed)
-                sb.Append($"k{m.K}:{m.Member.Name ?? "<unnamed>"}/{(m.Member.IsLearner ? 'L' : 'V')},");
+                sb.Append($"{m.NodeId}:{m.Name}/{(m.Member.IsLearner ? 'L' : 'V')},");
             sb.Append(']').Append(" facts=[");
             if (facts is { IsSuccess: true } fr)
                 foreach (var f in fr.Value)
-                    sb.Append($"k{f.Member.K}:{(f.ProblemSinceUnix is { } s ? $"since{DateTimeOffset.UtcNow.ToUnixTimeSeconds() - s}s" : "no-since")}/{(f.EnvironmentMissing ? "envMissing" : "env-ok")},");
+                    sb.Append($"{f.Member.Name ?? f.Member.NodeId}:{(f.ProblemSinceUnix is { } s ? $"since{DateTimeOffset.UtcNow.ToUnixTimeSeconds() - s}s" : "no-since")}/{(f.EnvironmentMissing ? "envMissing" : "env-ok")},");
             else
                 sb.Append(facts?.Error?.Message ?? "<no-facts-call>");
             sb.Append(']');
@@ -217,9 +261,11 @@ public sealed class MembershipProcessTests(EtcdMembershipEnvironment env)
             {
                 sb.Append(" states=[");
                 foreach (var n in ns)
-                    sb.Append($"k{n.K}={n.State ?? "?"},");
+                    sb.Append($"{n.NodeId}={n.State ?? "?"},");
                 sb.Append(']');
             }
+            if (tickResultView is not null)
+                sb.Append(" tick=").Append(tickResultView);
 
             var work = env.Gateway.GetAsync(
                 env.Endpoint, DataCluster.EtcdNode.Core.Provisioning.EtcdWorkJournal.Key, ct).ConfigureAwait(false).GetAwaiter().GetResult();
@@ -323,7 +369,7 @@ public sealed class MembershipProcessTests(EtcdMembershipEnvironment env)
             {
                 var removed = await env.Gateway.MemberRemoveAsync(env.Endpoint, m.Member.Id, ct);
                 if (!removed.IsSuccess)
-                    removeErrors.Add($"k{m.K}: {removed.Error?.Message}");
+                    removeErrors.Add($"{m.Name}: {removed.Error?.Message}");
                 await Task.Delay(500, ct);
             }
         }
@@ -333,7 +379,7 @@ public sealed class MembershipProcessTests(EtcdMembershipEnvironment env)
         var stuck = await ManagedAsync(env);
         if (stuck.Count > 0)
         {
-            removeErrors.Add($"seed contour reset (stuck members: {string.Join(",", stuck.Select(m => m.K))})");
+            removeErrors.Add($"seed contour reset (stuck members: {string.Join(",", stuck.Select(m => m.Name))})");
             await env.ResetSeedAsync(ct);
         }
 
@@ -344,12 +390,12 @@ public sealed class MembershipProcessTests(EtcdMembershipEnvironment env)
             {
                 if (!name.StartsWith("etcd-node-", StringComparison.Ordinal))
                     continue;
-                var suffix = name["etcd-node-".Length..];
-                var kPart = suffix.EndsWith("-data", StringComparison.Ordinal)
-                    ? suffix[..^5]
-                    : suffix.EndsWith("-snapshots", StringComparison.Ordinal) ? suffix[..^10] : suffix;
-                if (int.TryParse(kPart, out var k))
-                    await rig.Driver.RemoveNodeAsync(k, removeVolume: true, ct);
+                var baseName = name.EndsWith("-data", StringComparison.Ordinal)
+                    ? name[..^5]
+                    : name.EndsWith("-snapshots", StringComparison.Ordinal) ? name[..^10] : name;
+                if (EtcdNodeName.TryParse(baseName, out var parts)
+                    && parts.InstallationId == env.InstallationId)
+                    await rig.Driver.RemoveNodeAsync(parts.Name, removeVolume: true, ct);
             }
 
         // 3) Ключи домена (config — тоже: декларация не должна протекать).
@@ -362,7 +408,7 @@ public sealed class MembershipProcessTests(EtcdMembershipEnvironment env)
         // reset — состав нового seed; текст — с телеметрией remove-попыток).
         var final = await ManagedAsync(env);
         final.Should().BeEmpty(
-            $"managed members must be removed by cleanup (left: {string.Join(",", final.Select(m => m.K))}) — иначе кворум контура отравлен для следующих кейсов; remove-попытки: {string.Join(" | ", removeErrors)}");
+            $"managed members must be removed by cleanup (left: {string.Join(",", final.Select(m => m.Name))}) — иначе кворум контура отравлен для следующих кейсов; remove-попытки: {string.Join(" | ", removeErrors)}");
     }
 
     // AAA: nodes=2 → seed + 2 managed, все started (learner → promote),
@@ -387,9 +433,16 @@ public sealed class MembershipProcessTests(EtcdMembershipEnvironment env)
             // Assert: peer-URL всех managed — имена сети (детект-паттерн).
             var managed = await ManagedAsync(env);
             managed.Should().HaveCount(2);
-            managed.Select(m => m.K).Should().BeEquivalentTo([1, 2]);
+            managed.Select(m => m.NodeId).Should().OnlyHaveUniqueItems();
+            managed.Should().OnlyContain(m => IsOwnManagedName(m.Name));
             foreach (var m in managed)
-                m.Member.PeerUrls.Should().Contain(u => u == $"http://etcd-node-{m.K}:2380");
+                m.Member.PeerUrls.Should().Contain(u => u == $"http://{m.Name}:2380");
+            var (nodes, used) = await ReadNodesAsync(env);
+            foreach (var m in managed)
+            {
+                nodes.Should().Contain(n => n.NodeId == m.NodeId && n.State == ManagedNodeStates.Running);
+                used.Should().Contain(u => u.Name == m.Name && u.NodeId == m.NodeId && u.ModRevision == m.CreatedRevision);
+            }
         }
         finally
         {
@@ -467,9 +520,9 @@ public sealed class MembershipProcessTests(EtcdMembershipEnvironment env)
             // (шаг 1 ruling) — First по списку ловил то k1, то k2.
             var dead = (await ManagedAsync(env))
                 .Where(m => m.Member.Id != leaderId)
-                .OrderBy(m => m.K)
+                .OrderBy(m => m.CreatedRevision)
                 .First();
-            var killed = await rig.Driver.RemoveNodeAsync(dead.K, removeVolume: true, TestContext.Current.CancellationToken);
+            var killed = await rig.Driver.RemoveNodeAsync(dead.Name, removeVolume: true, TestContext.Current.CancellationToken);
             killed.IsSuccess.Should().BeTrue(killed.Error?.Message);
             // Проблема наблюдается дольше порога (NodeDeadSec=6): надзор
             // фиксирует первое наблюдение с первого тика RunUntilAsync ниже —
@@ -477,22 +530,32 @@ public sealed class MembershipProcessTests(EtcdMembershipEnvironment env)
             await RunUntilAsync(rig, env, async () =>
             {
                 var managed = await ManagedAsync(env);
-                return managed.Count == 2
-                       && managed.All(m => m.Member.Name is { Length: > 0 })
-                       && managed.All(m => !m.Member.IsLearner)
-                       && managed.All(m => m.Member.Id != dead.Member.Id);
+                if (managed.Count != 2
+                    || !managed.All(m => m.Member.Name is { Length: > 0 })
+                    || !managed.All(m => !m.Member.IsLearner)
+                    || !managed.All(m => m.Member.Id != dead.Member.Id))
+                    return false;
+                // CleanupOrphanKeysAsync (A6) исполняется следующим тиком после
+                // успешного нового члена — ждём его в том же бюджете сходимости.
+                var (nodes, used) = await ReadNodesAsync(env);
+                return !nodes.Any(n => n.NodeId == dead.NodeId)
+                       && !used.Any(u => u.Name == dead.Name);
             }, budgetSec: 480, "dead member replaced by a new started member");
 
             // Assert: состав 2 managed, мёртвого ЧЛЕНА нет; полная замена
-            // (Q1-a) даёт НОВЫЙ member-ID и следующий номер k (newK > dead.K):
-            // tombstone REMOVING в /etcd/nodes/<oldK> не даёт переиспользовать
-            // старый k; новый контейнер и новые тома создаются заново.
+            // (Q1-a) даёт НОВЫЙ member-ID и новое случайное имя (<n>):
+            // tombstone REMOVING по <n> и /etcd/nodes/used/<name> не дают
+            // переиспользовать старое имя до успешного нового члена; после
+            // успеха ключи выведенного узла удаляются (решение №5).
             var managed2 = await ManagedAsync(env);
             managed2.Should().HaveCount(2);
             managed2.Select(m => m.Member.Id).Should().NotContain(dead.Member.Id);
-            managed2.Select(m => m.K).Should().NotContain(dead.K);
-            managed2.Max(m => m.K).Should().BeGreaterThan(dead.K);
+            managed2.Select(m => m.Name).Should().NotContain(dead.Name);
+            managed2.Select(m => m.NodeId).Should().NotContain(dead.NodeId);
+            managed2.Should().OnlyContain(m => IsOwnManagedName(m.Name));
+            managed2.Max(m => m.CreatedRevision).Should().BeGreaterThan(dead.CreatedRevision);
             managed2.Should().OnlyContain(m => !m.Member.IsLearner);
+            await AssertNodeKeysRemovedAsync(env, dead.NodeId, dead.Name);
         }
         finally
         {
@@ -510,6 +573,7 @@ public sealed class MembershipProcessTests(EtcdMembershipEnvironment env)
         await using var directFactory = new DataCluster.Shared.Docker.DockerEngineFactory();
         await using var directEngine = directFactory.Create("unix:///var/run/docker.sock", "local");
         var rig = NewRig();
+        var foreignName = EtcdNodeName.Format(env.InstallationId, ulong.MaxValue);
         try
         {
             await DeclareAsync(env, 2);
@@ -518,7 +582,8 @@ public sealed class MembershipProcessTests(EtcdMembershipEnvironment env)
 
             // Act: вывод члена member-API (контейнер остаётся — orphan).
             var victim = (await ManagedAsync(env))
-                .OrderByDescending(m => m.K).First();
+                .OrderByDescending(m => m.CreatedRevision).First();
+            var survivor = (await ManagedAsync(env)).First(m => m.Name != victim.Name);
             // «unhealthy cluster» на member-remove — транзиент raft-лага:
             // ретраи до успеха: до 60 попыток с паузой 500 мс — бюджет 30 с.
             Result removed = Result.Failed(new ApplicationException("not attempted"));
@@ -535,13 +600,13 @@ public sealed class MembershipProcessTests(EtcdMembershipEnvironment env)
             // Убираем контейнер и data-том до orphan-cleanup: остаётся только
             // snapshots-сирота (контейнера нет) + чужой неатрибутированный том.
             var containerRemoved = await rig.Driver.RemoveNodeAsync(
-                victim.K, removeVolume: false, TestContext.Current.CancellationToken);
+                victim.Name, removeVolume: false, TestContext.Current.CancellationToken);
             containerRemoved.IsSuccess.Should().BeTrue(containerRemoved.Error?.Message);
             var dataDeleted = await directEngine.DeleteVolumeAsync(
-                $"etcd-node-{victim.K}-data", TestContext.Current.CancellationToken);
+                $"{victim.Name}-data", TestContext.Current.CancellationToken);
             dataDeleted.IsSuccess.Should().BeTrue(dataDeleted.Error?.Message);
             var foreignVolume = await directEngine.EnsureVolumeAsync(
-                "etcd-node-9-data", TestContext.Current.CancellationToken);
+                $"{foreignName}-data", TestContext.Current.CancellationToken);
             foreignVolume.IsSuccess.Should().BeTrue(foreignVolume.Error?.Message);
             var cleanup = await rig.Supervisor.OrphanCleanupAsync(
                 TestContext.Current.CancellationToken);
@@ -553,19 +618,19 @@ public sealed class MembershipProcessTests(EtcdMembershipEnvironment env)
             var objects = await rig.Driver.ListNodeObjectsAsync(TestContext.Current.CancellationToken);
             var nodeObjects = objects.Value
                 .Where(o => o.StartsWith("etcd-node-", StringComparison.Ordinal)).ToList();
-            nodeObjects.Should().NotContain(o => o.StartsWith($"etcd-node-{victim.K}-", StringComparison.Ordinal),
-                "snapshots-only orphan volume of the removed member is removed by the attributed predicate");
-            nodeObjects.Should().Contain(o => o.StartsWith("etcd-node-1", StringComparison.Ordinal),
+            nodeObjects.Should().NotContain(o => o.StartsWith(victim.Name, StringComparison.Ordinal),
+                "orphan objects of the removed member are removed even if /etcd/nodes/used/ still holds its name");
+            nodeObjects.Should().Contain(survivor.Name,
                 "the container of the live member is kept by the fact-based orphan cleanup");
-            nodeObjects.Should().Contain("etcd-node-9-data",
+            nodeObjects.Should().Contain($"{foreignName}-data",
                 "unattributed foreign volume is never deleted by orphan cleanup");
         }
         finally
         {
             await CleanupAsync(rig, env);
             // own-only зачистка неатрибутированного тома (драйвер его не трогает).
-            await directEngine.DeleteVolumeAsync("etcd-node-9-data", TestContext.Current.CancellationToken);
-            (await directEngine.VolumeExistsAsync("etcd-node-9-data", TestContext.Current.CancellationToken))
+            await directEngine.DeleteVolumeAsync($"{foreignName}-data", TestContext.Current.CancellationToken);
+            (await directEngine.VolumeExistsAsync($"{foreignName}-data", TestContext.Current.CancellationToken))
                 .Value.Should().BeFalse("own-only foreign volume is removed after the test");
         }
     }
@@ -593,14 +658,14 @@ public sealed class MembershipProcessTests(EtcdMembershipEnvironment env)
             // Симуляция краш-окна: state-лист откат в PROVISIONING (член
             // реально voting — put между promote и state не состоялся).
             var member = (await ManagedAsync(env)).Single();
-            await env.Gateway.PutAsync(env.Endpoint, EtcdDomainKeys.StateKey(member.K),
+            await env.Gateway.PutAsync(env.Endpoint, EtcdDomainKeys.StateKey(member.NodeId),
                 $"\"{ManagedNodeStates.Provisioning}\"", lease: null, TestContext.Current.CancellationToken);
 
             // Act: тики доводки — already-voting ветка дописывает RUNNING.
             await RunUntilAsync(rig, env, async () =>
             {
                 var range = await env.Gateway.RangeAsync(
-                    env.Endpoint, EtcdDomainKeys.StateKey(member.K), TestContext.Current.CancellationToken);
+                    env.Endpoint, EtcdDomainKeys.StateKey(member.NodeId), TestContext.Current.CancellationToken);
                 return range.IsSuccess && range.Value is [{ Value: var v }] && v.Trim('"') == ManagedNodeStates.Running;
             }, budgetSec: 60, "state leaf converges back to RUNNING for an already-voting member");
 
@@ -623,6 +688,7 @@ public sealed class MembershipProcessTests(EtcdMembershipEnvironment env)
     public async Task SeedLifecycle_RealEtcd_MovesLeaderRemovesSelf_ThenSelfStop()
     {
         var rig = NewRig();
+        string? managedName = null;
         try
         {
             var ct = TestContext.Current.CancellationToken;
@@ -632,15 +698,17 @@ public sealed class MembershipProcessTests(EtcdMembershipEnvironment env)
                 var managed = await ManagedAsync(env);
                 return managed.Count == 1 && managed.All(m => !m.Member.IsLearner && m.Member.Name is { Length: > 0 });
             }, budgetSec: 30, "1 managed voting started member for seed lifecycle");
+            managedName = (await ManagedAsync(env)).Single().Name;
 
             // Декоратор гейтвея — ОДИН И ТОТ ЖЕ для supervisor/provisioner и
-            // SeedLifecycleProcess: probe-URL http://etcd-node-<k>:2379 (включая
+            // SeedLifecycleProcess: probe-URL http://etcd-node-<i>-<n>:2379 (включая
             // пробу кандидата в PickHealthyManaged) — пер-узловой фейк по факту
             // узла; member-API и http://localhost:2379 — рерайтер на endpoint
             // риг-среды (хост-процесс теста не резолвит имена сети контура).
             var gateway = new RigGateway(env.Gateway, env.Endpoint, rig.Driver);
             var stop = new RecordingSelfStop();
-            var seed = new SeedLifecycleProcess(gateway, stop, "etcd-seed");
+            var seed = new SeedLifecycleProcess(
+                gateway, stop, "etcd-seed", installationId: env.InstallationId);
 
             var deadline = DateTimeOffset.UtcNow.AddSeconds(30);
             while (seed.State != SeedLifecycleState.Stopped && DateTimeOffset.UtcNow < deadline)
@@ -657,15 +725,16 @@ public sealed class MembershipProcessTests(EtcdMembershipEnvironment env)
             // auth риг-etcd включён харнессом — учётные данные root, пароль
             // фикстуры; значение не логируется).
             var members = RunDocker(
-                $"exec etcd-node-1 etcdctl --user=root:{EtcdMembershipEnvironment.TestPassword} member list");
+                $"exec {managedName} etcdctl --user=root:{EtcdMembershipEnvironment.TestPassword} member list");
             members.Should().NotContain("etcd-seed",
                 "seed removed itself from the real etcd member list");
-            members.Should().Contain("http://etcd-node-1:2380",
+            members.Should().Contain($"http://{managedName}:2380",
                 "the managed voting node stays in the real etcd cluster after seed removal");
         }
         finally
         {
-            await rig.Driver.RemoveNodeAsync(1, removeVolume: true, TestContext.Current.CancellationToken);
+            if (managedName is not null)
+                await rig.Driver.RemoveNodeAsync(managedName, removeVolume: true, TestContext.Current.CancellationToken);
             await rig.Claims.DisposeAsync();
             await env.ResetSeedAsync(TestContext.Current.CancellationToken); // bare etcd-seed fixture после member remove
         }
@@ -692,15 +761,26 @@ public sealed class MembershipProcessTests(EtcdMembershipEnvironment env)
 
             // Assert: доставка попыткилась (k=1); откат выполнен — managed-
             // членов нет, контейнер узла снят (removeVolume:true у гейта —
-            // атрибутированные тома удалены драйвером, state=k1 остаётся
-            // tombstone REMOVING до следующего k; CleanupAsync убирает ключи).
-            rig.Delivery.Delivered.Should().Contain(1, "the gate called delivery for etcd-node-1");
+            // атрибутированные тома удалены драйвером; tombstone REMOVING по <n>
+            // и запись /etcd/nodes/used/<name> остаются до успешного нового члена,
+            // CleanupAsync убирает ключи).
+            rig.Delivery.Delivered.Should().ContainSingle("the gate called delivery once for the generated member name");
+            var deliveredName = rig.Delivery.Delivered[0];
+            EtcdNodeName.TryParse(deliveredName, out var parsed).Should().BeTrue();
+            parsed.InstallationId.Should().Be(env.InstallationId);
             (await ManagedAsync(env)).Should().BeEmpty(
                 "the member is rolled back by RemoveAsync after a failed password delivery");
             var objects = await rig.Driver.ListNodeObjectsAsync(TestContext.Current.CancellationToken);
             objects.IsSuccess.Should().BeTrue(objects.Error?.Message);
-            objects.Value.Should().NotContain("etcd-node-1",
+            objects.Value.Should().NotContain(deliveredName,
                 "the container of the rolled-back member is removed by the gate");
+            var (nodes, used) = await ReadNodesAsync(env);
+            nodes.Should().Contain(n => n.NodeId == parsed.NodeId.ToString("x16", System.Globalization.CultureInfo.InvariantCulture)
+                && n.State == ManagedNodeStates.Removing,
+                "tombstone REMOVING protects the generated name until a new member succeeds");
+            used.Should().Contain(u => u.Name == deliveredName
+                && u.NodeId == parsed.NodeId.ToString("x16", System.Globalization.CultureInfo.InvariantCulture),
+                "used registry holds the current name with its <n> value");
         }
         finally
         {
@@ -719,7 +799,7 @@ public sealed class MembershipProcessTests(EtcdMembershipEnvironment env)
         }
     }
 
-    // Декоратор гейтвея рига: probe-URL http://etcd-node-<k>:2379 — пер-узловой
+    // Декоратор гейтвея рига: probe-URL http://etcd-node-<i>-<n>:2379 — пер-узловой
     // фейк по ФАКТУ узла (InspectNodeAsync: живой контейнер → Success,
     // мёртвый/отсутствующий → Failed) — рерайт probe-URL на seed ЗАПРЕЩЁН
     // (пробы всегда успешны, смерть узла не видна); http://localhost:2379 и
@@ -736,21 +816,23 @@ public sealed class MembershipProcessTests(EtcdMembershipEnvironment env)
 
         private async Task<Result<EtcdStatusPayload>> ProbeAsync(string endpoint, CancellationToken ct)
         {
-            var kPart = endpoint[ProbePrefix.Length..^ProbeSuffix.Length];
-            if (!int.TryParse(kPart, out var k))
+            // Откусываем только схему http:// и порт :2379: EtcdNodeName.TryParse
+            // ждёт полное имя etcd-node-<i>-<n>, а не только <i>-<n>.
+            var name = endpoint["http://".Length..^ProbeSuffix.Length];
+            if (!EtcdNodeName.TryParse(name, out var parts))
                 return Result<EtcdStatusPayload>.Failed(
                     new ApplicationException($"bad probe endpoint: {endpoint}"));
-            var inspect = await driver.InspectNodeAsync(k, ct);
+            var inspect = await driver.InspectNodeAsync(parts.Name, ct);
             if (!inspect.IsSuccess)
                 return Result<EtcdStatusPayload>.Failed(inspect.Error!);
             return inspect.Value is { Running: true }
                 ? Result<EtcdStatusPayload>.Success(new EtcdStatusPayload("rig-probe", null, null, null, null, null))
-                : Result<EtcdStatusPayload>.Failed(new ApplicationException($"etcd-node-{k} is not running"));
+                : Result<EtcdStatusPayload>.Failed(new ApplicationException($"{parts.Name} is not running"));
         }
 
         // Мутирующие member-RPC идут на клиентский URL лидера etcd из member
         // list (05-membership.md §6): http://etcd-seed:2379 или
-        // http://etcd-node-<k>:2379 — в хост-процессе рига они не резолвятся,
+        // http://etcd-node-<i>-<n>:2379 — в хост-процессе рига они не резолвятся,
         // поэтому, как и localhost, рерайтятся на endpoint риг-среды. Пробы
         // StatusAsync (IsProbe) обрабатываются до Rewrite.
         private string Rewrite(string endpoint)
@@ -793,8 +875,8 @@ public sealed class MembershipProcessTests(EtcdMembershipEnvironment env)
         public Task<Result<IReadOnlyList<EtcdMember>>> MemberListAsync(string endpoint, CancellationToken ct)
             => inner.MemberListAsync(Rewrite(endpoint), ct);
 
-        public Task<Result<EtcdMember>> MemberAddAsync(string endpoint, IReadOnlyList<string> peerUrls, bool isLearner, CancellationToken ct)
-            => inner.MemberAddAsync(Rewrite(endpoint), peerUrls, isLearner, ct);
+        public Task<Result<EtcdMember>> MemberAddAsync(string endpoint, IReadOnlyList<string> peerUrls, bool isLearner, string? name, CancellationToken ct)
+            => inner.MemberAddAsync(Rewrite(endpoint), peerUrls, isLearner, name, ct);
 
         public Task<Result> MemberRemoveAsync(string endpoint, ulong memberId, CancellationToken ct)
             => inner.MemberRemoveAsync(Rewrite(endpoint), memberId, ct);
@@ -820,10 +902,11 @@ public sealed class MembershipProcessTests(EtcdMembershipEnvironment env)
     // поэтому rig сеет настройки (значения прежнего env-шаблона) до доводки.
     private static async Task SeedSettingsAsync(
         EtcdMembershipEnvironment env, EtcdProvisioningOptions options,
-        string apiCert, string apiKey, string clientCaPem)
+        string apiCert, string apiKey, string clientCaPem, string clientCaKeyPem)
     {
         var ct = TestContext.Current.CancellationToken;
         var put = (string key, string value) => env.Gateway.PutAsync(env.Endpoint, key, value, null, ct);
+        await put(DataCluster.EtcdNode.Core.Etcd.SettingsKeys.InstallationId, env.InstallationIdHex);
         await put(DataCluster.EtcdNode.Core.Etcd.SettingsKeys.Mode, "docker");
         await put(DataCluster.EtcdNode.Core.Etcd.SettingsKeys.DockerHostName(0), "local");
         await put(DataCluster.EtcdNode.Core.Etcd.SettingsKeys.DockerHostEndpoint(0), "unix:///var/run/docker.sock");
@@ -850,6 +933,7 @@ public sealed class MembershipProcessTests(EtcdMembershipEnvironment env)
                 cert_pem = apiCert,
                 key_pem = apiKey,
                 client_ca_pem = clientCaPem,
+                client_ca_key_pem = clientCaKeyPem,
                 updated_unix = DateTimeOffset.UtcNow.ToUnixTimeSeconds(),
                 updated_by = "it-rig",
             }), null, ct);

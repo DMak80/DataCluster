@@ -100,8 +100,8 @@ internal sealed class LocalhostRewritingGateway(IEtcdGateway inner, Func<string>
     public Task<Result<IReadOnlyList<EtcdMember>>> MemberListAsync(string endpoint, CancellationToken ct)
         => inner.MemberListAsync(Rewrite(endpoint), ct);
 
-    public Task<Result<EtcdMember>> MemberAddAsync(string endpoint, IReadOnlyList<string> peerUrls, bool isLearner, CancellationToken ct)
-        => inner.MemberAddAsync(Rewrite(endpoint), peerUrls, isLearner, ct);
+    public Task<Result<EtcdMember>> MemberAddAsync(string endpoint, IReadOnlyList<string> peerUrls, bool isLearner, string? name, CancellationToken ct)
+        => inner.MemberAddAsync(Rewrite(endpoint), peerUrls, isLearner, name, ct);
 
     public Task<Result> MemberRemoveAsync(string endpoint, ulong memberId, CancellationToken ct)
         => inner.MemberRemoveAsync(Rewrite(endpoint), memberId, ct);
@@ -219,8 +219,8 @@ internal sealed class RacingGetGateway(IEtcdGateway inner) : IEtcdGateway
     public Task<Result<IReadOnlyList<EtcdMember>>> MemberListAsync(string endpoint, CancellationToken ct)
         => inner.MemberListAsync(endpoint, ct);
 
-    public Task<Result<EtcdMember>> MemberAddAsync(string endpoint, IReadOnlyList<string> peerUrls, bool isLearner, CancellationToken ct)
-        => inner.MemberAddAsync(endpoint, peerUrls, isLearner, ct);
+    public Task<Result<EtcdMember>> MemberAddAsync(string endpoint, IReadOnlyList<string> peerUrls, bool isLearner, string? name, CancellationToken ct)
+        => inner.MemberAddAsync(endpoint, peerUrls, isLearner, name, ct);
 
     public Task<Result> MemberRemoveAsync(string endpoint, ulong memberId, CancellationToken ct)
         => inner.MemberRemoveAsync(endpoint, memberId, ct);

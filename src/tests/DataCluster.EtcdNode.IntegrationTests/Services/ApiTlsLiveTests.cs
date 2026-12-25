@@ -3,7 +3,6 @@ using System.Security.Cryptography.X509Certificates;
 using System.Text.Json;
 using DataCluster.EtcdNode.Core.Etcd;
 using DataCluster.EtcdNode.Core.Tls;
-using DataCluster.EtcdNode.IntegrationTests.Services;
 using Xunit;
 
 namespace DataCluster.EtcdNode.IntegrationTests.Services;
@@ -13,11 +12,12 @@ namespace DataCluster.EtcdNode.IntegrationTests.Services;
 [Collection(EtcdNodeServicesCollection.Name)]
 public sealed class ApiTlsLiveTests(EtcdNodeServicesEnvironment env)
 {
-    private static readonly string[] CanonicalDns =
+    // SAN серверного серта: core + фактические имена членов member list
+    // (arch/etcdnode/00-etcd-contract.md §1).
+    private string[] CanonicalDns =>
     [
         "etcdnode", "etcd-seed", "localhost", "host.docker.internal",
-        "etcd-node-1", "etcd-node-2", "etcd-node-3", "etcd-node-4", "etcd-node-5",
-        "etcd-node-6", "etcd-node-7",
+        env.NodeName(1), env.NodeName(2), env.NodeName(3),
     ];
     private static readonly IPAddress CanonicalIp = IPAddress.Parse("127.0.0.1");
 

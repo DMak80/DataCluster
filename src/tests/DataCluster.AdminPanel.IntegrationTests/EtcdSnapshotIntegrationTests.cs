@@ -21,7 +21,7 @@ public class EtcdSnapshotIntegrationTests(EtcdContainerFixture fixture)
                 fixture.ServerCertPem, fixture.ServerKeyPem, fixture.CaPem, new FakeAdminPanelBackend(fixture.Keys));
             var store = new SnapshotStore();
             var discovery = new DiscoveryStore();
-            discovery.Replace([new WorkerEndpoint("etcd-node-1", agent.Url, 1)]);
+            discovery.Replace([new WorkerEndpoint(EtcdContainerFixture.ManagedNodeName, agent.Url, 1)]);
             using var provider = PanelApiTestKit.Provider(fixture.ClientCertPem, fixture.ClientKeyPem, fixture.CaPem);
             var gateway = PanelApiTestKit.Gateway(discovery, provider);
             var data = new AdminPanelDataGateway(gateway);
@@ -41,7 +41,10 @@ public class EtcdSnapshotIntegrationTests(EtcdContainerFixture fixture)
             var snapshot = store.Current!;
             snapshot.Domain!.DeclaredNodes.Should().Be(3);
             snapshot.Domain.Nodes.Should().HaveCount(3);
-            snapshot.WorkerEndpoints.Should().ContainSingle(e => e.InstanceId == "etcd-node-1");
+            snapshot.Domain.Nodes.Should().OnlyContain(n =>
+                n.NodeId.Length == 16 && n.NodeId.All(c => (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')));
+            snapshot.Domain.Nodes.Should().Contain(n => n.NodeId == EtcdContainerFixture.ManagedNodeIds[0]);
+            snapshot.WorkerEndpoints.Should().ContainSingle(e => e.InstanceId == EtcdContainerFixture.ManagedNodeName);
             snapshot.WorkerCerts.Should().Contain(e => e.Name == "etcdnode");
             snapshot.WorkerCerts.Should().Contain(e => e.Name == "adminpanel");
             snapshot.ApiClientServices.Should().Equal("adminpanel");

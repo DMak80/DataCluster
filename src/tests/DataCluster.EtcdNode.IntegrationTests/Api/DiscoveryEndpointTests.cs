@@ -1,6 +1,7 @@
 using System.Net;
 using System.Text.Json;
 using DataCluster.EtcdNode.Core.Etcd;
+using DataCluster.EtcdNode.Core.Membership;
 using Xunit;
 
 namespace DataCluster.EtcdNode.IntegrationTests.Api;
@@ -18,22 +19,25 @@ public sealed class DiscoveryEndpointTests(EtcdApiFixture fx)
     public async Task Discovery_ReturnsApiKeyRecords_InKeyOrder_WithOptionalThumbprint()
     {
         var ct = TestContext.Current.CancellationToken;
-        const string key2 = "/etcd/api/etcd-node-2";
-        const string key1 = "/etcd/api/etcd-node-1";
-        const string foreign = "/etcd/instances/etcd-node-9";
+        var name1 = EtcdNodeName.Format(fx.Env.InstallationId, 1);
+        var name2 = EtcdNodeName.Format(fx.Env.InstallationId, 2);
+        var foreignName = EtcdNodeName.Format(fx.Env.InstallationId, 9);
+        var key2 = "/etcd/api/" + name2;
+        var key1 = "/etcd/api/" + name1;
+        var foreign = "/etcd/instances/" + foreignName;
         const string thumbprint = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
         try
         {
             var put2 = await fx.Env.Gateway.PutAsync(fx.Env.Endpoint, key2,
-                $$"""{"url":"https://etcd-node-2:8080","instance":"etcd-node-2","since_unix":1756500002,"cert_thumbprint":"{{thumbprint}}"}""",
+                $$"""{"url":"https://{{name2}}:8080","instance":"{{name2}}","since_unix":1756500002,"cert_thumbprint":"{{thumbprint}}"}""",
                 lease: null, ct);
             put2.IsSuccess.Should().BeTrue(put2.Error?.Message);
             var put1 = await fx.Env.Gateway.PutAsync(fx.Env.Endpoint, key1,
-                """{"url":"https://etcd-node-1:8080","instance":"etcd-node-1","since_unix":1756500001}""",
+                $$"""{"url":"https://{{name1}}:8080","instance":"{{name1}}","since_unix":1756500001}""",
                 lease: null, ct);
             put1.IsSuccess.Should().BeTrue(put1.Error?.Message);
             var putForeign = await fx.Env.Gateway.PutAsync(fx.Env.Endpoint, foreign,
-                """{"url":"https://etcd-node-9:8080","instance":"etcd-node-9","since_unix":1}""",
+                $$"""{"url":"https://{{foreignName}}:8080","instance":"{{foreignName}}","since_unix":1}""",
                 lease: null, ct);
             putForeign.IsSuccess.Should().BeTrue(putForeign.Error?.Message);
 
@@ -48,15 +52,15 @@ public sealed class DiscoveryEndpointTests(EtcdApiFixture fx)
             root.GetArrayLength().Should().Be(2);
             var items = root.EnumerateArray().ToArray();
             items.Select(e => e.GetProperty("instance").GetString())
-                .Should().Equal("etcd-node-1", "etcd-node-2");
-            body.Should().NotContain("etcd-node-9", "/etcd/instances/* is outside /etcd/api/");
+                .Should().Equal(name1, name2);
+            body.Should().NotContain(foreignName, "/etcd/instances/* is outside /etcd/api/");
 
-            items[0].GetProperty("url").GetString().Should().Be("https://etcd-node-1:8080");
+            items[0].GetProperty("url").GetString().Should().Be($"https://{name1}:8080");
             items[0].GetProperty("since_unix").GetInt64().Should().Be(1756500001);
             items[0].TryGetProperty("cert_thumbprint", out _).Should().BeFalse(
                 "absent cert_thumbprint stays absent in the key value");
 
-            items[1].GetProperty("url").GetString().Should().Be("https://etcd-node-2:8080");
+            items[1].GetProperty("url").GetString().Should().Be($"https://{name2}:8080");
             items[1].GetProperty("since_unix").GetInt64().Should().Be(1756500002);
             items[1].GetProperty("cert_thumbprint").GetString().Should().Be(thumbprint);
         }
@@ -86,14 +90,16 @@ public sealed class DiscoveryEndpointTests(EtcdApiFixture fx)
     public async Task Discovery_MalformedEntriesSkipped_ValidReturned()
     {
         var ct = TestContext.Current.CancellationToken;
+        var badSchemeName = EtcdNodeName.Format(fx.Env.InstallationId, 3);
+        var goodName = EtcdNodeName.Format(fx.Env.InstallationId, 4);
         (string Key, string Value)[] entries =
         [
             ("/etcd/api/", """{"url":"https://etcd-empty:8080","instance":"etcd-empty","since_unix":1}"""),
             ("/etcd/api/broken", "{not-json"),
             ("/etcd/api/array", "[1,2]"),
             ("/etcd/api/no-url", """{"instance":"x"}"""),
-            ("/etcd/api/http", """{"url":"http://etcd-node-1:8080","instance":"x"}"""),
-            ("/etcd/api/good", """{"url":"https://etcd-node-good:8080","instance":"etcd-node-good","since_unix":1}"""),
+            ("/etcd/api/http", $$"""{"url":"http://{{badSchemeName}}:8080","instance":"x"}"""),
+            ("/etcd/api/good", $$"""{"url":"https://{{goodName}}:8080","instance":"{{goodName}}","since_unix":1}"""),
         ];
         try
         {
@@ -112,7 +118,7 @@ public sealed class DiscoveryEndpointTests(EtcdApiFixture fx)
             var root = doc.RootElement;
             root.ValueKind.Should().Be(JsonValueKind.Array);
             root.GetArrayLength().Should().Be(1);
-            root[0].GetProperty("instance").GetString().Should().Be("etcd-node-good");
+            root[0].GetProperty("instance").GetString().Should().Be(goodName);
             body.Should().NotContain("etcd-empty",
                 "an empty <id> in /etcd/api/ is not a node record even with a valid value");
         }
@@ -127,9 +133,10 @@ public sealed class DiscoveryEndpointTests(EtcdApiFixture fx)
     public async Task Discovery_LeaseExpiry_DropsDeadNode_NoCache()
     {
         var ct = TestContext.Current.CancellationToken;
-        const string key = "/etcd/api/etcd-node-lease";
-        const string value =
-            """{"url":"https://etcd-node-lease:8080","instance":"etcd-node-lease","since_unix":1}""";
+        var leaseName = EtcdNodeName.Format(fx.Env.InstallationId, 5);
+        var key = "/etcd/api/" + leaseName;
+        var value =
+            $$"""{"url":"https://{{leaseName}}:8080","instance":"{{leaseName}}","since_unix":1}""";
         var leaseResult = await fx.Env.Gateway.LeaseGrantAsync(fx.Env.Endpoint, 3, ct);
         leaseResult.IsSuccess.Should().BeTrue(leaseResult.Error?.Message);
         var lease = leaseResult.Value;
@@ -142,7 +149,7 @@ public sealed class DiscoveryEndpointTests(EtcdApiFixture fx)
             using (var first = await client.GetAsync("/api/discovery/nodes", ct))
             {
                 first.StatusCode.Should().Be(HttpStatusCode.OK);
-                (await first.Content.ReadAsStringAsync(ct)).Should().Contain("etcd-node-lease",
+                (await first.Content.ReadAsStringAsync(ct)).Should().Contain(leaseName,
                     "the first GET reads etcd immediately — no cache");
             }
 
@@ -153,7 +160,7 @@ public sealed class DiscoveryEndpointTests(EtcdApiFixture fx)
                 using var response = await client.GetAsync("/api/discovery/nodes", ct);
                 response.StatusCode.Should().Be(HttpStatusCode.OK);
                 var body = await response.Content.ReadAsStringAsync(ct);
-                if (!body.Contains("etcd-node-lease", StringComparison.Ordinal))
+                if (!body.Contains(leaseName, StringComparison.Ordinal))
                 {
                     expired = true;
                     break;

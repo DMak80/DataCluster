@@ -43,7 +43,7 @@ public class DiscoveryIntegrationTests
         second.DiscoveryStatusCode = 200;
         second.DiscoveryBody = JsonSerializer.Serialize(new[]
         {
-            new { url = "https://etcd-node-1:8080", instance = "etcd-node-1", since_unix = 100L },
+            new { url = $"https://{EtcdContainerFixture.ManagedNodeName}:8080", instance = EtcdContainerFixture.ManagedNodeName, since_unix = 100L },
         });
 
         var store = new DiscoveryStore();
@@ -58,7 +58,8 @@ public class DiscoveryIntegrationTests
 
         result.IsSuccess.Should().BeTrue();
         store.Current.Should().ContainSingle().Which.Should().Be(
-            new WorkerEndpoint("etcd-node-1", "https://etcd-node-1:8080", 100));
+            new WorkerEndpoint(EtcdContainerFixture.ManagedNodeName,
+                $"https://{EtcdContainerFixture.ManagedNodeName}:8080", 100));
         first.DiscoveryCalls.Should().Be(1);
         second.DiscoveryCalls.Should().Be(1);
     }
@@ -73,7 +74,7 @@ public class DiscoveryIntegrationTests
         agent.DiscoveryStatusCode = 200;
         agent.DiscoveryBody = JsonSerializer.Serialize(new[]
         {
-            new { url = agent.Url, instance = "etcd-node-1", since_unix = 1L },
+            new { url = agent.Url, instance = EtcdContainerFixture.ManagedNodeName, since_unix = 1L },
         });
 
         var store = new DiscoveryStore();
@@ -97,12 +98,12 @@ public class DiscoveryIntegrationTests
         agent.DiscoveryStatusCode = 200;
         agent.DiscoveryBody = JsonSerializer.Serialize(new[]
         {
-            new { url = agent.Url, instance = "etcd-node-1", since_unix = 2L },
+            new { url = agent.Url, instance = EtcdContainerFixture.ManagedNodeName, since_unix = 2L },
         });
         var third = await poller.PollOnceAsync(TestContext.Current.CancellationToken);
         third.IsSuccess.Should().BeTrue();
         store.Current.Should().ContainSingle().Which.Should().Be(
-            new WorkerEndpoint("etcd-node-1", agent.Url, 2));
+            new WorkerEndpoint(EtcdContainerFixture.ManagedNodeName, agent.Url, 2));
         agent.DiscoveryCalls.Should().Be(3);
     }
 }

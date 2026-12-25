@@ -1,9 +1,11 @@
 using System.Text.Json;
 using System.Net;
+using System.Globalization;
 using DotNet.Testcontainers.Builders;
 using DotNet.Testcontainers.Containers;
 using DotNet.Testcontainers.Networks;
 using DataCluster.EtcdNode.Core.Etcd;
+using DataCluster.EtcdNode.Core.Membership;
 using DataCluster.Shared.Etcd.Client;
 using Xunit;
 
@@ -38,6 +40,12 @@ public sealed class EtcdNodeServicesEnvironment : IAsyncLifetime
     public string ObjectPrefix => $"etcdn-svc-{RunTag}";
     public string NetworkName => $"{ObjectPrefix}-net";
     public string NodeName(int index) => $"{ObjectPrefix}-node{index}";
+
+    // Идентификатор установки (4 hex) для валидных managed-имён в SAN рига.
+    public ushort InstallationId { get; } = ushort.Parse(
+        Guid.NewGuid().ToString("N")[..4], NumberStyles.HexNumber, CultureInfo.InvariantCulture);
+
+    public string InstallationIdHex => InstallationId.ToString("x4", CultureInfo.InvariantCulture);
 
     private readonly INetwork _network;
     private readonly IContainer?[] _nodes = new IContainer?[4];
@@ -130,8 +138,10 @@ public sealed class EtcdNodeServicesEnvironment : IAsyncLifetime
         (ApiCaPem, ApiCaKeyPem) = Api.TestPki.GenerateCa("etcdnode-services-it");
         (ServerCertPem, ServerKeyPem) = Api.TestPki.IssueCertificate(
             ApiCaPem, ApiCaKeyPem, NodeName(1),
-            NodeName(2), NodeName(3), "etcd-node-1", "etcd-node-2", "etcd-node-3",
-            "etcd-seed", "localhost");
+            NodeName(2), NodeName(3), "etcd-seed", "localhost",
+            EtcdNodeName.Format(InstallationId, 1),
+            EtcdNodeName.Format(InstallationId, 2),
+            EtcdNodeName.Format(InstallationId, 3));
         (ClientCertPem, ClientKeyPem) = Api.TestPki.IssueCertificate(
             ApiCaPem, ApiCaKeyPem, "panel");
         (EtcdNodeClientCertPem, EtcdNodeClientKeyPem) =
@@ -240,6 +250,7 @@ public sealed class EtcdNodeServicesEnvironment : IAsyncLifetime
     private async Task SeedSettingsAsync(CancellationToken ct)
     {
         var put = async (string key, string value) => await Gateway.PutAsync(Endpoint, key, value, null, ct);
+        await put(SettingsKeys.InstallationId, InstallationIdHex);
         await put(SettingsKeys.Mode, "docker");
         await put(SettingsKeys.DockerHostName(0), "local");
         await put(SettingsKeys.DockerHostEndpoint(0), "unix:///var/run/docker.sock");

@@ -405,12 +405,17 @@ public sealed class MembershipProcess(
         => error is EtcdHttpException http
            && http.Body.Contains("member not found", StringComparison.OrdinalIgnoreCase);
 
-    // Transient: любая не-HTTP ошибка (транспорт/таймаут/резолв лидера) и
-    // EtcdHttpException 408/429/5xx (кроме «member not found»); прочий 4xx —
+    // Transient: любая не-HTTP ошибка (транспорт/таймаут/резолв лидера),
+    // EtcdHttpException 408/429/5xx (кроме «member not found») и ответ etcd об
+    // отстающем learner при promote — «not-in-sync» либо фактический текст
+    // etcd 3.5.21 «can only promote a learner member which is in sync with
+    // leader» (статус не ограничивает, в т.ч. HTTP 400); прочий 4xx —
     // постоянный отказ etcd.
     private static bool IsTransientMemberError(Exception error)
         => error is not EtcdHttpException http
-           || http.StatusCode is 408 or 429 or >= 500;
+           || http.StatusCode is 408 or 429 or >= 500
+           || http.Body.Contains("not-in-sync", StringComparison.OrdinalIgnoreCase)
+           || http.Body.Contains("in sync with leader", StringComparison.OrdinalIgnoreCase);
 
     // Reconcile-чистка (takeover-доводка): /etcd/nodes/<n>/{state,placed_on} и
     // /etcd/nodes/used/<name> (имя из used по <n>), у которых НЕТ члена в составе

@@ -1,3 +1,4 @@
+using DataCluster.EtcdNode.Core.Membership;
 using Xunit;
 
 namespace DataCluster.EtcdNode.IntegrationTests;
@@ -8,19 +9,20 @@ public sealed class SharedContourIsolationTests(EtcdNodeEnvironment env)
     // N25/N27/N42: чужой контейнер и том etcd-node-* в другой сети (label etcdnode=member)
     // не сироты общего контура и не сносятся (у агентов общего контура нет docker-доступа;
     // production orphan-cleanup глобален по канону и в общем контуре не исполняется).
-    // N43: sentinel — КАНОНИЧЕСКИЙ managed-объект etcd-node-<k> с большим числовым k
-    // (100000 + hex(RunTag[..6])): production-парсер OrphanCleanupAsync/int.TryParse
-    // признаёт его managed-узлом, но k уникален на прогон и не пересекается с реальными
-    // k малого диапазона (1..7); уборка в finally — только own созданное (флаги + label).
+    // N43: sentinel — КАНОНИЧЕСКИЙ managed-объект etcd-node-<i>-<n> с общим <i>
+    // контура и уникальным <n> из RunTag: production-парсер OrphanCleanupAsync
+    // признаёт его managed-узлом, но <n> уникален на прогон; уборка в finally —
+    // только own созданное (флаги + label).
     [Fact]
     public async Task ForeignContourObjects_InOtherNetwork_AreNotRemovedBySharedContour()
     {
         var ct = TestContext.Current.CancellationToken;
         var suffix = env.RunTag;
-        var sentinelK = 100000 + Convert.ToInt32(suffix[..6], 16); // 100000..16877515, не 1..7
         var foreignNetwork = $"foreign-{suffix}";
-        var sentinelName = $"etcd-node-{sentinelK}";
-        var sentinelVolume = $"etcd-node-{sentinelK}-data";
+        var sentinelName = EtcdNodeName.Format(env.InstallationId,
+            ulong.Parse(suffix + "00000000", System.Globalization.NumberStyles.HexNumber,
+                System.Globalization.CultureInfo.InvariantCulture));
+        var sentinelVolume = $"{sentinelName}-data";
         var createdNetwork = false;
         var createdContainer = false;
         var createdVolume = false;

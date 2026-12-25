@@ -25,6 +25,15 @@ namespace DataCluster.AdminPanel.IntegrationTests;
 public sealed class EtcdContainerFixture : IAsyncLifetime
 {
     private const string EtcdTestPassword = "it-adminpanel-etcd-pw-4b7d92";
+
+    // Валидное managed-имя etcd-node-<i>-<n> с общим <i> = 00a3 и 16-hex <n>.
+    public const string ManagedNodeName = "etcd-node-00a3-7f3c9a21b4e60d58";
+    public static readonly string[] ManagedNodeIds =
+        ["7f3c9a21b4e60d58", "8f3c9a21b4e60d58", "9f3c9a21b4e60d58"];
+
+    public static string ManagedNodeNameAt(int index)
+        => "etcd-node-00a3-" + ManagedNodeIds[index];
+
     private readonly IContainer _container;
     private readonly EtcdGateway _gateway = CreateGateway();
     private readonly Dictionary<string, string> _keys = new(StringComparer.Ordinal);
@@ -50,7 +59,9 @@ public sealed class EtcdContainerFixture : IAsyncLifetime
 
         (CaPem, CaKeyPem) = TestPki.GenerateCa();
         (ServerCertPem, ServerKeyPem) = TestPki.Issue(
-            CaPem, CaKeyPem, "etcdnode", TestPki.ServerAuth, "etcd-node-1", "etcd-seed", "localhost");
+            CaPem, CaKeyPem, "etcdnode", TestPki.ServerAuth,
+            ManagedNodeNameAt(0), ManagedNodeNameAt(1), ManagedNodeNameAt(2),
+            "etcd-seed", "localhost");
         (ClientCertPem, ClientKeyPem) = TestPki.Issue(
             CaPem, CaKeyPem, "adminpanel", TestPki.ClientAuth, "adminpanel");
         (PanelCertPem, PanelKeyPem) = TestPki.SelfSignedPanel("datacluster-panel");
@@ -202,14 +213,16 @@ public sealed class EtcdContainerFixture : IAsyncLifetime
     {
         var now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
         await PutAsync("/etcd/config", $$"""{"nodes":3,"created_unix":{{now}}}""");
-        for (var k = 1; k <= 3; k++)
+        for (var k = 0; k < 3; k++)
         {
-            await PutAsync($"/etcd/nodes/{k}/state", "RUNNING");
-            await PutAsync($"/etcd/nodes/{k}/placed_on", "local");
+            var nodeId = ManagedNodeIds[k];
+            await PutAsync($"/etcd/nodes/{nodeId}/state", "RUNNING");
+            await PutAsync($"/etcd/nodes/{nodeId}/placed_on", "local");
+            await PutAsync($"/etcd/nodes/used/{ManagedNodeNameAt(k)}", nodeId);
         }
 
-        await PutAsync("/etcd/api/etcd-node-1",
-            """{"url":"https://etcd-node-1:8080","instance":"etcd-node-1","since_unix":1759330000}""");
+        await PutAsync($"/etcd/api/{ManagedNodeName}",
+            $$"""{"url":"https://{{ManagedNodeName}}:8080","instance":"{{ManagedNodeName}}","since_unix":1759330000}""");
         await PutAsync("/etcd/snapshots",
             """{"state":"OK","last_uploaded_unix":1759330000,"last_object":"etcd/snapshot.db","last_sha256":"abc","size_bytes":2048,"interval_min":60}""");
         await PutAsync("/workers/api_tls/etcdnode", JsonSerializer.Serialize(new
@@ -339,7 +352,7 @@ public sealed class PanelFactory(string agentUrl, EtcdContainerFixture fixture)
             services.RemoveAll<IHostedService>();
             services.RemoveAll<IDiscoveryStore>();
             var discovery = new DiscoveryStore();
-            discovery.Replace([new WorkerEndpoint("etcd-node-1", agentUrl, 1759330000)]);
+            discovery.Replace([new WorkerEndpoint(EtcdContainerFixture.ManagedNodeName, agentUrl, 1759330000)]);
             services.AddSingleton<IDiscoveryStore>(discovery);
         });
     }

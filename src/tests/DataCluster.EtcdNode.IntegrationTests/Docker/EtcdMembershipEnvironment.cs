@@ -1,5 +1,9 @@
+using System.Buffers.Binary;
+using System.Globalization;
+using System.Security.Cryptography;
 using System.Text;
 using Amazon.S3;
+using DataCluster.EtcdNode.Core.Etcd;
 using DotNet.Testcontainers.Builders;
 using DotNet.Testcontainers.Containers;
 using DotNet.Testcontainers.Networks;
@@ -25,6 +29,14 @@ public sealed class EtcdMembershipEnvironment : IAsyncLifetime
 {
     // Уникальный тег прогона: имя сети уникально на каждый запуск.
     public string RunTag { get; } = Guid.NewGuid().ToString("N")[..8];
+
+    // Идентификатор установки (16 бит, 4 строчных hex) на прогон: харнесс в
+    // роли seed публикует его в /settings/etcdnode/installationId ДО доводки
+    // состава, все managed-имена строятся с этим <i> (00-etcd-contract.md §5).
+    public ushort InstallationId { get; } = BinaryPrimitives.ReadUInt16BigEndian(
+        RandomNumberGenerator.GetBytes(2));
+
+    public string InstallationIdHex => InstallationId.ToString("x4", CultureInfo.InvariantCulture);
 
     // Тестовый пароль харнесса (константа — живёт только в харнессе и памяти
     // тестируемых агентов; спека §6.1; значение не логируется).
@@ -88,6 +100,7 @@ public sealed class EtcdMembershipEnvironment : IAsyncLifetime
         Endpoint = $"http://localhost:{_etcd.GetMappedPublicPort(2379)}";
         await WaitReadyAsync(ct);
         await EnableAuthAsync(ct);
+        await WriteInstallationIdAsync(ct);
     }
 
     // Харнесс в роли seed (10-etcd-auth.md §3 «тестовый харнесс»): учётка root
@@ -101,6 +114,16 @@ public sealed class EtcdMembershipEnvironment : IAsyncLifetime
         grant.IsSuccess.Should().BeTrue(grant.Error?.Message);
         var enable = await Gateway.AuthEnableAsync(Endpoint, ct);
         enable.IsSuccess.Should().BeTrue(enable.Error?.Message);
+    }
+
+    // Харнесс в роли seed (00-etcd-contract.md §5): идентификатор установки
+    // пишется на прогон один раз; повторный seed с сохранёнными данными его
+    // не перезаписывает (txn NotExists в production, здесь — прямой Put до старта).
+    private async Task WriteInstallationIdAsync(CancellationToken ct)
+    {
+        var put = await Gateway.PutAsync(
+            Endpoint, SettingsKeys.InstallationId, InstallationIdHex, lease: null, ct);
+        put.IsSuccess.Should().BeTrue(put.Error?.Message);
     }
 
     public async ValueTask DisposeAsync()
@@ -147,7 +170,10 @@ public sealed class EtcdMembershipEnvironment : IAsyncLifetime
         // (канон изоляции; порядок — лучшее усилие, падение dispose
         // сети/контейнера валит тест — это ассерт чистоты окружения).
         if (Endpoint.Length > 0)
+        {
             await Gateway.DeleteAsync(Endpoint, TestPrefix, prefix: true, CancellationToken.None);
+            await Gateway.DeleteAsync(Endpoint, SettingsKeys.InstallationId, prefix: false, CancellationToken.None);
+        }
         _http.Dispose();
         await _etcd.DisposeAsync();
         if (_ownS3 is { } ownS3)
@@ -202,6 +228,7 @@ public sealed class EtcdMembershipEnvironment : IAsyncLifetime
         Endpoint = $"http://localhost:{_etcd.GetMappedPublicPort(2379)}";
         await WaitReadyAsync(ct);
         await EnableAuthAsync(ct);
+        await WriteInstallationIdAsync(ct);
     }
 
     // ownS3-нода (лениво): контейнер owns3:dev в сети контура, порт 9000 —

@@ -65,7 +65,7 @@ public class AdminPanelApiIntegrationTests(EtcdContainerFixture fixture)
             (await effective.Content.ReadAsStringAsync(ct)).Should().Contain("\"source\":\"etcd\"");
             agent.AdminPanel.Routes.Should().Contain("GET /api/admin-panel/config");
 
-            var restart = await client.PostAsync("/api/workers/etcdnode/etcd-node-1/restart", null, ct);
+            var restart = await client.PostAsync($"/api/workers/etcdnode/{EtcdContainerFixture.ManagedNodeName}/restart", null, ct);
             restart.StatusCode.Should().Be(HttpStatusCode.NotFound);
         }
         catch

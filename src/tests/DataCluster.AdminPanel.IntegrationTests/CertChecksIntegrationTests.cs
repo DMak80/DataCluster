@@ -21,7 +21,7 @@ public class CertChecksIntegrationTests(EtcdContainerFixture fixture) : IClassFi
             await using var agent = await FakeEtcdNodeAgent.StartAsync(
                 fixture.ServerCertPem, fixture.ServerKeyPem, fixture.CaPem, new FakeAdminPanelBackend(fixture.Keys));
             var discovery = new DiscoveryStore();
-            discovery.Replace([new WorkerEndpoint("etcd-node-1", agent.Url, 1759330000)]);
+            discovery.Replace([new WorkerEndpoint(EtcdContainerFixture.ManagedNodeName, agent.Url, 1759330000)]);
             using var provider = PanelApiTestKit.Provider(fixture.ClientCertPem, fixture.ClientKeyPem, fixture.CaPem);
             var gateway = PanelApiTestKit.Gateway(discovery, provider);
             var data = new AdminPanelDataGateway(gateway);

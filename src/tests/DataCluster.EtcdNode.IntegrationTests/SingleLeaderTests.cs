@@ -14,13 +14,13 @@ public sealed class SingleLeaderTests(EtcdNodeLiveLeaderEnvironment env)
     public async Task OneLeaderAgent_RunsMembershipAndSnapshots_NoSecondLeaderClaim()
     {
         var ct = TestContext.Current.CancellationToken;
-        var managedKs = new List<int>();
+        var managedNames = new List<string>();
         try
         {
             // S3-цель есть — слепок лидера выгружается (state=OK).
             await env.SeedEtcdBackupClusterAsync();
             // Декларация N=2: живой лидер-агент (владелец /etcd/leader) сам
-            // создаёт два managed-контейнера etcd-node-<k> с полной конфигурацией
+            // создаёт два managed-контейнера etcd-node-<i>-<n> с полной конфигурацией
             // и порт-диапазоном из динамического окна (N11).
             var put = await env.PutAsync(EtcdDomainKeys.ConfigKey,
                 EtcdConfigJson.Serialize(2, DateTimeOffset.UtcNow.ToUnixTimeSeconds()));
@@ -37,14 +37,15 @@ public sealed class SingleLeaderTests(EtcdNodeLiveLeaderEnvironment env)
                     var members = await env.Gateway.MemberListAsync(env.Endpoint, ct);
                     if (members.IsSuccess)
                     {
-                        var (managed, _) = EtcdContourMembers.Build(members.Value);
-                        managedKs = managed.Where(m => m.K is >= 1 and <= 7).Select(m => m.K).Distinct().ToList();
+                        var used = await UsedNamesAsync(env, ct);
+                        var (managed, _) = EtcdContourMembers.Build(members.Value, used, env.InstallationId);
+                        managedNames = managed.Select(m => m.NodeId).Distinct().ToList();
                         if (managed.Count >= 2 && managed.All(m => !m.Member.IsLearner))
                         {
                             var statesOk = true;
-                            foreach (var k in managedKs)
+                            foreach (var nodeId in managedNames)
                             {
-                                var st = await env.GetAsync(EtcdDomainKeys.StateKey(k));
+                                var st = await env.GetAsync(EtcdDomainKeys.StateKey(nodeId));
                                 if (st.Value?.Value.Trim('"') != ManagedNodeStates.Running) statesOk = false;
                             }
                             if (statesOk) { converged = true; break; }
@@ -54,30 +55,39 @@ public sealed class SingleLeaderTests(EtcdNodeLiveLeaderEnvironment env)
                 }
             }
             converged.Should().BeTrue(
-                $"live leader agent did not converge membership to N=2 within 3 steps of 30 s (managed ks: {string.Join(",", managedKs)})");
+                $"live leader agent did not converge membership to N=2 within 3 steps of 30 s (managed node ids: {string.Join(",", managedNames)})");
 
             var finalMembers = await env.Gateway.MemberListAsync(env.Endpoint, ct);
-            var (finalManaged, _) = EtcdContourMembers.Build(finalMembers.Value);
+            var (finalUsed, finalNodes) = await ReadNodesAsync(env, ct);
+            var (finalManaged, _) = EtcdContourMembers.Build(finalMembers.Value, finalUsed, env.InstallationId);
             finalManaged.Should().HaveCountGreaterThanOrEqualTo(2, "the live leader agent reconciled membership to N=2");
             finalManaged.Should().OnlyContain(m => !m.Member.IsLearner);
-            finalManaged.Select(m => m.Member.Name).Should().OnlyContain(n => n != null && n.StartsWith("etcd-node-", StringComparison.Ordinal));
-            managedKs = finalManaged.Select(m => m.K).ToList();
+            finalManaged.Should().OnlyContain(m => IsOwnManagedName(m.Name));
+            finalManaged.Select(m => m.NodeId).Should().OnlyHaveUniqueItems();
+            foreach (var m in finalManaged)
+            {
+                finalNodes.Should().Contain(n => n.NodeId == m.NodeId
+                    && n.State == ManagedNodeStates.Running && n.PlacedOn != null && n.PlacedOn.Length > 0);
+                finalUsed.Should().Contain(u => u.Name == m.Name && u.NodeId == m.NodeId
+                    && u.ModRevision == m.CreatedRevision);
+            }
+            managedNames = finalManaged.Select(m => m.Name).ToList();
             // N24/N8: managed-узлы НЕ публикуют портов на хост (только
             // внутренняя docker-сеть): PortBindings и NetworkSettings.Ports пусты.
-            foreach (var k in managedKs)
+            foreach (var name in managedNames)
             {
                 var bindings = await env.DockerCliAsync(
-                    $"inspect --format \"{{{{len .HostConfig.PortBindings}}}}\" etcd-node-{k}");
+                    $"inspect --format \"{{{{len .HostConfig.PortBindings}}}}\" {name}");
                 bindings.Trim().Should().Be("0",
-                    $"etcd-node-{k} must not publish any host ports (HostConfig.PortBindings)");
+                    $"{name} must not publish any host ports (HostConfig.PortBindings)");
                 var portsJson = await env.DockerCliAsync(
-                    $"inspect --format \"{{{{json .NetworkSettings.Ports}}}}\" etcd-node-{k}");
+                    $"inspect --format \"{{{{json .NetworkSettings.Ports}}}}\" {name}");
                 portsJson.Trim().Should().NotContain("HostPort",
-                    $"etcd-node-{k} must have no published host ports (NetworkSettings.Ports): {portsJson.Trim()}");
+                    $"{name} must have no published host ports (NetworkSettings.Ports): {portsJson.Trim()}");
                 var restartPolicy = (await env.DockerCliAsync(
-                    $"inspect --format \"{{{{.HostConfig.RestartPolicy.Name}}}}\" etcd-node-{k}")).Trim();
+                    $"inspect --format \"{{{{.HostConfig.RestartPolicy.Name}}}}\" {name}")).Trim();
                 restartPolicy.Should().BeOneOf(new[] { "", "no" },
-                    $"managed etcd-node-{k} must have no docker restart policy (06-node-supervision.md §5)");
+                    $"managed {name} must have no docker restart policy (06-node-supervision.md §5)");
             }
 
             // Один клейм /etcd/leader; его держатель — агент одного из узлов
@@ -113,7 +123,8 @@ public sealed class SingleLeaderTests(EtcdNodeLiveLeaderEnvironment env)
             {
                 var list = await env.Gateway.MemberListAsync(env.Endpoint, ct);
                 if (!list.IsSuccess) { await Task.Delay(500, ct); continue; }
-                var (managed, _) = EtcdContourMembers.Build(list.Value);
+                var used = await UsedNamesAsync(env, ct);
+                var (managed, _) = EtcdContourMembers.Build(list.Value, used, env.InstallationId);
                 if (managed.Count == 0) break;
                 foreach (var m in managed)
                     await env.Gateway.MemberRemoveAsync(env.Endpoint, m.Member.Id, ct);
@@ -121,7 +132,8 @@ public sealed class SingleLeaderTests(EtcdNodeLiveLeaderEnvironment env)
             }
             var afterRemoval = await env.Gateway.MemberListAsync(env.Endpoint, ct);
             afterRemoval.IsSuccess.Should().BeTrue(afterRemoval.Error?.Message);
-            var (leftManaged, _) = EtcdContourMembers.Build(afterRemoval.Value);
+            var (leftUsed, _) = await ReadNodesAsync(env, ct);
+            var (leftManaged, _) = EtcdContourMembers.Build(afterRemoval.Value, leftUsed, env.InstallationId);
             leftManaged.Should().BeEmpty("managed members must be removed from raft before container cleanup (N20)");
             await env.CleanupOwnManagedObjectsAsync(ct);
             await env.Gateway.DeleteAsync(env.Endpoint, EtcdDomainKeys.WorkKey, prefix: false, ct);
@@ -185,4 +197,20 @@ public sealed class SingleLeaderTests(EtcdNodeLiveLeaderEnvironment env)
                 .Should().BeTrue("etcd of the stopped-then-restarted external node is reachable again on the fresh mapped port");
         }
     }
+
+    private static async Task<(IReadOnlyList<EtcdNodesParser.UsedName> Used, IReadOnlyList<EtcdNodesParser.ManagedNodeState> Nodes)> ReadNodesAsync(
+        EtcdNodeLiveLeaderEnvironment env, CancellationToken ct)
+    {
+        var range = await env.Gateway.RangeAsync(env.Endpoint, EtcdDomainKeys.NodesPrefix, ct);
+        range.IsSuccess.Should().BeTrue(range.Error?.Message);
+        var kvs = range.Value ?? [];
+        return (EtcdNodesParser.ParseUsed(kvs), EtcdNodesParser.Parse(kvs));
+    }
+
+    private static async Task<IReadOnlyList<EtcdNodesParser.UsedName>> UsedNamesAsync(
+        EtcdNodeLiveLeaderEnvironment env, CancellationToken ct)
+        => (await ReadNodesAsync(env, ct)).Used;
+
+    private bool IsOwnManagedName(string name)
+        => EtcdNodeName.TryParse(name, out var parts) && parts.InstallationId == env.InstallationId;
 }

@@ -233,7 +233,8 @@ public sealed class EtcdSettingsEnvironment : IAsyncLifetime
         await put($"{k}etcdnode/snapshots/retentionObjects", "3");
         await put($"{k}etcdnode/snapshots/maintenanceIntervalMin", "60");
         var caField = withClientCa
-            ? $",\"client_ca_pem\":{System.Text.Json.JsonSerializer.Serialize(ApiCaPem)}"
+            ? $",\"client_ca_pem\":{System.Text.Json.JsonSerializer.Serialize(ApiCaPem)},"
+              + $"\"client_ca_key_pem\":{System.Text.Json.JsonSerializer.Serialize(ApiCaKeyPem)}"
             : "";
         await Gateway.PutAsync(Endpoint, EtcdDomainKeys.CertKey,
             $"{{\"cert_pem\":{System.Text.Json.JsonSerializer.Serialize(ServerCertPem)}," +

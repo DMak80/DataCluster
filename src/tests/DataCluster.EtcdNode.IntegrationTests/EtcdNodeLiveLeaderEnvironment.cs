@@ -1,9 +1,14 @@
+using System.Buffers.Binary;
+using System.Globalization;
 using System.Net;
+using System.Security.Cryptography;
 using System.Text;
 using Amazon.S3;
 using DotNet.Testcontainers.Builders;
 using DotNet.Testcontainers.Containers;
 using DotNet.Testcontainers.Networks;
+using DataCluster.EtcdNode.Core.Etcd;
+using DataCluster.EtcdNode.Core.Membership;
 using Xunit;
 
 namespace DataCluster.EtcdNode.IntegrationTests;
@@ -12,7 +17,7 @@ namespace DataCluster.EtcdNode.IntegrationTests;
 // (bind /var/run/docker.sock), полной конфигурацией ETCDNODE_* и уникальными
 // на прогон именами node1-{RunTag}.. (совпадают с ETCDNODE_NODE_NAME и network
 // alias). Используется SingleLeaderTests: живой лидер исполняет и доводку
-// состава (создаёт managed-контейнеры etcd-node-<k>), и DR-слепки.
+// состава (создаёт managed-контейнеры etcd-node-<i>-<n>), и DR-слепки.
 // Production orphan-cleanup глобален по канону (N27), поэтому до старта —
 // fail-fast проверка отсутствия чужих etcd-node-* контейнеров/томов на хосте.
 // Аутентификация (задача 9, паттерн п.1; ответ 8.1): после готовности контура
@@ -23,6 +28,13 @@ namespace DataCluster.EtcdNode.IntegrationTests;
 public sealed class EtcdNodeLiveLeaderEnvironment : IAsyncLifetime
 {
     public string RunTag { get; } = Guid.NewGuid().ToString("N")[..8];
+
+    // Идентификатор установки (16 бит, 4 hex) на прогон: харнесс в роли seed
+    // публикует его в /settings/etcdnode/installationId до доводки состава.
+    public ushort InstallationId { get; } = BinaryPrimitives.ReadUInt16BigEndian(
+        RandomNumberGenerator.GetBytes(2));
+
+    public string InstallationIdHex => InstallationId.ToString("x4", CultureInfo.InvariantCulture);
 
     // Тестовый пароль харнесса (константа — живёт только в харнессе и памяти
     // агентов; спека §6.1; значение не логируется).
@@ -206,7 +218,10 @@ public sealed class EtcdNodeLiveLeaderEnvironment : IAsyncLifetime
         await EnsureEtcdNodeImageAsync(ct);
         (ApiCaPem, ApiCaKeyPem) = Api.TestPki.GenerateCa("etcdnode-live-api");
         (ServerCertPem, ServerKeyPem) = Api.TestPki.IssueCertificate(ApiCaPem, ApiCaKeyPem, _names[0],
-            new[] { _names[1], _names[2], "etcd-node-1", "etcd-node-2", "etcd-node-3", "etcd-seed" });
+            new[] { _names[1], _names[2], "etcd-seed",
+                EtcdNodeName.Format(InstallationId, 1),
+                EtcdNodeName.Format(InstallationId, 2),
+                EtcdNodeName.Format(InstallationId, 3) });
         (ClientCertPem, ClientKeyPem) = Api.TestPki.IssueCertificate(ApiCaPem, ApiCaKeyPem, "panel");
         (EtcdNodeClientCertPem, EtcdNodeClientKeyPem) =
             Api.TestPki.IssueCertificate(ApiCaPem, ApiCaKeyPem, "etcdnode");
@@ -290,11 +305,12 @@ public sealed class EtcdNodeLiveLeaderEnvironment : IAsyncLifetime
     }
 
     // Посев ветки настроек контура (значения env-шаблона узлов) и ключа
-    // /workers/api_tls/etcdnode (серверный серт + client_ca_pem).
+    // /workers/api_tls/etcdnode (серверный серт + client_ca_pem/client_ca_key_pem).
     private async Task SeedContourSettingsAsync(CancellationToken ct)
     {
         var put = (string key, string value)
             => Gateway.PutAsync(Endpoint, key, value, null, ct);
+        await put(SettingsKeys.InstallationId, InstallationIdHex);
         await put(DataCluster.EtcdNode.Core.Etcd.SettingsKeys.Mode, "docker");
         await put(DataCluster.EtcdNode.Core.Etcd.SettingsKeys.DockerHostName(0), "local");
         await put(DataCluster.EtcdNode.Core.Etcd.SettingsKeys.DockerHostEndpoint(0), "unix:///var/run/docker.sock");
@@ -321,6 +337,7 @@ public sealed class EtcdNodeLiveLeaderEnvironment : IAsyncLifetime
                 cert_pem = ServerCertPem,
                 key_pem = ServerKeyPem,
                 client_ca_pem = ApiCaPem,
+                client_ca_key_pem = ApiCaKeyPem,
                 updated_unix = DateTimeOffset.UtcNow.ToUnixTimeSeconds(),
                 updated_by = "it-live",
             }), null, ct);
@@ -331,6 +348,7 @@ public sealed class EtcdNodeLiveLeaderEnvironment : IAsyncLifetime
         if (_node1 is not null && _node2 is not null && _node3 is not null)
         {
             await Gateway.DeleteAsync(Endpoint, "/etcd/", prefix: true, CancellationToken.None);
+            await Gateway.DeleteAsync(Endpoint, "/settings/", prefix: true, CancellationToken.None);
             await Gateway.DeleteAsync(Endpoint, "/s3/clusters/", prefix: true, CancellationToken.None);
             await Gateway.DeleteAsync(Endpoint, "/workers/api_tls/etcdnode", prefix: false, CancellationToken.None);
         }
@@ -409,34 +427,35 @@ public sealed class EtcdNodeLiveLeaderEnvironment : IAsyncLifetime
     public Task<string> DockerCliAsync(string args) => DockerAsync(args, okWhenMissing: false);
 
     // Own-only уборка managed-объектов live-leader теста (N4/N20): только
-    // контейнеры, подключённые к НАШЕЙ сети NetworkName, с именем etcd-node-<k>;
-    // тома — только для найденных k; ошибки не проглатываются молча — после
+    // контейнеры, подключённые к НАШЕЙ сети NetworkName, с именем
+    // etcd-node-<i>-<n> и <i> == InstallationId; тома — только для найденных
+    // имён; ошибки не проглатываются молча — после
     // удаления проверяется отсутствие своих контейнеров/томов.
     public async Task CleanupOwnManagedObjectsAsync(CancellationToken ct)
     {
         var filter = $"ps -a --filter network={NetworkName} --filter name=etcd-node- --format \"{{{{.Names}}}}\"";
         var names = await DockerAsync(filter, okWhenMissing: true);
-        var ownKs = new HashSet<int>();
+        var ownNames = new HashSet<string>(StringComparer.Ordinal);
         foreach (var name in names.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
         {
-            var m = System.Text.RegularExpressions.Regex.Match(name, @"^etcd-node-(\d+)$");
-            if (!m.Success) continue;
-            ownKs.Add(int.Parse(m.Groups[1].Value, System.Globalization.CultureInfo.InvariantCulture));
+            if (!EtcdNodeName.TryParse(name, out var parts) || parts.InstallationId != InstallationId)
+                continue;
+            ownNames.Add(parts.Name);
             await DockerAsync($"rm -f {name}", okWhenMissing: true);
         }
-        foreach (var k in ownKs)
+        foreach (var nodeName in ownNames)
         {
-            foreach (var vol in new[] { $"etcd-node-{k}-data", $"etcd-node-{k}-snapshots" })
+            foreach (var vol in new[] { $"{nodeName}-data", $"{nodeName}-snapshots" })
                 await DockerAsync($"volume rm {vol}", okWhenMissing: true);
         }
         var remaining = await DockerAsync(filter, okWhenMissing: true);
         remaining.Trim().Should().BeEmpty($"own managed containers of {NetworkName} must be removed");
-        foreach (var k in ownKs)
+        foreach (var nodeName in ownNames)
         {
-            (await DockerAsync($"volume inspect etcd-node-{k}-data", okWhenMissing: true))
-                .Trim().Should().BeEmpty($"etcd-node-{k}-data must be removed");
-            (await DockerAsync($"volume inspect etcd-node-{k}-snapshots", okWhenMissing: true))
-                .Trim().Should().BeEmpty($"etcd-node-{k}-snapshots must be removed");
+            (await DockerAsync($"volume inspect {nodeName}-data", okWhenMissing: true))
+                .Trim().Should().BeEmpty($"{nodeName}-data must be removed");
+            (await DockerAsync($"volume inspect {nodeName}-snapshots", okWhenMissing: true))
+                .Trim().Should().BeEmpty($"{nodeName}-snapshots must be removed");
         }
     }
 

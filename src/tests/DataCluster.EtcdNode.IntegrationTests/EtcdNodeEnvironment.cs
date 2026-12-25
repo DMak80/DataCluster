@@ -1,10 +1,14 @@
+using System.Buffers.Binary;
+using System.Globalization;
 using System.Net;
+using System.Security.Cryptography;
 using System.Text;
 using Amazon.S3;
 using DotNet.Testcontainers.Builders;
 using DotNet.Testcontainers.Containers;
 using DotNet.Testcontainers.Networks;
 using DataCluster.EtcdNode.Core;
+using DataCluster.EtcdNode.Core.Membership;
 using Xunit;
 
 namespace DataCluster.EtcdNode.IntegrationTests;
@@ -31,6 +35,13 @@ public sealed class EtcdNodeEnvironment : IAsyncLifetime
 {
     // Уникальный тег прогона: имена сети/томов уникальны на каждый запуск.
     public string RunTag { get; } = Guid.NewGuid().ToString("N")[..8];
+
+    // Идентификатор установки (4 hex) общего контура: задаёт общий <i> для
+    // валидных managed-имён в SAN и sentinel-объектах изоляции.
+    public ushort InstallationId { get; } = BinaryPrimitives.ReadUInt16BigEndian(
+        RandomNumberGenerator.GetBytes(2));
+
+    public string InstallationIdHex => InstallationId.ToString("x4", CultureInfo.InvariantCulture);
 
     // Тестовый пароль харнесса (константа — живёт только в харнессе и памяти
     // агентов; спека §6.1; значение не логируется).
@@ -242,7 +253,10 @@ public sealed class EtcdNodeEnvironment : IAsyncLifetime
         await EnsureEtcdNodeImageAsync(ct);
         (ApiCaPem, ApiCaKeyPem) = Api.TestPki.GenerateCa("etcdnode-it-api");
         (ServerCertPem, ServerKeyPem) = Api.TestPki.IssueCertificate(ApiCaPem, ApiCaKeyPem, "node1",
-            "node2", "node3", "etcd-seed", "etcd-node-1", "etcd-node-2", "etcd-node-3");
+            "node2", "node3", "etcd-seed",
+            EtcdNodeName.Format(InstallationId, 1),
+            EtcdNodeName.Format(InstallationId, 2),
+            EtcdNodeName.Format(InstallationId, 3));
         (ClientCertPem, ClientKeyPem) = Api.TestPki.IssueCertificate(ApiCaPem, ApiCaKeyPem, "panel");
         (EtcdNodeClientCertPem, EtcdNodeClientKeyPem) =
             Api.TestPki.IssueCertificate(ApiCaPem, ApiCaKeyPem, "etcdnode");
