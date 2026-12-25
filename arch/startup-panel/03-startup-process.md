@@ -40,7 +40,7 @@ endpoints — [02-api.md](02-api.md); модуль — [01-module.md](01-module.
 | 6 | `seed-create` | создание и старт контейнера `etcd-seed` (env `ETCDNODE_*` + TLS PEM — состав env, включая `ETCDNODE_BOOTSTRAP_CA_PEM`, — [../etcdnode/01-agent.md](../etcdnode/01-agent.md) §3; сеть формы; docker.sock; временные тома seed'а; ПУБЛИКАЦИЯ API только на host loopback `127.0.0.1:<host-port>:8080`, host-port — динамический свободный; иных host-портов нет; хост-порт выделяет docker эфемерной привязкой `HostIp=127.0.0.1`, `HostPort=""`; фактический порт панель читает из inspect `NetworkSettings.Ports["8080/tcp"]`; привязка 8080 вне `127.0.0.1` — `Failed` шага `etcd-password` без вызова API; отсутствие loopback-привязки — повтор inspect в шаге `etcd-password` до дедлайна, затем `Failed`) | контейнер создан и стартован (start 304 = успех) |
 | 7 | `etcd-password` | вызов `POST /api/etcd/password` к API seed по `https://host.docker.internal:<host-port>/api/etcd/password` через хост-шлюз ([05-deployment.md](05-deployment.md) §2) с бутстрап-клиентским сертом CN `seed`, подписанным временным CA (клиентская сторона mTLS; правила приёма — [../etcdnode/09-api-sections.md](../etcdnode/09-api-sections.md) §4); серверный серт seed проверяется бутстрап-клиентом по CA контура из install-пакета (не по временному CA, системное доверие не используется), имя — `host.docker.internal`; тело и коды — [../etcdnode/07-api.md](../etcdnode/07-api.md) §2; повторный вызов при том же прогоне не требуется: 200 идемпотентен ([../etcdnode/10-etcd-auth.md](../etcdnode/10-etcd-auth.md) §5); дедлайн `nodeBootSec`, опрос `scanIntervalSec`: 200 → `Ok`; 400/409 и любой иной не-200 HTTP-ответ → `Failed` сразу; сетевые/TLS-ошибки без HTTP-ответа и отсутствие фактической loopback-привязки порта в inspect — повтор до дедлайна, исчерпание → `Failed`; `detail` БЕЗ пароля и PEM | HTTP 200 на вызов |
 | 8 | `etcd-init` | ожидание: bootstrap seed'а дошёл до доводки состава | появился первый РАБОТАЮЩИЙ managed-контейнер `etcd-node-*` (bootstrap-запись сделана, лидер доводит состав); дедлайн `nodeBootSec`, опрос `scanIntervalSec` |
-| 9 | `managed-nodes` | ожидание | все N контейнеров `etcd-node-<k>` (k=1..N) Running; дедлайн `nodeBootSec`, опрос `scanIntervalSec` |
+| 9 | `managed-nodes` | ожидание | все N контейнеров с префиксом `etcd-node-` Running (формат managed-имени — [../etcdnode/04-placement.md](../etcdnode/04-placement.md) §2.1); дедлайн `nodeBootSec`, опрос `scanIntervalSec` |
 | 10 | `panel-ready` | ожидание управляемой панели | контейнер `adminpanel` Running И docker-health `healthy`; дедлайн `nodeBootSec`, опрос `scanIntervalSec` |
 | 11 | `seed-exit` | ожидание штатного self-stop seed'а (самовывод seed'а — «вывод и удаление seed» в родительском [README.md](README.md) §1); после остановки контейнера docker порт бутстрап-публикации не транслирует — публикация снимается вместе с остановкой (§3, абзац о публикации) | контейнер `etcd-seed` Exited; дедлайн `nodeBootSec`, опрос `scanIntervalSec` |
 | 12 | `seed-remove` | удаление остановленного контейнера `etcd-seed` и его временных томов | контейнера нет (404 = успех), тома seed'а удалены |
@@ -105,9 +105,10 @@ CA и держит её в памяти до своей остановки. Пр
 - (в) managed-узлы не работают → `Ok` с `detail` «не запущен» и обычный
   прогон с шага `cleanup-repeat`.
 
-Имена шагов-объектов: managed — `etcd-node-<k>` (k=1..N), сеть — из формы
-(дефолт `datacluster-contour`); образ managed/seed — фиксированный
-`datacluster/etcdnode:dev`.
+Имена шагов-объектов: managed — префикс `etcd-node-` (формат —
+[../etcdnode/04-placement.md](../etcdnode/04-placement.md) §2.1; точных
+предсказуемых имён нет), сеть — из формы (дефолт `datacluster-contour`);
+образ managed/seed — фиксированный `datacluster/etcdnode:dev`.
 
 ## 4. Зачистка при ошибке и идемпотентность
 
@@ -118,16 +119,18 @@ CA и держит её в памяти до своей остановки. Пр
 
 1. контейнеры `etcd-seed`, `etcd-node-*` и `adminpanel` (remove force;
    404 = успех);
-2. тома `etcd-node-<k>-data`, `etcd-node-<k>-snapshots` и временные тома
-   seed'а (404 = успех);
+2. тома managed-узлов по префиксу `etcd-node-*` с содержимым `-data`/
+   `-snapshots` и временные тома seed'а (404 = успех);
 3. сеть контура (404 = успех; «active endpoints» — контейнеры уже удалены
    шагом 1).
 
 После зачистки прогон → `Failed` (текст ошибки — `lastError` и `detail`
 упавшего шага). Повторный «Старт» возможен: шаг `cleanup-repeat` идемпотентно
 удаляет остатки, если что-то уцелело. Панель трогает только свои точные
-префиксы (`etcd-seed`, `etcd-node-*`, `etcd-node-<k>-{data,snapshots}`,
-тома seed'а, `adminpanel`, сеть из формы) — чужие объекты docker не затрагиваются.
+префиксы (`etcd-seed`, `etcd-node-*`, тома managed-узлов по префиксу
+`etcd-node-*` с `-data`/`-snapshots`, тома seed'а, `adminpanel`, сеть из формы)
+— чужие объекты docker не затрагиваются; формат managed-имени —
+[../etcdnode/04-placement.md](../etcdnode/04-placement.md) §2.1.
 
 Идемпотентность всех удалений: 404 = успех (объекта уже нет).
 

@@ -45,11 +45,15 @@
 ## 3. SAN серверного серта
 
 - Канонический SAN-набор —
-  [../00-etcd-contract.md](../00-etcd-contract.md) §1; процесс не повторяет
-  перечень, а проверяет покрытие и при перевыпуске строит полный набор.
+   [../00-etcd-contract.md](../00-etcd-contract.md) §1; процесс не повторяет
+   перечень, а проверяет покрытие и при перевыпуске строит полный набор.
 - Фактические DNS-имена членов берутся из member list etcd и добавляются к
-  каноническому набору; дубликаты убираются. Так покрываются managed-узлы
-  сверх канонических `etcd-node-1..7`.
+   каноническому набору; дубликаты убираются. Так покрываются managed-узлы со
+   случайными именами `<name>` ([../04-placement.md](../04-placement.md) §2.1).
+   **Ожидаемое `<name>` нового члена** добавляется к SAN и серт перевыпускается
+   с сохранением `client_ca_pem`/`client_ca_key_pem` и `updated_by:"etcdnode"`
+   **ДО** создания его контейнера (`EnsureServerCertCoversAsync` в A5), чтобы
+   окно handshake нового узла не осталось без SAN.
 
 ## 4. Клиентские серты `/workers/api_tls/clients/<name>`
 
@@ -95,7 +99,7 @@
   серт при старте ([../07-api.md](../07-api.md) §3).
 - Автоматического рестарта нет; применение — `POST /api/etcd/stop` и полная
   замена: managed — полная замена члена/контейнера/новых томов
-  (`member remove` → новый learner с новым `k` → promote), seed/external —
+   (`member remove` → новый learner с новым `<n>`/`<name>` → promote), seed/external —
   владелец, [../05-membership.md](../05-membership.md) §2/§4,
   [../06-node-supervision.md](../06-node-supervision.md) §5,
   [h-node-stop.md](h-node-stop.md) §3; панель stop не вызывает.

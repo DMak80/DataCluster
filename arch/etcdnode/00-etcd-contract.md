@@ -19,11 +19,12 @@
 | Ключ | Формат | Пишет | Читает | Назначение |
 |---|---|---|---|---|
 | `/etcd/config` | JSON `{"nodes":N,"created_unix":T}` | API-обработчик любого агента (`PUT /api/etcd/config`) | каждый агент (в т.ч. seed вне зависимости от лидер-клейма); API-обработчики секций `etcd` и `admin-panel` | декларация числа managed-узлов; 0/отсутствие — только наблюдение (external-контур, стенд) |
-| `/etcd/nodes/<k>/state` | строка `NOT_INITIALIZED\|PROVISIONING\|RUNNING\|UNREACHABLE\|REMOVING` | агент-лидер | агент-лидер; API-обработчик `admin-panel` (`keys`) | жизненный цикл managed-узла |
-| `/etcd/nodes/<k>/placed_on` | строка — имя docker-хоста (Plain — единственный; Swarm — swarm-нода) | агент-лидер | агент-лидер; API-обработчик `admin-panel` (`keys`) | фактическое размещение (после резолва размещения, [04-placement.md](04-placement.md) §4) |
+| `/etcd/nodes/<n>/state` | строка `NOT_INITIALIZED\|PROVISIONING\|RUNNING\|UNREACHABLE\|REMOVING`; `<n>` — 64-битный идентификатор ноды из имени managed-узла (формат — [04-placement.md](04-placement.md) §2.1) | агент-лидер | агент-лидер; API-обработчик `admin-panel` (`keys`) | жизненный цикл managed-узла; tombstone `REMOVING` по `<n>` сохраняется до успешного нового члена |
+| `/etcd/nodes/<n>/placed_on` | строка — имя docker-хоста (Plain — единственный; Swarm — swarm-нода) | агент-лидер | агент-лидер; API-обработчик `admin-panel` (`keys`) | фактическое размещение (после резолва размещения, [04-placement.md](04-placement.md) §4) |
+| `/etcd/nodes/used/<name>` | пустая строка; `<name>` — полное имя managed-узла ([04-placement.md](04-placement.md) §2.1); `segments[3]="used"` парсером узлов игнорируется | агент-лидер (однократная NotExists-запись в `AddAsync` до `member add`) | агент-лидер; классификация managed/external и `SeedLifecycleProcess` | append-only история ВСЕХ когда-либо выданных имён; **никогда не удаляется** в пределах установки (запрещает переиспользование имени после очистки tombstones); `Kv.ModRevision` этой записи = `CreatedRevision` узла — детерминированный порядок добавления для перебора, замены, move-leader и endpoint-декларации ([processes/a-membership.md](processes/a-membership.md) A0/A4/A5/A6, [processes/b-node-supervisor.md](processes/b-node-supervisor.md) B3, [processes/d-seed-lifecycle.md](processes/d-seed-lifecycle.md) §1). Защита docker-сирот по этому реестру НЕ выполняется — только по свежему member list |
 | `/etcd/leader` | lease TTL 15 с | агент-лидер | агент | единый лидер-клейм на кластер: состав/надзор, сопровождение сервисов, сверка/выпуск сертов API и DR-слепки/обслуживание |
-| `/etcd/instances/<id>` | lease TTL 15 с; значение — имя узла (`etcd-node-<k>`, `etcd-seed`, внешние `etcdN`) | каждый агент — свой `<id>` | диагностика | живость агента; `<id>` — имя узла |
-| `/etcd/api/<id>` | lease TTL 15 с, JSON `{"url","instance","since_unix","cert_thumbprint"?}` | каждый агент — свой `<id>` | discovery-обработчик любого агента | источник `GET /api/discovery/nodes`; URL — `https://<имя узла>:8080` (`https://etcd-node-<k>:8080`, `https://etcd-seed:8080`) |
+| `/etcd/instances/<id>` | lease TTL 15 с; значение — имя узла (`<name>`, `etcd-seed`, внешние `etcdN`) | каждый агент — свой `<id>` | диагностика | живость агента; `<id>` — имя узла (формат — [04-placement.md](04-placement.md) §2.1) |
+| `/etcd/api/<id>` | lease TTL 15 с, JSON `{"url","instance","since_unix","cert_thumbprint"?}` | каждый агент — свой `<id>` | discovery-обработчик любого агента | источник `GET /api/discovery/nodes`; URL — `https://<имя узла>:8080` (`https://<name>:8080`, `https://etcd-seed:8080`), `instance` = `<name>` |
 | `/etcd/work` | JSON `{"op","phase","updated_unix","instance","last_error"?}` | агент-лидер | диагностика | журнал фаз состава и надзора (journal-before-manipulations) |
 | `/etcd/snapshots` | JSON `{"state":"OK"\|"FAILED","last_uploaded_unix"?,"last_object"?,"last_sha256"?,"size_bytes"?,"interval_min"?,"error"?}` | агент-лидер | агент-лидер; API-обработчик `admin-panel` (`keys`) | статус DR-выгрузки (семантика покрытия — §3) |
 | `/workers/api_tls/etcdnode` | JSON `{"cert_pem":"<PEM>","key_pem":"<PEM>","client_ca_pem"?:"<PEM>","client_ca_key_pem"?:"<PEM>","updated_unix":<unix>,"updated_by":"<etcdnode-seed|etcdnode>"}` | seed (bootstrap — §5) и лидер EtcdNode (перевыпуск серверного серта) | каждый агент; API-обработчик `admin-panel` — только метаданные и `client_ca_pem` (redaction — [09-api-sections.md](09-api-sections.md) §5) | серверный серт mTLS API; `client_ca_pem` — CA клиентских сертов для mTLS; `client_ca_key_pem` — ключ выпуска этих сертов. Закрытые ключи серверного серта (`key_pem`, `client_ca_key_pem`) панель не читает и не отдаёт; свой клиентский серт панель получает через env (этап 2/7); redaction — 09 §5. Отсутствующее `client_ca_pem` — env-фоллбек ([01-agent.md](01-agent.md) §3) |
@@ -46,10 +47,12 @@ pg/kafka/valkey/s3).
 ### Параметры выпуска сертов API
 
 Серверный серт ключа `/workers/api_tls/etcdnode`: CN `etcdnode`, EKU
-`serverAuth`, срок 3650 дней, SAN — канонический набор `etcdnode`,
-`etcd-seed`, `etcd-node-1..7`, `localhost`, `host.docker.internal`,
-`127.0.0.1` плюс фактические DNS-имена членов из member list (дубликаты
-убираются). Клиентский серт ключа `/workers/api_tls/clients/<name>`: CN
+`serverAuth`, срок 3650 дней; **единственное место канонического SAN-набора** —
+ядро `etcdnode`, `etcd-seed`, `localhost`, `host.docker.internal`,
+`IP:127.0.0.1` плюс фактические DNS-имена всех членов из member list и
+ожидаемое `<name>` нового члена ДО создания его контейнера (дубликаты
+убираются; перевыпуск с сохранением `client_ca_pem`/`client_ca_key_pem`).
+Клиентский серт ключа `/workers/api_tls/clients/<name>`: CN
 `<name>`, EKU `clientAuth`, срок 3650 дней. Значение `updated_by`: seed на
 bootstrap — `etcdnode-seed`; лидер при перевыпуске серверного и при выпуске
 клиентских сертов — `etcdnode`. Состояния и переходы —
@@ -69,6 +72,13 @@ bootstrap — `etcdnode-seed`; лидер при перевыпуске серв
   вслепую. Ключ журнала — БЕЗ суффикса кластера (домен один).
 - **Состояния узла** — пишет только агент-лидер; переходы описаны в
   [processes/enums.md](processes/enums.md).
+- **История выданных имён и порядок добавления** — `/etcd/nodes/used/<name>`
+  пишется только однократной NotExists-записью до `member add`, не удаляется
+  и не перезаписывается; `CreatedRevision` = `Kv.ModRevision` этой записи.
+  `CleanupOrphanKeysAsync` удаляет только `state`/`placed_on` по `<n>`, но не
+  `/etcd/nodes/used/`; при отсутствии/невалидном installation ID `AddAsync`
+  возвращает transient-ошибку тика до записи листов и `member add`,
+  а `WriteMissingAsync` bootstrap не падает (fail-closed для добавления).
 - **Единый лидер** — txn-захват `/etcd/leader` `version==0` под lease TTL
   15 с; под ним исполняются состав/надзор, сопровождение сервисов,
   сверка/выпуск сертов API и DR-слепки/обслуживание. Потеря lease прерывает
@@ -164,6 +174,7 @@ etcd-backup кластера: признак `etcd_backup=true`, адреса и
 | `/settings/etcdnode/loops/watchdog/enabled` | `true`\|`false` | `true` | агент |
 | `/settings/etcdnode/loops/watchdog/multiplier` | целое | 2 | агент |
 | `/settings/etcdnode/loops/watchdog/checkIntervalSec` | целое | 15 | агент |
+| `/settings/etcdnode/installationId` | строка `[0-9a-f]{4}` (4 строчных hex, 16 бит, один на кластер) | — | агент (через поллинг `/settings/**`) |
 | `/settings/etcdnode/snapshots/intervalMin` | целое | 60 | агент |
 | `/settings/etcdnode/snapshots/minIntervalSec` | целое | 5 | агент |
 | `/settings/etcdnode/snapshots/retryIntervalSec` | целое | 300 | агент |
@@ -201,6 +212,14 @@ etcd-backup кластера: признак `etcd_backup=true`, адреса и
 - **Live-обновление принимается атомарно**: агент читает весь префикс
   `/settings/`, валидирует набор (инварианты выше) и только затем
   применяет ([01-agent.md](01-agent.md) §3).
+- **Installation ID** — генерируется seed-контейнером при старте из 2 байт
+  CSPRNG и пишется транзакцией `NotExists`; повторный seed с сохранёнными
+  данными не перезаписывает существующий ключ, а перенимает его значение;
+  env-фоллбека для installation ID НЕТ. Невалидное значение не применяется
+  fail-closed для добавления (`AddAsync`), не валидируется как ошибка
+  bootstrap (`WriteMissingAsync` остаётся идемпотентным); восстановление
+  уже записанного невалидного значения — явная правка ключа оператором на
+  корректные 4 hex. Чужой `<i>` в peer-URL классифицируется как `external`.
 
 ## 6. Ветка `/settings/services/**` — декларация управляемых сервисов
 
@@ -217,7 +236,7 @@ etcd-backup кластера: признак `etcd_backup=true`, адреса и
 | `/settings/services/<name>/api-client` | `true`\|`false`, дефолт `false` | сервису нужен клиентский серт API агентов |
 
 Имя `<name>` — `^[a-z0-9][a-z0-9-]{0,62}$`. Зарезервированы `etcd-seed`,
-`etcd-node-*`, `startup-panel`, `datacluster-startup-panel`: декларация с
+префикс `etcd-node-`, `startup-panel`, `datacluster-startup-panel`: декларация с
 таким именем не применяется (лог), остальные сервисы обрабатываются.
 Невалидный параметр делает невалидной только свою декларацию (лог); прочие
 сервисы обрабатываются. Удаление декларации не удаляет контейнер.
@@ -230,7 +249,9 @@ EtcdNode; панель etcd не читает: проверка сертов —
 
 ### 6.1. Декларация `adminpanel` (seed)
 
-Seed пишет ровно эти ключи:
+На bootstrap seed пишет ровно 5 ключей декларации (без предсказуемых имён
+managed-узлов; ссылка на [07-api.md](07-api.md) §3 /
+[09-api-sections.md](09-api-sections.md) §3):
 
 | Ключ | Значение |
 |---|---|
@@ -239,10 +260,16 @@ Seed пишет ровно эти ключи:
 | `/settings/services/adminpanel/ports/0/container` | `8080` |
 | `/settings/services/adminpanel/ports/0/host` | `7080` |
 | `/settings/services/adminpanel/api-client` | `true` |
-| `/settings/services/adminpanel/env/ADMINPANEL_API__ENDPOINTS__0..N` | `0..N-1` — `https://etcd-node-<k>:8080` (k=1..N), `N` — `https://etcd-seed:8080` (входные точки — managed-узлы + seed) |
 
-При N=0 декларация не пишется: панель некуда подключиться; причина — в лог
-seed.
+Декларация «managed-узлы + seed» не меняется: при выполнении условия вывода
+([processes/d-seed-lifecycle.md](processes/d-seed-lifecycle.md) §1), **до**
+`TRANSFERRING_LEADER`/`REMOVING_SELF`, seed записывает txn `NotExists` (без
+перезаписи) `/settings/services/adminpanel/env/ADMINPANEL_API__ENDPOINTS__0..N`:
+`0..N-1` — `https://<managedName>:8080` (managed-имена в порядке возрастания
+`CreatedRevision` из `/etcd/nodes/used/`), `...__N` —
+`https://etcd-seed:8080`. Источник имён — `used` и member list, прочитанные
+тем же тиком. Применение env лидером — по правилу `DRIFTED`
+([processes/e-services.md](processes/e-services.md) §4–§5).
 
 ## 7. Ветка `/settings/adminpanel/**` — настройки админ-панели
 

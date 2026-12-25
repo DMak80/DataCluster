@@ -13,8 +13,11 @@
   кворума — runbook восстановления ([03-restore.md](03-restore.md)); автоматика
   без кворума невозможна. Мутирующие member-RPC адресуются клиентскому URL
   лидера etcd (§6); при успешном статусе, но неизвестном лидере (`LeaderMemberId
-  == null`) `AddAsync` всё же записывает листы нового `k`, а `member add`
-  терминально не проходит — листы становятся tombstone `REMOVING` (N26).
+   == null`) `AddAsync` всё же генерирует `<name>`/`<n>` и записывает
+   `/etcd/nodes/<n>/{state,placed_on}` и `/etcd/nodes/used/<name>` до
+   `member add`; при отсутствии/невалидном installation ID `AddAsync`
+   возвращает transient-ошибку тика до записи листов и `member add`
+   (контейнер не создаётся), см. [processes/a-membership.md](processes/a-membership.md) A0/A5.
 - `/etcd/config` нет или битый — N=0: только наблюдение (external-контур, стенд; managed-узлы не создаются; функции API и слепков на агентах доступны).
 - За тик — одна структурная операция (add, remove или replace); следующая —
   следующим тиком.
@@ -27,13 +30,21 @@
 
 ## 2. Недобор (managed-членов < N) и отказы добавления
 
-`newK = NextNumber(managed + nodes)` (tombstone в `nodes` даёт `newK > oldK`);
-листы `/etcd/nodes/<newK>/{state=PROVISIONING,placed_on}` →
-`member add` НОВОГО узла как **learner** с новым member-ID
-(`POST /v3/cluster/member/add`, peer-urls `http://etcd-node-<newK>:2380` — по
-имени узла) → создание НОВОГО контейнера/сервиса и НОВЫХ data/snapshots-томов
-`etcd-node-<newK>-data`/`-snapshots` в единой сети контура установки на
-размещении ([04-placement.md](04-placement.md) §4), без host-публикаций.
+`<name>` = `etcd-node-<i>-<n>` (формат — [04-placement.md](04-placement.md) §2.1)
+генерируется заново из CSPRNG с проверкой уникальности по `/etcd/nodes/used/`,
+активным/tombstone-узлам, свежему member list и docker-объектам; `<i>` обязан
+совпадать с эффективным installation ID. До `member add` однократной
+NotExists-записью пишутся `/etcd/nodes/<n>/state="NOT_INITIALIZED"`,
+`/etcd/nodes/<n>/placed_on="<host>"` и `/etcd/nodes/used/<name>` (пустая
+строка, `Kv.ModRevision` = `CreatedRevision`; контракт ключей —
+[00-etcd-contract.md](00-etcd-contract.md) §1) → `member add` НОВОГО узла как
+**learner** с новым member-ID и полем `name` (`POST /v3/cluster/member/add`,
+peer-urls `http://<name>:2380` — по имени узла) → перевыпуск серверного серта
+API с покрытием `<name>` до создания контейнера
+([processes/f-api-tls.md](processes/f-api-tls.md) §3) → создание НОВОГО
+контейнера/сервиса и НОВЫХ data/snapshots-томов `<name>-data`/`-snapshots` в
+единой сети контура установки на размещении ([04-placement.md](04-placement.md) §4),
+без host-публикаций.
 Контейнер получает env из [01-agent.md](01-agent.md) §3, включая TLS-материал и
 внутренний клиентский серт; после подъёма API лидер выдаёт пароль
 `POST /api/etcd/password` ([10-etcd-auth.md](10-etcd-auth.md) §3) →
@@ -55,25 +66,27 @@ learner 503 на стартовое чтение `/settings/**` и серта AP
 
 **Learner не голосует** — кворум не меняется ни на одном шаге. **Отказы:**
 
-- `member add` не прошёл (включая недоступность лидера до RPC): у нового `newK`
-  уже записаны листы — перевести state в tombstone `REMOVING` (без
-  `member remove`), **ключи НЕ удалять**, тик Failed; следующий тик получает
-  новый номер.
+- `member add` не прошёл (включая недоступность лидера до RPC): у нового `<n>`
+  уже записаны листы и `/etcd/nodes/used/<name>` — перевести
+  `/etcd/nodes/<n>/state` в tombstone `REMOVING` (без `member remove`),
+  **ключи НЕ удалять**, тик Failed; следующий тик генерирует новый `<n>`/`<name>`.
 - контейнер не поднялся терминально (`EnsureNodeAsync`/бюджет `NodeBootSec`)
   или пароль терминально не доставлен: member уже есть — `member remove`
   нового, удалить новый контейнер и его атрибутированные тома, оставить
-  tombstone `REMOVING` нового `newK`; тик Failed, повтор следующим тиком с
-  `newK+1`. Ключи нового `newK` не очищаются.
+  tombstone `REMOVING` нового `<n>`; тик Failed, повтор следующим тиком с
+  новым случайным `<n>`/`<name>`. Ключи нового `<n>` и `/etcd/nodes/used/<name>`
+  не очищаются.
 - **Promote**: transient-отказ (`not-in-sync`/отстающий learner, недоступность
   лидера etcd, HTTP 408/429/5xx, транспортная ошибка, гонка already-voting —
   сверка по факту до вызова) НЕ удаляет member/контейнер/тома: сохранить
   `PROVISIONING`, вернуть Failed и повторить promote следующим тиком.
   `fresh is null` (член подтверждённо исчез) или постоянный отказ etcd —
-  откат `member remove` нового + удаление нового контейнера/атрибутированных
-  томов + tombstone `REMOVING`, повтор новым номером.
+   откат `member remove` нового + удаление нового контейнера/атрибутированных
+   томов + tombstone `REMOVING` по `<n>`, повтор с новым `<n>`/`<name>`.
 
-Единое правило tombstone: `REMOVING` ставится при отказе member-add и при
-откате контейнера/пароля, ключи не очищаются до следующего номера;
+Единое правило tombstone: `REMOVING` по `<n>` ставится при отказе member-add
+и при откате контейнера/пароля, ключи `/etcd/nodes/<n>/*` и
+`/etcd/nodes/used/<name>` не очищаются;
 `keepTombstone:false` — только перебор (§3); transient promote не удаляет.
 Классификация ошибок `member remove` (`RemoveAsync`) —
 [processes/a-membership.md](processes/a-membership.md) A3.
@@ -81,9 +94,11 @@ learner 503 на стартовое чтение `/settings/**` и серта AP
 ## 3. Перебор (managed-членов > N)
 
 Rolling-вывод — ОДИН узел за тик: кандидат — **не лидер** (гвард: member ID
-≠ leader) и старейший по номеру; `member remove` → снос контейнера и
-атрибутированных томов → чистка ключей узла (`keepTombstone:false`, только
-перебор). Гвард кворума: после remove останется ≥ 3
+≠ leader) с минимальным `CreatedRevision` (`Kv.ModRevision` записи
+`/etcd/nodes/used/<name>`, самый старый по порядку добавления); `member remove`
+→ снос контейнера и атрибутированных томов → чистка ключей узла
+(`keepTombstone:false`, только перебор; `/etcd/nodes/used/` не удаляется).
+Гвард кворума: после remove останется ≥ 3
 членов всего (external + managed) — иначе отказ фазы (409 на приёме
 декларации уже отсёк, здесь — защита вглубину). Том данных выводимого узла
 сносится при достоверной атрибуции (копия — только в слепках).
@@ -108,13 +123,15 @@ leaderId is { } leader && member.Id != leader`.
 — кандидат только при `nowUnix - since >= nodeDeadSec`; слепая инспекция
 (`DockerInspectionSucceeded=false`) — кандидата нет никогда; лидер etcd и
 health-silence до порога — кандидата нет; лидер неизвестен — ждать выборы;
-из нескольких кандидатов берётся минимальный `k`.
+из нескольких кандидатов берётся минимальный `CreatedRevision`
+(`Kv.ModRevision` записи `/etcd/nodes/used/<name>`).
 
 **Полная замена члена:** старый member выводится `member remove` (гвард «не
 лидер»; гейт здорового кворума цикла — лидер жив), старый контейнер и
-атрибутированные тома удаляются, старые ключи сохраняются как tombstone
-`REMOVING` до следующего `k` (`keepTombstone:true`); следующий тик недобора
-добавляет новый learner с новым member-ID и `newK > oldK`, создаёт новый
+атрибутированные тома удаляются, старые ключи `/etcd/nodes/<n>/{state,placed_on}`
+сохраняются как tombstone `REMOVING` до успешного нового члена
+(`keepTombstone:true`); следующий тик недобора
+добавляет новый learner с новым member-ID и новым случайным `<n>`/`<name>`, создаёт новый
 контейнер и новые data/snapshots-тома, затем health/пароль/catch-up/promote →
 `RUNNING` (§2). `POST /api/etcd/stop` рестартом не является: остановленный
 managed-контейнер без docker-политики перезапуска заменяется полностью
@@ -130,14 +147,19 @@ managed-контейнер без docker-политики перезапуска
 ## 5. External-члены и осиротевшие ключи
 
 - **External-члены** (seed, стендовые `etcdN`) в доводке не участвуют:
-  member list парсится, члены без peer-URL-паттерна
-  `http://etcd-node-<k>:2380` отображаются панелью как external.
-- **Reconcile-чистка ключей** (takeover-доводка): tombstone старого `k`
-  (`REMOVING`) и листы `/etcd/nodes/<k>/*`, у которых НЕТ члена в составе и
-  НЕТ docker-объекта, удаляются **только после успешного нового члена** —
-  краш-окно вывода не оставляет вечных ключей, но при отказе добавления
-  tombstone сохраняется до следующего номера (§2). Снимок состава и объектов
-  перечитывается на момент решения (изменения этого же тика учитываются).
+   member list парсится, члены без строгого peer-URL-паттерна
+   `http://etcd-node-<i>-<n>:2380` (с `<i>` == эффективный installation ID) и
+   без записи `<name>` в `/etcd/nodes/used/` отображаются панелью как external;
+   `Member.Name`, если задан, обязан совпадать с `<name>` из peer URL
+   ([04-placement.md](04-placement.md) §2.1,
+   [00-etcd-contract.md](00-etcd-contract.md) §1).
+- **Reconcile-чистка ключей** (takeover-доводка): tombstone старого `<n>`
+   (`REMOVING`) и листы по `<n>` (`/etcd/nodes/<n>/{state,placed_on}`), у
+   которых НЕТ члена в составе и НЕТ docker-объекта, удаляются **только после
+   успешного нового члена** — краш-окно вывода не оставляет вечных ключей, но
+   при отказе добавления tombstone сохраняется до успешного нового члена (§2);
+   `/etcd/nodes/used/` НЕ удаляется. Снимок состава и объектов перечитывается
+   на момент решения (изменения этого же тика учитываются).
 - Снос **docker-объектов**-сирот (label `etcdnode`, имена `etcd-node-*`, члена нет в составе)
   — фаза надзора, [06-node-supervision.md](06-node-supervision.md) §3.
 
@@ -150,8 +172,8 @@ managed-контейнер без docker-политики перезапуска
   `PROVISIONING` (краш-окно между member-add и созданием контейнера):
   running-контейнер — пароль/promote (как в §2); положительно
   остановленный/отсутствующий не-лидер при известном лидере и здоровом кворуме
-  — полная замена члена (`removeVolume:true, keepTombstone:true`, без
-  `EnsureNodeAsync` того же `k`, новый `k`/member-ID — следующим тиком); лидер
+   — полная замена члена (`removeVolume:true, keepTombstone:true`, без
+   `EnsureNodeAsync` того же `<name>`, новый `<n>`/member-ID — следующим тиком); лидер
   или неопределённый лидер — Failed без `member remove`/`RemoveNodeAsync`.
   Уже-voting член (краш-окно promote → `RUNNING`) переводится в `RUNNING` без
   повторного promote (etcd 3.5 отвергает promote voting-члена перманентно —
@@ -160,7 +182,7 @@ managed-контейнер без docker-политики перезапуска
   (креды агент подтверждает и `/etcd/instances/<id>` пишет после promote, §2).
 - **Транспорт member-API** — `Shared.Etcd` `EtcdGateway` (HTTP JSON
   `/v3/cluster/member/*`; списка endpoints в конфиге агента нет):
-  - **мутирующие member-RPC** — `MemberAddAsync` (isLearner),
+   - **мутирующие member-RPC** — `MemberAddAsync` (isLearner, поле `name` = `<name>`),
     `MemberRemoveAsync`, `MemberPromoteAsync` — адресуются **клиентскому URL
     лидера etcd**: `LeaderMemberId` из `/v3/maintenance/status` → член
     member list → его `ClientUrls[0]` (непустой), с кредами `root`+пароль

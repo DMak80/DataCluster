@@ -10,11 +10,12 @@ DataCluster — система управления инфраструктуро
 ## 1. Состав
 
 - **EtcdNode** — агент etcd-узла и оркестратор etcd-контура установки:
-  единый компонент контура (managed-узлы `etcd-node-<k>`, seed `etcd-seed`,
-  внешние узлы), доводка состава по декларации, надзор managed-узлов,
-  DR-слепки в S3, HTTP API с mTLS — единственный прямой клиент etcd
-  (аутентификация `root`) и API-шлюз клиентов (секции по CN).
-  Описание — [etcdnode/README.md](etcdnode/README.md).
+   единый компонент контура (managed-узлы `<name>`, seed `etcd-seed`,
+   внешние узлы), доводка состава по декларации, надзор managed-узлов,
+   DR-слепки в S3, HTTP API с mTLS — единственный прямой клиент etcd
+   (аутентификация `root`) и API-шлюз клиентов (секции по CN).
+   Формат managed-имени — `etcdnode/04-placement.md` §2.1;
+   описание — [etcdnode/README.md](etcdnode/README.md).
 
 - **StartupPanel** — веб-панель старта контура на чистом docker-хосте:
   создаёт сеть, TLS и seed-контейнер `etcdNode`, отслеживает доводку

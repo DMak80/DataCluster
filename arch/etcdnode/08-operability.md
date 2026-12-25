@@ -9,7 +9,7 @@
 ## 1. Циклы и лидерство
 
 Агент EtcdNode работает в каждом контейнере узла etcd-контура (managed
-`etcd-node-<k>`, seed `etcd-seed`, external `etcdN`). Keepalive/lease-слой
+`<name>`, seed `etcd-seed`, external `etcdN`; формат — [04-placement.md](04-placement.md) §2.1). Keepalive/lease-слой
 (`ClaimStore`, lease TTL 15 с) работает на каждом узле независимо от
 лидерства: продлевает удерживаемые lease, держит `/etcd/instances/<id>` и
 `/etcd/api/<id>`, а также продлевает уже удерживаемый лидер-клейм
@@ -71,7 +71,7 @@ DR-слепки и обслуживание контура — вторая гр
   DR-слепки в S3 (снимает и выгружает агент-лидер EtcdNode,
   [02-snapshots.md](02-snapshots.md); RPO = интервал
   выгрузки: 60 мин планово / ≈5 с при важных изменениях); потеря/отказ узла —
-  Полная замена члена с новым member-ID/`k`, новым контейнером и новыми
+   Полная замена члена с новым member-ID/ `<n>`/`<name>`, новым контейнером и новыми
   томами автоматикой ([05-membership.md](05-membership.md) §4). Потеря кворума —
   заморозка контроль-плейна (датаплейн живёт сам), восстановление —
   [03-restore.md](03-restore.md).
@@ -99,7 +99,7 @@ DR-выгрузки слепков — ключ `/etcd/snapshots` (панель�
 счётчик `etcdnode_api_operations_total{operation,code}` — операции HTTP API
 агента по эндпоинтам и фактическим кодам ответа. Доменных серий сверх
 этого агент не вводит — панельный канал статуса достаточен. Диагностика:
-`/etcd/work`, `/etcd/nodes/<k>/state`, `/etcd/snapshots`.
+`/etcd/work`, `/etcd/nodes/<n>/state`, `/etcd/snapshots`.
 
 Операции счётчика `etcdnode_api_operations_total` (метка `operation`):
 `put-etcd-config`, `get-config`, `admin-get-config`, `admin-put-config`,
@@ -194,15 +194,21 @@ Per-install S3-пар НЕТ (цель резолвится из `/s3/`).
   `PUT /api/admin-panel/config` (одна семантика,
   [07-api.md](07-api.md) §2; тело `{"nodes":N}`, N 0..7, гвард кворума
   external + N ≥ 3) любому живому агенту; агент-лидер под единым
-  клеймом `/etcd/leader` доводит состав до N managed-узлов `etcd-node-<k>`
+   клеймом `/etcd/leader` доводит состав до N managed-узлов `<name>`
   (learner → promote, анти-аффинити/least-loaded в Swarm;
   [05-membership.md](05-membership.md), [06-node-supervision.md](06-node-supervision.md)).
 - **Автоматический вывод seed**: условие вывода — валидная декларация
-  `nodes=N`, N > 0; в etcd есть лидер; в member list ровно N managed-членов
-  с peer-URL `http://etcd-node-<k>:2380`, все голосующие (не learner); для
-  всех них `/etcd/nodes/<k>/state=RUNNING`. Seed-агент (независимо от того,
-  лидер ли он как агент) при выполнении условия: если seed — лидер
-  etcd-кластера, пытается передать лидерство etcd здоровому managed-члену
+   `nodes=N`, N > 0; в etcd есть лидер; в member list ровно N managed-членов
+   со строгим peer-URL-паттерном `http://etcd-node-<i>-<n>:2380`
+   (`<i>` == эффективный installation ID, `<name>` есть в `/etcd/nodes/used/`;
+   формат — [04-placement.md](04-placement.md) §2.1,
+   контракт — [00-etcd-contract.md](00-etcd-contract.md) §1),
+   все голосующие (не learner); для
+   всех них `/etcd/nodes/<n>/state=RUNNING`. Seed-агент (независимо от того,
+   лидер ли он как агент) при выполнении условия сначала записывает
+   `ADMINPANEL_API__ENDPOINTS__0..N` ([00-etcd-contract.md](00-etcd-contract.md) §6.1),
+   затем, если seed — лидер etcd-кластера, пытается передать лидерство etcd
+   здоровому managed-члену с минимальным `CreatedRevision`
   (неудача — повтор на следующем тике, себя не выводит); после успешной
   передачи (или если seed не лидер etcd) вызывает `member remove` для себя,
   затем останавливает свой контейнер штатным self-stop через docker API
@@ -228,7 +234,7 @@ Per-install S3-пар НЕТ (цель резолвится из `/s3/`).
   `/api/admin-panel/*` (этап 2).
 - **Чеки** (member list
   3 started → stop узла: запись/healthz/master-ключ живы → лидер полностью
-  заменяет managed-члена/контейнер/тома (новый member-ID/`newK > oldK`) → 3/3):
+   заменяет managed-члена/контейнер/тома (новый member-ID/новый случайный `<n>`/`<name>`) → 3/3):
   member list — все peer-URL имена; `endpoint health --cluster`;
   панель показывает N членов/единый leader на странице etcd
   (`GET /api/etcd`); источник — `/api/admin-panel/cluster/*` (этап 2).

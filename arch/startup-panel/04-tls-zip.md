@@ -21,6 +21,10 @@ Openssl/CLI и P/Invoke не используются. Конвенции `deplo
 | бутстрап-клиентский серт панели | подписывается временным CA; CN `seed`, EKU `clientAuth` (единственное место — [../etcdnode/09](../etcdnode/09-api-sections.md) §4), RSA 2048, срок 1 день; только в памяти прогона; в ZIP не входит |
 | внутренний клиентский серт etcdnode (runtime, env seed) | подписывается install CA из `CaKeyPem`; CN `etcdnode`, EKU `clientAuth`, SAN нет, RSA 2048, срок 3650 дней; генерируется КАЖДЫМ стартом нового контура (включая `Import`), хранится только в памяти панели (runtime-пакет), в ZIP не входит; передаётся seed в env `ETCDNODE_API_TLS_CLIENT_CERT`/`ETCDNODE_API_TLS_CLIENT_KEY` |
 
+Стартовый пакет содержит только ядро SAN-набора ([../etcdnode/00-etcd-contract.md](../etcdnode/00-etcd-contract.md)
+§1) без предсказуемых managed-имён: случайные имена managed-узлов добавляются
+в серт лидером EtcdNode при доводке состава.
+
 Хост для серта панели:
 
 | Способ подключения | Хост |

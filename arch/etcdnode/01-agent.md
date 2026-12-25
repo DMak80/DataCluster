@@ -19,7 +19,7 @@ supervisord, роли узла, env-конфигурация, API и адрес�
   ХОСТЕ, в контейнер — ТОЛЬКО артефакты) + `supervisord`.
   В registry локальный образ НЕ кладётся.
 - **Один и тот же образ/агент несёт каждый узел контура etcd**: managed-узлы
-  `etcd-node-<k>`, seed `etcd-seed`, внешние узлы стенда `etcd1/2/3`. Голый
+   `<name>` (формат — [04-placement.md](04-placement.md) §2.1), seed `etcd-seed`, внешние узлы стенда `etcd1/2/3`. Голый
   etcd-образ в контуре не поднимается; отдельного контейнера/сервиса/образа
   оркестратора-воркера нет.
 - **Роли узла** — значение env `ETCDNODE_ROLE`; таблица всех значений —
@@ -38,9 +38,9 @@ supervisord, роли узла, env-конфигурация, API и адрес�
   (Полная замена члена — [05-membership.md](05-membership.md) §2/§4,
   [06-node-supervision.md](06-node-supervision.md) §5), seed/external —
   владелец.
-- **Тома**: `/etcd-data` (volume `etcd-node-<k>-data` — данные etcd; у seed
-  и внешних узлов имена томов — поставки) и `/snapshots` (volume
-  `etcd-node-<k>-snapshots` — локальный кэш слепков). При полной замене
+- **Тома**: `/etcd-data` (volume `<name>-data` — данные etcd; у seed
+   и внешних узлов имена томов — поставки) и `/snapshots` (volume
+   `<name>-snapshots` — локальный кэш слепков). При полной замене
   managed-узла создаются НОВЫЕ тома, старые удаляются только при достоверной
   атрибуции ([05-membership.md](05-membership.md) §2,
   [06-node-supervision.md](06-node-supervision.md) §3).
@@ -72,10 +72,10 @@ supervisord, роли узла, env-конфигурация, API и адрес�
   ([09-api-sections.md](09-api-sections.md) §5). Клиентский серт обязателен
   для закрытых `/api/*` (открытая зона — [09-api-sections.md](09-api-sections.md) §1).
 - **Дискавери API**: каждый агент пишет свой lease-ключ `/etcd/api/<id>`
-  (`<id>` — имя узла: `etcd-node-<k>`, `etcd-seed`, `etcd1/2/3`) и свой ключ
-  живости `/etcd/instances/<id>` со значением — именем узла
-  ([00-etcd-contract.md](00-etcd-contract.md) §1). URL в ключе дискавери —
-  `https://<имя узла>:8080`, в частности `https://etcd-node-<k>:8080` и
+   (`<id>` — имя узла: `<name>`, `etcd-seed`, `etcd1/2/3`) и свой ключ
+   живости `/etcd/instances/<id>` со значением — именем узла
+   ([00-etcd-contract.md](00-etcd-contract.md) §1). URL в ключе дискавери —
+   `https://<имя узла>:8080`, в частности `https://<name>:8080` и
   `https://etcd-seed:8080`. Хост-публикация API не вводится: API доступен
   внутри сети контура по имени узла; прежние хост-порты 8087/8088 не
   используются. Исключение — фаза бутстрапа seed: API seed публикуется на
@@ -91,7 +91,7 @@ supervisord, роли узла, env-конфигурация, API и адрес�
   конфиге агента НЕТ. Статус/экспорт/бэкап (status/revision, статус-ключ,
   снятие слепка) — только к локальной ноде (`http://localhost:2379`);
   обслуживание контура (compact + defrag каждого члена) — по client-граням
-  членов из member list (имена сети `http://etcd-node-<j>:2379` — канон
+   членов из member list (имена сети `http://<name>:2379` — канон
   адресации контура, [04-placement.md](04-placement.md) §3); состав
   перечитывается с localhost на старте тика.
 - **Host-публикаций нет**: client-порт 2379, peer-порт 2380 и API `:8080`
@@ -113,11 +113,12 @@ Env контейнера — минимальный старт и фоллбек
   `ETCDNODE_API_TLS_CLIENT_CERT`, `ETCDNODE_API_TLS_CLIENT_KEY` (TLS-материал API
   и внутренний клиентский серт CN `etcdnode` — лидер читает из etcd и
   подставляет в env при создании контейнера,
-  [09-api-sections.md](09-api-sections.md) §3). Имя узла —
-  hostname контейнера (`etcd-node-<k>`); `ETCDNODE_API_ADVERTISE_URL`
-  вычисляется агентом как `https://<hostname>:8080`; всё остальное (пороги,
-  циклы/watchdog, параметры слепков, docker-транспорт, S3 CA) читается из
-  `/settings/**`.
+   [09-api-sections.md](09-api-sections.md) §3). Имя узла —
+   hostname контейнера (`<name>`); `ETCDNODE_API_ADVERTISE_URL`
+   вычисляется агентом как `https://<hostname>:8080`; всё остальное (пороги,
+   циклы/watchdog, параметры слепков, docker-транспорт, S3 CA) читается из
+   `/settings/**`; installation ID агент читает из `/settings/**`
+   ([00-etcd-contract.md](00-etcd-contract.md) §5), env-фоллбека для него нет.
 - **seed-контейнер** — исключение: env передаётся полностью (панель старта
   кладёт все настройки `ETCDNODE_*` + TLS PEM + N узлов + публичную часть
   временного CA; панель старта — отдельный компонент, сводка —
@@ -235,12 +236,16 @@ ETCDNODE_ROLE=managed|seed|external
   продлевается и гаснет ≤ 15 с; статус `FAILED` умерший лидер не пишет —
   его пишет новый лидер первым же тиком.
 - **Seed-режим**: агент seed работает как полноценный (API, ключи, лидерство,
-  чтение `/etcd/config`); при выполнении условия вывода (валидная декларация
-  `N>0`, лидер etcd есть, ровно N managed-членов voting по peer-URL
-  `http://etcd-node-<k>:2380`, все `/etcd/nodes/<k>/state=RUNNING`) выводит
-  себя: move-leader etcd (если seed — лидер etcd), `member remove`, self-stop
-  контейнера через docker API. Дополнительных ключей, кроме своих
-  `instances`/`api`, не пишет. Полный процесс — [processes/d-seed-lifecycle.md](processes/d-seed-lifecycle.md);
+   чтение `/etcd/config`); при выполнении условия вывода (валидная декларация
+   `N>0`, лидер etcd есть, ровно N managed-членов voting по peer-URL
+   `http://<name>:2380` со строгим форматом `<i>-<n>` и наличием в
+   `/etcd/nodes/used/`, все `/etcd/nodes/<n>/state=RUNNING`; условие —
+   [processes/d-seed-lifecycle.md](processes/d-seed-lifecycle.md) §1) выводит
+   себя: move-leader etcd (если seed — лидер etcd), `member remove`, self-stop
+   контейнера через docker API. До вывода seed записывает только
+   `ADMINPANEL_API__ENDPOINTS__0..N` декларации `adminpanel`
+   ([00-etcd-contract.md](00-etcd-contract.md) §6.1); других ключей, кроме своих
+   `instances`/`api`, не пишет. Полный процесс — [processes/d-seed-lifecycle.md](processes/d-seed-lifecycle.md);
   сводка — [08-operability.md](08-operability.md) §7.
 - **Остановка контейнера** (снос/замена узла, self-stop seed): lease истекают
   ≤ 15 с; лидерство и живость уходят без ручных шагов.

@@ -1,6 +1,6 @@
 # EtcdNode: модель managed-узла и размещение
 
-Уровень 3. Как устроен managed-узел контура: контейнер `etcd-node-<k>`
+Уровень 3. Как устроен managed-узел контура: контейнер `<name>` (`etcd-node-<i>-<n>`, формат — §2.1)
 образа `datacluster/etcdnode:dev` (etcd + агент EtcdNode под supervisord), флаги
 etcd, volume данных и слепков, имена, адресация по именам сети без
 host-публикаций, размещение в Plain/Swarm. Модель агента и контейнера —
@@ -21,7 +21,7 @@ host-публикаций, размещение в Plain/Swarm. Модель а�
   `SwarmManager`. Реестра хостов в etcd нет; мультихост в Plain не
   поддерживается.
 
-## 2. Узел = контейнер/сервис `etcd-node-<k>`
+## 2. Узел = контейнер/сервис `<name>` (`etcd-node-<i>-<n>`)
 
 Docker-настройки (hosts/endpoint, сеть контура, образ, TLS и SSH
 транспортировки) берутся из `/settings/docker` (env-фоллбек; контракт —
@@ -30,37 +30,67 @@ Docker-настройки (hosts/endpoint, сеть контура, образ, 
 managed-узла); текущая операция завершается на прежних настройках
 ([01-agent.md](01-agent.md) §3).
 
+### 2.1. Формат имени managed-узла (единственное место канона)
+
+Имя managed-узла `<name>` состоит **ровно из трёх частей**, разделитель `-`:
+
+| Сегмент | Формат | Источник / правило |
+|---|---|---|
+| `etcd-node` | префикс компонента | имя компонента EtcdNode; зарезервировано в `/settings/services/**` ([00-etcd-contract.md](00-etcd-contract.md) §6) |
+| `<i>` | `[0-9a-f]{4}` (4 строчных hex, 16 бит, ведущие нули сохраняются) | идентификатор установки `0x0000..0xffff`, один на кластер; генерируется seed-контейнером **при его старте** из `RandomNumberGenerator.GetBytes(2)` (`ushort`), публикуется через `/settings/etcdnode/installationId` (контракт ключа — [00-etcd-contract.md](00-etcd-contract.md) §5) |
+| `<n>` | `[0-9a-f]{16}` (16 строчных hex, 64 бит) | полностью случайный идентификатор ноды: `RandomNumberGenerator.GetBytes(8)` → `ulong`, формат `x16`; генерируется **заново при каждом добавлении члена** (включая полную замену) и проверяется на уникальность |
+
+Полная формальная грамматика: `^etcd-node-([0-9a-f]{4})-([0-9a-f]{16})$` —
+ровно три части, порядковый номер не используется. Пример:
+`etcd-node-00a3-7f3c9a21b4e60d58` (31 символ; volume `…-data` = 36,
+`…-snapshots` = 41 ≤ 63 по RFC 1123 DNS-label; `<n>` = `7f3c9a21b4e60d58`).
+
+Состояние и размещение узла привязаны к `<n>`
+(`/etcd/nodes/<n>/{state,placed_on}`), история выданных имён — append-only
+`/etcd/nodes/used/<name>` (определения ключей и SAN-набор —
+[00-etcd-contract.md](00-etcd-contract.md) §1/§5). Отдельного ключа
+`/etcd/nodes/<n>/name` нет: `<n>` однозначно задаёт `<name>` при известном
+`<i>` через формат настоящего раздела. Tombstone `REMOVING` по `<n>` и
+`/etcd/nodes/used/<name>` сохраняются до успешного нового члена; реестр
+`/etcd/nodes/used/` никогда не удаляется в пределах установки.
+Детерминированный критерий выбора кандидата (перебор, полная замена,
+move-leader, порядок endpoint-декларации) — минимальный `CreatedRevision` =
+`Kv.ModRevision` однократной NotExists-записи `/etcd/nodes/used/<name>`
+([processes/a-membership.md](processes/a-membership.md) A0/A4/A5/A6,
+[processes/b-node-supervisor.md](processes/b-node-supervisor.md) B3,
+[processes/d-seed-lifecycle.md](processes/d-seed-lifecycle.md) §1).
+
 - **Образ** — локально собираемый `Images{EtcdNode}` (дефолт
-  `datacluster/etcdnode:dev`; сборка на хосте — [01-agent.md](01-agent.md) §1, в
-  registry НЕ кладётся): внутри etcd + supervisord + агент EtcdNode. CMD
-  контейнера — supervisord; флаги etcd передаются env `ETCD_ARGS` (агент и
-  его env — [01-agent.md](01-agent.md) §3).
-- **Имена**: контейнер `etcd-node-<k>`, volumes `etcd-node-<k>-data`
-  (`/etcd-data`) и `etcd-node-<k>-snapshots` (`/snapshots`, кэш слепков
-  агента); `<k>` — сквозной номер: замена узла получает СЛЕДУЮЩИЙ номер
-  (`newK > oldK`), имена не переиспользуются; при каждой замене создаются
+   `datacluster/etcdnode:dev`; сборка на хосте — [01-agent.md](01-agent.md) §1, в
+   registry НЕ кладётся): внутри etcd + supervisord + агент EtcdNode. CMD
+   контейнера — supervisord; флаги etcd передаются env `ETCD_ARGS` (агент и
+   его env — [01-agent.md](01-agent.md) §3).
+- **Имена**: контейнер/сервис `<name>`, volumes `<name>-data`
+  (`/etcd-data`) и `<name>-snapshots` (`/snapshots`, кэш слепков
+  агента); `<n>` — случайный идентификатор из имени (§2.1), генерируется
+  заново при каждом добавлении члена, имена не переиспользуются; при каждой замене создаются
   новый контейнер и новые data/snapshots-тома, старые удаляются только при
   достоверной атрибуции ([05-membership.md](05-membership.md) §2,
   [06-node-supervision.md](06-node-supervision.md) §3).
   Label `etcdnode` на контейнере — перечисление своих объектов идёт по label
-  (имена произвольны после замены). Docker-политика перезапуска не ставится;
+  (имена случайны и не переиспользуются после замены). Docker-политика перезапуска не ставится;
   остановленный managed-узел заменяется полностью (не подъём в прежнем
   контейнере)
   ([06-node-supervision.md](06-node-supervision.md) §5,
   [processes/h-node-stop.md](processes/h-node-stop.md) §3). Операция
   останова — `POST /api/etcd/stop`; рестарта контейнера нет.
-  Идентификатор в `/etcd/instances/<id>` — имя узла `etcd-node-<k>`.
+   Идентификатор в `/etcd/instances/<id>` — полное имя узла `<name>`.
 - **Флаги узла** (генерирует `EtcdNodeSpecBuilder` в `ETCD_ARGS`):
 
   | Флаг | Значение |
   |---|---|
-  | `--name` | `etcd-node-<k>` |
-  | `--data-dir` | `/etcd-data` (volume `etcd-node-<k>-data`) |
+  | `--name` | `<name>` |
+  | `--data-dir` | `/etcd-data` (volume `<name>-data`) |
   | `--listen-peer-urls` | `http://0.0.0.0:2380` |
-  | `--initial-advertise-peer-urls` | `http://etcd-node-<k>:2380` — только имя узла в сети контура |
+  | `--initial-advertise-peer-urls` | `http://<name>:2380` — только имя узла в сети контура |
   | `--listen-client-urls` | `http://0.0.0.0:2379` |
-  | `--advertise-client-urls` | `http://etcd-node-<k>:2379` — единственный адрес клиентской грани узла |
-  | `--initial-cluster` | полный состав started-членов + сам узел (без него etcd не может fetch cluster info при `existing`) |
+  | `--advertise-client-urls` | `http://<name>:2379` — единственный адрес клиентской грани узла |
+  | `--initial-cluster` | полный состав started-членов по `Member.Name` + `<name>=http://<name>:2380` (без него etcd не может fetch cluster info при `existing`) |
   | `--initial-cluster-state` | `existing` — managed-узел всегда стартует присоединяясь (`new` — только seed-узел `etcd-seed`, [processes/d-seed-lifecycle.md](processes/d-seed-lifecycle.md)) |
   | `--heartbeat-interval` | `250` |
   | `--election-timeout` | `2000` |
@@ -84,7 +114,7 @@ managed-узла); текущая операция завершается на �
   Plain — одна bridge-сеть на хост установки; Swarm — один overlay на всю
   установку; сеть создаёт поставка, агент только ensure-подключает
   (идемпотентно, 409 = успех).
-- **Peer-адресация — только по именам узлов** (`http://etcd-node-<k>:2380`):
+- **Peer-адресация — только по именам узлов** (`http://<name>:2380`, формат — §2.1):
   имя docker-хоста в peer-адресах НЕ фигурирует. Peer-порт 2380 на хост НЕ
   публикуется — межузловой трафик остаётся внутри сети.
 - **managed/external host-портов не имеют**: client 2379, peer 2380 и API
@@ -106,7 +136,7 @@ managed-узла); текущая операция завершается на �
 
 ## 5. Агент в узле контура
 
-- Контейнер `etcdNode` (managed `etcd-node-<k>`, seed `etcd-seed`, внешний
+- Контейнер `etcdNode` (managed `<name>`, seed `etcd-seed`, внешний
   `etcd1/2/3`) несёт агент EtcdNode с `docker.sock` (или swarm-manager) и
   полной конфигурацией; отдельного контейнера-воркера с docker-доступом нет.
 - Каждый агент поднимает API `:8080` (mTLS), пишет свой lease-ключ дискавери

@@ -6,15 +6,15 @@
 [C](c-snapshot-export.md), [D](d-seed-lifecycle.md),
 [G](g-etcd-auth.md), [H](h-node-stop.md).
 
-## 1. Состояние managed-узла (`/etcd/nodes/<k>/state`)
+## 1. Состояние managed-узла (`/etcd/nodes/<n>/state`)
 
 | Значение | Что означает | Кто пишет | Выходы |
 |---|---|---|---|
-| `NOT_INITIALIZED` | Лист узла создан до member-add; узел ещё не заявлен членом | агент-лидер (подготовка add) | `PROVISIONING` — [A](a-membership.md) |
+| `NOT_INITIALIZED` | Лист узла создан по `<n>` до member-add и записано `/etcd/nodes/used/<name>`; узел ещё не заявлен членом | агент-лидер (подготовка add) | `PROVISIONING` — [A](a-membership.md) |
 | `PROVISIONING` | Член добавлен (learner) с новым member-ID, создан НОВЫЙ контейнер и НОВЫЕ тома, API отвечает; доставка пароля не подтверждена (200) или promote не прошёл | агент-лидер | `RUNNING` — promote + подтверждённый подъём [A](a-membership.md); `REMOVING` — откат [A](a-membership.md) A5 |
 | `RUNNING` | Член voting (promote выполнен), агент подтверждает auth etcd (`ETCD_AUTHENTICATED`) и пишет `/etcd/instances/<id>` после promote ([05-membership.md](../05-membership.md) §2); health-проба клиентской грани отвечает | агент-лидер | `UNREACHABLE` — молчание дольше `NodeDeadSec` или член unstarted [B](b-node-supervisor.md); `REMOVING` — вывод/полная замена [A](a-membership.md) A3/A4 |
 | `UNREACHABLE` | Узел молчит/unstarted дольше `NodeDeadSec`; деструктива нет | агент-лидер | `RUNNING` — возврат пробы [B](b-node-supervisor.md); `REMOVING` — полная замена [A](a-membership.md) A3 |
-| `REMOVING` | Tombstone старого/неудавшегося `k`: идёт вывод узла (перебор/полная замена) или откат добавления; ключи сохраняются до следующего номера | агент-лидер | листы `nodes/<k>/*` удаляются только после успешного нового члена (перебор — `keepTombstone:false`) — [A](a-membership.md) A4/A6 |
+| `REMOVING` | Tombstone старого/неудавшегося `<n>`: идёт вывод узла (перебор/полная замена) или откат добавления; ключи сохраняются до успешного нового члена | агент-лидер | листы `/etcd/nodes/<n>/{state,placed_on}` удаляются только после успешного нового члена (перебор — `keepTombstone:false`; `/etcd/nodes/used/` не удаляется) — [A](a-membership.md) A4/A6 |
 
 Состояния `TO_REMOVE` у домена НЕТ: вывод инициируется только декларацией
 (перебор) или авто-заменой, маркера панели на узле не существует.
@@ -36,7 +36,7 @@
 
 | Класс | Признак | Поведение агента-лидера |
 |---|---|---|
-| `managed` | peer-URL совпадает с паттерном `http://etcd-node-<k>:2380` | создаётся/заменяется/выводится с новым member-ID/`k`/контейнером/томами, старые не переиспользуются — [A](a-membership.md)/[B](b-node-supervisor.md) |
+| `managed` | peer-URL совпадает со строгим паттерном `http://etcd-node-<i>-<n>:2380` (формат — [../04-placement.md](../04-placement.md) §2.1), `<i>` == эффективный installation ID и `<name>` есть в `/etcd/nodes/used/` (откуда `CreatedRevision`) | создаётся/заменяется/выводится с новым member-ID/`<n>`/`<name>`/контейнером/томами, старые не переиспользуются — [A](a-membership.md)/[B](b-node-supervisor.md) |
 | `external` | любая другая форма peer-URL (seed `http://etcd-seed:2380`, стендовые `etcdN`) | только наблюдается; в доводке не участвует; панель показывает отдельно; автоматически не выводится (seed выводит себя сам по [D](d-seed-lifecycle.md)) |
 
 ## 4. Журнал фаз (`/etcd/work`, поле `op`)
@@ -45,13 +45,13 @@
 |---|---|
 | `membership` | [A](a-membership.md) (все структурные фазы) и [B](b-node-supervisor.md) (фаза `orphan-cleanup`) |
 
-Набор `phase`: `add-learner` (member add нового learner с новым member-ID/
-`newK > oldK`, при отказе — tombstone `REMOVING`, ключи не удалять),
+Набор `phase`: `add-learner` (member add нового learner с новым member-ID и
+новым случайным `<n>`/`<name>`, при отказе — tombstone `REMOVING`, ключи не удалять),
 `promoting` (promote learner; transient — ретрай без удаления, откат — tombstone
 `REMOVING`), `removing` (вывод перебора/откат: `keepTombstone:false` только
 для перебора, иначе tombstone `REMOVING`), `replacing` (полная замена члена:
 `member remove` → удаление старого контейнера/атрибутированных томов →
-tombstone `REMOVING` → новый learner/новый `k`), `cleanup-orphans` (чистка
+tombstone `REMOVING` → новый learner/новый `<n>`/`<name>`), `cleanup-orphans` (чистка
 осиротевших ключей после успешного нового члена), `orphan-cleanup`
 (снос осиротевших docker-объектов), `done`. Фаза — маркер возобновляемости:
 takeover продолжает её по фактам (member в списке? learner voting? контейнер
@@ -65,7 +65,7 @@ takeover продолжает её по фактам (member в списке? le
 
 | Значение | Что означает | Поведение |
 |---|---|---|
-| `managed` | managed-узел `etcd-node-<k>` (создан/заменён агентом-лидером) | полный агент; входит в managed-состав; заменяется полностью доводкой (same-k не поднимается), выводится доводкой; автоматический вывод seed к нему не применяется |
+| `managed` | managed-узел `<name>` (создан/заменён агентом-лидером) | полный агент; входит в managed-состав; заменяется полностью доводкой (тот же `<name>` не поднимается), выводится доводкой; автоматический вывод seed к нему не применяется |
 | `seed` | seed-узел `etcd-seed` (external-член, `--initial-cluster-state=new`) | полный агент; после подтверждённой auth etcd ([G](g-etcd-auth.md) §4); после выполнения условия вывода передаёт лидерство etcd (если лидер), вызывает `member remove` для себя и останавливает свой контейнер — [D](d-seed-lifecycle.md); до этого остаётся участником |
 | `external` | внешний узел (стендовые `etcd1/2/3`) | полный агент (API, слепки, участие в выборах лидера агента); автоматически не выводится; при `N=0` — режим наблюдения, managed-узлы не создаются |
 

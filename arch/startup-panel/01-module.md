@@ -62,9 +62,11 @@ API v1.44) остаётся в `Shared.Docker`.
   docker-факты + HTTP-код вызова password; discovery, чтение ключей и
   прочие вызовы API узлов панели запрещены.
 - **Own-only зачистка.** Панель трогает только объекты своих точных
-  префиксов (`etcd-seed`, `etcd-node-*`, `etcd-node-<k>-data`,
-  `etcd-node-<k>-snapshots`, тома seed'а, `adminpanel`, сеть из формы) —
-  чужое не трогается.
+   префиксов (`etcd-seed`, `etcd-node-*`, тома managed-узлов по префиксу
+   `etcd-node-*` с содержимым `-data`/`-snapshots`, тома seed'а, `adminpanel`,
+   сеть из формы) — чужое не трогается. Формат managed-имени —
+   [../etcdnode/04-placement.md](../etcdnode/04-placement.md) §2.1;
+   точных предсказуемых имён managed-узлов нет.
 - **Секреты в логи не пишутся.** Пароль, пароль etcd (`etcdPassword`),
   TLS PEM (в т.ч. env seed'а), закрытый ключ CA и ключ панели не попадают
   в `detail` шагов и журналы ([04-tls-zip.md](04-tls-zip.md)).

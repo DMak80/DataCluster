@@ -9,7 +9,8 @@
 **EtcdNode** — единый компонент etcd-контура установки: контейнер `etcdNode`
 (образ `datacluster/etcdnode:dev`: etcd + один агент `EtcdNode.App` под
 supervisord, модель — [01-agent.md](01-agent.md)). Контейнер `etcdNode`
-несёт каждый узел контура: managed-узлы `etcd-node-<k>`, seed `etcd-seed` и
+несёт каждый узел контура: managed-узлы `<name>` (формат —
+[04-placement.md](04-placement.md) §2.1), seed `etcd-seed` и
 внешние узлы (роль `external`, например `etcd1/2/3`). Отдельного
 контейнера/сервиса/образа оркестратора-воркера нет.
 
@@ -44,7 +45,7 @@ API-мутации (txn записи `/etcd/config`) — туда же
 `etcdNode` в режиме seed (имя `etcd-seed`, `ETCDNODE_ROLE=seed`,
 `--initial-cluster-state=new`, external-член); оператор/панель ставит
 декларацию `PUT /api/etcd/config {"nodes":N}`, после чего лидер доводит
-состав до N managed-узлов `etcd-node-<k>`; seed выводится автоматически при
+состав до N managed-узлов `<name>`; seed выводится автоматически при
 выполнении условия вывода (процесс — [08-operability.md](08-operability.md)
 §7 и `processes/d-seed-lifecycle.md`). Реестра хостов в etcd нет; при
 `N=0`/отсутствии декларации агенты работают в режиме наблюдения,
@@ -89,7 +90,7 @@ managed-узлы не создаются; внешние узлы автомат
 | Модель агента и контейнера | образ, supervisord, роли seed/external/managed, env-конфигурация, API и внутренние порты, тома, адресация | [01-agent.md](01-agent.md) |
 | DR-слепки и выгрузка | расписание с фильтром важности изменений, снятие с localhost, экспорт, доводка, обслуживание контура | [02-snapshots.md](02-snapshots.md) |
 | Восстановление из S3 | операторский runbook: диагностика, целостность, restore, контроль | [03-restore.md](03-restore.md) |
-| Модель managed-узла и размещение | контейнер `etcd-node-<k>`, флаги etcd, тома, адресация по именам сети, Plain/Swarm | [04-placement.md](04-placement.md) |
+| Модель managed-узла и размещение | контейнер `<name>`, флаги etcd, тома, адресация по именам сети, Plain/Swarm | [04-placement.md](04-placement.md) |
 | Доводка состава и кворум | недобор (learner → promote), rolling-вывод, авто-замена мёртвого члена, external-члены | [05-membership.md](05-membership.md) |
 | Надзор managed-узлов | health-пробы, полная замена, снос осиротевших объектов | [06-node-supervision.md](06-node-supervision.md) |
 | Внешний HTTP API | секции `/api/etcd/*`, `/api/admin-panel/*`, `/api/discovery/nodes`; config GET/PUT, stop, password, discovery; mTLS | [07-api.md](07-api.md), [09-api-sections.md](09-api-sections.md) |

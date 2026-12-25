@@ -16,12 +16,19 @@ env-фоллбеком; live-применение обновлённых зна�
 
 ```
 A0 кворум-гейт: /v3/maintenance/status → LeaderMemberId; успешный
-   StatusFailoverAsync обязателен (иначе тик Failed без действий); общего
-   раннего выхода при LeaderMemberId == null для обычного недобора нет
-   (AddAsync пишет листы нового k → tombstone REMOVING, N26); member list — с
-   localhost:2379 своего узла (мутирующие member-RPC — на клиентский URL
-   лидера etcd, [05-membership.md](../05-membership.md) §6); членов делим на
-   managed (peer-URL паттерн http://etcd-node-<k>:2380) и external
+    StatusFailoverAsync обязателен (иначе тик Failed без действий); при
+    отсутствии/невалидном installation ID AddAsync возвращает transient-ошибку
+    тика ДО записи листов /etcd/nodes/<n>/{state,placed_on},
+    /etcd/nodes/used/<name> и member add (контейнер не создаётся),
+    WriteMissingAsync при этом не падает (fail-closed; контракт —
+    [00-etcd-contract.md](../00-etcd-contract.md) §5); member list — с
+    localhost:2379 своего узла (мутирующие member-RPC — на клиентский URL
+    лидера etcd, [05-membership.md](../05-membership.md) §6); членов делим на
+    managed (строгий peer-URL паттерн http://etcd-node-<i>-<n>:2380 с <i> ==
+    эффективный installation ID и наличие <name> в /etcd/nodes/used/, откуда
+    CreatedRevision = Kv.ModRevision; [04-placement.md](../04-placement.md) §2.1,
+    [00-etcd-contract.md](../00-etcd-contract.md) §1) и external (всё прочее,
+    включая чужой <i>, старый формат и отсутствие в used)
 A1 декларация: /etcd/config нет/битая — только наблюдение (N=0), тик успешен
 A2 резюм: managed-член в state=PROVISIONING — доводим (контейнер без
    host-публикаций, затем promote — клиентский URL лидера etcd,
@@ -33,7 +40,7 @@ A2 резюм: managed-член в state=PROVISIONING — доводим (кон
   running-контейнер — пароль/promote; положительно остановленный/отсутствующий
    не-лидер при известном лидере и здоровом кворуме — полная замена члена
    (RemoveAsync(replacing, removeVolume:true, keepTombstone:true), без
-   EnsureNodeAsync того же k; новый k/member-ID — следующим тиком); лидер или
+    EnsureNodeAsync того же <name>; новый <n>/<name>/member-ID — следующим тиком); лидер или
    неопределённый лидер — Failed без member remove/RemoveNodeAsync; иначе — A3
 A3 полная замена члена (DetectDeadReplacement):
    ProblemSinceUnix is { } since && DockerInspectionSucceeded &&
@@ -48,15 +55,16 @@ A3 полная замена члена (DetectDeadReplacement):
    не участвует;
    stopped/absent немедленно, running+health-silence после NodeDeadSec,
    слепая инспекция без кандидата, лидер/неизвестный лидер — ждать выборы;
-   из нескольких кандидатов — минимальный k;
-   member remove старого → удалить старый контейнер и атрибутированные тома →
-   tombstone REMOVING старого k (keepTombstone:true, ключи не очищать) →
-   недобор доберёт следующим тиком с newK > oldK
+    из нескольких кандидатов — минимальный CreatedRevision (Kv.ModRevision
+    записи /etcd/nodes/used/<name>);
+    member remove старого → удалить старый контейнер и атрибутированные тома →
+    tombstone REMOVING старого <n> (keepTombstone:true, ключи не очищать) →
+    недобор доберёт следующим тиком с новым случайным <n>/<name>
    классификация ошибок member remove (RemoveAsync, все пути A2/A3/A4/A5):
      absent — EtcdHttpException с Body «member not found» (без учёта регистра,
        по типизированным StatusCode/Body) или подтверждённое исчезновение
        члена fresh is null → вывод состоялся, продолжить
-       driver.RemoveNodeAsync(k, removeVolume) и tombstone/чистку по флагу;
+        driver.RemoveNodeAsync(fullName, removeVolume) и tombstone/чистку по флагу;
      transient — любая не-EtcdHttpException (EtcdUnreachableException,
        HttpRequestException, TimeoutException, OperationCanceledException не по
        вызывающему токену, ApplicationException резолва лидера) и
@@ -66,18 +74,29 @@ A3 полная замена члена (DetectDeadReplacement):
      permanent — прочий EtcdHttpException 4xx (кроме «member not found») →
        Failed без удаления контейнера/томов и без изменения ключей; при откате
        ресурсы сохраняются для разбора/повтора, tombstone не теряется
-A4 перебор (managed > N): кандидат — не лидер, старейший по номеру; гвард
-   «итог external+managed−1 ≥ 3»; вывод (фаза removing, removeVolume:true,
-   удаление контейнера/атрибутированных томов, keepTombstone:false — ключи
-   удаляются)
+A4 перебор (managed > N): кандидат — не лидер с минимальным CreatedRevision
+    (Kv.ModRevision записи /etcd/nodes/used/<name>, самый старый по порядку
+    добавления); гвард «итог external+managed−1 ≥ 3»; вывод (фаза removing,
+    removeVolume:true, удаление контейнера/атрибутированных томов,
+    keepTombstone:false — удаляются только /etcd/nodes/<n>/{state,placed_on},
+    /etcd/nodes/used/ НЕ удаляется)
 A5 недобор (managed < N): добавление —
-   фаза add-learner:
-     newK = NextNumber(managed + nodes) (tombstone даёт newK > oldK);
-     placement (Plain — единственный хост; Swarm — анти-аффинити/least-loaded);
-     листы /etcd/nodes/<newK>/{state=PROVISIONING,placed_on} →
-     member add learner с новым member-ID (peer-urls по имени узла);
-     отказы: member-add не прошёл — state нового newK → REMOVING
-     (tombstone без member remove, ключи НЕ удалять) → тик Failed;
+    фаза add-learner:
+      <name> = EtcdNodeName.Generate(installationId, occupiedNames) из
+      /etcd/nodes/used/, nodes[].NodeId (активные и tombstones), свежего member
+      list, docker-объектов и имён этого тика; <n> из частей имени
+      ([04-placement.md](../04-placement.md) §2.1);
+      placement (Plain — единственный хост; Swarm — анти-аффинити/least-loaded);
+      однократной NotExists-записью до member add:
+      /etcd/nodes/<n>/state=NOT_INITIALIZED, /etcd/nodes/<n>/placed_on=<host>,
+      /etcd/nodes/used/<name>="" (CreatedRevision = Kv.ModRevision;
+      [00-etcd-contract.md](../00-etcd-contract.md) §1) →
+      перевыпуск серверного серта API с покрытием ожидаемого <name> ДО
+      создания контейнера ([f-api-tls.md](f-api-tls.md) §3) →
+      member add learner с новым member-ID и полем name=<name>
+      (peer-urls http://<name>:2380);
+      отказы: member-add не прошёл — /etcd/nodes/<n>/state → REMOVING
+      (tombstone без member remove, ключи НЕ удалять) → тик Failed;
    state=PROVISIONING → НОВЫЙ контейнер и НОВЫЕ data/snapshots-тома
    (флаги [04-placement.md](../04-placement.md) §2, initial-cluster — полный
    состав + сам узел, единая сеть контура установки, без host-публикаций) →
@@ -89,7 +108,8 @@ A5 недобор (managed < N): добавление —
    promote, [05-membership.md](../05-membership.md) §2);
    терминальный отказ контейнера/пароля — member remove нового,
    удалить новый контейнер и атрибутированные тома, оставить tombstone
-   REMOVING нового newK (ключи НЕ удалять), повтор следующим тиком с newK+1;
+    REMOVING нового <n> (ключи НЕ удалять), повтор следующим тиком с новым
+    случайным <n>/<name>;
    фаза promoting: promote learner (клиентский URL лидера etcd — [05-membership.md](../05-membership.md) §6; etcd отвергает промоут отстающего —
    transient, ретрай тиком; уже-voting — сверка по факту ДО вызова);
    transient promote (not-in-sync/5xx/транспорт/недоступность лидера) НЕ
@@ -98,10 +118,11 @@ A5 недобор (managed < N): добавление —
    state=RUNNING (voting; агент подтверждает креды — ETCD_AUTHENTICATED —
    и пишет /etcd/instances/<id> после promote) → фаза done
 A6 состав сошёлся: очистка осиротевших КЛЮЧЕЙ — после успешной доводки
-   нового члена удаляются старый tombstone REMOVING и листы /etcd/nodes/<k>/*
-   без члена в составе и без docker-объекта (краш-окно вывода не оставляет
-   вечных ключей); при отказе добавления tombstone сохраняется до следующего
-   номера; фаза cleanup-orphans
+    нового члена удаляются старый tombstone REMOVING и листы
+    /etcd/nodes/<n>/{state,placed_on} без члена в составе и без docker-объекта
+    (краш-окно вывода не оставляет вечных ключей); /etcd/nodes/used/ НЕ
+    удаляется; при отказе добавления tombstone сохраняется до успешного нового
+    члена; фаза cleanup-orphans
 ```
 
 Идемпотентность: каждый шаг сверяет факт (member в списке? контейнер жив?

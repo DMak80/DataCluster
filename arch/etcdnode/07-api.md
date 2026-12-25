@@ -23,7 +23,7 @@ discovery) обязателен — клиент аутентифицирует�
 
 Грань поднимает **каждый агент** в каждом контейнере `etcdNode` (managed,
 seed, external) на `:8080`; URL — `https://<имя узла>:8080`
-(`https://etcd-node-<k>:8080`, `https://etcd-seed:8080`, стенд —
+(`https://<name>:8080`, `https://etcd-seed:8080`, стенд —
 `https://etcd1:8080` и т. д.).
 
 ## 2. Эндпоинты
@@ -85,11 +85,17 @@ managed-узлов (по одному за тик, [05-membership.md](05-members
 Протокол записи: RMW по `mod_revision` (ключа нет — txn `version==0`),
 `created_unix` исходной декларации сохраняется; проигранная гонка — 503,
 клиент повторяет ([00-etcd-contract.md](00-etcd-contract.md) §2). Запись
-декларации выполняет API-обработчик любого живого агента; сама мутация
-(txn) адресуется клиентскому URL лидера etcd напрямую, чтения — к
-локальному etcd; лидер не определён/недоступен — 503 (без fallback на
-localhost). Панель ходит только в свою секцию `/api/admin-panel/*`;
-`/api/etcd/*` — секция EtcdNode ([09-api-sections.md](09-api-sections.md) §2).
+   декларации выполняет API-обработчик любого живого агента; сама мутация
+   (txn) адресуется клиентскому URL лидера etcd напрямую, чтения — к
+   локальному etcd; лидер не определён/недоступен — 503 (без fallback на
+   localhost). Панель ходит только в свою секцию `/api/admin-panel/*`;
+   `/api/etcd/*` — секция EtcdNode ([09-api-sections.md](09-api-sections.md) §2).
+
+   При доводке недобора лидер добавляет learner через `member add` с полем
+   `name` = `<name>` и peer-URL `http://<name>:2380` (формат —
+   [04-placement.md](04-placement.md) §2.1), а серверный серт API
+   перевыпускается с покрытием ожидаемого `<name>` ДО создания контейнера
+   нового члена ([processes/f-api-tls.md](processes/f-api-tls.md) §3).
 
 ### Тела операций
 
@@ -155,7 +161,8 @@ localhost). Панель ходит только в свою секцию `/api/
 
 ## 3. Серверный серт, клиентские серты и дискавери
 
-**Серверный серт API** — ключ `/workers/api_tls/etcdnode` (канон ключа —
+**Серверный серт API** — ключ `/workers/api_tls/etcdnode` (канон ключа и
+SAN-набора —
 [00-etcd-contract.md](00-etcd-contract.md) §1; пишут seed на бутстрапе и
 лидер EtcdNode при перевыпуске): каждый агент читает ключ при старте и
 поднимает грань на этом серте; клиентский CA для mTLS берётся из поля
@@ -169,8 +176,10 @@ localhost). Панель ходит только в свою секцию `/api/
 [processes/h-node-stop.md](processes/h-node-stop.md) §3 (не подъём того же
 контейнера/члена), seed/external — владелец. Метаданные серта и
 `client_ca_pem` панель видит только через API с redaction
-([09-api-sections.md](09-api-sections.md) §5); `key_pem` и
-`client_ca_key_pem` не отдаются.
+   ([09-api-sections.md](09-api-sections.md) §5); `key_pem` и
+   `client_ca_key_pem` не отдаются.
+   Перевыпуск при добавлении члена выполняется до создания его контейнера и
+   покрывает ожидаемое `<name>` ([processes/f-api-tls.md](processes/f-api-tls.md) §3).
 
 **Клиентские серты** — ключи `/workers/api_tls/clients/<name>`
 ([00-etcd-contract.md](00-etcd-contract.md) §1): пишет только лидер EtcdNode;
@@ -186,9 +195,9 @@ localhost). Панель ходит только в свою секцию `/api/
 [09-api-sections.md](09-api-sections.md) §1): агрегирует lease-ключи
 `/etcd/api/<id>` (TTL 15 с;
 [00-etcd-contract.md](00-etcd-contract.md) §1; каждый агент ставит свой ключ
-при старте; `<id>` — имя узла (`etcd-node-<k>`, `etcd-seed`, `etcd1/2/3`)) и
+при старте; `<id>` — имя узла (`<name>`, `etcd-seed`, `etcd1/2/3`)) и
 отдаёт массив
-`[{"url":"https://etcd-node-1:8080","instance":"etcd-node-1","since_unix":0,"cert_thumbprint":"…"}]`;
+`[{"url":"https://etcd-node-00a3-7f3c9a21b4e60d58:8080","instance":"etcd-node-00a3-7f3c9a21b4e60d58","since_unix":0,"cert_thumbprint":"…"}]`;
 URL — из `EtcdNode:Api:AdvertiseUrl` (env `ETCDNODE_API_ADVERTISE_URL`,
 `https`). Etcd недоступен / агент не аутентифицирован — 503. Мёртвые агенты
 выпадают вместе с истечением lease (TTL 15 с).
