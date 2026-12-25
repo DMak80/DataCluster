@@ -1,14 +1,15 @@
-# B. NodeSupervisor (наблюдение, repair, orphan-cleanup)
+# B. NodeSupervisor (наблюдение и orphan-cleanup)
 
-Уровень 4. Наблюдение живости managed-узлов, восстановление окружения и
-снос осиротевших docker-объектов. Функция —
+Уровень 4. Наблюдение живости managed-узлов и снос осиротевших docker-объектов.
+Полную замену managed-члена ведёт [A](a-membership.md) по контракту
+[05-membership.md](../05-membership.md) §2/§4. Функция —
 [06-node-supervision.md](../06-node-supervision.md); модель —
 [04-placement.md](../04-placement.md); принципы —
 [06-node-supervision.md](../06-node-supervision.md) §4.
 
 Исполняется в тике доводки под единым лидер-клеймом `/etcd/leader`:
-наблюдение — ДО `MembershipProcess` ([A](a-membership.md)), repair и
-orphan-cleanup — после него. Фазы журнала `/etcd/work`: `orphan-cleanup`.
+наблюдение — ДО `MembershipProcess` ([A](a-membership.md)), orphan-cleanup —
+после него. Фазы журнала `/etcd/work`: `orphan-cleanup`.
 
 Параметры процесса (`HealthIntervalSec`, `NodeDeadSec`) читаются из
 `/settings/**` ([00-etcd-contract.md](../00-etcd-contract.md) §5) с
@@ -22,28 +23,38 @@ B1 наблюдение (Observe): для каждого managed-члена —
    health-проба /v3/maintenance/status по http://etcd-node-<k>:2379;
    успех: метка проблемы сбрасывается; state UNREACHABLE → RUNNING;
    проблема (unstarted ИЛИ молчание): метка ПЕРВОГО наблюдения
-   запоминается; docker-инспекция — отсутствует ли окружение;
+   ProblemSinceUnix запоминается;
    молчание дольше NodeDeadSec и состояние RUNNING/UNREACHABLE →
-   UNREACHABLE (деструктива нет, S7); факт проблемы (член, since,
-   environmentMissing) отдаётся в A3; между узлами — прогресс-отметка
-   цикла (поллинг-инвариант долгих фаз)
-B2 repair (Repair): ОДИН шаг за тик — только узлы RUNNING/UNREACHABLE с
-   членом; состав перечитывается на момент решения;
-   контейнер отсутствует, остановлен или не работает → state=PROVISIONING →
-   пересоздание без host-публикаций и с сохранёнными volume (-data,
-   -snapshots); после подъёма API лидер заново выдаёт пароль
-   POST /api/etcd/password ([10-etcd-auth.md](../10-etcd-auth.md) §3);
-   state=RUNNING после voting-членства; подтверждение auth агентом и
-   `/etcd/instances/<id>` — после promote ([05-membership.md](../05-membership.md)
-   §2); политика останова/подъёма по ролям —
-   [06-node-supervision.md](../06-node-supervision.md) §2/§5
+   UNREACHABLE (деструктива нет, S7); docker-инспекция:
+     !inspect.IsSuccess (слепая инспекция) → тик Failed, факта нет,
+       замена не запускается, действий нет;
+     успешная инспекция → DockerInspectionSucceeded=true,
+       ContainerNotRunning = inspect.Value is null or { Running: false },
+       EnvironmentMissing = ContainerNotRunning (только диагностика,
+       в формуле не участвует);
+   факт ManagedDeadFact (член, ProblemSinceUnix, DockerInspectionSucceeded,
+   ContainerNotRunning, EnvironmentMissing) отдаётся в A3;
+   формула DetectDeadReplacement:
+     ProblemSinceUnix is { } since && DockerInspectionSucceeded &&
+     (ContainerNotRunning || nowUnix - since >= nodeDeadSec) &&
+     leaderId is { } leader && member.Id != leader;
+   между узлами — прогресс-отметка цикла (поллинг-инвариант долгих фаз)
+B2 передача в membership: supervisor только наблюдает положительный факт
+   остановленного/отсутствующего контейнера и отдаёт его в A3; сам не
+   поднимает старый контейнер/тома и не создаёт тот же k заново;
+   Полная замена managed-члена (member remove → удаление старого
+   контейнера/атрибутированных томов → новый learner с новым member-ID и
+   следующим k → новый контейнер/новые тома → promote) — по контракту
+   [05-membership.md](../05-membership.md) §2/§4 и [A](a-membership.md)
 B3 orphan-cleanup: объекты etcd-node-* (label `etcdnode`) без члена в
-   составе → снос контейнера и volume (-data, -snapshots);
-   состав и объекты перечитываются на момент решения (снимок начала тика
-   устаревает: свежедобавленный член иначе сносился бы как сирота);
-   состав нечитаем — мусорщик молчит (снос без факта небезопасен)
+   составе → снос контейнера и атрибутированных volume (-data, -snapshots),
+   включая snapshots-only сироту; состав и объекты перечитываются на момент
+   решения (снимок начала тика устаревает: свежедобавленный член иначе
+   сносился бы как сирота); состав нечитаем — мусорщик молчит
+   (снос без факта небезопасен)
 ```
 
-Слепая docker-инспекция — ошибка тика без действий; слепая health-проба —
-факта нет. Тома живого члена неприкосновенны: снос — только по доказанному
-сиротству (нет члена в составе).
+Слепая docker-инспекция — Failed-тик без действий; слепая health-проба —
+факта нет. Тома живого члена и чужие/неатрибутированные тома
+неприкосновенны: снос томов умершего/выведенного — только по достоверной
+атрибуции ([06-node-supervision.md](../06-node-supervision.md) §3–§4).

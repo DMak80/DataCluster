@@ -164,10 +164,10 @@ localhost). Панель ходит только в свою секцию `/api/
 `ETCDNODE_API_TLS_{CERT,KEY,CLIENT_CA}` — бутстрап-фолбэк при отсутствии
 ключа/поля. Серт — материал входящей грани: исходящие коммуникации агента
 (etcd, docker, S3) его не используют. Применение нового серверного серта —
-`POST /api/etcd/stop` и подъём владельцем: managed — repair лидера,
-seed/external — владелец
-([06-node-supervision.md](06-node-supervision.md) §5,
-[processes/h-node-stop.md](processes/h-node-stop.md)). Метаданные серта и
+`POST /api/etcd/stop` и дальнейшая Полная замена: managed — полная замена
+контейнера/томов/члена по [06-node-supervision.md](06-node-supervision.md) §5 и
+[processes/h-node-stop.md](processes/h-node-stop.md) §3 (не подъём того же
+контейнера/члена), seed/external — владелец. Метаданные серта и
 `client_ca_pem` панель видит только через API с redaction
 ([09-api-sections.md](09-api-sections.md) §5); `key_pem` и
 `client_ca_key_pem` не отдаются.

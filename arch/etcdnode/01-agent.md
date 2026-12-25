@@ -26,7 +26,7 @@ supervisord, роли узла, env-конфигурация, API и адрес�
   [processes/enums.md](processes/enums.md). Роль `seed` включает
   seed-режим и автоматический вывод по [processes/d-seed-lifecycle.md](processes/d-seed-lifecycle.md);
   роль `external` — внешний узел (стенд), автоматически не выводится;
-  роль `managed` — managed-узел, создаётся/пересоздаётся лидером.
+  роль `managed` — managed-узел, создаётся/заменяется лидером.
 - **Supervisord** — CMD контейнера, две программы, `autorestart=true`:
   - `etcd` — флаги из env `ETCD_ARGS` (managed-узел — таблица флагов
     [04-placement.md](04-placement.md) §2; seed — `--name etcd-seed`,
@@ -34,12 +34,16 @@ supervisord, роли узла, env-конфигурация, API и адрес�
   - `etcdnode` — объединённый агент `EtcdNode.App` (env `ETCDNODE_*`, §3).
   Смерть любого процесса — перезапуск supervisord; etcd-член живёт
   независимо от агента и наоборот. Docker-политика перезапуска контейнера
-  не ставится; остановленный managed-узел поднимает repair лидера,
-  seed/external — владелец ([06-node-supervision.md](06-node-supervision.md) §5).
+  не ставится; остановленный managed-узел заменяется полностью
+  (Полная замена члена — [05-membership.md](05-membership.md) §2/§4,
+  [06-node-supervision.md](06-node-supervision.md) §5), seed/external —
+  владелец.
 - **Тома**: `/etcd-data` (volume `etcd-node-<k>-data` — данные etcd; у seed
   и внешних узлов имена томов — поставки) и `/snapshots` (volume
-  `etcd-node-<k>-snapshots` — локальный кэш слепков; переживает пересоздание
-  контейнера, сносится вместе с узлом).
+  `etcd-node-<k>-snapshots` — локальный кэш слепков). При полной замене
+  managed-узла создаются НОВЫЕ тома, старые удаляются только при достоверной
+  атрибуции ([05-membership.md](05-membership.md) §2,
+  [06-node-supervision.md](06-node-supervision.md) §3).
 - **Все узлы полноценные**: лидером может стать агент любой ноды, но только
   ноды, где локальный etcd — лидер etcd-кластера
   ([08-operability.md](08-operability.md) §1). Источник правды
@@ -179,9 +183,11 @@ ETCDNODE_ROLE=managed|seed|external
     ([08-operability.md](08-operability.md) §1);
   - docker-транспорт/образ/сеть — при следующей операции транспортировки
     ([04-placement.md](04-placement.md) §2);
-  - серверный серт API — `POST /api/etcd/stop` и подъём владельцем
-    (managed — repair лидера; seed/external — владелец),
-    [06-node-supervision.md](06-node-supervision.md) §5;
+  - серверный серт API — `POST /api/etcd/stop` и дальнейшая Полная замена:
+    managed — полная замена члена/контейнера/новых томов через
+    `MembershipProcess` ([05-membership.md](05-membership.md) §2/§4,
+    [processes/f-api-tls.md](processes/f-api-tls.md) §6); seed/external —
+    владелец ([06-node-supervision.md](06-node-supervision.md) §5);
   - невалидный набор не применяется, прежние значения сохраняются, факт
     отказа — в лог агента.
 - **Fail-fast старта** (полный перечень правил — [08-operability.md](08-operability.md) §5):

@@ -18,8 +18,8 @@ supervisord, модель — [01-agent.md](01-agent.md)). Контейнер `e
   ([02-snapshots.md](02-snapshots.md)), ретенция, обслуживание контура
   (compact + defrag);
 - доводку состава до декларации `/etcd/config`: добавление/вывод/замена
-  членов etcd, learner/promote, надзор за managed-узлами и их
-  пересоздание, orphan-cleanup ([05-membership.md](05-membership.md),
+  членов etcd, learner/promote, надзор и полная замена managed-узлов,
+  orphan-cleanup ([05-membership.md](05-membership.md),
   [06-node-supervision.md](06-node-supervision.md));
 - HTTP API с mTLS (`/api/*`, `/healthz`, `/metrics` на `:8080`), keepalive/
   lease, журнал фаз ([07-api.md](07-api.md)). Единственный прямой клиент
@@ -91,7 +91,7 @@ managed-узлы не создаются; внешние узлы автомат
 | Восстановление из S3 | операторский runbook: диагностика, целостность, restore, контроль | [03-restore.md](03-restore.md) |
 | Модель managed-узла и размещение | контейнер `etcd-node-<k>`, флаги etcd, тома, адресация по именам сети, Plain/Swarm | [04-placement.md](04-placement.md) |
 | Доводка состава и кворум | недобор (learner → promote), rolling-вывод, авто-замена мёртвого члена, external-члены | [05-membership.md](05-membership.md) |
-| Надзор managed-узлов | health-пробы, пересоздание, снос осиротевших объектов | [06-node-supervision.md](06-node-supervision.md) |
+| Надзор managed-узлов | health-пробы, полная замена, снос осиротевших объектов | [06-node-supervision.md](06-node-supervision.md) |
 | Внешний HTTP API | секции `/api/etcd/*`, `/api/admin-panel/*`, `/api/discovery/nodes`; config GET/PUT, stop, password, discovery; mTLS | [07-api.md](07-api.md), [09-api-sections.md](09-api-sections.md) |
 | Эксплуатация | циклы и единое лидерство, надёжность, наблюдаемость, конфигурация, риски, HA-контур и вывод seed, восстановление | [08-operability.md](08-operability.md) |
 | Модель секций и авторизация | секции по CN клиентского серта, клиентские серты, redaction секретов | [09-api-sections.md](09-api-sections.md) |
