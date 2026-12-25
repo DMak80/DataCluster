@@ -162,18 +162,26 @@ public sealed class LiveEtcdNodeFixture : IAsyncLifetime
     {
         var sw = Stopwatch.StartNew();
         var ct = TestContext.Current.CancellationToken;
-        await _network.CreateAsync(ct);
-        await _container.StartAsync(ct);
-        await WaitReadyAsync(ct);
-        Phase("etcdnode start", sw);
+        try
+        {
+            await _network.CreateAsync(ct);
+            await _container.StartAsync(ct);
+            await WaitReadyAsync(ct);
+            await PhaseAsync("etcdnode start", sw);
 
-        sw.Restart();
-        await SeedAsync(ct);
-        await WaitApiHealthAsync(ct);
-        await EnableAuthAsync(ct);
-        await DistributePasswordAsync(ct);
-        await WaitAgentAuthenticatedAsync(ct);
-        Phase("etcdnode seed and auth", sw);
+            sw.Restart();
+            await SeedAsync(ct);
+            await WaitApiHealthAsync(ct);
+            await EnableAuthAsync(ct);
+            await DistributePasswordAsync(ct);
+            await WaitAgentAuthenticatedAsync(ct);
+            await PhaseAsync("etcdnode seed and auth", sw);
+        }
+        catch
+        {
+            _failed = true;
+            throw;
+        }
     }
 
     public static int ProbeFreeTcpPort()
@@ -241,7 +249,7 @@ public sealed class LiveEtcdNodeFixture : IAsyncLifetime
             await RunDockerAsync(["volume", "rm", NodeDataVolume, NodeSnapshotsVolume], "docker-volume-rm.txt");
             await _network.DeleteAsync();
             AssertCleanup();
-            Phase("teardown", sw);
+            await PhaseAsync("teardown", sw);
         }
         catch
         {
@@ -427,10 +435,11 @@ public sealed class LiveEtcdNodeFixture : IAsyncLifetime
             $"agent at {AgentUrl} did not reload config and publish /etcd/api/{NodeName} within 30 s; artifacts: {ArtifactsDir}");
     }
 
-    private async Task CaptureArtifactsAsync(string reason)
+    private async Task CaptureArtifactsAsync(string reason, bool writeReason = true)
     {
         Directory.CreateDirectory(ArtifactsDir);
-        await File.WriteAllTextAsync(Path.Combine(ArtifactsDir, "reason.txt"), reason);
+        if (writeReason)
+            await File.WriteAllTextAsync(Path.Combine(ArtifactsDir, "reason.txt"), reason);
         await File.WriteAllTextAsync(Path.Combine(ArtifactsDir, "environment.txt"),
             $"runTag={RunTag}\ncontainer={ContainerName}\nnetwork={NetworkName}\n"
             + $"node={NodeName}\netcdPort={EtcdPort}\napiPort={ApiPort}\n"
@@ -541,12 +550,16 @@ public sealed class LiveEtcdNodeFixture : IAsyncLifetime
         return output.Trim();
     }
 
-    private void Phase(string name, Stopwatch sw)
+    private async Task PhaseAsync(string name, Stopwatch sw)
     {
         if (sw.Elapsed <= TimeSpan.FromSeconds(60))
             return;
-        Console.WriteLine($"[PHASE] live-etcd-node-it: {name} took {sw.Elapsed.TotalSeconds:F0} s");
-        _ = CaptureArtifactsAsync(_failed ? "failed" : "success");
+        var line = $"[PHASE] live-etcd-node-it: {name} took {sw.Elapsed.TotalSeconds:F0} s";
+        Console.WriteLine(line);
+        Directory.CreateDirectory(ArtifactsDir);
+        // Метка медленной фазы пишется отдельно: reason.txt не перезаписывается.
+        await File.AppendAllTextAsync(Path.Combine(ArtifactsDir, "phases.log"), line + "\n");
+        await CaptureArtifactsAsync($"slow-{name}", writeReason: false);
     }
 }
 

@@ -18,6 +18,7 @@
 - [x] Телеметрия `/tmp/datacluster-adminpanel-it-dcadm-*`: `reason.txt=success`, логи обоих потоков, санитизированный inspect — снята до удаления
 - [x] Зачистка: контейнер, тома `…-node-data`/`…-node-snapshots`, сеть прогона удалены; чужие не тронуты
 - [x] Гигиена: `git diff --check`, grep-гейты по новым файлам
+- [x] Правки по ревью части 2 (2 пункта Средняя в `LiveEtcdNodeFixture.cs`) и повторные проверки
 
 ## 1. Исходное состояние и прочитанные документы
 
@@ -144,3 +145,26 @@ Env-префикс при каждой команде (не `export`):
 ## 7. Итог
 
 Задача 3 выполнена: 2 новых файла, Release-сборка `0 Warning(s) / 0 Error(s)`, `LiveEtcdNodeIntegrationTests` — **1 passed / 0 failed / 0 skipped, `EXIT=0`**; телеметрия `/tmp/datacluster-adminpanel-it-dcadm-73fa5628db40` снята до удаления (`reason.txt=success`, логи обоих потоков, санитизированный inspect), собственные контейнер/тома/сеть удалены, `git diff --check` чист. Коммиты не делались.
+
+## 8. Правки по ревью части 2 (`stage-13/review-2.md`, 2 пункта Средняя)
+
+Правки точечные, только в `LiveEtcdNodeFixture.cs`; assertions, бюджеты и логика теста не менялись; коммиты не делались.
+
+1. **Пункт 1 (`InitializeAsync`, former :161–177):** весь запуск контура обёрнут в `try { … } catch { _failed = true; throw; }`. При падении инициализации `DisposeAsync` теперь пишет `reason.txt=failed`, снимает телеметрию до удаления и сохраняет контейнер/тома/сеть для разбора (вместо прежнего `reason.txt=success` и удаления).
+2. **Пункт 2 (`Phase`, former :544–550):** удалён fire-and-forget `_ = CaptureArtifactsAsync(...)`; введён `await PhaseAsync(name, sw)` во всех трёх точках вызова (`InitializeAsync` ×2, `DisposeAsync` ×1). `CaptureArtifactsAsync(string reason, bool writeReason = true)` вызывается из `PhaseAsync` с `writeReason: false`; `[PHASE]`-метка пишется в `phases.log` отдельно, `reason.txt` не перезаписывается, гонки с teardown нет. Паттерн приведён к `BootstrapSeedEnvironment.cs:234–238,306–316`.
+
+Повторные проверки (все команды — фон, `run_in_background: true`, job id фиксировались, `job_output` wait ≤30 с, env-префикс при каждой команде, полные логи):
+
+| Команда (job id) | Результат | Лог |
+|---|---|---|
+| `git diff --check` (`bash-55ae76b474814fed`) | `GIT_DIFF_CHECK_EXIT=0`, пустой вывод | `/tmp/datacluster-stage13-checks/task3-review-fix-git-check.log` |
+| `dotnet build src/DataCluster.slnx -c Release` (`bash-55ae76b474814fed`, отменён `job_kill`) | restore завис на `api.nuget.org` после 1-го проекта ≈3 мин; повторён с `--no-restore` | `/tmp/datacluster-stage13-checks/task3-review-fix-build.log` |
+| `dotnet build src/DataCluster.slnx -c Release --no-restore` (`bash-2bd07f3f89aa4155`) | **Build succeeded, 0 Warning(s) / 0 Error(s), EXIT=0** | `/tmp/datacluster-stage13-checks/task3-review-fix-build.log` |
+| `dotnet test … -c Release --no-build --filter "FullyQualifiedName~LiveEtcdNodeIntegrationTests" --logger "console;verbosity=normal"` (`bash-524a115f24f44681`) | **Total tests: 1, Passed: 1, Failed: 0, Skipped: 0; тест `[1 s]`, общий прогон 9,8592 с; EXIT=0** | `/tmp/datacluster-stage13-checks/task3-review-fix-test.log` |
+| снятие телеметрии/зачистки (`bash-524a115f24f44681`) | `reason.txt=success`, логи обоих потоков, санитизированный inspect, без секретов; собственные объекты удалены | `/tmp/datacluster-stage13-checks/task3-review-fix-telemetry.log` |
+
+Телеметрия повторного прогона: `/tmp/datacluster-adminpanel-it-dcadm-c6461bdc8b55` (`reason.txt=success`, `docker-logs.txt` 79 850 байт с `=== stdout ===`/`=== stderr ===`, `docker-inspect-safe.txt` 632 байт без `Config.Env`, `phases.log` отсутствует — медленных фаз >60 с не было; grep по артефактам: `NO_SECRETS_FOUND`). `docker ps -a`/`network ls`/`volume ls` по имени `dcadm-c6461bdc8b55` / `datacluster-test-dcadm-c6461bdc8b55` — пусто, чужие объекты не тронуты.
+
+Обход: из-за зависания NuGet restore на внешнем `api.nuget.org` сборка выполнена с `--no-restore` на уже сохранённых `obj/project.assets.json` (файлы репозитория, версии пакетов и `/tmp`-конфиги не менялись); гейт пройден честно (`0/0`, `EXIT=0`).
+
+Непроверенное: ветка падения `InitializeAsync` (`reason.txt=failed`) и ветка медленной фазы `>60 с` (`phases.log`) не вызывались искусственно на зелёном прогоне — проверены чтением кода по аналогии с `BootstrapSeedEnvironment.cs`; полная серия `AdminPanel.IntegrationTests` (12/0/0) и общие гейты части 2 — за лидом/ревьюером `agent-20`.
