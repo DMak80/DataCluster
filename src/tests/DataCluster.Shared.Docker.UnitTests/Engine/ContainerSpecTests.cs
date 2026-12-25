@@ -140,17 +140,17 @@ public class ContainerSpecTests
     public void BuildContainerBody_VolumesAndExtraBinds_AreMerged()
     {
         var spec = new ContainerSpec(
-            "datacluster/etcdnode:dev", [], "etcd-node-1",
-            VolumeName: "etcd-node-1-data", VolumeDest: "/etcd-data",
-            SnapshotsVolumeName: "etcd-node-1-snapshots", SnapshotsVolumeDest: "/snapshots",
+            "datacluster/etcdnode:dev", [], "etcd-node-00a3-7f3c9a21b4e60d58",
+            VolumeName: "etcd-node-00a3-7f3c9a21b4e60d58-data", VolumeDest: "/etcd-data",
+            SnapshotsVolumeName: "etcd-node-00a3-7f3c9a21b4e60d58-snapshots", SnapshotsVolumeDest: "/snapshots",
             Binds: ["/var/run/docker.sock:/var/run/docker.sock"]);
 
         var body = DockerEngine.BuildContainerBody(spec);
 
         var binds = ToJson(body).GetProperty("HostConfig").GetProperty("Binds")
             .EnumerateArray().Select(e => e.GetString()).ToList();
-        binds.Should().Contain("etcd-node-1-data:/etcd-data");
-        binds.Should().Contain("etcd-node-1-snapshots:/snapshots");
+        binds.Should().Contain("etcd-node-00a3-7f3c9a21b4e60d58-data:/etcd-data");
+        binds.Should().Contain("etcd-node-00a3-7f3c9a21b4e60d58-snapshots:/snapshots");
         binds.Should().Contain("/var/run/docker.sock:/var/run/docker.sock");
     }
 

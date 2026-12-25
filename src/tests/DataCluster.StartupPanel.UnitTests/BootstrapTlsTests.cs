@@ -122,8 +122,8 @@ public class BootstrapTlsTests
         var docker = NewDocker();
         docker.Networks.Add("dc-net");
         for (var k = 1; k <= 3; k++)
-            docker.Containers[$"etcd-node-{k}"] =
-                new FakeStartupDocker.ContainerRecord($"etcd-node-{k}", "running", ["dc-net"]);
+            docker.Containers[FakeStartupDocker.ManagedName(k)] =
+                new FakeStartupDocker.ContainerRecord(FakeStartupDocker.ManagedName(k), "running", ["dc-net"]);
         docker.Containers[FakeStartupDocker.AdminPanelName] = new FakeStartupDocker.ContainerRecord(
             FakeStartupDocker.AdminPanelName, "running", ["dc-net"], HealthStatus: "healthy");
         var (orchestrator, api, state) = Create(store, docker);

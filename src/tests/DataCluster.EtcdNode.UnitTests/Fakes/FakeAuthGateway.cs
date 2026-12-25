@@ -122,7 +122,7 @@ internal sealed class FakeAuthGateway : IEtcdGateway
         => throw new NotSupportedException();
     public Task<Result<EtcdStatusPayload>> StatusAsync(string endpoint, CancellationToken ct)
         => throw new NotSupportedException();
-    public Task<Result<EtcdMember>> MemberAddAsync(string endpoint, IReadOnlyList<string> peerUrls, bool isLearner, CancellationToken ct)
+    public Task<Result<EtcdMember>> MemberAddAsync(string endpoint, IReadOnlyList<string> peerUrls, bool isLearner, string? name, CancellationToken ct)
         => throw new NotSupportedException();
     public Task<Result> MemberRemoveAsync(string endpoint, ulong memberId, CancellationToken ct)
         => throw new NotSupportedException();

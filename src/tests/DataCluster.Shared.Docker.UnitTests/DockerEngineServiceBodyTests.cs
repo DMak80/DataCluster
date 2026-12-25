@@ -64,8 +64,8 @@ public class DockerEngineServiceBodyTests
     public void BuildServiceBody_ExtraHosts_TransfersToHosts()
     {
         var spec = new ServiceSpec(
-            "etcd-node-1",
-            new ContainerSpec("datacluster/etcdnode:dev", [], "etcd-node-1",
+            "etcd-node-00a3-7f3c9a21b4e60d58",
+            new ContainerSpec("datacluster/etcdnode:dev", [], "etcd-node-00a3-7f3c9a21b4e60d58",
                 ExtraHosts: ["host.docker.internal:host-gateway"]),
             NodeConstraint: "id-a");
 

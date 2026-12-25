@@ -128,7 +128,7 @@ public class ServiceCatalogTests
     [Fact]
     public void InvalidAndReservedNames_AreRejected()
     {
-        foreach (var name in new[] { "App", "app_1", new string('a', 64), "etcd-seed", "etcd-node-1", "startup-panel", "datacluster-startup-panel" })
+        foreach (var name in new[] { "App", "app_1", new string('a', 64), "etcd-seed", "etcd-node-00a3-7f3c9a21b4e60d58", "startup-panel", "datacluster-startup-panel" })
         {
             var catalog = ServiceCatalogParser.Parse(Doc(
             [

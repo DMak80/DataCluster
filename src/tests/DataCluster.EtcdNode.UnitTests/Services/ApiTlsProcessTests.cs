@@ -15,12 +15,14 @@ namespace DataCluster.EtcdNode.UnitTests.Services;
 public class ApiTlsProcessTests
 {
     private const string Endpoint = "http://localhost:2379";
+    private const string Name1 = "etcd-node-00a3-7f3c9a21b4e60d58";
+    private const string Name2 = "etcd-node-00a3-8f3c9a21b4e60d58";
     private static readonly DateTimeOffset Now = DateTimeOffset.UtcNow;
 
     private static FakeEtcdGateway NewGateway()
     {
         var gateway = new FakeEtcdGateway(new Dictionary<string, string>());
-        gateway.Members.Add(new EtcdMember(1, "etcd-node-1", ["http://etcd-node-1:2380"], [], false));
+        gateway.Members.Add(new EtcdMember(1, Name1, [$"http://{Name1}:2380"], [], false));
         return gateway;
     }
 
@@ -57,7 +59,7 @@ public class ApiTlsProcessTests
         var ca = TestPki.GenerateCa("api-tls");
         var gateway = NewGateway();
         gateway.Store[EtcdDomainKeys.CertKey] = ServerJson(
-            TestPki.IssueCertificate(ca.CaPem, ca.CaKeyPem, "etcd-node-1"),
+            TestPki.IssueCertificate(ca.CaPem, ca.CaKeyPem, Name1),
             ca.CaPem, ca.CaKeyPem);
         var process = NewProcess(gateway, Catalog());
 
@@ -69,7 +71,7 @@ public class ApiTlsProcessTests
         json.UpdatedBy.Should().Be("etcdnode");
         json.CertPem.Should().Contain("BEGIN CERTIFICATE");
         var dns = DnsNames(json.CertPem);
-        dns.Should().Contain(["etcdnode", "etcd-seed", "etcd-node-1", "etcd-node-7", "localhost", "host.docker.internal"]);
+        dns.Should().Contain(["etcdnode", "etcd-seed", Name1, "localhost", "host.docker.internal"]);
         json.ClientCaPem.Should().Be(ca.CaPem);
         json.ClientCaKeyPem.Should().Be(ca.CaKeyPem);
     }
@@ -80,7 +82,7 @@ public class ApiTlsProcessTests
         var ca = TestPki.GenerateCa("api-tls-san");
         var (serverCert, serverKey) = ApiTlsCertificateFactory.IssueServer(
             new ApiTlsCaMaterial(ca.CaPem, ca.CaKeyPem),
-            ["etcdnode", "etcd-node-1"], [System.Net.IPAddress.Parse("127.0.0.1")], Now);
+            ["etcdnode", "etcd-seed", "localhost", "host.docker.internal"], [System.Net.IPAddress.Parse("127.0.0.1")], Now);
         var gateway = NewGateway();
         gateway.Store[EtcdDomainKeys.CertKey] = ServerJson((serverCert, serverKey), ca.CaPem, ca.CaKeyPem);
         var process = NewProcess(gateway, Catalog());
@@ -90,7 +92,7 @@ public class ApiTlsProcessTests
         result.IsSuccess.Should().BeTrue();
         result.Value!.ServerCertReissued.Should().BeTrue();
         DnsNames(ApiTlsJson.ParseServer(gateway.Store[EtcdDomainKeys.CertKey])!.CertPem)
-            .Should().Contain("etcd-node-7");
+            .Should().Contain(Name1);
     }
 
     [Fact]
@@ -265,8 +267,32 @@ public class ApiTlsProcessTests
         {
             "etcdnode", "etcd-seed", "localhost", "host.docker.internal",
         };
-        dns.AddRange(Enumerable.Range(1, 7).Select(i => $"etcd-node-{i}"));
+        dns.Add(Name1);
         return [.. dns];
+    }
+
+    [Fact]
+    public async Task EnsureServerCertCoversAsync_ReissuesWithPendingMemberName()
+    {
+        // Arrange — валидный серверный серт покрывает текущих членов, но не нового члена
+        var ca = TestPki.GenerateCa("api-tls-pending");
+        var (certPem, keyPem) = ApiTlsCertificateFactory.IssueServer(
+            new ApiTlsCaMaterial(ca.CaPem, ca.CaKeyPem),
+            CanonicalDns(), [System.Net.IPAddress.Parse("127.0.0.1")], Now);
+        var gateway = NewGateway();
+        gateway.Store[EtcdDomainKeys.CertKey] = ServerJson((certPem, keyPem), ca.CaPem, ca.CaKeyPem, 42);
+        var process = NewProcess(gateway, Catalog());
+
+        // Act — имя нового члена ДО создания его контейнера (f-api-tls.md §3)
+        var result = await process.EnsureServerCertCoversAsync(Name2, CancellationToken.None);
+
+        // Assert — перевыпуск с SAN нового имени, CA-поля сохранены
+        result.IsSuccess.Should().BeTrue(result.Error?.Message);
+        var json = ApiTlsJson.ParseServer(gateway.Store[EtcdDomainKeys.CertKey])!;
+        DnsNames(json.CertPem).Should().Contain([Name1, Name2]);
+        json.UpdatedBy.Should().Be("etcdnode");
+        json.ClientCaPem.Should().Be(ca.CaPem);
+        json.ClientCaKeyPem.Should().Be(ca.CaKeyPem);
     }
 
     private static IReadOnlyList<string> DnsNames(string certPem)

@@ -12,7 +12,7 @@ public class ApiTlsMaterialTests
 {
     private static readonly string[] CanonicalDns =
     [
-        "etcdnode", "etcd-seed", "etcd-node-1", "etcd-node-2",
+        "etcdnode", "etcd-seed", "etcd-node-00a3-7f3c9a21b4e60d58", "etcd-node-00a3-8f3c9a21b4e60d58",
     ];
     private static readonly IPAddress[] CanonicalIp = [IPAddress.Parse("127.0.0.1")];
 
@@ -76,7 +76,7 @@ public class ApiTlsMaterialTests
     public void ServerCertificate_MissingCanonicalMember_IsInvalid()
     {
         var (certPem, keyPem) = ApiTlsCertificateFactory.IssueServer(
-            CaMaterial, ["etcdnode", "etcd-seed", "etcd-node-1"], CanonicalIp, Now);
+            CaMaterial, ["etcdnode", "etcd-seed", "etcd-node-00a3-7f3c9a21b4e60d58"], CanonicalIp, Now);
         using var cert = X509Certificate2.CreateFromPem(certPem, keyPem);
         using var ca = X509Certificate2.CreateFromPem(Ca.CaPem);
 

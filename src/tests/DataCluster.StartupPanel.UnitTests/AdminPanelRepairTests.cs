@@ -15,8 +15,8 @@ public class AdminPanelRepairTests
         docker ??= new FakeStartupDocker { Images = { StartupDefaults.Image, FakeStartupDocker.AdminPanelImage } };
         docker.Networks.Add("dc-net");
         for (var k = 1; k <= 3; k++)
-            docker.Containers[$"etcd-node-{k}"] =
-                new FakeStartupDocker.ContainerRecord($"etcd-node-{k}", "running", ["dc-net"]);
+            docker.Containers[FakeStartupDocker.ManagedName(k)] =
+                new FakeStartupDocker.ContainerRecord(FakeStartupDocker.ManagedName(k), "running", ["dc-net"]);
         var state = new StartupRunState();
         var orchestrator = new StartupOrchestrator(
             new StartupParametersStore(), state, _ => docker, clock);
@@ -50,12 +50,9 @@ public class AdminPanelRepairTests
         created.RestartPolicy.Should().Be("unless-stopped");
         created.Binds.Should().BeNull();
         created.Env.Should().NotBeNull();
-        created.Env!.Keys.Should().Equal([
-            "ADMINPANEL_ETCD__ENDPOINTS__0",
-            "ADMINPANEL_ETCD__ENDPOINTS__1",
-            "ADMINPANEL_ETCD__ENDPOINTS__2",
-        ]);
-        created.Env.Values.Should().OnlyContain(v => v.StartsWith("http://etcd-node-", StringComparison.Ordinal));
+        // Legacy ADMINPANEL_ETCD__ENDPOINTS__* с предсказуемыми именами удалён;
+        // Входные точки объявляет seed позже из /etcd/nodes/used/ (00-etcd-contract.md §6.1).
+        created.Env.Should().BeEmpty();
     }
 
     [Fact]
@@ -192,7 +189,7 @@ public class AdminPanelRepairTests
 
         state.Snapshot().Run.Should().Be(StartupRunStatus.Failed);
         Step(state, StepIds.AlreadyRunning).Detail.Should().Contain("daemon error");
-        docker.Containers.Keys.Should().Contain(["etcd-node-1", "etcd-node-2", "etcd-node-3"]);
+        docker.Containers.Keys.Should().Contain([FakeStartupDocker.ManagedName(1), FakeStartupDocker.ManagedName(2), FakeStartupDocker.ManagedName(3)]);
         docker.Networks.Should().Contain("dc-net");
         docker.RemovedContainers.Should().BeEmpty();
         docker.RemovedVolumes.Should().BeEmpty();
@@ -222,7 +219,7 @@ public class AdminPanelRepairTests
         state.Snapshot().Run.Should().Be(StartupRunStatus.Failed);
         Step(state, StepIds.AlreadyRunning).Detail.Should()
             .Contain("контур не здоров после ремонта");
-        docker.Containers.Keys.Should().Contain(["etcd-node-1", "etcd-node-2", "etcd-node-3"]);
+        docker.Containers.Keys.Should().Contain([FakeStartupDocker.ManagedName(1), FakeStartupDocker.ManagedName(2), FakeStartupDocker.ManagedName(3)]);
         docker.Networks.Should().Contain("dc-net");
         docker.RemovedContainers.Should().BeEmpty();
         docker.RemovedVolumes.Should().BeEmpty();
@@ -245,7 +242,7 @@ public class AdminPanelRepairTests
         state.Snapshot().Run.Should().Be(StartupRunStatus.Failed);
         Step(state, StepIds.AlreadyRunning).Detail.Should()
             .Contain("финальная проверка контура").And.Contain("daemon error");
-        docker.Containers.Keys.Should().Contain(["etcd-node-1", "etcd-node-2", "etcd-node-3"]);
+        docker.Containers.Keys.Should().Contain([FakeStartupDocker.ManagedName(1), FakeStartupDocker.ManagedName(2), FakeStartupDocker.ManagedName(3)]);
         docker.Networks.Should().Contain("dc-net");
         docker.RemovedContainers.Should().BeEmpty();
         docker.RemovedVolumes.Should().BeEmpty();
@@ -272,7 +269,7 @@ public class AdminPanelRepairTests
         await WaitFinishedAsync(orchestrator);
 
         state.Snapshot().Run.Should().Be(StartupRunStatus.Failed);
-        docker.Containers.Keys.Should().Contain(["etcd-node-1", "etcd-node-2", "etcd-node-3"]);
+        docker.Containers.Keys.Should().Contain([FakeStartupDocker.ManagedName(1), FakeStartupDocker.ManagedName(2), FakeStartupDocker.ManagedName(3)]);
         docker.Networks.Should().Contain("dc-net");
         docker.DeletedNetworks.Should().NotContain("dc-net");
         docker.RemovedContainers.Should().NotContain(c => c.StartsWith("etcd-node-", StringComparison.Ordinal));

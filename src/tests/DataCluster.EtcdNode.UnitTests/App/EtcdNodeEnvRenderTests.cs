@@ -110,14 +110,14 @@ public class EtcdNodeEnvRenderTests
         var options = new EtcdNodeOptions
         {
             Role = EtcdNodeRole.Managed,
-            NodeName = "etcd-node-2",
+            NodeName = "etcd-node-00a3-8f3c9a21b4e60d58",
             Docker = new DockerOptions
             {
                 Mode = "Plain",
                 Hosts = [new DockerHostOptions { Name = "local", Endpoint = "unix:///var/run/docker.sock" }],
                 Network = "contour",
             },
-            Api = new ApiOptions { AdvertiseUrl = "https://etcd-node-2:8080" },
+            Api = new ApiOptions { AdvertiseUrl = "https://etcd-node-00a3-8f3c9a21b4e60d58:8080" },
         };
 
         var env = EtcdNodeEnv.RenderAgentEnv(options);

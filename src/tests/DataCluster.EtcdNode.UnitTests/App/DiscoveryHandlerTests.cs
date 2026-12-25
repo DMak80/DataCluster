@@ -53,8 +53,8 @@ internal sealed class ReversedRangeGateway(IEtcdGateway inner) : IEtcdGateway
         => inner.MemberListAsync(endpoint, ct);
 
     public Task<Result<EtcdMember>> MemberAddAsync(
-        string endpoint, IReadOnlyList<string> peerUrls, bool isLearner, CancellationToken ct)
-        => inner.MemberAddAsync(endpoint, peerUrls, isLearner, ct);
+        string endpoint, IReadOnlyList<string> peerUrls, bool isLearner, string? name, CancellationToken ct)
+        => inner.MemberAddAsync(endpoint, peerUrls, isLearner, name, ct);
 
     public Task<Result> MemberRemoveAsync(string endpoint, ulong memberId, CancellationToken ct)
         => inner.MemberRemoveAsync(endpoint, memberId, ct);
@@ -106,14 +106,14 @@ public class DiscoveryHandlerTests
     {
         var ct = TestContext.Current.CancellationToken;
         var store = Payloads(
-            ("/etcd/api/etcd-node-2",
-                """{"url":"https://etcd-node-2:8080","instance":"etcd-node-2","since_unix":1756500002,"cert_thumbprint":"ab"}"""),
-            ("/etcd/api/etcd-node-1",
-                """{"url":"https://etcd-node-1:8080","instance":"etcd-node-1","since_unix":1756500001}"""),
-            ("/etcd/instances/etcd-node-9",
-                """{"url":"https://etcd-node-9:8080","instance":"etcd-node-9","since_unix":1}"""),
-            ("/etcd/nodes/1/state",
-                """{"url":"https://etcd-node-8:8080","instance":"etcd-node-8","since_unix":1}"""));
+            ("/etcd/api/etcd-node-00a3-8f3c9a21b4e60d58",
+                """{"url":"https://etcd-node-00a3-8f3c9a21b4e60d58:8080","instance":"etcd-node-00a3-8f3c9a21b4e60d58","since_unix":1756500002,"cert_thumbprint":"ab"}"""),
+            ("/etcd/api/etcd-node-00a3-7f3c9a21b4e60d58",
+                """{"url":"https://etcd-node-00a3-7f3c9a21b4e60d58:8080","instance":"etcd-node-00a3-7f3c9a21b4e60d58","since_unix":1756500001}"""),
+            ("/etcd/instances/etcd-node-00a3-9f3c9a21b4e60d58",
+                """{"url":"https://etcd-node-00a3-9f3c9a21b4e60d58:8080","instance":"etcd-node-00a3-9f3c9a21b4e60d58","since_unix":1}"""),
+            ("/etcd/nodes/7f3c9a21b4e60d58/state",
+                """{"url":"https://etcd-node-00a3-af3c9a21b4e60d58:8080","instance":"etcd-node-00a3-af3c9a21b4e60d58","since_unix":1}"""));
         var fake = new FakeEtcdGateway(store);
         var handler = new DiscoveryHandler(new ReversedRangeGateway(fake));
 
@@ -121,14 +121,14 @@ public class DiscoveryHandlerTests
 
         result.IsSuccess.Should().BeTrue(result.Error?.Message);
         result.Value.Select(e => e.GetProperty("instance").GetString())
-            .Should().Equal("etcd-node-1", "etcd-node-2");
+            .Should().Equal("etcd-node-00a3-7f3c9a21b4e60d58", "etcd-node-00a3-8f3c9a21b4e60d58");
         result.Value.Should().HaveCount(2);
         result.Value.Select(e => e.GetProperty("instance").GetString())
-            .Should().NotContain("etcd-node-9").And.NotContain("etcd-node-8");
-        result.Value[0].GetProperty("url").GetString().Should().Be("https://etcd-node-1:8080");
+            .Should().NotContain("etcd-node-00a3-9f3c9a21b4e60d58").And.NotContain("etcd-node-00a3-af3c9a21b4e60d58");
+        result.Value[0].GetProperty("url").GetString().Should().Be("https://etcd-node-00a3-7f3c9a21b4e60d58:8080");
         result.Value[0].GetProperty("since_unix").GetInt64().Should().Be(1756500001);
         result.Value[0].TryGetProperty("cert_thumbprint", out _).Should().BeFalse();
-        result.Value[1].GetProperty("url").GetString().Should().Be("https://etcd-node-2:8080");
+        result.Value[1].GetProperty("url").GetString().Should().Be("https://etcd-node-00a3-8f3c9a21b4e60d58:8080");
         result.Value[1].GetProperty("since_unix").GetInt64().Should().Be(1756500002);
         result.Value[1].GetProperty("cert_thumbprint").GetString().Should().Be("ab");
         fake.RangeCalls.Should().Be(1);
@@ -158,7 +158,7 @@ public class DiscoveryHandlerTests
             ("/etcd/api/bad-url-type", """{"url":123}"""),
             ("/etcd/api/blank-url", """{"url":"  "}"""),
             ("/etcd/api/relative", """{"url":"/api","instance":"x"}"""),
-            ("/etcd/api/http", """{"url":"http://etcd-node-1:8080","instance":"x"}"""),
+            ("/etcd/api/http", """{"url":"http://etcd-node-00a3-7f3c9a21b4e60d58:8080","instance":"x"}"""),
             ("/etcd/api/good", """{"url":"https://etcd-node-good:8080","instance":"etcd-node-good","since_unix":1}"""));
         var handler = new DiscoveryHandler(new FakeEtcdGateway(store));
 
@@ -197,13 +197,13 @@ public class DiscoveryHandlerTests
     {
         var ct = TestContext.Current.CancellationToken;
         var gateway = new FakeEtcdGateway(Payloads(
-            ("/etcd/api/etcd-node-1", """{"url":"https://etcd-node-1:8080","instance":"etcd-node-1","since_unix":1}""")));
+            ("/etcd/api/etcd-node-00a3-7f3c9a21b4e60d58", """{"url":"https://etcd-node-00a3-7f3c9a21b4e60d58:8080","instance":"etcd-node-00a3-7f3c9a21b4e60d58","since_unix":1}""")));
         var handler = new DiscoveryHandler(gateway);
 
         var first = await handler.HandleAsync(ct);
         first.Value.Should().ContainSingle();
-        gateway.Store["/etcd/api/etcd-node-2"] =
-            """{"url":"https://etcd-node-2:8080","instance":"etcd-node-2","since_unix":2}""";
+        gateway.Store["/etcd/api/etcd-node-00a3-8f3c9a21b4e60d58"] =
+            """{"url":"https://etcd-node-00a3-8f3c9a21b4e60d58:8080","instance":"etcd-node-00a3-8f3c9a21b4e60d58","since_unix":2}""";
         var second = await handler.HandleAsync(ct);
 
         second.Value.Should().HaveCount(2);

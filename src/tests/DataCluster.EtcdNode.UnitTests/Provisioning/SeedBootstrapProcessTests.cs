@@ -264,7 +264,38 @@ public class SeedBootstrapProcessTests
     }
 
     private static EtcdMember Seed() => new(1, "etcd-seed", ["http://etcd-seed:2380"], [], false);
-    private static EtcdMember Managed(int k) => new((ulong)(k + 1), $"etcd-node-{k}", [$"http://etcd-node-{k}:2380"], [], false);
+    private static EtcdMember Managed(int k)
+    {
+        var name = DataCluster.EtcdNode.Core.Membership.EtcdNodeName.Format(0x00a3, (ulong)k);
+        return new((ulong)(k + 1), name, [$"http://{name}:2380"], [], false);
+    }
+
+    [Fact]
+    public async Task WriteMissingAsync_WritesInstallationIdOnce()
+    {
+        const string installationId = "00a3";
+        var settings = new Dictionary<string, string>(Settings())
+        {
+            [SettingsKeys.InstallationId] = installationId,
+        };
+        var gateway = new FakeSeedGateway { Members = [Seed()] };
+        var process = NewProcess(gateway, settings);
+
+        var first = await process.WriteMissingAsync(TestContext.Current.CancellationToken);
+        first.IsSuccess.Should().BeTrue(first.Error?.Message);
+        first.Value.Should().Be(4, "installationId + три ключа Settings()");
+        gateway.Store[SettingsKeys.InstallationId].Should().Be(installationId);
+        process.InstallationId.Should().Be(0x00a3);
+
+        // Повторный bootstrap НЕ перезаписывает существующий installation ID;
+        // seed перенимает фактическое значение из etcd.
+        gateway.Store[SettingsKeys.InstallationId] = "beef";
+        var second = await process.WriteMissingAsync(TestContext.Current.CancellationToken);
+        second.IsSuccess.Should().BeTrue(second.Error?.Message);
+        second.Value.Should().Be(0, "все ключи уже есть");
+        gateway.Store[SettingsKeys.InstallationId].Should().Be("beef");
+        process.InstallationId.Should().Be(0xbeef);
+    }
 
     // Обёртка интерфейса: member list недоступен, остальные методы не нужны.
     private sealed class FailingMemberListGateway : IEtcdGateway
@@ -283,7 +314,7 @@ public class SeedBootstrapProcessTests
         public Task<Result> LeaseKeepaliveAsync(string endpoint, long lease, CancellationToken ct) => throw Ns();
         public Task<Result<byte[]>> SnapshotSaveAsync(string endpoint, CancellationToken ct) => throw Ns();
         public Task<Result<EtcdStatusPayload>> StatusAsync(string endpoint, CancellationToken ct) => throw Ns();
-        public Task<Result<EtcdMember>> MemberAddAsync(string endpoint, IReadOnlyList<string> peerUrls, bool isLearner, CancellationToken ct) => throw Ns();
+        public Task<Result<EtcdMember>> MemberAddAsync(string endpoint, IReadOnlyList<string> peerUrls, bool isLearner, string? name, CancellationToken ct) => throw Ns();
         public Task<Result> MemberRemoveAsync(string endpoint, ulong memberId, CancellationToken ct) => throw Ns();
         public Task<Result> MemberPromoteAsync(string endpoint, ulong memberId, CancellationToken ct) => throw Ns();
         public Task<Result<IReadOnlyList<EtcdAlarm>>> AlarmAsync(string endpoint, CancellationToken ct) => throw Ns();

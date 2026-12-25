@@ -11,9 +11,10 @@ public class MembershipDecisionTests
     // Фиксированное «сейчас» для детерминированных проверок порогов.
     private const long NowUnix = 1_000_000;
 
-    // Хелпер: managed-член с номером K и id etcd; name=null = unstarted-член.
+    // Хелпер: managed-член с полным именем и CreatedRevision по <n>; name=null = unstarted-член.
     private static ManagedMember Member(int k, ulong id, string? name) =>
-        new(k, new EtcdMember(id, name, [$"http://m{id}:2380"], [$"http://m{id}:2379"]));
+        new(EtcdNodeName.Format(0x00a3, (ulong)k), k.ToString("x16"), (ulong)k,
+            new EtcdMember(id, name, [$"http://m{id}:2380"], [$"http://m{id}:2379"]));
 
     // Хелпер: факт замены с явными полями docker-факта и диагностики.
     private static ManagedDeadFact DeadFact(

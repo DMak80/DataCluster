@@ -18,6 +18,8 @@ namespace DataCluster.EtcdNode.UnitTests.Provisioning;
 public class MembershipProcessProgressTests
 {
     private const string Endpoint = "http://localhost:2379";
+    private const string NodeId = "7f3c9a21b4e60d58";
+    private const string NodeName = "etcd-node-00a3-7f3c9a21b4e60d58";
 
     private sealed class RecordingProgress : ILoopProgress
     {
@@ -30,7 +32,7 @@ public class MembershipProcessProgressTests
     {
         public List<ILoopProgress?> Progresses { get; } = [];
 
-        public Task<Result> DeliverAndConfirmAsync(int k, ILoopProgress? progress, CancellationToken ct)
+        public Task<Result> DeliverAndConfirmAsync(string nodeName, ILoopProgress? progress, CancellationToken ct)
         {
             Progresses.Add(progress);
             return Task.FromResult(Result.Success());
@@ -50,14 +52,17 @@ public class MembershipProcessProgressTests
         public Task<Result> EnsureNodeAsync(EtcdNodeSpec spec, CancellationToken ct)
             => Task.FromResult(Result.Success());
 
-        public Task<Result> RemoveNodeAsync(int k, bool removeVolume, CancellationToken ct)
+        public Task<Result> RemoveNodeAsync(string nodeName, bool removeVolume, CancellationToken ct)
             => Task.FromResult(Result.Success());
 
-        public Task<Result<EtcdNodeInspection?>> InspectNodeAsync(int k, CancellationToken ct)
+        public Task<Result<EtcdNodeInspection?>> InspectNodeAsync(string nodeName, CancellationToken ct)
             => Task.FromResult(Result<EtcdNodeInspection?>.Success(new EtcdNodeInspection("local", Running: true)));
 
         public Task<Result<IReadOnlyList<string>>> ListNodeObjectsAsync(CancellationToken ct)
             => Task.FromResult(Result<IReadOnlyList<string>>.Success((IReadOnlyList<string>)[]));
+
+        public Task<Result<IReadOnlyList<string>>> ListRunningNodeIdsAsync(CancellationToken ct)
+            => Task.FromResult(Result<IReadOnlyList<string>>.Success((IReadOnlyList<string>)[NodeId]));
 
         public Task<Result> StopSelfAsync(string nodeName, CancellationToken ct)
             => Task.FromResult(Result.Success());
@@ -69,17 +74,19 @@ public class MembershipProcessProgressTests
         var ct = TestContext.Current.CancellationToken;
         var gateway = new FakeSeedGateway { LeaderId = 1 };
         gateway.Store[EtcdDomainKeys.ConfigKey] = EtcdConfigJson.Serialize(1, 1);
-        gateway.Store[EtcdDomainKeys.StateKey(1)] = $"\"{ManagedNodeStates.Provisioning}\"";
-        gateway.Store[EtcdDomainKeys.PlacedOnKey(1)] = "\"local\"";
-        // Managed-член (peer-URL паттерн), уже voting: promote-ветка сразу
+        gateway.Store[EtcdDomainKeys.StateKey(NodeId)] = $"\"{ManagedNodeStates.Provisioning}\"";
+        gateway.Store[EtcdDomainKeys.PlacedOnKey(NodeId)] = "\"local\"";
+        gateway.Store[EtcdDomainKeys.UsedNameKey(NodeName)] = NodeId;
+        // Managed-член (peer-URL полного имени), уже voting: promote-ветка сразу
         // дописывает RUNNING (краш-окно promote → state).
-        gateway.Members = [new EtcdMember(2, "etcd-node-1", ["http://etcd-node-1:2380"], [], false)];
+        gateway.Members = [new EtcdMember(2, NodeName, [$"http://{NodeName}:2380"], [], false)];
 
         var driver = new RunningDriver();
         var options = new EtcdProvisioningOptions(
             "Plain", "contour-net", "img", "local", 100, 300, 15,
             new Dictionary<string, string>(),
             new ApiTlsMaterial("cert", "key", "ca", "client-cert", "client-key"));
+        options.InstallationId = 0x00a3;
         var provisioner = new EtcdNodeProvisioner(driver, gateway, options);
         var journal = new EtcdWorkJournal(gateway, [Endpoint]);
         var claims = new ClaimStore("/etcd", [Endpoint], gateway, TimeProvider.System, instanceId: "unit-rig");

@@ -7,6 +7,9 @@ public sealed class FakeStartupDocker : IStartupDocker
     public const string AdminPanelImage = "datacluster/adminpanel:dev";
     public const string AdminPanelName = "adminpanel";
 
+    // Валидное managed-имя etcd-node-<i>-<n> (04-placement.md §2.1) для тестовых ригов.
+    public static string ManagedName(int k) => $"etcd-node-00a3-{k:x16}";
+
     public HashSet<string> Networks { get; } = new(StringComparer.Ordinal);
     public HashSet<string> Volumes { get; } = new(StringComparer.Ordinal);
     public HashSet<string> Images { get; } = new(StringComparer.Ordinal);
@@ -53,7 +56,7 @@ public sealed class FakeStartupDocker : IStartupDocker
             .DefaultIfEmpty(3).Last();
         var network = seed.Networks.FirstOrDefault() ?? "datacluster-contour";
         for (var k = 1; k <= nodeCount; k++)
-            Containers[$"etcd-node-{k}"] = new ContainerRecord($"etcd-node-{k}", "running", [network]);
+            Containers[ManagedName(k)] = new ContainerRecord(ManagedName(k), "running", [network]);
         Containers[SeedSpecBuilder.SeedName] = seed with { State = "exited", Ports = [] };
         if (CreateAdminpanelOnSeedStart)
             Containers[AdminPanelName] = new ContainerRecord(

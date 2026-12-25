@@ -38,9 +38,9 @@ internal static class TestSnapshots
             HealthyEtcd(builtAt),
             new EtcdDomainInfo(3, 1759330000,
             [
-                new ManagedNodeView(1, "RUNNING", "local"),
-                new ManagedNodeView(2, "RUNNING", "local"),
-                new ManagedNodeView(3, "RUNNING", "local"),
+                new ManagedNodeView("7f3c9a21b4e60d581", "RUNNING", "local"),
+                new ManagedNodeView("7f3c9a21b4e60d582", "RUNNING", "local"),
+                new ManagedNodeView("7f3c9a21b4e60d583", "RUNNING", "local"),
             ]),
             new EtcdSnapshotExportInfo("OK", 1759330000, "obj", "sha", 10, 60, null),
             [],

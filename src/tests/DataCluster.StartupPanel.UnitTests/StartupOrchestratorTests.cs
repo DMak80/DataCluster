@@ -52,10 +52,10 @@ public class StartupOrchestratorTests
         docker.Networks.Add("dc-net");
         docker.Containers["etcd-seed"] =
             new FakeStartupDocker.ContainerRecord("etcd-seed", "exited", ["dc-net"]);
-        docker.Containers["etcd-node-1"] =
-            new FakeStartupDocker.ContainerRecord("etcd-node-1", "exited", ["dc-net"]);
-        docker.Volumes.Add("etcd-node-1-data");
-        docker.Volumes.Add("etcd-node-1-snapshots");
+        docker.Containers[FakeStartupDocker.ManagedName(1)] =
+            new FakeStartupDocker.ContainerRecord(FakeStartupDocker.ManagedName(1), "exited", ["dc-net"]);
+        docker.Volumes.Add(FakeStartupDocker.ManagedName(1) + "-data");
+        docker.Volumes.Add(FakeStartupDocker.ManagedName(1) + "-snapshots");
         docker.Volumes.Add("etcd-seed-data");
     }
 
@@ -281,8 +281,8 @@ public class StartupOrchestratorTests
         var docker = new FakeStartupDocker { Images = { StartupDefaults.Image, FakeStartupDocker.AdminPanelImage } };
         docker.Networks.Add("dc-net");
         for (var k = 1; k <= 3; k++)
-            docker.Containers[$"etcd-node-{k}"] =
-                new FakeStartupDocker.ContainerRecord($"etcd-node-{k}", "running", ["dc-net"]);
+            docker.Containers[FakeStartupDocker.ManagedName(k)] =
+                new FakeStartupDocker.ContainerRecord(FakeStartupDocker.ManagedName(k), "running", ["dc-net"]);
         docker.Containers[FakeStartupDocker.AdminPanelName] =
             new FakeStartupDocker.ContainerRecord(
                 FakeStartupDocker.AdminPanelName, "running", ["dc-net"], HealthStatus: "healthy");
@@ -303,8 +303,8 @@ public class StartupOrchestratorTests
     {
         var docker = new FakeStartupDocker { Images = { StartupDefaults.Image, FakeStartupDocker.AdminPanelImage } };
         docker.Networks.Add("dc-net");
-        docker.Containers["etcd-node-1"] =
-            new FakeStartupDocker.ContainerRecord("etcd-node-1", "running", ["dc-net"]);
+        docker.Containers[FakeStartupDocker.ManagedName(1)] =
+            new FakeStartupDocker.ContainerRecord(FakeStartupDocker.ManagedName(1), "running", ["dc-net"]);
         docker.Containers[FakeStartupDocker.AdminPanelName] =
             new FakeStartupDocker.ContainerRecord(
                 FakeStartupDocker.AdminPanelName, "running", ["dc-net"], HealthStatus: "healthy");
@@ -324,8 +324,8 @@ public class StartupOrchestratorTests
         var docker = new FakeStartupDocker { Images = { StartupDefaults.Image, FakeStartupDocker.AdminPanelImage } };
         docker.Networks.Add("dc-net");
         for (var k = 1; k <= 3; k++)
-            docker.Containers[$"etcd-node-{k}"] =
-                new FakeStartupDocker.ContainerRecord($"etcd-node-{k}", "running", ["dc-net"]);
+            docker.Containers[FakeStartupDocker.ManagedName(k)] =
+                new FakeStartupDocker.ContainerRecord(FakeStartupDocker.ManagedName(k), "running", ["dc-net"]);
         docker.Containers["etcd-seed"] =
             new FakeStartupDocker.ContainerRecord("etcd-seed", "exited", ["dc-net"]);
         docker.Containers[FakeStartupDocker.AdminPanelName] =
@@ -344,8 +344,8 @@ public class StartupOrchestratorTests
     public async Task ManagedInOtherNetwork_IsNotAlreadyRunning()
     {
         var docker = new FakeStartupDocker { Images = { StartupDefaults.Image, FakeStartupDocker.AdminPanelImage } };
-        docker.Containers["etcd-node-1"] =
-            new FakeStartupDocker.ContainerRecord("etcd-node-1", "running", ["other-net"]);
+        docker.Containers[FakeStartupDocker.ManagedName(1)] =
+            new FakeStartupDocker.ContainerRecord(FakeStartupDocker.ManagedName(1), "running", ["other-net"]);
         var (_, orchestrator, state) = Build(docker);
 
         orchestrator.TryStart(Valid()).Should().BeTrue();
@@ -444,8 +444,8 @@ public class StartupOrchestratorTests
         Step(state, StepIds.CleanupRepeat).State.Should().Be(StartupStepState.Ok);
         // Остатки удалены (затем контур поднят заново — happy path).
         state.Snapshot().Run.Should().Be(StartupRunStatus.Completed);
-        docker.RemovedContainers.Should().Contain("etcd-node-1");
-        docker.RemovedVolumes.Should().Contain("etcd-node-1-data");
+        docker.RemovedContainers.Should().Contain(FakeStartupDocker.ManagedName(1));
+        docker.RemovedVolumes.Should().Contain(FakeStartupDocker.ManagedName(1) + "-data");
     }
 
     [Fact]

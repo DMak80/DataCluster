@@ -7,8 +7,8 @@ public class ContourHealthTests
         var docker = new FakeStartupDocker();
         docker.Networks.Add("dc-net");
         for (var k = 1; k <= nodeCount; k++)
-            docker.Containers[$"etcd-node-{k}"] =
-                new FakeStartupDocker.ContainerRecord($"etcd-node-{k}", "running", ["dc-net"]);
+            docker.Containers[FakeStartupDocker.ManagedName(k)] =
+                new FakeStartupDocker.ContainerRecord(FakeStartupDocker.ManagedName(k), "running", ["dc-net"]);
         docker.Containers[FakeStartupDocker.AdminPanelName] =
             new FakeStartupDocker.ContainerRecord(
                 FakeStartupDocker.AdminPanelName, "running", ["dc-net"], HealthStatus: "healthy");

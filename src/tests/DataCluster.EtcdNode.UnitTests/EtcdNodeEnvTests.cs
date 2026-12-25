@@ -214,21 +214,17 @@ public class EtcdNodeEnvTests
         var settings = EtcdNodeEnv.BuildSeedSettings(options, declaredNodes: 3);
         var servicePrefix = $"{SettingsKeys.ServicesPrefix}adminpanel/";
 
-        settings.Keys.Count(k => k.StartsWith(servicePrefix, StringComparison.Ordinal)).Should().Be(9,
-            "five declaration keys + four API endpoint keys (0..2 managed + 3 seed)");
+        settings.Keys.Count(k => k.StartsWith(servicePrefix, StringComparison.Ordinal)).Should().Be(5,
+            "только пять ключей декларации; API-входные точки объявляет seed позже из /etcd/nodes/used/");
         settings[SettingsKeys.ServiceImage("adminpanel")].Should().Be("datacluster/adminpanel:dev");
         settings[SettingsKeys.ServiceCount("adminpanel")].Should().Be("1");
         settings[SettingsKeys.ServicePortContainer("adminpanel", 0)].Should().Be("8080");
         settings[SettingsKeys.ServicePortHost("adminpanel", 0)].Should().Be("7080");
         settings[SettingsKeys.ServiceApiClient("adminpanel")].Should().Be("true");
-        // API-входные точки (00-etcd-contract.md §6.1): 0..N-1 — managed
-        // https://etcd-node-<k>:8080, N — seed https://etcd-seed:8080.
-        settings[SettingsKeys.ServiceEnv("adminpanel", "ADMINPANEL_API__ENDPOINTS__0")]
-            .Should().Be("https://etcd-node-1:8080");
-        settings[SettingsKeys.ServiceEnv("adminpanel", "ADMINPANEL_API__ENDPOINTS__2")]
-            .Should().Be("https://etcd-node-3:8080");
-        settings[SettingsKeys.ServiceEnv("adminpanel", "ADMINPANEL_API__ENDPOINTS__3")]
-            .Should().Be("https://etcd-seed:8080");
+        // Предсказуемых endpoint-енвов на bootstrap нет (00-etcd-contract.md §6.1):
+        // имена managed-узлов случайные, их объявляет seed в SeedLifecycleProcess.
+        settings.Keys.Should().NotContain(k => k.StartsWith(
+            SettingsKeys.ServiceEnv("adminpanel", "ADMINPANEL_API__ENDPOINTS__"), StringComparison.Ordinal));
     }
 
     [Fact]

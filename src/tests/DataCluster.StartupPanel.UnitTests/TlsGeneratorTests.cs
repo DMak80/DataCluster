@@ -26,8 +26,6 @@ public class TlsGeneratorTests
 
         entries.Should().BeEquivalentTo([
             "etcdnode", "etcd-seed",
-            "etcd-node-1", "etcd-node-2", "etcd-node-3",
-            "etcd-node-4", "etcd-node-5", "etcd-node-6", "etcd-node-7",
             "localhost", "host.docker.internal",
         ]);
         ips.Should().BeEquivalentTo(["127.0.0.1"]);

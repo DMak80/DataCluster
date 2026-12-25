@@ -12,7 +12,7 @@ namespace DataCluster.EtcdNode.UnitTests.Core;
 // пароля; пароль не логируется / не в сообщении об ошибке.
 public class EtcdNodeNeighborClientTests
 {
-    private const string NodeUrl = "https://etcd-node-1:8080/api/etcd/password";
+    private const string NodeUrl = "https://etcd-node-00a3-7f3c9a21b4e60d58:8080/api/etcd/password";
     private const string Password = "operator-secret-pw";
 
     // Запрос: путь /api/etcd/password + тело {"password":...}; 200 — успех.

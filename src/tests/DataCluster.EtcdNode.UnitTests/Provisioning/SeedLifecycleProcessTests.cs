@@ -1,3 +1,4 @@
+using System.Globalization;
 using DataCluster.EtcdNode.App;
 using DataCluster.EtcdNode.Core.Docker.Drivers;
 using DataCluster.EtcdNode.Core.Etcd;
@@ -14,6 +15,11 @@ namespace DataCluster.EtcdNode.UnitTests.Provisioning;
 // повторы/идемпотентность; процесс не зависит от лидер-клейма агента.
 public class SeedLifecycleProcessTests
 {
+    private const ushort Install = 0x00a3;
+
+    private static string NodeId(int k) => k.ToString("x16", CultureInfo.InvariantCulture);
+    private static string Name(int k) => EtcdNodeName.Format(Install, (ulong)k);
+
     private sealed class RecordingSelfStop : IContainerSelfStop
     {
         public List<string> Calls { get; } = [];
@@ -26,7 +32,10 @@ public class SeedLifecycleProcessTests
     }
 
     private static EtcdMember Managed(int k, bool leaf = false, ulong? id = null)
-        => new(id ?? (ulong)(100 + k), $"etcd-node-{k}", [$"http://etcd-node-{k}:2380"], [$"http://etcd-node-{k}:2379"], leaf);
+        {
+        var name = Name(k);
+        return new(id ?? (ulong)(100 + k), name, [$"http://{name}:2380"], [$"http://{name}:2379"], leaf);
+    }
     private static EtcdMember Seed(ulong id = 1) => new(id, "etcd-seed", ["http://etcd-seed:2380"], ["http://etcd-seed:2379"], false);
 
     private static (FakeSeedGateway Gateway, RecordingSelfStop Stop, SeedLifecycleProcess Process) Rig(
@@ -35,7 +44,14 @@ public class SeedLifecycleProcessTests
         var gateway = new FakeSeedGateway { Members = [.. members], LeaderId = etcdLeaderId };
         gateway.Store[EtcdDomainKeys.ConfigKey] = EtcdConfigJson.Serialize(declared, 1756500000);
         var stop = new RecordingSelfStop();
-        return (gateway, stop, new SeedLifecycleProcess(gateway, stop, "etcd-seed"));
+        for (var k = 1; k <= 7; k++)
+        {
+            var usedKey = EtcdDomainKeys.UsedNameKey(Name(k));
+            gateway.Store[usedKey] = NodeId(k);
+            gateway.ModRevisions[usedKey] = (ulong)(10 * k);
+        }
+        return (gateway, stop, new SeedLifecycleProcess(
+            gateway, stop, "etcd-seed", installationId: Install));
     }
 
     [Fact]
@@ -68,11 +84,12 @@ public class SeedLifecycleProcessTests
     public async Task Condition_NManagedVotingRunning(int declared, bool learner2, string s1, string s2, bool met)
     {
         var (gw, _, p) = Rig(declared, 101, Seed(), Managed(1), Managed(2, leaf: learner2));
-        gw.Store[EtcdDomainKeys.StateKey(1)] = $"\"{s1}\"";
-        gw.Store[EtcdDomainKeys.StateKey(2)] = $"\"{s2}\"";
+        gw.Store[EtcdDomainKeys.StateKey(NodeId(1))] = $"\"{s1}\"";
+        gw.Store[EtcdDomainKeys.StateKey(NodeId(2))] = $"\"{s2}\"";
         var config = EtcdConfigJson.Parse(gw.Store[EtcdDomainKeys.ConfigKey]);
         var nodes = EtcdNodesParser.Parse((await gw.RangeAsync(EtcdDomainKeys.LocalEndpoint, EtcdDomainKeys.NodesPrefix, CancellationToken.None)).Value);
-        SeedLifecycleRules.Evaluate(config, gw.LeaderId, gw.Members, nodes).Met.Should().Be(met);
+        var kvRange = (await gw.RangeAsync(EtcdDomainKeys.LocalEndpoint, EtcdDomainKeys.NodesPrefix, CancellationToken.None)).Value;
+        SeedLifecycleRules.Evaluate(config, gw.LeaderId, gw.Members, nodes, EtcdNodesParser.ParseUsed(kvRange), Install).Met.Should().Be(met);
         (await p.TickAsync(TestContext.Current.CancellationToken)).Should().Be(SeedLifecycleState.WaitingComposition); // Obs -> Wait
         (await p.TickAsync(TestContext.Current.CancellationToken)).Should().Be(
             met ? SeedLifecycleState.RemovingSelf : SeedLifecycleState.WaitingComposition);
@@ -87,7 +104,7 @@ public class SeedLifecycleProcessTests
     public async Task SeedNotEtcdLeader_RemovesSelfThenStops_WithoutMoveLeader()
     {
         var (gw, stop, p) = Rig(1, 101, Seed(), Managed(1));
-        gw.Store[EtcdDomainKeys.StateKey(1)] = $"\"{ManagedNodeStates.Running}\"";
+        gw.Store[EtcdDomainKeys.StateKey(NodeId(1))] = $"\"{ManagedNodeStates.Running}\"";
 
         (await p.TickAsync(TestContext.Current.CancellationToken)).Should().Be(SeedLifecycleState.WaitingComposition);
         (await p.TickAsync(TestContext.Current.CancellationToken)).Should().Be(SeedLifecycleState.RemovingSelf);
@@ -110,18 +127,18 @@ public class SeedLifecycleProcessTests
     public async Task SeedIsEtcdLeader_MovesLeaderToLowestHealthyManaged_ThenRemovesAndStops()
     {
         var (gw, stop, p) = Rig(2, 1, Seed(), Managed(2), Managed(1));
-        gw.Store[EtcdDomainKeys.StateKey(1)] = $"\"{ManagedNodeStates.Running}\"";
-        gw.Store[EtcdDomainKeys.StateKey(2)] = $"\"{ManagedNodeStates.Running}\"";
-        // k=2 здоров, k=1 не отвечает на health-пробу → детерминированный выбор k=2.
-        gw.StatusByEndpoint["http://etcd-node-1:2379"] = Result<EtcdStatusPayload>.Failed(new ApplicationException("down"));
-        gw.StatusByEndpoint["http://etcd-node-2:2379"] = Result<EtcdStatusPayload>.Success(new EtcdStatusPayload(null, null, 1, null, null, null));
+        gw.Store[EtcdDomainKeys.StateKey(NodeId(1))] = $"\"{ManagedNodeStates.Running}\"";
+        gw.Store[EtcdDomainKeys.StateKey(NodeId(2))] = $"\"{ManagedNodeStates.Running}\"";
+        // k=2 здоров, k=1 не отвечает на health-пробу → детерминированный выборздорового k=2.
+        gw.StatusByEndpoint[$"http://{Name(1)}:2379"] = Result<EtcdStatusPayload>.Failed(new ApplicationException("down"));
+        gw.StatusByEndpoint[$"http://{Name(2)}:2379"] = Result<EtcdStatusPayload>.Success(new EtcdStatusPayload(null, null, 1, null, null, null));
 
         (await p.TickAsync(TestContext.Current.CancellationToken)).Should().Be(SeedLifecycleState.WaitingComposition); // Obs -> Wait
         (await p.TickAsync(TestContext.Current.CancellationToken)).Should().Be(SeedLifecycleState.TransferringLeader); // Wait -> Transferring
         (await p.TickAsync(TestContext.Current.CancellationToken)).Should().Be(SeedLifecycleState.RemovingSelf); // Transferring: move-leader успех -> Removing
 
         gw.MoveLeaderCalls.Should().ContainSingle();
-        gw.MoveLeaderCalls[0].Should().Be(("http://localhost:2379", 102UL), "lowest healthy managed member k=2");
+        gw.MoveLeaderCalls[0].Should().Be(("http://localhost:2379", 102UL), "минимальный CreatedRevision среди здоровых: k=2");
         gw.MemberRemoveCalls.Should().BeEmpty();
         stop.Calls.Should().BeEmpty();
 
@@ -136,8 +153,8 @@ public class SeedLifecycleProcessTests
     public async Task MoveLeaderFailure_StaysTransferring_RetriesOnNextTick_DoesNotRemoveSelf()
     {
         var (gw, stop, p) = Rig(1, 1, Seed(), Managed(1));
-        gw.Store[EtcdDomainKeys.StateKey(1)] = $"\"{ManagedNodeStates.Running}\"";
-        gw.StatusByEndpoint["http://etcd-node-1:2379"] = Result<EtcdStatusPayload>.Success(new EtcdStatusPayload(null, null, 1, null, null, null));
+        gw.Store[EtcdDomainKeys.StateKey(NodeId(1))] = $"\"{ManagedNodeStates.Running}\"";
+        gw.StatusByEndpoint[$"http://{Name(1)}:2379"] = Result<EtcdStatusPayload>.Success(new EtcdStatusPayload(null, null, 1, null, null, null));
         var fail = true;
         gw.MoveLeaderOverride = (_, _) => fail ? Result.Failed(new ApplicationException("transfer failed")) : Result.Success();
         (await p.TickAsync(TestContext.Current.CancellationToken)).Should().Be(SeedLifecycleState.WaitingComposition); // Obs -> Wait
@@ -160,7 +177,7 @@ public class SeedLifecycleProcessTests
     public async Task RemoveFailure_Retries_ThenMemberAlreadyAbsent_GoesToStopping()
     {
         var (gw, stop, p) = Rig(1, 101, Seed(), Managed(1));
-        gw.Store[EtcdDomainKeys.StateKey(1)] = $"\"{ManagedNodeStates.Running}\"";
+        gw.Store[EtcdDomainKeys.StateKey(NodeId(1))] = $"\"{ManagedNodeStates.Running}\"";
         var failRemove = true;
         gw.MemberRemoveOverride = (_, _) => failRemove ? Result.Failed(new ApplicationException("unhealthy")) : Result.Success();
         (await p.TickAsync(TestContext.Current.CancellationToken)).Should().Be(SeedLifecycleState.WaitingComposition); // Obs -> Wait
@@ -188,7 +205,7 @@ public class SeedLifecycleProcessTests
     {
         // seed уже нет в member list (повтор после потерянного ответа remove) — только останов.
         var (gw, stop, p) = Rig(1, 101, Managed(1));
-        gw.Store[EtcdDomainKeys.StateKey(1)] = $"\"{ManagedNodeStates.Running}\"";
+        gw.Store[EtcdDomainKeys.StateKey(NodeId(1))] = $"\"{ManagedNodeStates.Running}\"";
         (await p.TickAsync(TestContext.Current.CancellationToken)).Should().Be(SeedLifecycleState.Stopping);
         gw.MemberRemoveCalls.Should().BeEmpty();
         (await p.TickAsync(TestContext.Current.CancellationToken)).Should().Be(SeedLifecycleState.Stopped);
@@ -199,10 +216,10 @@ public class SeedLifecycleProcessTests
     public async Task ConditionLostBeforeRemove_ReturnsToWaiting_SeedStaysMember()
     {
         var (gw, stop, p) = Rig(1, 101, Seed(), Managed(1));
-        gw.Store[EtcdDomainKeys.StateKey(1)] = $"\"{ManagedNodeStates.Running}\"";
+        gw.Store[EtcdDomainKeys.StateKey(NodeId(1))] = $"\"{ManagedNodeStates.Running}\"";
         await p.TickAsync(TestContext.Current.CancellationToken); // -> WaitingComposition
         (await p.TickAsync(TestContext.Current.CancellationToken)).Should().Be(SeedLifecycleState.RemovingSelf);
-        gw.Store[EtcdDomainKeys.StateKey(1)] = $"\"{ManagedNodeStates.Unreachable}\"";
+        gw.Store[EtcdDomainKeys.StateKey(NodeId(1))] = $"\"{ManagedNodeStates.Unreachable}\"";
         (await p.TickAsync(TestContext.Current.CancellationToken)).Should().Be(SeedLifecycleState.WaitingComposition);
         gw.MemberRemoveCalls.Should().BeEmpty();
         stop.Calls.Should().BeEmpty();
@@ -216,8 +233,8 @@ public class SeedLifecycleProcessTests
     public async Task DeclarationLost_FromTransferringLeaderOrRemovingSelf_GoesToWaitingComposition()
     {
         var (gw, _, p) = Rig(1, 1, Seed(), Managed(1));
-        gw.Store[EtcdDomainKeys.StateKey(1)] = $"\"{ManagedNodeStates.Running}\"";
-        gw.StatusByEndpoint["http://etcd-node-1:2379"] =
+        gw.Store[EtcdDomainKeys.StateKey(NodeId(1))] = $"\"{ManagedNodeStates.Running}\"";
+        gw.StatusByEndpoint[$"http://{Name(1)}:2379"] =
             Result<EtcdStatusPayload>.Success(new EtcdStatusPayload(null, null, 1, null, null, null));
         (await p.TickAsync(TestContext.Current.CancellationToken)).Should().Be(SeedLifecycleState.WaitingComposition);
         (await p.TickAsync(TestContext.Current.CancellationToken)).Should().Be(SeedLifecycleState.TransferringLeader);
@@ -230,7 +247,7 @@ public class SeedLifecycleProcessTests
             "WAITING_COMPOSITION without declaration observes");
 
         var (gw2, _, p2) = Rig(1, 101, Seed(), Managed(1));
-        gw2.Store[EtcdDomainKeys.StateKey(1)] = $"\"{ManagedNodeStates.Running}\"";
+        gw2.Store[EtcdDomainKeys.StateKey(NodeId(1))] = $"\"{ManagedNodeStates.Running}\"";
         (await p2.TickAsync(TestContext.Current.CancellationToken)).Should().Be(SeedLifecycleState.WaitingComposition);
         (await p2.TickAsync(TestContext.Current.CancellationToken)).Should().Be(SeedLifecycleState.RemovingSelf);
         gw2.Store[EtcdDomainKeys.ConfigKey] = EtcdConfigJson.Serialize(0, 1756500000);
@@ -245,8 +262,8 @@ public class SeedLifecycleProcessTests
     [Fact]
     public async Task RemoveSelf_UsesLeaderClientUrl_NotLocalhost()
     {
-        var (gw, _, p) = Rig(1, 101, Seed(), Managed(1)); // лидер etcd — managed etcd-node-1
-        gw.Store[EtcdDomainKeys.StateKey(1)] = $"\"{ManagedNodeStates.Running}\"";
+        var (gw, _, p) = Rig(1, 101, Seed(), Managed(1)); // лидер etcd — managed-член с минимальным CreatedRevision
+        gw.Store[EtcdDomainKeys.StateKey(NodeId(1))] = $"\"{ManagedNodeStates.Running}\"";
 
         (await p.TickAsync(TestContext.Current.CancellationToken)).Should().Be(SeedLifecycleState.WaitingComposition);
         (await p.TickAsync(TestContext.Current.CancellationToken)).Should().Be(SeedLifecycleState.RemovingSelf);
@@ -254,7 +271,7 @@ public class SeedLifecycleProcessTests
 
         gw.MemberRemoveCalls.Should().ContainSingle();
         gw.MemberRemoveCalls[0].MemberId.Should().Be(1UL);
-        gw.MemberRemoveCalls[0].Endpoint.Should().Be("http://etcd-node-1:2379",
+        gw.MemberRemoveCalls[0].Endpoint.Should().Be($"http://{Name(1)}:2379",
             "member remove — на ClientUrls[0] лидера etcd, не на localhost");
         gw.MemberRemoveCalls[0].Endpoint.Should().NotBe("http://localhost:2379");
     }
@@ -266,7 +283,7 @@ public class SeedLifecycleProcessTests
     public async Task RemoveSelf_LeaderUnresolved_StaysRemoving_NoLocalhostFallback()
     {
         var (gw, stop, p) = Rig(1, 777, Seed(), Managed(1));
-        gw.Store[EtcdDomainKeys.StateKey(1)] = $"\"{ManagedNodeStates.Running}\"";
+        gw.Store[EtcdDomainKeys.StateKey(NodeId(1))] = $"\"{ManagedNodeStates.Running}\"";
 
         (await p.TickAsync(TestContext.Current.CancellationToken)).Should().Be(SeedLifecycleState.WaitingComposition);
         (await p.TickAsync(TestContext.Current.CancellationToken)).Should().Be(SeedLifecycleState.RemovingSelf);
@@ -283,9 +300,9 @@ public class SeedLifecycleProcessTests
     public async Task RemoveSelf_LeaderWithoutClientUrl_StaysRemoving_NoLocalhostFallback()
     {
         var (gw, stop, p) = Rig(1, 101, Seed(), Managed(1));
-        gw.Store[EtcdDomainKeys.StateKey(1)] = $"\"{ManagedNodeStates.Running}\"";
+        gw.Store[EtcdDomainKeys.StateKey(NodeId(1))] = $"\"{ManagedNodeStates.Running}\"";
         // Лидер — managed id 101, но без client URL.
-        gw.Members = [Seed(), new EtcdMember(101, "etcd-node-1", ["http://etcd-node-1:2380"], [], false)];
+        gw.Members = [Seed(), new EtcdMember(101, Name(1), [$"http://{Name(1)}:2380"], [], false)];
 
         (await p.TickAsync(TestContext.Current.CancellationToken)).Should().Be(SeedLifecycleState.WaitingComposition);
         (await p.TickAsync(TestContext.Current.CancellationToken)).Should().Be(SeedLifecycleState.RemovingSelf);
@@ -316,8 +333,14 @@ public class SeedLifecycleProcessTests
         gateway.Store[EtcdDomainKeys.ConfigKey] = EtcdConfigJson.Serialize(7, 1756500000);
         for (var k = 1; k <= 7; k++)
         {
-            gateway.Store[EtcdDomainKeys.StateKey(k)] = $"\"{ManagedNodeStates.Running}\"";
-            gateway.StatusByEndpoint[$"http://etcd-node-{k}:2379"] = k < 7
+            var usedKey = EtcdDomainKeys.UsedNameKey(Name(k));
+            gateway.Store[usedKey] = NodeId(k);
+            gateway.ModRevisions[usedKey] = (ulong)(10 * k);
+        }
+        for (var k = 1; k <= 7; k++)
+        {
+            gateway.Store[EtcdDomainKeys.StateKey(NodeId(k))] = $"\"{ManagedNodeStates.Running}\"";
+            gateway.StatusByEndpoint[$"http://{Name(k)}:2379"] = k < 7
                 ? Result<EtcdStatusPayload>.Failed(new ApplicationException("down"))
                 : Result<EtcdStatusPayload>.Success(new EtcdStatusPayload(null, null, 1, null, null, null));
         }
@@ -328,7 +351,7 @@ public class SeedLifecycleProcessTests
                 time.Advance(TimeSpan.FromSeconds(10));
         };
         var stop = new RecordingSelfStop();
-        var p = new SeedLifecycleProcess(gateway, stop, "etcd-seed", progress: health);
+        var p = new SeedLifecycleProcess(gateway, stop, "etcd-seed", progress: health, installationId: Install);
         (await p.TickAsync(TestContext.Current.CancellationToken)).Should().Be(SeedLifecycleState.WaitingComposition);
         (await p.TickAsync(TestContext.Current.CancellationToken)).Should().Be(SeedLifecycleState.TransferringLeader);
         (await p.TickAsync(TestContext.Current.CancellationToken)).Should().Be(SeedLifecycleState.RemovingSelf);
@@ -338,5 +361,38 @@ public class SeedLifecycleProcessTests
         heartbeat.LastActivityAt.Should().NotBeNull();
         (time.GetUtcNow() - heartbeat.LastActivityAt!.Value).Should().BeLessThan(TimeSpan.FromSeconds(30),
             "progress marks inside the long seed tick keep reconcile alive for watchdog");
+    }
+
+    [Fact]
+    public async Task SeedExit_WritesAdminPanelApiEndpointsByCreatedRevision()
+    {
+        // Два здоровых voting managed-члена с CreatedRevision 10 (k=1) и 20 (k=2).
+        // При лидерстве seed move-leader идёт к минимуму ревизий (k=1, id 101);
+        // при не-лидерстве seed объявляет endpoints в порядке 10 → 20 + seed.
+        var (gw, _, p) = Rig(2, 1, Seed(), Managed(1), Managed(2));
+        gw.Store[EtcdDomainKeys.StateKey(NodeId(1))] = $"\"{ManagedNodeStates.Running}\"";
+        gw.Store[EtcdDomainKeys.StateKey(NodeId(2))] = $"\"{ManagedNodeStates.Running}\"";
+        gw.StatusByEndpoint[$"http://{Name(1)}:2379"] =
+            Result<EtcdStatusPayload>.Success(new EtcdStatusPayload(null, null, 1, null, null, null));
+        gw.StatusByEndpoint[$"http://{Name(2)}:2379"] =
+            Result<EtcdStatusPayload>.Success(new EtcdStatusPayload(null, null, 1, null, null, null));
+        (await p.TickAsync(TestContext.Current.CancellationToken)).Should().Be(SeedLifecycleState.WaitingComposition);
+        (await p.TickAsync(TestContext.Current.CancellationToken)).Should().Be(SeedLifecycleState.TransferringLeader);
+        (await p.TickAsync(TestContext.Current.CancellationToken)).Should().Be(SeedLifecycleState.RemovingSelf);
+        gw.MoveLeaderCalls.Should().ContainSingle()
+            .Which.TargetId.Should().Be(101UL, "здоровый voting-член с минимальным CreatedRevision 10");
+
+        var (gw2, _, p2) = Rig(2, 101, Seed(), Managed(1), Managed(2));
+        gw2.Store[EtcdDomainKeys.StateKey(NodeId(1))] = $"\"{ManagedNodeStates.Running}\"";
+        gw2.Store[EtcdDomainKeys.StateKey(NodeId(2))] = $"\"{ManagedNodeStates.Running}\"";
+        (await p2.TickAsync(TestContext.Current.CancellationToken)).Should().Be(SeedLifecycleState.WaitingComposition);
+        (await p2.TickAsync(TestContext.Current.CancellationToken)).Should().Be(SeedLifecycleState.RemovingSelf);
+        gw2.MoveLeaderCalls.Should().BeEmpty("seed не лидер etcd — move-leader не вызывается");
+        gw2.Store[SettingsKeys.ServiceEnv("adminpanel", "ADMINPANEL_API__ENDPOINTS__0")]
+            .Should().Be($"https://{Name(1)}:8080", "CreatedRevision 10 идёт первым");
+        gw2.Store[SettingsKeys.ServiceEnv("adminpanel", "ADMINPANEL_API__ENDPOINTS__1")]
+            .Should().Be($"https://{Name(2)}:8080", "CreatedRevision 20 идёт вторым");
+        gw2.Store[SettingsKeys.ServiceEnv("adminpanel", "ADMINPANEL_API__ENDPOINTS__2")]
+            .Should().Be("https://etcd-seed:8080");
     }
 }

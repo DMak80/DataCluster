@@ -37,9 +37,9 @@ public class VolumeInspectTests
         var handler = new FakeHandler(_ => Json(
             """
             {"Id":"abc","Config":{"Hostname":"app"},"State":{"Running":true},"Mounts":[
-              {"Type":"volume","Name":"etcd-node-1-data","Destination":"/etcd-data"},
+              {"Type":"volume","Name":"etcd-node-00a3-7f3c9a21b4e60d58-data","Destination":"/etcd-data"},
               {"Type":"bind","Name":"","Source":"/var/run/docker.sock","Destination":"/var/run/docker.sock"},
-              {"Type":"volume","Name":"etcd-node-1-snapshots","Destination":"/snapshots"},
+              {"Type":"volume","Name":"etcd-node-00a3-7f3c9a21b4e60d58-snapshots","Destination":"/snapshots"},
               {"Type":"volume","Name":"","Destination":"/empty"}
             ]}
             """));
@@ -48,21 +48,21 @@ public class VolumeInspectTests
         var result = await engine.InspectContainerAsync("abc", CancellationToken.None);
 
         result.IsSuccess.Should().BeTrue();
-        result.Value!.VolumeMounts.Should().Equal("etcd-node-1-data", "etcd-node-1-snapshots");
+        result.Value!.VolumeMounts.Should().Equal("etcd-node-00a3-7f3c9a21b4e60d58-data", "etcd-node-00a3-7f3c9a21b4e60d58-snapshots");
     }
 
     [Fact]
     public async Task InspectVolume_ReturnsLabels()
     {
         var handler = new FakeHandler(_ => Json(
-            """{"Name":"etcd-node-1-data","Labels":{"etcdnode":"member"}}"""));
+            """{"Name":"etcd-node-00a3-7f3c9a21b4e60d58-data","Labels":{"etcdnode":"member"}}"""));
         var engine = NewEngine(handler);
 
-        var result = await engine.GetVolumeLabelsAsync("etcd-node-1-data", CancellationToken.None);
+        var result = await engine.GetVolumeLabelsAsync("etcd-node-00a3-7f3c9a21b4e60d58-data", CancellationToken.None);
 
         result.IsSuccess.Should().BeTrue(result.Error?.Message);
         result.Value.Should().ContainKey("etcdnode").WhoseValue.Should().Be("member");
-        handler.Requests.Should().ContainSingle().Which.Url.Should().Be("/v1.44/volumes/etcd-node-1-data");
+        handler.Requests.Should().ContainSingle().Which.Url.Should().Be("/v1.44/volumes/etcd-node-00a3-7f3c9a21b4e60d58-data");
     }
 
     [Fact]
@@ -72,7 +72,7 @@ public class VolumeInspectTests
             """{"message":"no such volume"}""", HttpStatusCode.NotFound));
         var engine = NewEngine(handler);
 
-        var result = await engine.GetVolumeLabelsAsync("etcd-node-1-data", CancellationToken.None);
+        var result = await engine.GetVolumeLabelsAsync("etcd-node-00a3-7f3c9a21b4e60d58-data", CancellationToken.None);
 
         result.IsSuccess.Should().BeTrue(result.Error?.Message);
         result.Value.Should().BeNull("404 — тома нет, а не отказ инспекта");
@@ -82,10 +82,10 @@ public class VolumeInspectTests
     public async Task InspectVolume_NullLabels_ReturnsEmptyDictionary()
     {
         var handler = new FakeHandler(_ => Json(
-            """{"Name":"etcd-node-9-data","Labels":null}"""));
+            """{"Name":"etcd-node-00a3-9f3c9a21b4e60d58-data","Labels":null}"""));
         var engine = NewEngine(handler);
 
-        var result = await engine.GetVolumeLabelsAsync("etcd-node-9-data", CancellationToken.None);
+        var result = await engine.GetVolumeLabelsAsync("etcd-node-00a3-9f3c9a21b4e60d58-data", CancellationToken.None);
 
         result.IsSuccess.Should().BeTrue(result.Error?.Message);
         result.Value.Should().NotBeNull("существующий том без меток отличается от отсутствующего (404)");

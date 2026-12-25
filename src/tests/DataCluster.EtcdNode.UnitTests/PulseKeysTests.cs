@@ -58,7 +58,7 @@ public class PulseKeysTests
     [InlineData("/datacluster/work")]
     [InlineData("/etcdnode")]
     [InlineData("/etcd/config")]
-    [InlineData("/etcd/nodes/1/state")]
+    [InlineData("/etcd/nodes/7f3c9a21b4e60d58/state")]
     [InlineData("/etcd/work")]
     [InlineData("/etcdnode/snapshots")]
     [InlineData("/etcd/snapshots-extra")]

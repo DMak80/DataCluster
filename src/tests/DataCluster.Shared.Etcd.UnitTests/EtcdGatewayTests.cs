@@ -557,7 +557,7 @@ public class EtcdGatewayTests
 
         // Act
         var result = await gateway.MemberAddAsync(
-            "http://etcd:2379", ["http://etcdw-node-1:2380"], true, CancellationToken.None);
+            "http://etcd:2379", ["http://etcdw-node-1:2380"], true, null, CancellationToken.None);
 
         // Assert: путь /v3/cluster/member/add, тело с peerURLs+isLearner; в
         // EtcdMember смаплен ДОБАВЛЕННЫЙ (поле member), а не seed из members[0]
@@ -582,7 +582,7 @@ public class EtcdGatewayTests
 
         // Act
         var result = await gateway.MemberAddAsync(
-            "http://etcd:2379", ["http://etcdw-node-1:2380"], true, CancellationToken.None);
+            "http://etcd:2379", ["http://etcdw-node-1:2380"], true, null, CancellationToken.None);
 
         // Assert
         result.IsSuccess.Should().BeTrue();
@@ -599,7 +599,7 @@ public class EtcdGatewayTests
 
         // Act
         var result = await gateway.MemberAddAsync(
-            "http://etcd:2379", ["http://etcdw-node-1:2380"], true, CancellationToken.None);
+            "http://etcd:2379", ["http://etcdw-node-1:2380"], true, null, CancellationToken.None);
 
         // Assert: Failed, исключение наружу не летит
         result.IsSuccess.Should().BeFalse();
@@ -623,6 +623,7 @@ public class EtcdGatewayTests
         result.IsSuccess.Should().BeTrue();
         var request = handler.Requests.Should().ContainSingle().Subject;
         request.Url.Should().Be("http://etcd:2379/v3/cluster/member/add");
+        request.Body.Should().Contain("\"name\"");
         var body = JsonDocument.Parse(request.Body).RootElement;
         body.GetProperty("peerURLs")[0].GetString().Should().Be($"http://{name}:2380");
         body.GetProperty("isLearner").GetBoolean().Should().BeTrue();

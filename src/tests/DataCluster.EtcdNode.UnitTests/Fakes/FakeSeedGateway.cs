@@ -6,6 +6,8 @@ namespace DataCluster.EtcdNode.UnitTests.Fakes;
 internal sealed class FakeSeedGateway : IEtcdGateway
 {
     public Dictionary<string, string> Store { get; } = [];
+    // Явные ModRevision для записей /etcd/nodes/used/<name> (CreatedRevision).
+    public Dictionary<string, ulong> ModRevisions { get; } = [];
     public List<EtcdMember> Members { get; set; } = [];
     public ulong? LeaderId { get; set; }
     public Dictionary<string, Result<EtcdStatusPayload>> StatusByEndpoint { get; } = [];
@@ -24,7 +26,8 @@ internal sealed class FakeSeedGateway : IEtcdGateway
     public Task<Result<IReadOnlyList<Kv>>> RangeAsync(string endpoint, string prefix, CancellationToken ct)
         => Task.FromResult(Result<IReadOnlyList<Kv>>.Success(
             Store.Where(p => p.Key.StartsWith(prefix, StringComparison.Ordinal))
-                .Select(p => new Kv(p.Key, p.Value, 1)).ToList()));
+                .Select(p => new Kv(p.Key, p.Value,
+                    ModRevisions.TryGetValue(p.Key, out var rev) ? rev : 1)).ToList()));
 
     public Task<Result<EtcdStatusPayload>> StatusAsync(string endpoint, CancellationToken ct)
     {
@@ -100,7 +103,7 @@ internal sealed class FakeSeedGateway : IEtcdGateway
         => throw new NotSupportedException();
     public Task<Result<byte[]>> SnapshotSaveAsync(string endpoint, CancellationToken ct)
         => throw new NotSupportedException();
-    public Task<Result<EtcdMember>> MemberAddAsync(string endpoint, IReadOnlyList<string> peerUrls, bool isLearner, CancellationToken ct)
+    public Task<Result<EtcdMember>> MemberAddAsync(string endpoint, IReadOnlyList<string> peerUrls, bool isLearner, string? name, CancellationToken ct)
         => throw new NotSupportedException();
     public Task<Result> MemberPromoteAsync(string endpoint, ulong memberId, CancellationToken ct)
         => throw new NotSupportedException();

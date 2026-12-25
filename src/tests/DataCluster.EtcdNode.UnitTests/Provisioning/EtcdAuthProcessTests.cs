@@ -37,7 +37,7 @@ public class EtcdAuthProcessTests
     }
 
     private static EtcdMember Seed() => new(1, "etcd-seed", ["http://etcd-seed:2380"], [], false);
-    private static EtcdMember Managed() => new(2, "etcd-node-1", ["http://etcd-node-1:2380"], [], false);
+    private static EtcdMember Managed() => new(2, "etcd-node-00a3-7f3c9a21b4e60d58", ["http://etcd-node-00a3-7f3c9a21b4e60d58:2380"], [], false);
 
     private static IReadOnlyDictionary<string, string> Settings() => new Dictionary<string, string>
     {

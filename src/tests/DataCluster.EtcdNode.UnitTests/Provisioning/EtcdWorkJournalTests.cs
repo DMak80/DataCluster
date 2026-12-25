@@ -17,7 +17,7 @@ public class EtcdWorkJournalTests
         var phases = new List<EtcdWorkJournal.PhaseEntry>();
         journal.PhaseWritten += phases.Add;
 
-        var result = await journal.WriteAsync("membership", "add-learner", "etcd-node-1", null, CancellationToken.None);
+        var result = await journal.WriteAsync("membership", "add-learner", "etcd-node-00a3-7f3c9a21b4e60d58", null, CancellationToken.None);
 
         result.IsSuccess.Should().BeTrue();
         fake.Store.Should().ContainKey("/etcd/work");

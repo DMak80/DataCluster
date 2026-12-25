@@ -19,6 +19,8 @@ public class PasswordDeliveryProcessTests
 {
     private const string Endpoint = "http://localhost:2379";
     private const string Password = "operator-secret-pw";
+    private const string Node1 = "etcd-node-00a3-7f3c9a21b4e60d58";
+    private const string Node2 = "etcd-node-00a3-8f3c9a21b4e60d58";
 
     private static EtcdMember Member(string name) => new(1, name, [], [], false);
 
@@ -43,11 +45,11 @@ public class PasswordDeliveryProcessTests
             gateway, Endpoint, neighbor, StoreWithPassword(), Options(), TimeProvider.System);
 
         var result = await process.TickAsync(
-            [Member("etcd-node-1")], TestContext.Current.CancellationToken);
+            [Member(Node1)], TestContext.Current.CancellationToken);
 
         result.IsSuccess.Should().BeTrue();
         handler.Calls.Should().ContainSingle("член без instances-ключа — пароль выдан");
-        handler.Calls[0].Url.Should().Be("https://etcd-node-1:8080/api/etcd/password");
+        handler.Calls[0].Url.Should().Be($"https://{Node1}:8080/api/etcd/password");
         handler.Calls[0].Body.Should().Be("""{"password":"operator-secret-pw"}""");
     }
 
@@ -56,14 +58,14 @@ public class PasswordDeliveryProcessTests
     public async Task TickAsync_SkipsConfirmedMember_WhenInstancesKeyPresent()
     {
         var gateway = new FakeSeedGateway();
-        gateway.Store[EtcdDomainKeys.InstancesPrefix + "etcd-node-1"] = "\"running\"";
+        gateway.Store[EtcdDomainKeys.InstancesPrefix + Node1] = "\"running\"";
         var handler = new FakeNeighborHandler(HttpStatusCode.OK);
         using var neighbor = new EtcdNodeNeighborClient(handler);
         var process = new PasswordDeliveryProcess(
             gateway, Endpoint, neighbor, StoreWithPassword(), Options(), TimeProvider.System);
 
         var result = await process.TickAsync(
-            [Member("etcd-node-1")], TestContext.Current.CancellationToken);
+            [Member(Node1)], TestContext.Current.CancellationToken);
 
         result.IsSuccess.Should().BeTrue();
         handler.Calls.Should().BeEmpty("auth подтверждён (instances-ключ есть) — пропуск");
@@ -82,7 +84,7 @@ public class PasswordDeliveryProcessTests
             logger: logger);
 
         var result = await process.TickAsync(
-            [Member("etcd-node-1")], TestContext.Current.CancellationToken);
+            [Member(Node1)], TestContext.Current.CancellationToken);
 
         result.IsSuccess.Should().BeTrue("409 — лог + повтор тиком, тик не рвётся");
         handler.Calls.Should().ContainSingle();
@@ -103,7 +105,7 @@ public class PasswordDeliveryProcessTests
             gateway, Endpoint, neighbor, StoreWithPassword(), Options(), TimeProvider.System,
             logger: logger);
 
-        await process.TickAsync([Member("etcd-node-1")], TestContext.Current.CancellationToken);
+        await process.TickAsync([Member(Node1)], TestContext.Current.CancellationToken);
 
         logger.Messages.Should().NotContain(m => m.Contains(Password));
     }
@@ -114,14 +116,14 @@ public class PasswordDeliveryProcessTests
     public async Task DeliverAndConfirm_Success_WhenAlreadyConfirmed()
     {
         var gateway = new FakeSeedGateway();
-        gateway.Store[EtcdDomainKeys.InstancesPrefix + "etcd-node-1"] = "\"running\"";
+        gateway.Store[EtcdDomainKeys.InstancesPrefix + Node1] = "\"running\"";
         var handler = new FakeNeighborHandler(HttpStatusCode.OK);
         using var neighbor = new EtcdNodeNeighborClient(handler);
         var process = new PasswordDeliveryProcess(
             gateway, Endpoint, neighbor, StoreWithPassword(), Options(), TimeProvider.System);
 
         var result = await process.DeliverAndConfirmAsync(
-            1, progress: null, TestContext.Current.CancellationToken);
+            Node1, progress: null, TestContext.Current.CancellationToken);
 
         result.IsSuccess.Should().BeTrue();
         handler.Calls.Should().BeEmpty("подтверждение уже есть — пароль не выдавался");
@@ -138,10 +140,10 @@ public class PasswordDeliveryProcessTests
             gateway, Endpoint, neighbor, StoreWithPassword(), Options(nodeBootSec: 1), TimeProvider.System);
 
         var result = await process.DeliverAndConfirmAsync(
-            1, progress: null, TestContext.Current.CancellationToken);
+            Node1, progress: null, TestContext.Current.CancellationToken);
 
         result.IsSuccess.Should().BeFalse("бюджет NodeBootSec исчерпан — ошибка тика");
-        result.Error!.Message.Should().Contain("etcd-node-1");
+        result.Error!.Message.Should().Contain(Node1);
         handler.Calls.Should().NotBeEmpty("пароль выдавался в бюджете");
     }
 
@@ -158,14 +160,14 @@ public class PasswordDeliveryProcessTests
 
         var sw = Stopwatch.StartNew();
         var result = await process.DeliverAndConfirmAsync(
-            1, progress: null, TestContext.Current.CancellationToken);
+            Node1, progress: null, TestContext.Current.CancellationToken);
         sw.Stop();
 
         result.IsSuccess.Should().BeTrue("HTTP 200 = PASSWORD_CONFIRMED — гейт promote пройден без instances-ключа");
         handler.Calls.Should().ContainSingle("пароль выдан один раз, ожидания ключа нет");
         sw.Elapsed.Should().BeLessThan(TimeSpan.FromSeconds(5),
             "успех возвращается сразу по 200, а не по истечении бюджета NodeBootSec");
-        gateway.Store.ContainsKey(EtcdDomainKeys.InstancesPrefix + "etcd-node-1").Should().BeFalse(
+        gateway.Store.ContainsKey(EtcdDomainKeys.InstancesPrefix + Node1).Should().BeFalse(
             "instances-ключ до promote не появляется — подтверждение доставки по 200");
     }
 
@@ -183,7 +185,7 @@ public class PasswordDeliveryProcessTests
 
         var sw = Stopwatch.StartNew();
         var result = await process.DeliverAndConfirmAsync(
-            1, progress: null, TestContext.Current.CancellationToken);
+            Node1, progress: null, TestContext.Current.CancellationToken);
         sw.Stop();
 
         result.IsSuccess.Should().BeTrue("409/ошибка — повтор в бюджете; 200 на повторе подтверждает доставку");
@@ -204,7 +206,7 @@ public class PasswordDeliveryProcessTests
             logger: logger);
 
         var result = await process.DeliverAndConfirmAsync(
-            1, progress: null, TestContext.Current.CancellationToken);
+            Node1, progress: null, TestContext.Current.CancellationToken);
 
         result.IsSuccess.Should().BeFalse();
         result.Error!.Message.Should().NotContain(Password, "пароль не попадает в текст ошибки");
@@ -226,7 +228,7 @@ public class PasswordDeliveryProcessTests
             progress: progress);
 
         var result = await process.DeliverAndConfirmAsync(
-            1, progress, TestContext.Current.CancellationToken);
+            Node1, progress, TestContext.Current.CancellationToken);
 
         result.IsSuccess.Should().BeFalse("бюджет NodeBootSec исчерпан — ошибка тика");
         handler.Calls.Should().NotBeEmpty("итерации ожидания исполнялись");
@@ -249,7 +251,7 @@ public class PasswordDeliveryProcessTests
             progress: progress);
 
         var result = await process.TickAsync(
-            [Member("etcd-node-1"), Member("etcd-node-2")], TestContext.Current.CancellationToken);
+            [Member(Node1), Member(Node2)], TestContext.Current.CancellationToken);
 
         result.IsSuccess.Should().BeTrue();
         handler.Calls.Should().HaveCount(2);
@@ -274,10 +276,29 @@ public class PasswordDeliveryProcessTests
             gateway, Endpoint, neighbor, new EtcdCredentialStore(), Options(), TimeProvider.System);
 
         var result = await process.TickAsync(
-            [Member("etcd-node-1")], TestContext.Current.CancellationToken);
+            [Member(Node1)], TestContext.Current.CancellationToken);
 
         result.IsSuccess.Should().BeTrue();
         handler.Calls.Should().BeEmpty("у лидера нет пароля — выдача невозможна");
+    }
+
+    [Fact]
+    public async Task DeliverAndConfirmAsync_UsesMemberNameUrl()
+    {
+        // Arrange — доставка идёт по полному имени конкретного managed-члена
+        var gateway = new FakeSeedGateway();
+        var handler = new FakeNeighborHandler(HttpStatusCode.OK);
+        using var neighbor = new EtcdNodeNeighborClient(handler);
+        var process = new PasswordDeliveryProcess(
+            gateway, Endpoint, neighbor, StoreWithPassword(), Options(), TimeProvider.System);
+
+        // Act
+        var result = await process.DeliverAndConfirmAsync(
+            Node2, progress: null, TestContext.Current.CancellationToken);
+
+        // Assert
+        result.IsSuccess.Should().BeTrue();
+        handler.Calls.Should().ContainSingle().Which.Url.Should().Be($"https://{Node2}:8080/api/etcd/password");
     }
 
     private sealed class FakeNeighborHandler : HttpMessageHandler

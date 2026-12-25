@@ -12,6 +12,10 @@ namespace DataCluster.EtcdNode.UnitTests.Core;
 // HasMaterial=false: вызывающий (тик доводки) отклоняет тик.
 public class EtcdNodeSpecBuilderTests
 {
+    private const string Name1 = "etcd-node-00a3-7f3c9a21b4e60d58";
+    private const string Name2 = "etcd-node-00a3-8f3c9a21b4e60d58";
+    private const string Name3 = "etcd-node-00a3-9f3c9a21b4e60d58";
+
     private static IReadOnlyDictionary<string, string> Template() => new Dictionary<string, string>
     {
         ["ETCDNODE_ROLE"] = "seed",
@@ -29,27 +33,27 @@ public class EtcdNodeSpecBuilderTests
         "SERVER-CERT", "SERVER-KEY", "CLIENT-CA", "CLIENT-CERT", "CLIENT-KEY");
 
     private static (bool HasMaterial, string[] Cmd, IReadOnlyDictionary<string, string> Env) Build(
-        int k, ApiTlsMaterial? material = null, string? initialCluster = null)
+        string nodeName, ApiTlsMaterial? material = null, string? initialCluster = null)
     {
         var opts = new EtcdProvisioningOptions(
             "Plain", "pgw-contour-test", "img", "local", 100, 300, 15, Template(), material);
-        return EtcdNodeSpecBuilder.Build(k, opts, initialCluster);
+        return EtcdNodeSpecBuilder.Build(nodeName, opts, initialCluster);
     }
 
-    private static string Args(int k, ApiTlsMaterial? material = null, string? initialCluster = null)
-        => Build(k, material, initialCluster).Env["ETCD_ARGS"];
+    private static string Args(string nodeName, ApiTlsMaterial? material = null, string? initialCluster = null)
+        => Build(nodeName, material, initialCluster).Env["ETCD_ARGS"];
 
     [Fact]
     public void EnvCarriesEtcdArgs()
     {
-        // Arrange/Act — узел 1
-        var args = Args(1);
+        // Arrange/Act — managed-узел
+        var args = Args(Name1);
 
         // Assert — флаги etcd уходят одной env-строкой; client advertise —
         // ТОЛЬКО имя узла сети контура (host-публикаций нет)
-        args.Should().Contain("--name=etcd-node-1");
+        args.Should().Contain($"--name={Name1}");
         args.Should().Contain("--initial-cluster-state=existing");
-        args.Should().Contain("--advertise-client-urls=http://etcd-node-1:2379");
+        args.Should().Contain($"--advertise-client-urls=http://{Name1}:2379");
         args.Should().NotContain("host.docker.internal");
     }
 
@@ -57,7 +61,7 @@ public class EtcdNodeSpecBuilderTests
     public void InitialClusterPassed()
     {
         // Arrange/Act — join с полным составом
-        var (_, _, env) = Build(2, initialCluster: "seed=http://seed:2380");
+        var (_, _, env) = Build(Name2, initialCluster: "seed=http://seed:2380");
 
         // Assert — initial-cluster уходит в ETCD_ARGS
         env["ETCD_ARGS"].Should().Contain("--initial-cluster=seed=http://seed:2380");
@@ -67,7 +71,7 @@ public class EtcdNodeSpecBuilderTests
     public void HeartbeatElectionQuota_ExactValues()
     {
         // Arrange/Act — сборка спеки узла
-        var args = Args(3);
+        var args = Args(Name3);
 
         // Assert — heartbeat 250 мс, election 2000 мс, квота 8 ГБ — точные значения
         args.Should().Contain("--heartbeat-interval=250");
@@ -79,7 +83,7 @@ public class EtcdNodeSpecBuilderTests
     public void CmdEmpty_ImageCmdUsed()
     {
         // Arrange/Act — сборка спеки узла
-        var (_, cmd, _) = Build(1);
+        var (_, cmd, _) = Build(Name1);
 
         // Assert — Cmd НЕ передаётся: контейнер стартует CMD образа (supervisord)
         cmd.Should().BeEmpty();
@@ -89,7 +93,7 @@ public class EtcdNodeSpecBuilderTests
     [Fact]
     public void ManagedEnv_FullMaterial_Exactly7Keys()
     {
-        var (hasMaterial, _, env) = Build(2, FullMaterial());
+        var (hasMaterial, _, env) = Build(Name2, FullMaterial());
 
         hasMaterial.Should().BeTrue();
         env["ETCDNODE_ROLE"].Should().Be("managed");
@@ -113,7 +117,7 @@ public class EtcdNodeSpecBuilderTests
     {
         var partial = new ApiTlsMaterial("SERVER-CERT", null, "CLIENT-CA", null, "CLIENT-KEY");
 
-        var (hasMaterial, _, env) = Build(2, partial);
+        var (hasMaterial, _, env) = Build(Name2, partial);
 
         hasMaterial.Should().BeTrue("хотя бы одно поле не null");
         env.Should().ContainKey("ETCDNODE_API_TLS_CERT");
@@ -129,7 +133,7 @@ public class EtcdNodeSpecBuilderTests
     {
         var empty = new ApiTlsMaterial("", "SERVER-KEY", null, null, null);
 
-        var (_, _, env) = Build(2, empty);
+        var (_, _, env) = Build(Name2, empty);
 
         env.Should().NotContainKey("ETCDNODE_API_TLS_CERT", "пустая строка — не пишется");
         env.Should().ContainKey("ETCDNODE_API_TLS_KEY");
@@ -140,7 +144,7 @@ public class EtcdNodeSpecBuilderTests
     [Fact]
     public void ManagedEnv_NoMaterial_HasMaterialFalse_EnvMinimal()
     {
-        var (hasMaterial, _, env) = Build(2); // material = null
+        var (hasMaterial, _, env) = Build(Name2); // material = null
 
         hasMaterial.Should().BeFalse("все поля null — Build отклоняет тик");
         env.Keys.Should().BeEquivalentTo(["ETCD_ARGS", "ETCDNODE_ROLE"]);
@@ -155,10 +159,24 @@ public class EtcdNodeSpecBuilderTests
         var opts = new EtcdProvisioningOptions(
             "Plain", "pgw-contour-test", "img", "local", 100, 300, 15, template);
 
-        var (_, _, env) = EtcdNodeSpecBuilder.Build(1, opts);
+        var (_, _, env) = EtcdNodeSpecBuilder.Build(Name1, opts);
 
         env.Should().NotContainKey("ETCDNODE_S3_CA_PEM");
         env.Should().NotContainKey("ETCDNODE_SNAPSHOTS__INTERVAL_MIN");
         env.Should().NotContainKey("ETCDNODE_API_TLS_CERT", "материала нет — TLS-ключей нет");
+    }
+
+    [Fact]
+    public void Build_UsesFullMemberNameInFlags()
+    {
+        // Arrange/Act — полное имя managed-члена во всех флагах etcd и initial-cluster
+        var (_, _, env) = Build(Name1, initialCluster: $"etcd-seed=http://etcd-seed:2380,{Name1}=http://{Name1}:2380");
+        var args = env["ETCD_ARGS"];
+
+        // Assert
+        args.Should().Contain($"--name={Name1}");
+        args.Should().Contain($"--initial-advertise-peer-urls=http://{Name1}:2380");
+        args.Should().Contain($"--advertise-client-urls=http://{Name1}:2379");
+        args.Should().Contain($"--initial-cluster=etcd-seed=http://etcd-seed:2380,{Name1}=http://{Name1}:2380");
     }
 }

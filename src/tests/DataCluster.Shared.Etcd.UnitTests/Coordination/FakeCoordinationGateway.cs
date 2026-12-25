@@ -159,7 +159,7 @@ internal sealed class FakeCoordinationGateway : IEtcdGateway
         => Task.FromResult(Result<IReadOnlyList<EtcdMember>>.Success([]));
 
     // Member-API этими тестами не используется — заглушки интерфейса.
-    public Task<Result<EtcdMember>> MemberAddAsync(string endpoint, IReadOnlyList<string> peerUrls, bool isLearner, CancellationToken ct)
+    public Task<Result<EtcdMember>> MemberAddAsync(string endpoint, IReadOnlyList<string> peerUrls, bool isLearner, string? name, CancellationToken ct)
         => throw new NotSupportedException("member-API не поддерживается фейком координации");
 
     public Task<Result> MemberRemoveAsync(string endpoint, ulong memberId, CancellationToken ct)

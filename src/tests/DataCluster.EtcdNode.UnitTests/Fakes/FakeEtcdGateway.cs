@@ -175,7 +175,7 @@ internal sealed class FakeEtcdGateway(IReadOnlyDictionary<string, string> kv) : 
     }
 
     public Task<Result<EtcdMember>> MemberAddAsync(
-        string endpoint, IReadOnlyList<string> peerUrls, bool isLearner, CancellationToken ct)
+        string endpoint, IReadOnlyList<string> peerUrls, bool isLearner, string? name, CancellationToken ct)
         => throw new NotSupportedException("member-API фейком не поддерживается");
 
     public Task<Result> MemberRemoveAsync(string endpoint, ulong memberId, CancellationToken ct)

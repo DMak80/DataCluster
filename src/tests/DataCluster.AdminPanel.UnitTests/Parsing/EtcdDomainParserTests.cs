@@ -11,9 +11,9 @@ public class EtcdDomainParserTests
         var config = new PanelKey("/etcd/config", """{"nodes":3,"created_unix":1759330000}""", 1);
         var nodes = new[]
         {
-            new PanelKey("/etcd/nodes/1/state", "RUNNING", 1),
-            new PanelKey("/etcd/nodes/1/placed_on", "local", 1),
-            new PanelKey("/etcd/nodes/2/state", "PROVISIONING", 1),
+            new PanelKey("/etcd/nodes/7f3c9a21b4e60d58/state", "RUNNING", 1),
+            new PanelKey("/etcd/nodes/7f3c9a21b4e60d58/placed_on", "local", 1),
+            new PanelKey("/etcd/nodes/8f3c9a21b4e60d58/state", "PROVISIONING", 1),
         };
 
         var (domain, errors) = EtcdDomainParser.Parse(config, nodes);
@@ -22,7 +22,7 @@ public class EtcdDomainParserTests
         domain!.DeclaredNodes.Should().Be(3);
         domain.CreatedUnix.Should().Be(1759330000);
         domain.Nodes.Should().HaveCount(2);
-        domain.Nodes[0].Should().Be(new ManagedNodeView(1, "RUNNING", "local"));
+        domain.Nodes[0].Should().Be(new ManagedNodeView("7f3c9a21b4e60d58", "RUNNING", "local"));
         domain.Nodes[1].State.Should().Be("PROVISIONING");
     }
 
@@ -30,11 +30,11 @@ public class EtcdDomainParserTests
     public void MissingConfig_OnlyNodes()
     {
         var (domain, errors) = EtcdDomainParser.Parse(null,
-            [new PanelKey("/etcd/nodes/1/state", "RUNNING", 1)]);
+            [new PanelKey("/etcd/nodes/7f3c9a21b4e60d58/state", "RUNNING", 1)]);
 
         errors.Should().BeEmpty();
         domain!.DeclaredNodes.Should().BeNull();
-        domain.Nodes.Should().ContainSingle(n => n.K == 1 && n.State == "RUNNING");
+        domain.Nodes.Should().ContainSingle(n => n.NodeId == "7f3c9a21b4e60d58" && n.State == "RUNNING");
     }
 
     [Fact]
@@ -42,7 +42,7 @@ public class EtcdDomainParserTests
     {
         var (domain, errors) = EtcdDomainParser.Parse(
             new PanelKey("/etcd/config", "not-json", 1),
-            [new PanelKey("/etcd/nodes/1/state", "RUNNING", 1)]);
+            [new PanelKey("/etcd/nodes/7f3c9a21b4e60d58/state", "RUNNING", 1)]);
 
         domain!.DeclaredNodes.Should().BeNull();
         domain.Nodes.Should().ContainSingle();
@@ -50,12 +50,13 @@ public class EtcdDomainParserTests
     }
 
     [Fact]
-    public void UnknownLeafAndBadNumber_AreIgnored()
+    public void UnknownLeafBadNodeIdAndUsedRegistry_AreIgnored()
     {
         var (domain, errors) = EtcdDomainParser.Parse(null,
         [
             new PanelKey("/etcd/nodes/abc/state", "RUNNING", 1),
-            new PanelKey("/etcd/nodes/1/usage", "5", 1),
+            new PanelKey("/etcd/nodes/7f3c9a21b4e60d58/usage", "5", 1),
+            new PanelKey("/etcd/nodes/used/etcd-node-00a3-7f3c9a21b4e60d58", "", 5),
         ]);
 
         errors.Should().BeEmpty();

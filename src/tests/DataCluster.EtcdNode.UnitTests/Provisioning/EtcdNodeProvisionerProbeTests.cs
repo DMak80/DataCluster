@@ -10,7 +10,7 @@ namespace DataCluster.EtcdNode.UnitTests.Provisioning;
 
 // Пробы готовности managed-узла — по имени узла сети контура
 // (arch/etcdnode/04-placement.md): EtcdNodeProvisioner адресует
-// http://etcd-node-<k>:2379, а не host-публикацию (публикаций нет).
+// http://etcd-node-<i>-<n>:2379, а не host-публикацию (публикаций нет).
 public class EtcdNodeProvisionerProbeTests
 {
     private sealed class FakeFactory(IDockerEngine engine) : DockerEngineFactory
@@ -102,7 +102,7 @@ public class EtcdNodeProvisionerProbeTests
         public Task<Result> LeaseKeepaliveAsync(string endpoint, long lease, CancellationToken ct) => Ns();
         public Task<Result<byte[]>> SnapshotSaveAsync(string endpoint, CancellationToken ct) => Ns<byte[]>();
         public Task<Result<IReadOnlyList<EtcdMember>>> MemberListAsync(string endpoint, CancellationToken ct) => Ns<IReadOnlyList<EtcdMember>>();
-        public Task<Result<EtcdMember>> MemberAddAsync(string endpoint, IReadOnlyList<string> peerUrls, bool isLearner, CancellationToken ct) => Ns<EtcdMember>();
+        public Task<Result<EtcdMember>> MemberAddAsync(string endpoint, IReadOnlyList<string> peerUrls, bool isLearner, string? name, CancellationToken ct) => Ns<EtcdMember>();
         public Task<Result> MemberRemoveAsync(string endpoint, ulong memberId, CancellationToken ct) => Ns();
         public Task<Result> MemberPromoteAsync(string endpoint, ulong memberId, CancellationToken ct) => Ns();
         public Task<Result<IReadOnlyList<EtcdAlarm>>> AlarmAsync(string endpoint, CancellationToken ct) => Ns<IReadOnlyList<EtcdAlarm>>();
@@ -119,8 +119,9 @@ public class EtcdNodeProvisionerProbeTests
         var options = new EtcdProvisioningOptions(
             "Plain", "contour-net", "img", "local", 100, 300, 15,
             new Dictionary<string, string>());
-        var (_, cmd, env) = EtcdNodeSpecBuilder.Build(3, options);
-        var spec = new EtcdNodeSpec(3, "local", options.Image, cmd, env, options.Network);
+        const string nodeName = "etcd-node-00a3-9f3c9a21b4e60d58";
+        var (_, cmd, env) = EtcdNodeSpecBuilder.Build(nodeName, options);
+        var spec = new EtcdNodeSpec(nodeName, "local", options.Image, cmd, env, options.Network);
 
         options.NodeBootSec = 5; // бюджет готовности живёт в мутабельных опциях
         var provisioner = new EtcdNodeProvisioner(driver, gateway, options);
@@ -128,6 +129,6 @@ public class EtcdNodeProvisionerProbeTests
 
         result.IsSuccess.Should().BeTrue(result.Error?.Message);
         gateway.StatusEndpoints.Should().NotBeEmpty();
-        gateway.StatusEndpoints.Should().OnlyContain(e => e == "http://etcd-node-3:2379");
+        gateway.StatusEndpoints.Should().OnlyContain(e => e == "http://etcd-node-00a3-9f3c9a21b4e60d58:2379");
     }
 }

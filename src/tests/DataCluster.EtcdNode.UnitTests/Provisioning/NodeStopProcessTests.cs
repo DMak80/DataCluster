@@ -11,7 +11,7 @@ namespace DataCluster.EtcdNode.UnitTests.Provisioning;
 // не запускается; StopFailed повторяется на следующем тике.
 public class NodeStopProcessTests
 {
-    private const string NodeName = "etcd-node-1";
+    private const string NodeName = "etcd-node-00a3-7f3c9a21b4e60d58";
     private static readonly TimeSpan WaitTimeout = TimeSpan.FromSeconds(2);
 
     // Локальный fake IContainerSelfStop: очередь результатов (в т.ч. ещё не

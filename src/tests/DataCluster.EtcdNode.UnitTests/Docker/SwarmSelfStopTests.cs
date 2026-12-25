@@ -95,11 +95,11 @@ public class SwarmSelfStopTests
     {
         var engine = new FakeEngine
         {
-            Containers = [new DockerContainer("id2", ["etcd-node-1.1.abc"], "running", "img", new Dictionary<string, string>())],
+            Containers = [new DockerContainer("id2", ["etcd-node-00a3-7f3c9a21b4e60d58.1.abc"], "running", "img", new Dictionary<string, string>())],
         };
-        engine.Hostnames["id2"] = "etcd-node-1";
+        engine.Hostnames["id2"] = "etcd-node-00a3-7f3c9a21b4e60d58";
         var driver = new SwarmEtcdNodeDriver("tcp://mgr:2376", new FakeFactory(engine), null);
-        (await driver.StopSelfAsync("etcd-node-1", CancellationToken.None)).IsSuccess.Should().BeTrue();
+        (await driver.StopSelfAsync("etcd-node-00a3-7f3c9a21b4e60d58", CancellationToken.None)).IsSuccess.Should().BeTrue();
         engine.StoppedContainers.Should().Equal("id2");
     }
 }

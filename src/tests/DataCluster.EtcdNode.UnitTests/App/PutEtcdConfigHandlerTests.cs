@@ -1,4 +1,5 @@
 using DataCluster.EtcdNode.App.Api.Operations;
+using DataCluster.EtcdNode.Core.Etcd;
 using DataCluster.Shared.Core;
 using DataCluster.Shared.Etcd.Client;
 
@@ -59,7 +60,9 @@ public class PutEtcdConfigHandlerTests
         }
 
         public Task<Result<IReadOnlyList<Kv>>> RangeAsync(string endpoint, string prefix, CancellationToken ct)
-            => throw new NotSupportedException();
+            => Task.FromResult(Result<IReadOnlyList<Kv>>.Success((IReadOnlyList<Kv>)Store
+                .Where(p => p.Key.StartsWith(prefix, StringComparison.Ordinal))
+                .Select(p => new Kv(p.Key, p.Value, 1)).ToList()));
         public Task<Result> PutAsync(string endpoint, string key, string value, long? lease, CancellationToken ct)
             => throw new NotSupportedException();
         public Task<Result> DeleteAsync(string endpoint, string keyOrPrefix, bool prefix, CancellationToken ct)
@@ -73,7 +76,7 @@ public class PutEtcdConfigHandlerTests
         public Task<Result<byte[]>> SnapshotSaveAsync(string endpoint, CancellationToken ct)
             => throw new NotSupportedException();
         public Task<Result<EtcdMember>> MemberAddAsync(
-            string endpoint, IReadOnlyList<string> peerUrls, bool isLearner, CancellationToken ct)
+            string endpoint, IReadOnlyList<string> peerUrls, bool isLearner, string? name, CancellationToken ct)
             => throw new NotSupportedException();
         public Task<Result> MemberRemoveAsync(string endpoint, ulong memberId, CancellationToken ct)
             => throw new NotSupportedException();

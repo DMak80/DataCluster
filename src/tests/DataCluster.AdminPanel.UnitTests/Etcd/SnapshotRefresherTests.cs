@@ -22,10 +22,10 @@ public class SnapshotRefresherTests
         var data = new StubAdminPanelDataGateway(new Dictionary<string, string>
         {
             ["/etcd/config"] = """{"nodes":3,"created_unix":1759330000}""",
-            ["/etcd/nodes/1/state"] = "RUNNING",
-            ["/etcd/nodes/1/placed_on"] = "local",
-            ["/etcd/nodes/2/state"] = "RUNNING",
-            ["/etcd/nodes/3/state"] = "RUNNING",
+            ["/etcd/nodes/7f3c9a21b4e60d58/state"] = "RUNNING",
+            ["/etcd/nodes/7f3c9a21b4e60d58/placed_on"] = "local",
+            ["/etcd/nodes/8f3c9a21b4e60d58/state"] = "RUNNING",
+            ["/etcd/nodes/9f3c9a21b4e60d58/state"] = "RUNNING",
             ["/workers/api_tls/etcdnode"] = CertJson(serverPem, serverKey, caPem),
             ["/workers/api_tls/clients/adminpanel"] = CertJson(clientPem, clientKey, null),
             ["/settings/services/adminpanel/api-client"] = "true",
@@ -33,9 +33,9 @@ public class SnapshotRefresherTests
         });
         var store = new SnapshotStore();
         var health = new EtcdNodeHealthStore();
-        health.Replace([new WorkerHealth("etcd-node-1", "https://etcd-node-1:8080", WorkerHealthStatus.Healthy, DateTimeOffset.UtcNow, null)]);
+        health.Replace([new WorkerHealth("etcd-node-00a3-7f3c9a21b4e60d58", "https://etcd-node-00a3-7f3c9a21b4e60d58:8080", WorkerHealthStatus.Healthy, DateTimeOffset.UtcNow, null)]);
         var discovery = new DiscoveryStore();
-        discovery.Replace([new WorkerEndpoint("etcd-node-1", "https://etcd-node-1:8080", 1)]);
+        discovery.Replace([new WorkerEndpoint("etcd-node-00a3-7f3c9a21b4e60d58", "https://etcd-node-00a3-7f3c9a21b4e60d58:8080", 1)]);
         var refresher = new SnapshotRefresher(
             data, new AlertEngine([]), store, health, discovery,
             Options.Create(new EtcdOptions { RefreshIntervalSeconds = 1 }),
@@ -52,7 +52,7 @@ public class SnapshotRefresherTests
         snapshot.EtcdStatus.Reachable.Should().BeTrue();
         snapshot.Domain!.DeclaredNodes.Should().Be(3);
         snapshot.Domain.Nodes.Should().HaveCount(3);
-        snapshot.WorkerEndpoints.Should().ContainSingle(e => e.InstanceId == "etcd-node-1");
+        snapshot.WorkerEndpoints.Should().ContainSingle(e => e.InstanceId == "etcd-node-00a3-7f3c9a21b4e60d58");
         snapshot.WorkerCerts.Should().Contain(e => e.Name == "etcdnode");
         snapshot.WorkerCerts.Should().Contain(e => e.Name == "adminpanel");
         snapshot.ServerClientCaPem.Should().Be(caPem);
