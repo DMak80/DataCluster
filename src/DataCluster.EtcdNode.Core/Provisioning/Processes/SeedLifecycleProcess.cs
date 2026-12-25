@@ -1,4 +1,3 @@
-using System.Globalization;
 using DataCluster.EtcdNode.Core.Docker.Drivers;
 using DataCluster.EtcdNode.Core.Etcd;
 using DataCluster.EtcdNode.Core.Membership;
@@ -11,45 +10,44 @@ public enum SeedLifecycleState { Observing, WaitingComposition, TransferringLead
 public sealed record SeedConditionResult(
     bool Met, int DeclaredNodes, EtcdMember? SeedMember,
     IReadOnlyList<ManagedMember> ManagedMembers,
-    IReadOnlyDictionary<int, string?> NodeStates, ulong? EtcdLeaderId);
+    IReadOnlyDictionary<string, string?> NodeStates, ulong? EtcdLeaderId);
 
 public static class SeedLifecycleRules
 {
     public const string SeedPeerUrl = "http://etcd-seed:2380";
 
-    // Точное совпадение peer-URL managed-члена: ровно один URL http://etcd-node-<k>:2380.
-    public static int? ExactManagedK(EtcdMember member)
-    {
-        if (member.PeerUrls.Count != 1) return null;
-        var url = member.PeerUrls[0];
-        const string prefix = "http://etcd-node-";
-        const string suffix = ":2380";
-        if (!url.StartsWith(prefix, StringComparison.Ordinal) || !url.EndsWith(suffix, StringComparison.Ordinal)) return null;
-        var kPart = url[prefix.Length..^suffix.Length];
-        if (kPart.Length == 0 || kPart[0] == '0' || kPart.Any(c => c is < '0' or > '9')) return null;
-        return int.TryParse(kPart, NumberStyles.None, CultureInfo.InvariantCulture, out var k) && k > 0 ? k : null;
-    }
+    // Точное совпадение peer-URL managed-члена http://etcd-node-<i>-<n>:2380
+    // с <i> == эффективный installation ID и наличием <name> в /etcd/nodes/used/
+    // (откуда CreatedRevision = Kv.ModRevision).
+    public static ManagedMember? ExactManaged(
+        EtcdMember member, ushort? installationId, IReadOnlyDictionary<string, ulong> usedRevisions)
+        => EtcdContourMembers.TryResolve(member, installationId, usedRevisions, out var managed)
+            ? managed
+            : null;
 
     public static EtcdMember? FindSeed(IReadOnlyList<EtcdMember> members)
         => members.FirstOrDefault(m => m.PeerUrls.Contains(SeedPeerUrl, StringComparer.Ordinal));
 
     // Условие вывода (arch/etcdnode/processes/d-seed-lifecycle.md §1): валидная
     // декларация N>0; лидер etcd есть; ровно N managed-членов по точному
-    // peer-URL, все voting; для всех них /etcd/nodes/<k>/state = RUNNING.
+    // peer-URL и /etcd/nodes/used/, все voting; для всех них /etcd/nodes/<n>/state = RUNNING.
     public static SeedConditionResult Evaluate(
         EtcdConfigJson.EtcdConfig? config, ulong? etcdLeaderId,
-        IReadOnlyList<EtcdMember> members, IReadOnlyList<EtcdNodesParser.ManagedNodeState> nodes)
+        IReadOnlyList<EtcdMember> members, IReadOnlyList<EtcdNodesParser.ManagedNodeState> nodes,
+        IReadOnlyList<EtcdNodesParser.UsedName> used, ushort? installationId)
     {
-        var states = nodes.ToDictionary(n => n.K, n => n.State);
+        var states = nodes.ToDictionary(n => n.NodeId, n => n.State, StringComparer.Ordinal);
+        var usedRevisions = used.ToDictionary(u => u.Name, u => u.ModRevision, StringComparer.Ordinal);
         var declared = config is { } c && c.Nodes is > 0 and <= 7 ? c.Nodes : 0;
         var seed = FindSeed(members);
         var managed = new List<ManagedMember>();
         foreach (var m in members)
-            if (ExactManagedK(m) is { } k) managed.Add(new ManagedMember(k, m));
+            if (ExactManaged(m, installationId, usedRevisions) is { } resolved)
+                managed.Add(resolved);
         var met = declared > 0 && etcdLeaderId is not null
-                  && managed.Count == declared && managed.Select(m => m.K).Distinct().Count() == declared
+                  && managed.Count == declared && managed.Select(m => m.NodeId).Distinct().Count() == declared
                   && managed.All(m => !m.Member.IsLearner)
-                  && managed.All(m => states.TryGetValue(m.K, out var s) && s == ManagedNodeStates.Running);
+                  && managed.All(m => states.TryGetValue(m.NodeId, out var s) && s == ManagedNodeStates.Running);
         return new SeedConditionResult(met, declared, seed, managed, states, etcdLeaderId);
     }
 }
@@ -64,7 +62,8 @@ public sealed class SeedLifecycleProcess(
     IEtcdGateway gateway, IContainerSelfStop selfStop, string nodeName,
     string etcdEndpoint = EtcdDomainKeys.LocalEndpoint,
     DataCluster.Shared.Core.Hosting.ILoopProgress? progress = null,
-    ushort? installationId = null)
+    ushort? installationId = null,
+    Func<ushort?>? installationIdProvider = null)
 {
     public SeedLifecycleState State { get; private set; } = SeedLifecycleState.Observing;
 
@@ -126,7 +125,9 @@ public sealed class SeedLifecycleProcess(
         if (!nodesRes.IsSuccess) return State;
         var nodes = EtcdNodesParser.Parse(nodesRes.Value);
         var used = EtcdNodesParser.ParseUsed(nodesRes.Value);
-        var condition = SeedLifecycleRules.Evaluate(config, etcdLeaderId, members, nodes);
+        var effectiveInstallationId = installationIdProvider?.Invoke() ?? installationId;
+        var condition = SeedLifecycleRules.Evaluate(
+            config, etcdLeaderId, members, nodes, used, effectiveInstallationId);
 
         // Декларация входных точек adminpanel (00-etcd-contract.md §6.1,
         // d-seed-lifecycle.md §1–§2): при выполнении условия вывода, ДО
@@ -135,7 +136,7 @@ public sealed class SeedLifecycleProcess(
         // CreatedRevision из /etcd/nodes/used/ + https://etcd-seed:8080.
         // Источник — used и member list, прочитанные тем же тиком.
         if (condition.Met
-            && installationId is { } id
+            && effectiveInstallationId is { } id
             && State is SeedLifecycleState.WaitingComposition
                 or SeedLifecycleState.TransferringLeader
                 or SeedLifecycleState.RemovingSelf)
@@ -229,15 +230,17 @@ public sealed class SeedLifecycleProcess(
         return endpoints;
     }
 
-    // Здоровый managed-кандидат: voting, /etcd/nodes/<k>/state=RUNNING, отвечает
-    // /v3/maintenance/status; детерминированно — с наименьшим k.
+    // Здоровый managed-кандидат: voting, /etcd/nodes/<n>/state=RUNNING, отвечает
+    // /v3/maintenance/status; детерминированно — минимальный CreatedRevision.
     private async Task<ManagedMember?> PickHealthyManagedAsync(SeedConditionResult condition, CancellationToken ct)
     {
-        foreach (var m in condition.ManagedMembers.OrderBy(x => x.K))
+        foreach (var m in condition.ManagedMembers
+                     .OrderBy(x => x.CreatedRevision)
+                     .ThenBy(x => x.Name, StringComparer.Ordinal))
         {
             if (m.Member.IsLearner) continue;
-            if (!condition.NodeStates.TryGetValue(m.K, out var state) || state != ManagedNodeStates.Running) continue;
-            var probe = await MarkedAsync(() => gateway.StatusAsync($"http://etcd-node-{m.K}:2379", ct));
+            if (!condition.NodeStates.TryGetValue(m.NodeId, out var state) || state != ManagedNodeStates.Running) continue;
+            var probe = await MarkedAsync(() => gateway.StatusAsync($"http://{m.Name}:2379", ct));
             if (probe.IsSuccess) return m;
         }
         return null;

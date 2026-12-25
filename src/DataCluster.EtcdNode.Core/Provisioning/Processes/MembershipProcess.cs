@@ -1,6 +1,8 @@
+using System.Globalization;
 using DataCluster.EtcdNode.Core.Membership;
 using DataCluster.EtcdNode.Core.Docker.Drivers;
 using DataCluster.EtcdNode.Core.Etcd;
+using DataCluster.EtcdNode.Core.Services;
 using DataCluster.Shared.Core.Hosting;
 using DataCluster.Shared.Etcd.Client;
 
@@ -9,8 +11,8 @@ namespace DataCluster.EtcdNode.Core.Provisioning.Processes;
 /// <summary>Доводка состава managed-узлов etcd (arch/etcdnode/05-membership.md): недобор
 /// декларации /etcd/config → add-learner → provision → promote; перебор →
 /// вывод старейшего не-лидера (кворум-гвард ≥3 после вывода); полная замена
-/// члена (Q1-a): member remove → tombstone REMOVING → новый learner с новым
-/// member-ID и следующим k → новый контейнер и новые тома → promote. Каждый
+/// члена: member remove → tombstone REMOVING → новый learner с новым
+/// member-ID и новым случайным именем → новый контейнер и новые тома → promote. Каждый
 /// шаг перепроверяет факт (идемпотентность); one-shot за тик: одна
 /// структурная операция — следующий тик продолжает. Журнал фаз —
 /// EtcdWorkJournal (add-learner/promoting/removing/replacing).</summary>
@@ -23,7 +25,8 @@ public sealed class MembershipProcess(
     ClaimStore claims,
     EtcdProvisioningOptions options,
     IEtcdNodePasswordDelivery passwordDelivery,
-    ILoopProgress? progress = null)
+    ILoopProgress? progress = null,
+    ApiTlsProcess? apiTls = null)
 {
     private const string Op = "membership";
 
@@ -42,7 +45,6 @@ public sealed class MembershipProcess(
         var members = await MemberListFailoverAsync(ct);
         if (!members.IsSuccess)
             return Result.Failed(members.Error!);
-        var (managed, external) = EtcdContourMembers.Build(members.Value);
 
         // Декларация: нет/битая — только наблюдение (надзор без структурных).
         var configKv = await GetFailoverAsync(EtcdDomainKeys.ConfigKey, ct);
@@ -52,22 +54,27 @@ public sealed class MembershipProcess(
         if (config is null)
             return Result.Success();
 
-        var nodes = await ReadNodesAsync(ct);
+        var nodesRange = await RangeFailoverAsync(EtcdDomainKeys.NodesPrefix, ct);
+        if (!nodesRange.IsSuccess)
+            return Result.Failed(nodesRange.Error!);
+        var nodes = EtcdNodesParser.Parse(nodesRange.Value);
+        var used = EtcdNodesParser.ParseUsed(nodesRange.Value);
+        var (managed, external) = EtcdContourMembers.Build(members.Value, used, options.InstallationId);
 
         // In-progress resume: PROVISIONING-узел с членом — доводим контейнер
         // (краш-окно могло оставить узел без него), затем promote (member
         // добавлен — promote ретраится тиками до синхронизации).
         var inProgress = managed.FirstOrDefault(m =>
-            nodes.FirstOrDefault(n => n.K == m.K) is { State: not null } node
+            nodes.FirstOrDefault(n => n.NodeId == m.NodeId) is { State: not null } node
             && node.State == ManagedNodeStates.Provisioning);
         if (inProgress is { } resuming)
             return await ResumeAsync(resuming, ct);
 
-        // Полная замена (Q1-a): DetectDeadReplacement требует известного лидера,
+        // Полная замена: DetectDeadReplacement требует известного лидера,
         // не-лидера и успешной инспекции docker; положительно остановленный/отсутствующий
         // — немедленно, running + health-молчание — после NodeDeadSec. Старый
         // member выводится, контейнер и атрибутированные тома удаляются, state
-        // сохраняется как tombstone REMOVING; новый k добав следующим тиком.
+        // сохраняется как tombstone REMOVING; новый узел добавится следующим тиком.
         // Гейт здорового кворума цикла — лидер жив; ≥3-гвард перебора к
         // замене НЕ применяется: замена сохраняет итоговый состав, окно с
         // меньшим числом voting в 3-членном контуре — принятый риск R1
@@ -76,38 +83,68 @@ public sealed class MembershipProcess(
             deadFacts, options.NodeDeadSec, leaderId,
             DateTimeOffset.UtcNow.ToUnixTimeSeconds());
         if (dead is { } replacing)
-            return await RemoveAsync(replacing.K, replacing.Member.Id, "replacing",
+            return await RemoveAsync(replacing.Name, replacing.NodeId, replacing.Member.Id, "replacing",
                 removeVolume: true, keepTombstone: true, ct);
 
-        // Перебор: вывод старейшего не-лидера под кворум-гвардом (итог =
+        // Перебор: вывод самого старого не-лидера (CreatedRevision) под кворум-гвардом (итог =
         // managed + внешние − выводимый ≥ 3, arch/etcdnode/07-api.md §1).
         if (managed.Count > config.Nodes)
         {
             var candidate = MembershipDecisions.PickRemoveCandidate(managed, leaderId);
             if (candidate is { } over
                 && MembershipDecisions.QuorumRemoveGuard(managed.Count + external.Count - 1))
-                return await RemoveAsync(over.K, over.Member.Id, "removing",
+                return await RemoveAsync(over.Name, over.NodeId, over.Member.Id, "removing",
                     removeVolume: true, keepTombstone: false, ct);
         }
 
         // Недобор: доводим состав до декларации (add-learner → provision →
         // promote; promote-in-sync — уже этим же вызовом).
         if (managed.Count < config.Nodes)
-            return await AddAsync(members.Value, managed, nodes, ct);
+            return await AddAsync(members.Value, used, nodes, ct);
 
         // Состав сошёлся — reconcile-чистка осиротевших ключей (takeover-
-        // доводка): листы /etcd/nodes/<k>/* без члена в составе и без
+        // доводка): листы /etcd/nodes/<n>/{state,placed_on} без члена в составе и без
         // docker-объекта — краш-окно вывода не оставляет вечных ключей.
         return await CleanupOrphanKeysAsync(nodes, ct);
     }
 
     private async Task<Result> AddAsync(
         IReadOnlyList<DataCluster.Shared.Etcd.Client.EtcdMember> allMembers,
-        IReadOnlyList<ManagedMember> managed,
+        IReadOnlyList<EtcdNodesParser.UsedName> used,
         IReadOnlyList<EtcdNodesParser.ManagedNodeState> nodes, CancellationToken ct)
     {
-        var k = MembershipDecisions.NextNumber(
-            managed.Select(m => m.K).Concat(nodes.Select(n => n.K)).ToList());
+        // Fail-closed при отсутствии/невалидном installation ID — ДО записи
+        // листов, /etcd/nodes/used/ и member add (00-etcd-contract.md §5).
+        if (options.InstallationId is not { } installationId)
+            return Result.Failed(new ApplicationException(
+                "installation ID is missing or invalid — adding a member is fail-closed"));
+
+        // Занятые имена: append-only /etcd/nodes/used/, активные и tombstone-узлы
+        // nodes[].NodeId, свежий member list и docker-объекты (A5).
+        var occupiedNames = new HashSet<string>(used.Select(u => u.Name), StringComparer.Ordinal);
+        var usedRevisions = used.ToDictionary(u => u.Name, u => u.ModRevision, StringComparer.Ordinal);
+        foreach (var n in nodes)
+        {
+            if (ulong.TryParse(n.NodeId, NumberStyles.HexNumber, CultureInfo.InvariantCulture, out var nodeNum))
+                occupiedNames.Add(EtcdNodeName.Format(installationId, nodeNum));
+        }
+        foreach (var m in allMembers)
+        {
+            if (m.Name is { Length: > 0 }) occupiedNames.Add(m.Name);
+            if (EtcdContourMembers.TryResolve(m, installationId, usedRevisions, out var resolved))
+                occupiedNames.Add(resolved.Name);
+        }
+        var dockerObjects = await driver.ListNodeObjectsAsync(ct);
+        if (!dockerObjects.IsSuccess)
+            return Result.Failed(dockerObjects.Error!);
+        foreach (var o in dockerObjects.Value)
+            if (EtcdNodeName.TryParseDockerObjectName(o, installationId, out var parsed))
+                occupiedNames.Add(parsed.Name);
+
+        var nodeName = EtcdNodeName.Generate(installationId, occupiedNames);
+        if (!EtcdNodeName.TryParse(nodeName, out var parts))
+            return Result.Failed(new ApplicationException($"generated invalid managed node name {nodeName}"));
+        var nodeId = parts.NodeId.ToString("x16", CultureInfo.InvariantCulture);
 
         // Placement: Plain — единственный хост таблицы; Swarm — анти-аффинити.
         string host;
@@ -128,74 +165,100 @@ public sealed class MembershipProcess(
 
         await journal.WriteAsync(Op, "add-learner", claims.InstanceId, null, ct);
 
-        // Листы узла (до member-add: узел виден в домене с самого начала);
-        // отказ записи — transient-отказ тика (иначе узел застрял бы в
-        // NOT_INITIALIZED: resume матчит только PROVISIONING).
-        var statePut = await PutFailoverAsync(EtcdDomainKeys.StateKey(k), $"\"{ManagedNodeStates.NotInitialized}\"", ct);
-        if (!statePut.IsSuccess)
-            return Result.Failed(statePut.Error!);
-        var placedPut = await PutFailoverAsync(EtcdDomainKeys.PlacedOnKey(k), $"\"{host}\"", ct);
-        if (!placedPut.IsSuccess)
-            return Result.Failed(placedPut.Error!);
+        // Единая однократная NotExists-запись ДО member add:
+        // /etcd/nodes/<n>/{state,placed_on} и append-only /etcd/nodes/used/<name>.
+        // ModRevision записи used = CreatedRevision узла (00 §1, A5).
+        var stateKey = EtcdDomainKeys.StateKey(nodeId);
+        var placedKey = EtcdDomainKeys.PlacedOnKey(nodeId);
+        var usedKey = EtcdDomainKeys.UsedNameKey(nodeName);
+        var initial = await TxnFailoverAsync(
+            TxnRequest.Of(
+                [TxnCompare.NotExists(usedKey), TxnCompare.NotExists(stateKey)],
+                [
+                    new TxnOp.Put(stateKey, $"\"{ManagedNodeStates.NotInitialized}\"", null),
+                    new TxnOp.Put(placedKey, $"\"{host}\"", null),
+                    new TxnOp.Put(usedKey, string.Empty, null),
+                ]), ct);
+        if (!initial.IsSuccess)
+            return Result.Failed(initial.Error!);
+        if (!initial.Value.Succeeded)
+            return Result.Failed(new ApplicationException(
+                $"node name {nodeName} was already issued concurrently — retry next tick"));
 
         // Член: learner по peer-URL имени сети (детект-паттерн). Мутирующий
         // member-RPC — на клиентский URL лидера etcd (05-membership.md §6).
         var added = await MemberMutationAsync(
             (e, c) => gateway.MemberAddAsync(
-                e, [$"http://etcd-node-{k}:2380"], isLearner: true, c), ct);
+                e, [$"http://{nodeName}:2380"], isLearner: true, nodeName, c), ct);
         if (!added.IsSuccess)
         {
-            // Откат member-add: номер k не переиспользуется — state →
+            // Откат member-add: имя не переиспользуется — state →
             // tombstone REMOVING без member remove, ключи НЕ удалять.
-            await PutFailoverAsync(EtcdDomainKeys.StateKey(k), $"\"{ManagedNodeStates.Removing}\"", ct);
+            await PutFailoverAsync(stateKey, $"\"{ManagedNodeStates.Removing}\"", ct);
             return Result.Failed(added.Error!);
         }
         var addedMember = added.Value;
 
-        var provisioningPut = await PutFailoverAsync(EtcdDomainKeys.StateKey(k), $"\"{ManagedNodeStates.Provisioning}\"", ct);
+        var provisioningPut = await PutFailoverAsync(stateKey, $"\"{ManagedNodeStates.Provisioning}\"", ct);
         if (!provisioningPut.IsSuccess)
             return Result.Failed(provisioningPut.Error!);
+
+        // Перевыпуск серверного серта API с покрытием ожидаемого <name> ДО
+        // создания контейнера (f-api-tls.md §3); обновлённый материал уходит
+        // в env managed-узла через options.ApiTlsMaterial.
+        if (apiTls is not null)
+        {
+            var freshServer = await apiTls.EnsureServerCertCoversAsync(nodeName, ct);
+            if (!freshServer.IsSuccess)
+                return Result.Failed(freshServer.Error!);
+            var freshMaterial = new ApiTlsMaterial(
+                freshServer.Value.CertPem, freshServer.Value.KeyPem, freshServer.Value.ClientCaPem,
+                options.ApiTlsMaterial?.ClientCertPem, options.ApiTlsMaterial?.ClientKeyPem);
+            options.ApiTlsMaterial = freshMaterial;
+        }
 
         // Контейнер (сеть контура, флаги EtcdNodeSpecBuilder, адресация —
         // имена сети); initial-cluster — полный состав для join (без него etcd
         // не может fetch cluster info при state=existing).
-        var initialCluster = EtcdNodeSpecBuilder.InitialCluster(allMembers, k);
-        var (hasMaterial, cmd, env) = EtcdNodeSpecBuilder.Build(k, options, initialCluster);
+        var initialCluster = EtcdNodeSpecBuilder.InitialCluster(allMembers, nodeName);
+        var (hasMaterial, cmd, env) = EtcdNodeSpecBuilder.Build(nodeName, options, initialCluster);
         if (!hasMaterial)
         {
             // Нет API TLS-материала (задача 7) — контейнер не стартует API;
             // transient: узел остаётся PROVISIONING, тик доводки (ResumeAsync)
             // повторит следующим (ApiTlsProcess перевыпустит ключ).
             return Result.Failed(new InvalidOperationException(
-                $"API TLS material is not available for etcd-node-{k} — retry next tick"));
+                $"API TLS material is not available for {nodeName} — retry next tick"));
         }
         var spec = new EtcdNodeSpec(
-            k, host, options.Image, cmd, env, options.Network);
+            nodeName, host, options.Image, cmd, env, options.Network);
         var ensured = await provisioner.EnsureNodeAsync(spec, ct);
         if (!ensured.IsSuccess)
         {
             // Терминальный отказ контейнера: откат члена + контейнера/атрибутированных
-            // томов, tombstone REMOVING; retry следующим тиком новым k.
-            await RemoveAsync(k, addedMember.Id, "removing", removeVolume: true, keepTombstone: true, ct);
+            // томов, tombstone REMOVING; retry следующим тиком новым именем.
+            await RemoveAsync(nodeName, nodeId, addedMember.Id, "removing",
+                removeVolume: true, keepTombstone: true, ct);
             return Result.Failed(ensured.Error!);
         }
 
         // Гейт пароля (задача 8, g §3 / 05 §2 / a-membership A5): ПЕРЕД promote —
-        // выдать пароль etcd-node-<k> + подтвердить доставку (HTTP 200 =
+        // выдать пароль <name> + подтвердить доставку (HTTP 200 =
         // PASSWORD_CONFIRMED) в бюджете NodeBootSec. Managed до promote — learner
         // (KV-RPC отвергаются 503), поэтому instances-ключ и проверка кредов
         // агентом появятся после promote (voter). Успех → promote; исчерпание
         // бюджета → ошибка тика (откат члена — контейнер без пароля в контур не
         // вводим). Прогресс-отметки итераций ожидания (ILoopProgress) — чтобы
         // watchdog не снёс reconcile лидера в законном бюджете NodeBootSec.
-        var delivered = await passwordDelivery.DeliverAndConfirmAsync(k, progress, ct);
+        var delivered = await passwordDelivery.DeliverAndConfirmAsync(nodeName, progress, ct);
         if (!delivered.IsSuccess)
         {
-            await RemoveAsync(k, addedMember.Id, "removing", removeVolume: true, keepTombstone: true, ct);
+            await RemoveAsync(nodeName, nodeId, addedMember.Id, "removing",
+                removeVolume: true, keepTombstone: true, ct);
             return Result.Failed(delivered.Error!);
         }
 
-        var promoted = await PromoteAsync(new ManagedMember(k, addedMember), ct);
+        var promoted = await PromoteAsync(new ManagedMember(nodeName, nodeId, 0, addedMember), ct);
         if (!promoted.IsSuccess)
             return promoted; // transient: promote-ретраи тиками (PROVISIONING)
 
@@ -203,14 +266,14 @@ public sealed class MembershipProcess(
         return Result.Success();
     }
 
-    // Takeover-доводка PROVISIONING-узла (Q1-a, arch/etcdnode/05-membership.md):
+    // Takeover-доводка PROVISIONING-узла (arch/etcdnode/05-membership.md):
     // running-контейнер — пароль/promote; положительно остановленный/отсутствующий
-    // не-лидер — полная замена (RemoveAsync с tombstone, новый k только следующим
+    // не-лидер — полная замена (RemoveAsync с tombstone, новый узел только следующим
     // тиком); лидер или неопределённый лидер — Failed без удаления; слепая
-    // инспекция — Failed без действий. Тот же k НЕ поднимается EnsureNodeAsync.
+    // инспекция — Failed без действий. Тот же узел НЕ поднимается EnsureNodeAsync.
     private async Task<Result> ResumeAsync(ManagedMember member, CancellationToken ct)
     {
-        var inspect = await driver.InspectNodeAsync(member.K, ct);
+        var inspect = await driver.InspectNodeAsync(member.Name, ct);
         if (!inspect.IsSuccess)
             return Result.Failed(inspect.Error!);
         if (inspect.Value is not { Running: true })
@@ -221,8 +284,8 @@ public sealed class MembershipProcess(
             var leader = status.Value.LeaderMemberId;
             if (leader is null || member.Member.Id == leader)
                 return Result.Failed(new ApplicationException(
-                    $"etcd-node-{member.K}: cannot replace etcd leader or with undefined leader"));
-            return await RemoveAsync(member.K, member.Member.Id, "replacing",
+                    $"{member.Name}: cannot replace etcd leader or with undefined leader"));
+            return await RemoveAsync(member.Name, member.NodeId, member.Member.Id, "replacing",
                 removeVolume: true, keepTombstone: true, ct);
         }
 
@@ -231,14 +294,14 @@ public sealed class MembershipProcess(
         // прогресс-отметки итераций — ILoopProgress); instances-ключ и проверка
         // кредов агентом — после promote (05 §2). Фаза password тика этот promote
         // НЕ гейтит (membership в тике исполняется раньше доставки пароля).
-        var delivered = await passwordDelivery.DeliverAndConfirmAsync(member.K, progress, ct);
+        var delivered = await passwordDelivery.DeliverAndConfirmAsync(member.Name, progress, ct);
         if (!delivered.IsSuccess)
             return Result.Failed(delivered.Error!);
 
         return await PromoteAsync(member, ct);
     }
 
-    // Promote learner → voting (Q1-a): transient (not-in-sync, лидер/транспорт,
+    // Promote learner → voting: transient (not-in-sync, лидер/транспорт,
     // 408/429/5xx) — сохранить member/контейнер/тома, PROVISIONING, ретрай
     // следующим тиком; подтверждённое исчезновение члена (fresh is null) или
     // постоянный отказ etcd — откат RemoveAsync с tombstone REMOVING.
@@ -256,7 +319,7 @@ public sealed class MembershipProcess(
         if (!fresh.IsLearner)
         {
             var caughtUp = await PutFailoverAsync(
-                EtcdDomainKeys.StateKey(member.K), $"\"{ManagedNodeStates.Running}\"", ct);
+                EtcdDomainKeys.StateKey(member.NodeId), $"\"{ManagedNodeStates.Running}\"", ct);
             if (!caughtUp.IsSuccess)
                 return Result.Failed(caughtUp.Error!);
             await journal.WriteAsync(Op, "done", claims.InstanceId, null, ct);
@@ -268,13 +331,13 @@ public sealed class MembershipProcess(
         if (!promoted.IsSuccess)
             return await RollbackOrTransientAsync(promoted.Error!, ct);
         var put = await PutFailoverAsync(
-            EtcdDomainKeys.StateKey(member.K), $"\"{ManagedNodeStates.Running}\"", ct);
+            EtcdDomainKeys.StateKey(member.NodeId), $"\"{ManagedNodeStates.Running}\"", ct);
         if (!put.IsSuccess)
             return Result.Failed(put.Error!); // transient: resume-ветка следующего тика допишет RUNNING
         return Result.Success();
 
         Task<Result> RollbackAsync(CancellationToken token)
-            => RemoveAsync(member.K, member.Member.Id, "removing",
+            => RemoveAsync(member.Name, member.NodeId, member.Member.Id, "removing",
                 removeVolume: true, keepTombstone: true, token);
 
         // Transient-ошибка promote/опроса состава сохраняет learner и контейнер;
@@ -282,7 +345,7 @@ public sealed class MembershipProcess(
         Task<Result> RollbackOrTransientAsync(Exception error, CancellationToken token)
             => IsTransientMemberError(error)
                 ? Task.FromResult(Result.Failed(error))
-                : RemoveAsync(member.K, member.Member.Id, "removing",
+                : RemoveAsync(member.Name, member.NodeId, member.Member.Id, "removing",
                     removeVolume: true, keepTombstone: true, token);
     }
 
@@ -292,7 +355,8 @@ public sealed class MembershipProcess(
     // «member not found» (EtcdHttpException.Body) считается вывод состоявшимся;
     // transient и permanent отказы — Failed без удаления ресурсов/ключей.
     private async Task<Result> RemoveAsync(
-        int k, ulong memberId, string phase, bool removeVolume, bool keepTombstone, CancellationToken ct)
+        string nodeName, string nodeId, ulong memberId,
+        string phase, bool removeVolume, bool keepTombstone, CancellationToken ct)
     {
         await journal.WriteAsync(Op, phase, claims.InstanceId, null, ct);
 
@@ -303,20 +367,20 @@ public sealed class MembershipProcess(
                 return Result.Failed(removed.Error!);
         }
 
-        var node = await driver.RemoveNodeAsync(k, removeVolume, ct);
+        var node = await driver.RemoveNodeAsync(nodeName, removeVolume, ct);
         if (!node.IsSuccess)
             return Result.Failed(node.Error!);
 
         if (keepTombstone)
         {
             var put = await PutFailoverAsync(
-                EtcdDomainKeys.StateKey(k), $"\"{ManagedNodeStates.Removing}\"", ct);
+                EtcdDomainKeys.StateKey(nodeId), $"\"{ManagedNodeStates.Removing}\"", ct);
             if (!put.IsSuccess)
                 return Result.Failed(put.Error!);
         }
         else
         {
-            await CleanupKeysAsync(k, ct);
+            await CleanupKeysAsync(nodeId, ct);
         }
 
         await journal.WriteAsync(Op, "done", claims.InstanceId, null, ct);
@@ -335,54 +399,56 @@ public sealed class MembershipProcess(
         => error is not EtcdHttpException http
            || http.StatusCode is 408 or 429 or >= 500;
 
-    // Reconcile-чистка (takeover-доводка): листы /etcd/nodes/<k>/*, у которых
+    // Reconcile-чистка (takeover-доводка): листы /etcd/nodes/<n>/{state,placed_on}, у которых
     // НЕТ члена в составе и НЕТ docker-объекта — чистятся (краш-окно вывода —
     // после member-remove до чистки ключей — больше не оставляет вечных
     // ключей). Состав и docker-объекты — свежие, НА МОМЕНТ решения (снимок
-    // начала тика мог устареть).
+    // начала тика мог устареть). Append-only /etcd/nodes/used/ НЕ удаляется (A6).
     private async Task<Result> CleanupOrphanKeysAsync(
         IReadOnlyList<EtcdNodesParser.ManagedNodeState> nodes, CancellationToken ct)
     {
+        // Fail-closed при отсутствии/невалидном installation ID (ср.
+        // NodeSupervisor.OrphanCleanupAsync): без него EtcdContourMembers.Build
+        // не отличает managed-членов от внешних и защита по docker-объектам
+        // отключена — удаление любых листов могло бы снести state/placed_on
+        // живых узлов (00-etcd-contract.md §5, A6).
+        if (options.InstallationId is null)
+            return Result.Success();
+
         if (nodes.Count == 0)
             return Result.Success();
 
         var members = await MemberListFailoverAsync(ct);
         if (!members.IsSuccess)
             return Result.Failed(members.Error!);
-        var (fresh, _) = EtcdContourMembers.Build(members.Value);
-        var memberKs = fresh.Select(m => m.K).ToHashSet();
+        var range = await RangeFailoverAsync(EtcdDomainKeys.NodesPrefix, ct);
+        if (!range.IsSuccess)
+            return Result.Failed(range.Error!);
+        var used = EtcdNodesParser.ParseUsed(range.Value);
+        var (fresh, _) = EtcdContourMembers.Build(members.Value, used, options.InstallationId);
+        var memberNodeIds = fresh.Select(m => m.NodeId).ToHashSet(StringComparer.Ordinal);
 
         var objects = await driver.ListNodeObjectsAsync(ct);
         if (!objects.IsSuccess)
             return Result.Failed(objects.Error!);
-        var dockerKs = objects.Value
-            .Select(ParseNodeK)
-            .ToHashSet();
+        var dockerNodeIds = new HashSet<string>(StringComparer.Ordinal);
+        var id = options.InstallationId.Value;
+        foreach (var o in objects.Value)
+            if (EtcdNodeName.TryParseDockerObjectName(o, id, out var parsed))
+                dockerNodeIds.Add(parsed.NodeId.ToString("x16", CultureInfo.InvariantCulture));
 
-        var candidates = nodes.Select(n => n.K)
-            .Where(k => !memberKs.Contains(k) && !dockerKs.Contains(k))
+        var candidates = nodes.Select(n => n.NodeId)
+            .Where(n => !memberNodeIds.Contains(n) && !dockerNodeIds.Contains(n))
             .Distinct()
-            .OrderBy(k => k)
+            .OrderBy(n => n, StringComparer.Ordinal)
             .ToList();
-        foreach (var k in candidates)
+        foreach (var nodeId in candidates)
         {
             await journal.WriteAsync(Op, "cleanup-orphans", claims.InstanceId, null, ct);
-            await CleanupKeysAsync(k, ct);
+            await CleanupKeysAsync(nodeId, ct);
         }
 
         return Result.Success();
-    }
-
-    // etcd-node-<k> | etcd-node-<k>-data | etcd-node-<k>-snapshots → k.
-    private static int ParseNodeK(string name)
-    {
-        if (!name.StartsWith("etcd-node-", StringComparison.Ordinal))
-            return 0;
-        var suffix = name["etcd-node-".Length..];
-        var kPart = suffix.EndsWith("-data", StringComparison.Ordinal)
-            ? suffix[..^5]
-            : suffix.EndsWith("-snapshots", StringComparison.Ordinal) ? suffix[..^10] : suffix;
-        return int.TryParse(kPart, out var k) && k > 0 ? k : 0;
     }
 
     private static Result<string> PlacementFailoverAsync(
@@ -391,16 +457,10 @@ public sealed class MembershipProcess(
             swarmNodes,
             nodes.Where(n => n.PlacedOn is { Length: > 0 }).Select(n => n.PlacedOn!).ToList());
 
-    private async Task<IReadOnlyList<EtcdNodesParser.ManagedNodeState>> ReadNodesAsync(CancellationToken ct)
+    private async Task CleanupKeysAsync(string nodeId, CancellationToken ct)
     {
-        var range = await RangeFailoverAsync(EtcdDomainKeys.NodesPrefix, ct);
-        return range.IsSuccess ? EtcdNodesParser.Parse(range.Value) : [];
-    }
-
-    private async Task CleanupKeysAsync(int k, CancellationToken ct)
-    {
-        await DeleteFailoverAsync(EtcdDomainKeys.StateKey(k), ct);
-        await DeleteFailoverAsync(EtcdDomainKeys.PlacedOnKey(k), ct);
+        await DeleteFailoverAsync(EtcdDomainKeys.StateKey(nodeId), ct);
+        await DeleteFailoverAsync(EtcdDomainKeys.PlacedOnKey(nodeId), ct);
     }
 
     private async Task<Result<EtcdStatusPayload>> StatusFailoverAsync(CancellationToken ct)
@@ -515,6 +575,21 @@ public sealed class MembershipProcess(
         }
 
         return Result.Failed(
+            last.Error ?? new EtcdUnreachableException("etcd endpoints are not set"));
+    }
+
+    private async Task<Result<TxnResult>> TxnFailoverAsync(TxnRequest req, CancellationToken ct)
+    {
+        Result<TxnResult> last = default;
+        foreach (var endpoint in endpoints)
+        {
+            var txn = await gateway.TxnAsync(endpoint, req, ct);
+            if (txn.IsSuccess)
+                return txn;
+            last = txn;
+        }
+
+        return Result<TxnResult>.Failed(
             last.Error ?? new EtcdUnreachableException("etcd endpoints are not set"));
     }
 

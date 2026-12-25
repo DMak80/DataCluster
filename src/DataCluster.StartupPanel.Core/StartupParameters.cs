@@ -13,7 +13,7 @@ public sealed class StartupParameters
     /// <summary>Имя единой docker-сети контура (панель создаёт её сама).</summary>
     public string Network { get; set; } = "datacluster-contour";
 
-    /// <summary>Число managed-узлов etcd-node-&lt;k&gt; (стартом контура: 1..7 —
+    /// <summary>Число managed-узлов etcd-node-&lt;i&gt;-&lt;n&gt; (стартом контура: 1..7 —
     /// решение по N=0 «режим наблюдения»: он стартом не является).</summary>
     public int NodeCount { get; set; } = 3;
 

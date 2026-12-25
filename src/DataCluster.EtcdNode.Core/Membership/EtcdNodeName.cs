@@ -73,6 +73,20 @@ public static class EtcdNodeName
         return false;
     }
 
+    /// <summary>Разбор имени docker-объекта (&lt;name&gt; | &lt;name&gt;-data |
+    /// &lt;name&gt;-snapshots) с проверкой &lt;i&gt; == эффективный installation ID.
+    /// Формат проверяется только здесь — через <see cref="TryParse"/>.</summary>
+    internal static bool TryParseDockerObjectName(string name, ushort installationId, out Parts parts)
+    {
+        var baseName = name.EndsWith("-data", StringComparison.Ordinal)
+            ? name[..^5]
+            : name.EndsWith("-snapshots", StringComparison.Ordinal) ? name[..^10] : name;
+        if (TryParse(baseName, out parts) && parts.InstallationId == installationId)
+            return true;
+        parts = null!;
+        return false;
+    }
+
     /// <summary>Генерация нового случайного имени: 8 байт CSPRNG → ulong (x16),
     /// до 16 попыток против occupiedNames; при исчерпании — transient-ошибка тика.</summary>
     public static string Generate(ushort installationId, IReadOnlyCollection<string> occupiedNames)

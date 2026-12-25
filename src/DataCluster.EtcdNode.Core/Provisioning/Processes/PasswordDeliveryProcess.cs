@@ -47,19 +47,18 @@ public sealed class PasswordDeliveryProcess(
     ILogger<PasswordDeliveryProcess>? logger = null) : IEtcdNodePasswordDelivery
 {
     /// <summary>Гейт AddAsync/ResumeAsync — ПЕРЕД PromoteAsync: если instances-ключ
-    /// уже есть — успех без вызова; иначе выдать пароль etcd-node-&lt;k&gt; и
+    /// уже есть — успех без вызова; иначе выдать пароль &lt;nodeName&gt; и
     /// подтвердить доставку (HTTP 200 = PASSWORD_CONFIRMED, g §3) — успех сразу,
     /// НЕ дожидаясь instances-ключа (managed до promote — learner, KV-RPC
     /// отвергаются 503; 05-membership.md §2). 409/ошибка — повтор в бюджете
     /// NodeBootSec с progress.Mark() и задержкой ~1 с (паттерн
     /// EtcdNodeProvisioner.EnsureNodeAsync); исчерпание — ошибка.</summary>
-    public async Task<Result> DeliverAndConfirmAsync(int k, ILoopProgress? progress, CancellationToken ct)
+    public async Task<Result> DeliverAndConfirmAsync(string nodeName, ILoopProgress? progress, CancellationToken ct)
     {
         if (!store.TryGet(out _, out var password))
             return Result.Failed(new InvalidOperationException(
-                $"etcd-node-{k}: password is not available (leader is not authenticated yet)"));
+                $"{nodeName}: password is not available (leader is not authenticated yet)"));
 
-        var nodeName = $"etcd-node-{k}";
         var nodeUrl = $"https://{nodeName}:8080/api/etcd/password";
         var instancesKey = EtcdDomainKeys.InstancesPrefix + nodeName;
         var deadline = clock.GetUtcNow().AddSeconds(options.NodeBootSec);
@@ -85,7 +84,7 @@ public sealed class PasswordDeliveryProcess(
         }
 
         return Result.Failed(new ApplicationException(
-            $"etcd-node-{k}: password delivery not confirmed within {options.NodeBootSec}s: "
+            $"{nodeName}: password delivery not confirmed within {options.NodeBootSec}s: "
             + $"{lastError?.Message}"));
     }
 

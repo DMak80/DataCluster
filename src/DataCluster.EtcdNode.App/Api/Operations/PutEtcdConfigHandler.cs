@@ -40,7 +40,17 @@ public sealed class PutEtcdConfigHandler(
         var members = await MemberListWithFailoverAsync(ct);
         if (!members.IsSuccess)
             return Result.Failed(members.Error!);
-        var (_, external) = EtcdContourMembers.Build(members.Value);
+        var installationKv = await GetWithFailoverAsync(SettingsKeys.InstallationId, ct);
+        if (!installationKv.IsSuccess)
+            return Result.Failed(installationKv.Error!);
+        var installationId = EtcdNodeName.TryParseInstallationId(installationKv.Value?.Value, out var id)
+            ? id
+            : (ushort?)null;
+        var nodesRange = await RangeWithFailoverAsync(EtcdDomainKeys.NodesPrefix, ct);
+        if (!nodesRange.IsSuccess)
+            return Result.Failed(nodesRange.Error!);
+        var used = EtcdNodesParser.ParseUsed(nodesRange.Value);
+        var (_, external) = EtcdContourMembers.Build(members.Value, used, installationId);
         if (external.Count + request.Nodes < 3)
             return Result.Failed(new EtcdQuorumGuardException(request.Nodes, external.Count));
 
@@ -107,6 +117,20 @@ public sealed class PutEtcdConfigHandler(
             last = got;
         }
         return Result<Kv?>.Failed(last.Error ?? new EtcdUnreachableException("etcd endpoints are not set"));
+    }
+
+    private async Task<Result<IReadOnlyList<Kv>>> RangeWithFailoverAsync(string prefix, CancellationToken ct)
+    {
+        Result<IReadOnlyList<Kv>> last = default;
+        foreach (var endpoint in endpoints)
+        {
+            var range = await gateway.RangeAsync(endpoint, prefix, ct);
+            if (range.IsSuccess)
+                return range;
+            last = range;
+        }
+        return Result<IReadOnlyList<Kv>>.Failed(
+            last.Error ?? new EtcdUnreachableException("etcd endpoints are not set"));
     }
 
 }

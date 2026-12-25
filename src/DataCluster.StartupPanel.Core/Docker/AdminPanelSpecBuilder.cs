@@ -14,15 +14,14 @@ public static class AdminPanelSpecBuilder
 
     public static ContainerSpec Build(StartupParameters parameters)
     {
-        var env = new Dictionary<string, string>(StringComparer.Ordinal);
-        for (var k = 1; k <= parameters.NodeCount; k++)
-            env[$"ADMINPANEL_ETCD__ENDPOINTS__{k - 1}"] = $"http://etcd-node-{k}:2379";
-
+        // Legacy ADMINPANEL_ETCD__ENDPOINTS__* с предсказуемыми именами удалён;
+        // входные точки объявляет seed в /settings/services/adminpanel/env/
+        // (arch/etcdnode/00-etcd-contract.md §6.1).
         return new ContainerSpec(
             Image: Image,
             Ports: [new PortMap(ContainerPort, HostPort)],
             Hostname: Name,
-            Env: env,
+            Env: new Dictionary<string, string>(StringComparer.Ordinal),
             Cmd: null,
             ResetEntrypoint: false,
             Network: parameters.Network,

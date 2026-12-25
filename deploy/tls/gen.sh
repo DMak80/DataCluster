@@ -3,13 +3,13 @@
 # CA datacluster-install-ca; серверный серт server (etcdnode — один серт,
 # SAN покрывает seed и managed-узлы), клиентский серт seed (clientAuth) для
 # /api. Идемпотентен: при существующем ca.pem CA не пересоздаётся; серверный
-# серт старых пакетов без DNS:etcd-node-7 перегенерируется (CA жив).
+# серт старых пакетов без DNS:host.docker.internal перегенерируется (CA жив).
 # Ротация CA — вручную: rm ca.* и перезапуск. Файлы в git не попадают
 # (deploy/tls/.gitignore).
 set -euo pipefail
 DIR="$(cd "$(dirname "$0")" && pwd)"
 cd "$DIR"
-SERVER_SAN="DNS:etcdnode,DNS:etcd-seed,DNS:etcd-node-1,DNS:etcd-node-2,DNS:etcd-node-3,DNS:etcd-node-4,DNS:etcd-node-5,DNS:etcd-node-6,DNS:etcd-node-7,DNS:localhost,DNS:host.docker.internal,IP:127.0.0.1"
+SERVER_SAN="DNS:etcdnode,DNS:etcd-seed,DNS:localhost,DNS:host.docker.internal,IP:127.0.0.1"
 DAYS=3650
 
 if [ ! -f ca.pem ]; then
@@ -33,10 +33,11 @@ subjectAltName=$san"
   rm -f "$name.csr"
 }
 
-# Сетевые таргеты etcdNode (arch/etcdnode/07-api.md §1): etcd-node-1..7
-# (managed N≤7), etcd-seed, localhost/host-gateway — серт без DNS:etcd-node-7
-# перегенерируем (CA жив; маркер есть в полном SERVER_SAN).
-if [ ! -f server.crt ] || ! openssl x509 -in server.crt -noout -text 2>/dev/null | grep -q 'DNS:etcd-node-7'; then
+# Базовый SAN-набор (arch/etcdnode/00-etcd-contract.md §1): ядро + etcd-seed +
+# localhost/host-gateway;managed-имена etcd-node-<i>-<n> добавляет лидер динамически
+# до создания контейнера. Старый серт без DNS:host.docker.internal перегенерируем
+# (CA жив; маркер есть в полном SERVER_SAN).
+if [ ! -f server.crt ] || ! openssl x509 -in server.crt -noout -text 2>/dev/null | grep -q 'DNS:host.docker.internal'; then
   issue server etcdnode serverAuth "$SERVER_SAN"
 fi
 
@@ -44,4 +45,4 @@ fi
 [ -f seed.crt ] || issue seed seed clientAuth ""
 
 chmod 600 ca.key ./*.key
-echo "✓ datacluster-install-ca TLS package: ca.pem, server.crt/server.key (etcdnode: etcd-seed + etcd-node-1..7), seed.crt/seed.key (clientAuth)"
+echo "✓ datacluster-install-ca TLS package: ca.pem, server.crt/server.key (etcdnode: etcd-seed, localhost, host.docker.internal), seed.crt/seed.key (clientAuth)"

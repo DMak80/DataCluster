@@ -33,7 +33,7 @@ public sealed record EtcdMemberDto(
 
 public sealed record EtcdAlarmDto(string MemberId, string Type);
 
-public sealed record EtcdManagedNodeDto(int K, string? State, string? PlacedOn);
+public sealed record EtcdManagedNodeDto(string NodeId, string? State, string? PlacedOn);
 
 /// <summary>EtcdSnapshot → DTO: чистая функция.</summary>
 public static class EtcdMapper
@@ -57,7 +57,7 @@ public static class EtcdMapper
             etcd.LastRefreshUtc,
             snapshot.Domain?.DeclaredNodes,
             snapshot.Domain?.CreatedUnix,
-            [.. (snapshot.Domain?.Nodes ?? []).Select(n => new EtcdManagedNodeDto(n.K, n.State, n.PlacedOn))],
+            [.. (snapshot.Domain?.Nodes ?? []).Select(n => new EtcdManagedNodeDto(n.NodeId, n.State, n.PlacedOn))],
             OverviewMapper.MapExport(snapshot.SnapshotExport));
     }
 }

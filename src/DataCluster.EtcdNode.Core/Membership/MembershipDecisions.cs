@@ -14,18 +14,16 @@ public sealed record ManagedDeadFact(
 /// <summary>Чистые решения доводки состава (arch/etcdnode/05-membership.md).</summary>
 public static class MembershipDecisions
 {
-    /// <summary>Номер нового узла: максимальный существующий + 1 (имена не
-    /// переиспользуются, сквозная нумерация); пусто → 1.</summary>
-    public static int NextNumber(IReadOnlyList<int> existingNumbers)
-        => existingNumbers.Count == 0 ? 1 : existingNumbers.Max() + 1;
-
-    /// <summary>Кандидат вывода (arch/etcdnode/05-membership.md): старейший по номеру НЕ лидер;
+    /// <summary>Кандидат вывода (arch/etcdnode/processes/a-membership.md A4):
+    /// не-лидер с минимальным CreatedRevision (ModRevision записи
+    /// /etcd/nodes/used/&lt;name&gt;, самый старый по порядку добавления);
     /// null — кандидата нет (пусто/все — лидер).</summary>
     public static ManagedMember? PickRemoveCandidate(
         IReadOnlyList<ManagedMember> managed, ulong? leaderId)
         => managed
             .Where(m => leaderId is not { } leader || m.Member.Id != leader)
-            .OrderBy(m => m.K)
+            .OrderBy(m => m.CreatedRevision)
+            .ThenBy(m => m.Name, StringComparer.Ordinal)
             .FirstOrDefault();
 
     /// <summary>Кворум-гвард remove: после вывода останется ≥ 3 членов.</summary>
@@ -36,7 +34,7 @@ public static class MembershipDecisions
     /// успешная инспекция + положительно остановленный/отсутствующий контейнер
     /// (немедленно) ИЛИ running с health-молчанием ≥ NodeDeadSec; известный лидер
     /// и не-лидер. Слепая инспекция и неопределённый лидер — кандидата нет;
-    /// из кандидатов берётся минимальный k.</summary>
+    /// из кандидатов — минимальный CreatedRevision.</summary>
     public static ManagedMember? DetectDeadReplacement(
         IReadOnlyList<ManagedDeadFact> facts, int nodeDeadSec, ulong? leaderId, long nowUnix)
         => facts
@@ -45,6 +43,7 @@ public static class MembershipDecisions
                         && (f.ContainerNotRunning || nowUnix - since >= nodeDeadSec)
                         && leaderId is { } leader
                         && f.Member.Member.Id != leader)
-            .OrderBy(f => f.Member.K)
+            .OrderBy(f => f.Member.CreatedRevision)
+            .ThenBy(f => f.Member.Name, StringComparer.Ordinal)
             .FirstOrDefault()?.Member;
 }

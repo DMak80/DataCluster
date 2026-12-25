@@ -34,7 +34,8 @@ internal sealed class SnapshotLoop(
     // Свой узел — всегда первый (координация/снятие/статус, arch/etcdnode/01-agent.md §2).
     private const string Localhost = EtcdDomainKeys.LocalEndpoint;
 
-    // Локальный том слепков СВОЕГО узла (volume etcd-node-<k>-snapshots).
+    // Локальный том слепков СВОЕГО узла (volume <name>-snapshots,
+    // arch/etcdnode/04-placement.md §2.1).
     private const string SnapshotsDir = "/snapshots";
 
     // Эталонная карта key→mod_revision последней успешной выгрузки (память

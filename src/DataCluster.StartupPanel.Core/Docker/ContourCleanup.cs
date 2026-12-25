@@ -1,9 +1,10 @@
 namespace DataCluster.StartupPanel.Core.Docker;
 
 /// <summary>Own-only зачистка контура (arch/startup-panel/03-startup-process.md §4):
-/// контейнеры etcd-seed/etcd-node-*, тома etcd-node-&lt;k&gt;-{data,snapshots} и
+/// контейнеры etcd-seed/etcd-node-*, тома etcd-node-&lt;i&gt;-&lt;n&gt;-{data,snapshots} и
 /// временные тома seed'а, сеть. Идемпотентно (404 = успех); «свои» — ТОЛЬКО по
-/// точным префиксам, чужое не трогается.</summary>
+/// префиксу компонента etcd-node- (формат — arch/etcdnode/04-placement.md §2.1),
+/// чужое не трогается.</summary>
 public sealed class ContourCleanup(IStartupDocker docker)
 {
     public const string SeedPrefix = "etcd-seed";

@@ -11,7 +11,7 @@ namespace DataCluster.EtcdNode.Core.Provisioning.Processes;
 /// восстановление — сброс), state=UNREACHABLE при молчании свыше NodeDeadSec;
 /// docker-инспект даёт положительный факт остановки/отсутствия контейнера;
 /// полная замена выполняется MembershipProcess, supervisor только наблюдает
-/// и ведёт orphan-cleanup (объекты etcd-node-* без члена в составе).
+/// и ведёт orphan-cleanup (объекты etcd-node-&lt;i&gt;-&lt;n&gt; без члена в составе).
 /// Слепая docker-проба — никаких действий и никаких фактов.</summary>
 public sealed class NodeSupervisor(
     IEtcdGateway gateway,
@@ -22,9 +22,9 @@ public sealed class NodeSupervisor(
     EtcdProvisioningOptions options,
     TimeProvider clock)
 {
-    // Метки ПЕРВОГО наблюдения проблемы (k → unix) и последней пробы.
-    private readonly Dictionary<int, long> _problemSince = [];
-    private readonly Dictionary<int, long> _lastProbed = [];
+    // Метки ПЕРВОГО наблюдения проблемы (nodeName → unix) и последней пробы.
+    private readonly Dictionary<string, long> _problemSince = [];
+    private readonly Dictionary<string, long> _lastProbed = [];
 
     /// <summary>Наблюдение: факты проблем для MembershipProcess + актуализация
     /// state-листов (RUNNING/UNREACHABLE). Пробы — не чаще HealthIntervalSec.
@@ -38,19 +38,19 @@ public sealed class NodeSupervisor(
         DataCluster.Shared.Core.Hosting.ILoopProgress? progress = null)
     {
         var now = clock.GetUtcNow().ToUnixTimeSeconds();
-        var nodeByK = nodes.ToDictionary(n => n.K);
+        var nodeById = nodes.ToDictionary(n => n.NodeId, StringComparer.Ordinal);
         var facts = new List<ManagedDeadFact>();
         foreach (var m in managed)
         {
             var started = m.Member.Name is { Length: > 0 };
             var healthy = false;
-            var gateOk = !_lastProbed.TryGetValue(m.K, out var probed) || now - probed >= options.HealthIntervalSec;
+            var gateOk = !_lastProbed.TryGetValue(m.Name, out var probed) || now - probed >= options.HealthIntervalSec;
             if (gateOk)
             {
-                _lastProbed[m.K] = now;
+                _lastProbed[m.Name] = now;
                 // Проба по имени узла сети контура (arch/etcdnode/04-placement.md).
                 var status = await gateway.StatusAsync(
-                    $"http://{PlainEtcdNodeDriver.NodeName(m.K)}:{PlainEtcdNodeDriver.ClientPortConst}", ct);
+                    $"http://{m.Name}:{PlainEtcdNodeDriver.ClientPortConst}", ct);
                 healthy = status.IsSuccess;
             }
             else
@@ -64,30 +64,30 @@ public sealed class NodeSupervisor(
 
             if (started && healthy)
             {
-                _problemSince.Remove(m.K);
-                if (nodeByK.TryGetValue(m.K, out var node) && node.State == ManagedNodeStates.Unreachable)
-                    await PutStateAsync(m.K, ManagedNodeStates.Running, ct);
+                _problemSince.Remove(m.Name);
+                if (nodeById.TryGetValue(m.NodeId, out var node) && node.State == ManagedNodeStates.Unreachable)
+                    await PutStateAsync(m.NodeId, ManagedNodeStates.Running, ct);
                 continue;
             }
 
             // Проблема (unstarted ИЛИ молчание): фиксируем ПЕРВОЕ наблюдение.
-            if (!_problemSince.TryGetValue(m.K, out var since))
+            if (!_problemSince.TryGetValue(m.Name, out var since))
             {
                 since = now;
-                _problemSince[m.K] = since;
+                _problemSince[m.Name] = since;
             }
 
             // Положительный docker-факт: контейнер остановлен/отсутствует?
             // Слепая инспекция (Failed) — факта нет, замена не запускается.
-            var inspect = await driver.InspectNodeAsync(m.K, ct);
+            var inspect = await driver.InspectNodeAsync(m.Name, ct);
             if (!inspect.IsSuccess)
                 return Result<IReadOnlyList<ManagedDeadFact>>.Failed(inspect.Error!);
             var containerNotRunning = inspect.Value is not { Running: true };
 
             if (now - since > options.NodeDeadSec
-                && nodeByK.TryGetValue(m.K, out var node2)
+                && nodeById.TryGetValue(m.NodeId, out var node2)
                 && node2.State is ManagedNodeStates.Running or ManagedNodeStates.Unreachable)
-                await PutStateAsync(m.K, ManagedNodeStates.Unreachable, ct);
+                await PutStateAsync(m.NodeId, ManagedNodeStates.Unreachable, ct);
 
             facts.Add(new ManagedDeadFact(
                 m, since, EnvironmentMissing: containerNotRunning,
@@ -98,20 +98,24 @@ public sealed class NodeSupervisor(
         return Result<IReadOnlyList<ManagedDeadFact>>.Success(facts);
     }
 
-    /// <summary>Orphan-cleanup: объекты etcd-node-* (label воркера), чей номер
-    /// не имеет члена в составе — контейнер/сервис + только атрибутированные
-    /// тома сносятся драйвером (RemoveNodeAsync). Состав перечитывается
-    /// НА МОМЕНТ решения: снимок начала тика устаревает, если доводка этого же
-    /// тика добавила члена (свежеподнятый узел сносился как сирота —
-    /// bootstrap-дедлок кворума); нечитаемый состав — мусорщик молчит
-    /// (снос без факта небезопасен).</summary>
+    /// <summary>Orphan-cleanup (B3): объекты etcd-node-&lt;i&gt;-&lt;n&gt; (label воркера),
+    /// чьё полное имя отсутствует в СВЕЖЕМ member list — контейнер/сервис +
+    /// только атрибутированные тома сносятся драйвером (RemoveNodeAsync).
+    /// Append-only /etcd/nodes/used/ сироты НЕ защищает (содержит все когда-либо
+    /// выданные имена). Состав перечитывается НА МОМЕНТ решения: снимок начала
+    /// тика устаревает, если доводка этого же тика добавила члена
+    /// (свежеподнятый узел сносился как сирота — bootstrap-дедлок кворума);
+    /// нечитаемый состав — мусорщик молчит (снос без факта небезопасен).</summary>
     public async Task<Result> OrphanCleanupAsync(CancellationToken ct)
     {
+        if (options.InstallationId is not { } installationId)
+            return Result.Success(); // без installation ID объекты установки не различаем
+
         var objects = await driver.ListNodeObjectsAsync(ct);
         if (!objects.IsSuccess)
             return Result.Failed(objects.Error!);
         var nodeObjects = objects.Value
-            .Where(o => o.StartsWith("etcd-node-", StringComparison.Ordinal))
+            .Where(o => o.StartsWith(EtcdNodeName.Prefix, StringComparison.Ordinal))
             .ToList();
         if (nodeObjects.Count == 0)
             return Result.Success();
@@ -119,19 +123,23 @@ public sealed class NodeSupervisor(
         var members = await MemberListFailoverAsync(ct);
         if (!members.IsSuccess)
             return Result.Failed(members.Error!);
-        var (fresh, _) = EtcdContourMembers.Build(members.Value);
-        var managedKs = fresh.Select(m => m.K).ToHashSet();
+        // Защита ТОЛЬКО по свежему member list (B3), без /etcd/nodes/used/.
+        var liveNames = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var m in members.Value)
+        {
+            if (m.Name is { Length: > 0 }) liveNames.Add(m.Name);
+            foreach (var url in m.PeerUrls)
+                if (EtcdNodeName.TryParsePeerUrl(url, out var peerParts)
+                    && peerParts.InstallationId == installationId)
+                    liveNames.Add(peerParts.Name);
+        }
         foreach (var name in nodeObjects)
         {
-            // etcd-node-<k> | etcd-node-<k>-data | etcd-node-<k>-snapshots
-            var suffix = name["etcd-node-".Length..];
-            var kPart = suffix.EndsWith("-data", StringComparison.Ordinal)
-                ? suffix[..^5]
-                : suffix.EndsWith("-snapshots", StringComparison.Ordinal) ? suffix[..^10] : suffix;
-            if (!int.TryParse(kPart, out var k) || k <= 0 || managedKs.Contains(k))
+            if (!EtcdNodeName.TryParseDockerObjectName(name, installationId, out var parts)
+                || liveNames.Contains(parts.Name))
                 continue;
             await journal.WriteAsync("membership", "orphan-cleanup", claims.InstanceId, null, ct);
-            var removed = await driver.RemoveNodeAsync(k, removeVolume: true, ct);
+            var removed = await driver.RemoveNodeAsync(parts.Name, removeVolume: true, ct);
             if (!removed.IsSuccess)
                 return Result.Failed(removed.Error!);
         }
@@ -156,11 +164,11 @@ public sealed class NodeSupervisor(
             last.Error ?? new EtcdUnreachableException("etcd endpoints are not set"));
     }
 
-    private async Task PutStateAsync(int k, string state, CancellationToken ct)
+    private async Task PutStateAsync(string nodeId, string state, CancellationToken ct)
     {
         foreach (var endpoint in endpoints)
         {
-            var put = await gateway.PutAsync(endpoint, EtcdDomainKeys.StateKey(k), $"\"{state}\"", lease: null, ct);
+            var put = await gateway.PutAsync(endpoint, EtcdDomainKeys.StateKey(nodeId), $"\"{state}\"", lease: null, ct);
             if (put.IsSuccess)
                 return;
         }

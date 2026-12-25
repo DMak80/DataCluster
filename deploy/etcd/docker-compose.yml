@@ -13,7 +13,8 @@
 #   # скопировать docker-compose.yml + etcd.env (из etcd.env.example) + TLS-пакет (deploy/tls)
 #   docker compose -p <проект> --env-file etcd.env up -d
 # Адресация контура — ТОЛЬКО имена узлов в единой сети контура установки:
-# seed http://etcd-seed:2380, managed http://etcd-node-<k>:2380; API агента
+# seed http://etcd-seed:2380, managed http://etcd-node-<i>-<n>:2380
+# (формат — arch/etcdnode/04-placement.md §2.1); API агента
 # :8080 внутри сети контура.
 # ВАЖНО: env_file передаёт переменные ТОЛЬКО внутрь контейнера; интерполяция
 # ${…} в этом YAML (container_name/volumes/image/network) идёт из --env-file —

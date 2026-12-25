@@ -3,8 +3,9 @@ using DataCluster.AdminPanel.Core;
 namespace DataCluster.AdminPanel.Etcd.Parsing;
 
 /// <summary>
-/// Парсер домена /etcd/: config → декларация; nodes/&lt;k&gt;/{state,placed_on} →
-/// managed-узлы. Битые значения — parseError-записи, тик не падает.
+/// Парсер домена /etcd/: config → декларация; /etcd/nodes/&lt;n&gt;/{state,placed_on}
+/// (16 строчных hex) → managed-узлы; /etcd/nodes/used/&lt;name&gt; игнорируется.
+/// Битые значения — parseError-записи, тик не падает.
 /// </summary>
 public static class EtcdDomainParser
 {
@@ -42,29 +43,31 @@ public static class EtcdDomainParser
             }
         }
 
-        var nodes = new Dictionary<int, ManagedNodeView>();
+        var nodes = new Dictionary<string, ManagedNodeView>(StringComparer.Ordinal);
         foreach (var kv in nodeKvs)
         {
             var segments = kv.Key.Split('/');
             if (segments.Length != 5 || segments[1] != "etcd" || segments[2] != "nodes")
                 continue;
-            if (!int.TryParse(segments[3], out var k) || k <= 0)
+            // <n> — ровно 16 строчных hex; segments[3]="used" не проходит проверку.
+            var nodeId = segments[3];
+            if (nodeId.Length != 16 || !nodeId.All(c => c is (>= '0' and <= '9') or (>= 'a' and <= 'f')))
                 continue;
             var value = string.IsNullOrWhiteSpace(kv.Value) ? null : kv.Value.Trim().Trim('"');
             switch (segments[4])
             {
                 case "state":
-                    nodes[k] = new ManagedNodeView(k, value,
-                        nodes.TryGetValue(k, out var byState) ? byState.PlacedOn : null);
+                    nodes[nodeId] = new ManagedNodeView(nodeId, value,
+                        nodes.TryGetValue(nodeId, out var byState) ? byState.PlacedOn : null);
                     break;
                 case "placed_on":
-                    nodes[k] = new ManagedNodeView(k,
-                        nodes.TryGetValue(k, out var byPlaced) ? byPlaced.State : null, value);
+                    nodes[nodeId] = new ManagedNodeView(nodeId,
+                        nodes.TryGetValue(nodeId, out var byPlaced) ? byPlaced.State : null, value);
                     break;
             }
         }
 
         return (new EtcdDomainInfo(declared, created,
-            nodes.Values.OrderBy(n => n.K).ToList()), errors);
+            nodes.Values.OrderBy(n => n.NodeId, StringComparer.Ordinal).ToList()), errors);
     }
 }

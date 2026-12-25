@@ -175,8 +175,9 @@ internal sealed class ReconcileLoop(
             var members = await MemberListFailoverAsync(endpoints, token);
             if (!members.IsSuccess)
                 return Result<LeaderFacts>.Failed(members.Error!);
-            var (managed, _) = EtcdContourMembers.Build(members.Value);
-            var nodes = await ReadNodesAsync(endpoints, token);
+            var (nodes, used) = await ReadNodesAsync(endpoints, token);
+            var (managed, _) = EtcdContourMembers.Build(
+                members.Value, used, options.Current.InstallationId);
             var facts = await supervisor.ObserveAsync(managed, nodes, token, progress);
             return facts.IsSuccess
                 ? Result<LeaderFacts>.Success(new LeaderFacts(nodes, facts.Value, members.Value))
@@ -205,16 +206,16 @@ internal sealed class ReconcileLoop(
             last.Error ?? new EtcdUnreachableException("etcd endpoints are not set"));
     }
 
-    private async Task<IReadOnlyList<EtcdNodesParser.ManagedNodeState>> ReadNodesAsync(
+    private async Task<(IReadOnlyList<EtcdNodesParser.ManagedNodeState> Nodes, IReadOnlyList<EtcdNodesParser.UsedName> Used)> ReadNodesAsync(
         string[] endpoints, CancellationToken ct)
     {
         foreach (var endpoint in endpoints)
         {
             var range = await etcd.RangeAsync(endpoint, EtcdDomainKeys.NodesPrefix, ct);
             if (range.IsSuccess)
-                return EtcdNodesParser.Parse(range.Value);
+                return (EtcdNodesParser.Parse(range.Value), EtcdNodesParser.ParseUsed(range.Value));
         }
 
-        return [];
+        return ([], []);
     }
 }

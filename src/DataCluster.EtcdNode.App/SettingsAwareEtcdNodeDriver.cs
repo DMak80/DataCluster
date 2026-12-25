@@ -56,11 +56,11 @@ internal sealed class SettingsAwareEtcdNodeDriver(
     public Task<Result> EnsureNodeAsync(EtcdNodeSpec spec, CancellationToken ct)
         => Inner.EnsureNodeAsync(spec, ct);
 
-    public Task<Result> RemoveNodeAsync(int k, bool removeVolume, CancellationToken ct)
-        => Inner.RemoveNodeAsync(k, removeVolume, ct);
+    public Task<Result> RemoveNodeAsync(string nodeName, bool removeVolume, CancellationToken ct)
+        => Inner.RemoveNodeAsync(nodeName, removeVolume, ct);
 
-    public Task<Result<EtcdNodeInspection?>> InspectNodeAsync(int k, CancellationToken ct)
-        => Inner.InspectNodeAsync(k, ct);
+    public Task<Result<EtcdNodeInspection?>> InspectNodeAsync(string nodeName, CancellationToken ct)
+        => Inner.InspectNodeAsync(nodeName, ct);
 
     public Task<Result<IReadOnlyList<string>>> ListNodeObjectsAsync(CancellationToken ct)
         => Inner.ListNodeObjectsAsync(ct);

@@ -1,5 +1,6 @@
-# Образ ЛЮБОГО узла etcd-контура (managed etcd-node-<k>, seed etcd-seed,
-# внешние etcd1/2/3): etcd + supervisord + self-contained агент EtcdNode —
+# Образ ЛЮБОГО узла etcd-контура (managed etcd-node-<i>-<n>, seed etcd-seed,
+# внешние etcd1/2/3; формат — arch/etcdnode/04-placement.md §2.1):
+# etcd + supervisord + self-contained агент EtcdNode —
 # ОДИН контейнер (arch/etcdnode/01-agent.md §1). Образ собирается на хосте
 # из publish-вывода DataCluster.EtcdNode.App (включая ASP.NET Core runtime — mTLS API
 # :8080); локальный образ, в registry не кладётся. Канонический образ etcd

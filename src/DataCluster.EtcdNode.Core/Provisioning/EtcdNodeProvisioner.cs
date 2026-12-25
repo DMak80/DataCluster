@@ -5,7 +5,7 @@ namespace DataCluster.EtcdNode.Core.Provisioning;
 /// <summary>Провижининг managed-узла etcd (arch/etcdnode/05-membership.md): контейнер/сервис
 /// драйвером в сети контура установки поставки (сеть создаёт поставка — воркер
 /// её не создаёт; контейнер/сервис — с сетью из ключа) → health-поллинг
-/// клиентской грани по имени узла (http://etcd-node-<k>:2379) до бюджета NodeBootSec с прогресс-отметками
+/// клиентской грани по имени узла (http://&lt;name&gt;:2379) до бюджета NodeBootSec с прогресс-отметками
 /// итераций (ILoopProgress — watchdog не сносит reconcile в законном
 /// ожидании загрузки, arch/etcdnode/06-node-supervision.md §3). Идемпотентен: каждый шаг перепроверяет
 /// факт (Ensure* драйвера — no-op при наличии).</summary>
@@ -28,7 +28,7 @@ public sealed class EtcdNodeProvisioner(
         // Health-поллинг клиентской грани по имени узла сети контура
         // (arch/etcdnode/04-placement.md): доступ только внутри сети контура,
         // host-публикаций нет.
-        var probeEndpoint = $"http://{PlainEtcdNodeDriver.NodeName(spec.K)}:{PlainEtcdNodeDriver.ClientPortConst}";
+        var probeEndpoint = $"http://{PlainEtcdNodeDriver.NodeName(spec.Name)}:{PlainEtcdNodeDriver.ClientPortConst}";
         var deadline = DateTimeOffset.UtcNow.AddSeconds(NodeBootSec);
         Result last = Result.Success();
         while (DateTimeOffset.UtcNow < deadline)
@@ -42,6 +42,6 @@ public sealed class EtcdNodeProvisioner(
         }
 
         return Result.Failed(new ApplicationException(
-            $"etcd-node-{spec.K}: client endpoint {probeEndpoint} did not come up within {NodeBootSec} s: {last.Error?.Message}"));
+            $"{spec.Name}: client endpoint {probeEndpoint} did not come up within {NodeBootSec} s: {last.Error?.Message}"));
     }
 }

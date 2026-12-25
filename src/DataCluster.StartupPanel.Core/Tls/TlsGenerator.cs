@@ -20,12 +20,12 @@ public static class TlsGenerator
     public const string BootstrapCaCn = "datacluster-bootstrap-ca";
     public const int BootstrapDays = 1;
 
-    /// <summary>DNS-имена SAN серверного серта (1:1 с deploy/tls/gen.sh).</summary>
+    /// <summary>Базовые DNS-имена SAN bootstrap-пакета (1:1 с deploy/tls/gen.sh):
+    /// без предсказуемых managed-имён; динамические имена добавляет лидер
+    /// (arch/startup-panel/04-tls-zip.md, arch/etcdnode/00-etcd-contract.md §1).</summary>
     public static readonly string[] ServerSanDns =
     [
         "etcdnode", "etcd-seed",
-        "etcd-node-1", "etcd-node-2", "etcd-node-3",
-        "etcd-node-4", "etcd-node-5", "etcd-node-6", "etcd-node-7",
         "localhost", "host.docker.internal",
     ];
 

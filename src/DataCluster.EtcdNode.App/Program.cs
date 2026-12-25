@@ -313,7 +313,8 @@ builder.Services.AddSingleton(sp => new MembershipProcess(
     sp.GetRequiredService<EtcdNodeProvisioner>(),
     sp.GetRequiredService<ClaimStore>(), sp.GetRequiredService<EtcdProvisioningOptions>(),
     sp.GetRequiredService<IEtcdNodePasswordDelivery>(),
-    sp.GetRequiredService<ILoopProgress>()));
+    sp.GetRequiredService<ILoopProgress>(),
+    sp.GetRequiredService<ApiTlsProcess>()));
 builder.Services.AddSingleton(sp => new NodeSupervisor(
     sp.GetRequiredService<IEtcdGateway>(), localEndpoints,
     sp.GetRequiredService<EtcdWorkJournal>(), sp.GetRequiredService<IEtcdNodeDriver>(),
@@ -321,7 +322,8 @@ builder.Services.AddSingleton(sp => new NodeSupervisor(
     sp.GetRequiredService<TimeProvider>()));
 builder.Services.AddSingleton(sp => new SeedLifecycleProcess(
     sp.GetRequiredService<IEtcdGateway>(), sp.GetRequiredService<IContainerSelfStop>(), options.NodeName,
-    progress: sp.GetRequiredService<ILoopProgress>()));
+    progress: sp.GetRequiredService<ILoopProgress>(),
+    installationIdProvider: () => sp.GetRequiredService<EtcdNodeOptionsProvider>().Current.InstallationId));
 // Наблюдаемость и watchdog циклов (канон arch/etcdnode/08-operability.md §1/§4).
 builder.Services.AddSingleton<ServiceProbes>();
 builder.Services.AddSingleton<EtcdNodeHealth>();
