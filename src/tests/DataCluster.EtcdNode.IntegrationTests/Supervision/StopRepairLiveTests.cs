@@ -194,8 +194,13 @@ public sealed class StopRepairLiveTests(EtcdNodeLiveLeaderEnvironment env)
         }
 
         // 6. Destructive cleanup — только после успешного прохождения try/catch.
+        // Сначала снимаем декларацию /etcd/config (иначе живой лидер по
+        // MembershipProcess.cs:102–103 снова добавляет managed-члена на место
+        // удалённого), но сохраняем /etcd/nodes/used/: EtcdContourMembers.Build
+        // видит managed только по записи в реестре used, поэтому удаление
+        // /etcd/nodes/ раньше цикла MemberRemoveAsync оставляло в raft
+        // голосующих «призраков» с уже удалёнными контейнерами.
         await env.Gateway.DeleteAsync(env.Endpoint, EtcdDomainKeys.ConfigKey, prefix: false, ct);
-        await env.Gateway.DeleteAsync(env.Endpoint, EtcdDomainKeys.NodesPrefix, prefix: true, ct);
         var cleanupDeadline = DateTimeOffset.UtcNow.AddSeconds(30);
         while (DateTimeOffset.UtcNow < cleanupDeadline)
         {
@@ -213,8 +218,15 @@ public sealed class StopRepairLiveTests(EtcdNodeLiveLeaderEnvironment env)
         var (leftUsed, _) = await ReadNodesAsync(env, ct);
         var (leftManaged, _) = EtcdContourMembers.Build(afterRemoval.Value, leftUsed, env.InstallationId);
         leftManaged.Should().BeEmpty("managed members must be removed from raft before container cleanup");
+        await env.Gateway.DeleteAsync(env.Endpoint, EtcdDomainKeys.NodesPrefix, prefix: true, ct);
         await env.CleanupOwnManagedObjectsAsync(ct);
         await env.Gateway.DeleteAsync(env.Endpoint, EtcdDomainKeys.WorkKey, prefix: false, ct);
+        var finalMembers = await env.Gateway.MemberListAsync(env.Endpoint, ct);
+        finalMembers.IsSuccess.Should().BeTrue(finalMembers.Error?.Message);
+        finalMembers.Value.SelectMany(m => m.PeerUrls)
+            .Where(url => EtcdNodeName.TryParsePeerUrl(url, out var parts)
+                          && parts.InstallationId == env.InstallationId)
+            .Should().BeEmpty("own managed peer URLs must not remain in raft after teardown");
     }
 
     private sealed record Replacement(

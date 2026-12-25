@@ -110,14 +110,15 @@ public sealed class SingleLeaderTests(EtcdNodeLiveLeaderEnvironment env)
         }
         finally
         {
-            // N20: сначала прекращаем доводку/repair живого лидера (снимаем декларацию
-            // и листы узлов), затем выводим managed-членов из raft через живой endpoint
-            // с ретраями до пустого managed-набора, и только после этого own-only
-            // сносим свои контейнеры/тома и проверяем их отсутствие. Обратный порядок
-            // (сначала контейнеры) оставлял бы мёртвых voting-членов в общем контуре
-            // и давал гонку RepairAsync.
+            // N20: сначала снимаем декларацию /etcd/config (иначе живой лидер
+            // по MembershipProcess.cs:102–103 снова добавляет managed-члена на
+            // место удалённого), сохраняя /etcd/nodes/used/: при удалённом
+            // /etcd/nodes/ EtcdContourMembers.Build не видит managed и цикл
+            // MemberRemoveAsync не выводит их из raft, оставляя мёртвых
+            // voting-членов с удалёнными контейнерами. После пустого
+            // managed-набора снимаем /etcd/nodes/ и own-only сносим свои
+            // контейнеры/тома, проверяя их отсутствие.
             await env.Gateway.DeleteAsync(env.Endpoint, EtcdDomainKeys.ConfigKey, prefix: false, ct);
-            await env.Gateway.DeleteAsync(env.Endpoint, "/etcd/nodes/", prefix: true, ct);
             var cleanupDeadline = DateTimeOffset.UtcNow.AddSeconds(30);
             while (DateTimeOffset.UtcNow < cleanupDeadline)
             {
@@ -135,8 +136,15 @@ public sealed class SingleLeaderTests(EtcdNodeLiveLeaderEnvironment env)
             var (leftUsed, _) = await ReadNodesAsync(env, ct);
             var (leftManaged, _) = EtcdContourMembers.Build(afterRemoval.Value, leftUsed, env.InstallationId);
             leftManaged.Should().BeEmpty("managed members must be removed from raft before container cleanup (N20)");
+            await env.Gateway.DeleteAsync(env.Endpoint, "/etcd/nodes/", prefix: true, ct);
             await env.CleanupOwnManagedObjectsAsync(ct);
             await env.Gateway.DeleteAsync(env.Endpoint, EtcdDomainKeys.WorkKey, prefix: false, ct);
+            var finalMembers = await env.Gateway.MemberListAsync(env.Endpoint, ct);
+            finalMembers.IsSuccess.Should().BeTrue(finalMembers.Error?.Message);
+            finalMembers.Value.SelectMany(m => m.PeerUrls)
+                .Where(url => EtcdNodeName.TryParsePeerUrl(url, out var parts)
+                              && parts.InstallationId == env.InstallationId)
+                .Should().BeEmpty("own managed peer URLs must not remain in raft after teardown (N20)");
         }
     }
 
