@@ -129,9 +129,18 @@ public sealed class EtcdMembershipEnvironment : IAsyncLifetime
                 }
             }
         }
-        catch (Exception)
+        catch (Exception ex)
         {
-            // телеметрия — лучшее усилие, teardown продолжается
+            // телеметрия — лучшее усилие: ошибка записывается в файл, teardown продолжается
+            try
+            {
+                Directory.CreateDirectory(telemetryDir);
+                await File.WriteAllTextAsync($"{telemetryDir}/telemetry-error.txt", ex.ToString());
+            }
+            catch (Exception)
+            {
+                // запись ошибки телеметрии не прерывает teardown
+            }
         }
 
         // Teardown при любом исходе: свои ключи → контейнеры → сеть
@@ -336,7 +345,7 @@ public sealed class EtcdMembershipEnvironment : IAsyncLifetime
             $"etcd at {Endpoint} did not come up within 30 probes (≈120 s worst case)");
     }
 
-    // docker CLI: stdout; okWhenMissing — ненулевой exit даёт пустую строку.
+    // docker CLI: только stdout; okWhenMissing — ненулевой exit даёт пустую строку.
     private static async Task<string> RunDockerAsync(string args, bool okWhenMissing)
     {
         var psi = new System.Diagnostics.ProcessStartInfo("docker", args)
@@ -355,8 +364,23 @@ public sealed class EtcdMembershipEnvironment : IAsyncLifetime
         throw new ApplicationException($"docker {args} exited {process.ExitCode}: {await stderrTask}");
     }
 
-    private static Task<string> DockerLogsAsync(string name)
-        => RunDockerAsync($"logs --tail 20000 {name}", okWhenMissing: true);
+    // docker CLI: логи контейнера — захват stdout+stderr (etcd пишет в stderr);
+    // ненулевой exit даёт пустую строку.
+    private static async Task<string> DockerLogsAsync(string name)
+    {
+        var psi = new System.Diagnostics.ProcessStartInfo("docker", $"logs --tail 20000 {name}")
+        {
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+        };
+        using var process = System.Diagnostics.Process.Start(psi)!;
+        var stdoutTask = process.StandardOutput.ReadToEndAsync(CancellationToken.None);
+        var stderrTask = process.StandardError.ReadToEndAsync(CancellationToken.None);
+        await process.WaitForExitAsync(CancellationToken.None);
+        if (process.ExitCode != 0)
+            return "";
+        return await stdoutTask + await stderrTask;
+    }
 }
 
 // Одно окружение на интеграции состава EtcdNode: сеть+etcd-seed поднимаются один,
