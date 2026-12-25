@@ -1,3 +1,5 @@
+using DataCluster.Shared.Docker;
+
 namespace DataCluster.EtcdNode.Core.Docker.Drivers;
 
 /// <summary>Хост docker-топологии: имя + endpoint Engine API
@@ -22,9 +24,11 @@ public sealed record EtcdNodeInspection(string? PlacedOn, bool Running);
 // etcd-node-<k>-data (/etcd-data) и томом слепков etcd-node-<k>-snapshots
 // (/snapshots, кэш агента EtcdNode), label-пара etcdnode=member. Наружу
 // публикаций нет (arch/etcdnode/04-placement.md): client/peer/API — имена
-// сети контура. Идемпотентность: существующий объект сверяется по имени и
-// не пересоздаётся (решение о сверке/замене — у процессов); 404 на удалении /
-// 409 на создании — успех (движок).
+// сети контура. Полная замена члена (Q1-a): stopped/absent-контейнер НЕ
+// стартуется и НЕ переиспользуется — MembershipProcess выводит старого члена
+// и создаёт новый k с новыми контейнером и томами; удаляются только тома с
+// достоверной атрибуцией etcdnode=member. 404 на удалении / 409 на создании —
+// успех (движок).
 /// <summary>Явный self-stop контейнера своего узла: docker stop; идемпотентен
 /// (304/404 — успех). Используется seed STOPPING (`d-seed-lifecycle`) и
 /// операцией `POST /api/etcd/stop` (`h-node-stop`).</summary>
@@ -39,10 +43,13 @@ public interface IEtcdNodeDriver : IContainerSelfStop
     // swarm — ready-ноды по Hostname.
     Task<Result<IReadOnlyList<string>>> GetSwarmNodesAsync(CancellationToken ct);
 
-    // Идемпотентно создать узел: том данных → контейнер/сервис.
+    // Создать НОВЫЙ узел для k: running-контейнер — no-op, stopped — Failed
+    // (замена только под новым k); существующие тома без метки etcdnode=member
+    // не переиспользуются и не удаляются.
     Task<Result> EnsureNodeAsync(EtcdNodeSpec spec, CancellationToken ct);
 
-    // Остановить и удалить узел (removeVolume=false — данные сохраняются).
+    // Остановить и удалить узел (removeVolume=false — данные сохраняются;
+    // при true — удаляются только атрибутированные etcdnode=member тома).
     Task<Result> RemoveNodeAsync(int k, bool removeVolume, CancellationToken ct);
 
     // Инспекция размещения узла: null = docker-объекта нет — положительное
@@ -64,7 +71,7 @@ public sealed class PlainEtcdNodeDriver(
     // Контейнерный порт client-грани etcd (пробы — по имени узла сети контура).
     public const int ClientPortConst = 2379;
 
-    // Label-пара контейнеров etcdnode-домена (arch/etcdnode/04-placement.md: label "etcdnode").
+    // Label-пара контейнеров и томов etcdnode-домена (атрибуция сирот/замены).
     internal const string LabelKey = "etcdnode";
     internal const string LabelValue = "member";
 
@@ -85,33 +92,37 @@ public sealed class PlainEtcdNodeDriver(
         {
             var name = NodeName(spec.K);
             var volumeName = VolumeName(spec.K);
+            var snapshotsName = SnapshotsVolumeName(spec.K);
 
-            // Идемпотентность по ФАКТУ: существующий контейнер не пересоздаётся
-            // (сверка/замена — у процессов); существующий, но НЕ запущенный —
-            // доводится стартом.
+            // Идемпотентность по ФАКТУ: running-контейнер — no-op; stopped/exited —
+            // Failed (замену ведёт MembershipProcess под новым k, без старта и
+            // переиспользования томов старого k).
             var existing = await engine.ListContainersAsync(name, all: true, ct);
             if (!existing.IsSuccess)
                 throw existing.Error!;
             var existingContainer = existing.Value.FirstOrDefault(c => c.Names.Contains(name));
             if (existingContainer is not null)
             {
-                if (!string.Equals(existingContainer.State, "running", StringComparison.OrdinalIgnoreCase))
-                {
-                    var startedExisting = await engine.StartContainerAsync(name, ct);
-                    if (!startedExisting.IsSuccess)
-                        throw startedExisting.Error!;
-                }
-
-                return;
+                if (string.Equals(existingContainer.State, "running", StringComparison.OrdinalIgnoreCase))
+                    return;
+                throw new ApplicationException(
+                    $"container {name} is not running — full replacement under a new k is required");
             }
 
-            // Том данных: кластерное состояние etcd переживает пересоздание узла;
-            // том слепков — локальный кэш агента EtcdNode (/snapshots, сносится
-            // вместе с узлом); label etcdnode=member — атрибуция листинга сирот.
+            // Перед созданием проверить оба тома нового k: 404 (Success(null)) —
+            // тома нет; атрибутированный старому/умершему узлу — удалить и
+            // создать заново; без метки etcdnode=member — Failed без удаления/переиспользования.
+            var inspector = VolumeInspector(engine);
+            if (!inspector.IsSuccess)
+                throw inspector.Error!;
+            var prepared = await PrepareVolumesAsync(engine, inspector.Value, [volumeName, snapshotsName], ct);
+            if (!prepared.IsSuccess)
+                throw prepared.Error!;
+
             var volume = await engine.EnsureVolumeAsync(volumeName, LabelKey, LabelValue, ct);
             if (!volume.IsSuccess)
                 throw volume.Error!;
-            var snapshots = await engine.EnsureVolumeAsync(SnapshotsVolumeName(spec.K), LabelKey, LabelValue, ct);
+            var snapshots = await engine.EnsureVolumeAsync(snapshotsName, LabelKey, LabelValue, ct);
             if (!snapshots.IsSuccess)
                 throw snapshots.Error!;
 
@@ -123,10 +134,10 @@ public sealed class PlainEtcdNodeDriver(
                 Cmd: spec.Cmd,
                 VolumeName: volumeName,
                 VolumeDest: "/etcd-data",
-                SnapshotsVolumeName: SnapshotsVolumeName(spec.K),
+                SnapshotsVolumeName: snapshotsName,
                 SnapshotsVolumeDest: "/snapshots",
                 Network: spec.Network,
-                RestartPolicy: "no", // Docker restart-политика не ставится (06-node-supervision.md §5): null = unless-stopped
+                RestartPolicy: "no", // Docker restart-политика не ставится (06-node-supervision.md §5)
                 LabelKey: LabelKey,
                 Label: LabelValue,
                 Binds: ["/var/run/docker.sock:/var/run/docker.sock"]);
@@ -142,34 +153,44 @@ public sealed class PlainEtcdNodeDriver(
 
     public async Task<Result> RemoveNodeAsync(int k, bool removeVolume, CancellationToken ct)
     {
-        return await Result.FromAsync(async () =>
+        var name = NodeName(k);
+        var fixedCandidates = new[] { VolumeName(k), SnapshotsVolumeName(k) };
+        foreach (var engine in _engines.Values)
         {
-            var name = NodeName(k);
-            foreach (var engine in _engines.Values)
+            // Инспект ДО stop/remove: VolumeMounts снимается, пока контейнер
+            // ещё есть (иначе атрибутированные дополнительные тома потеряются).
+            var mounts = new List<string>();
+            var inspect = await engine.InspectContainerAsync(name, ct);
+            if (!inspect.IsSuccess)
             {
-                // Узел один (имя уникально): убираем на том хосте, где объект
-                // найден; у остальных — 404 = успех.
-                var stopped = await engine.StopContainerAsync(name, timeoutSec: 10, ct);
-                if (!stopped.IsSuccess)
-                    throw stopped.Error!;
-                var removed = await engine.RemoveContainerAsync(name, force: true, ct);
-                if (!removed.IsSuccess)
-                    throw removed.Error!;
+                if (inspect.Error is not DockerHttpException { StatusCode: 404 })
+                    return Result.Failed(inspect.Error!);
             }
+            else
+            {
+                mounts.AddRange(inspect.Value.VolumeMounts ?? []);
+            }
+
+            var stopped = await engine.StopContainerAsync(name, timeoutSec: 10, ct);
+            if (!stopped.IsSuccess)
+                return Result.Failed(stopped.Error!);
+            var removed = await engine.RemoveContainerAsync(name, force: true, ct);
+            if (!removed.IsSuccess)
+                return Result.Failed(removed.Error!);
 
             if (!removeVolume)
-                return;
+                continue;
 
-            foreach (var engine in _engines.Values)
-            {
-                var volume = await engine.DeleteVolumeAsync(VolumeName(k), ct);
-                if (!volume.IsSuccess)
-                    throw volume.Error!;
-                var snapshotsVolume = await engine.DeleteVolumeAsync(SnapshotsVolumeName(k), ct);
-                if (!snapshotsVolume.IsSuccess)
-                    throw snapshotsVolume.Error!;
-            }
-        });
+            var inspector = VolumeInspector(engine);
+            if (!inspector.IsSuccess)
+                return Result.Failed(inspector.Error!);
+            var candidates = mounts.Concat(fixedCandidates).ToList();
+            var volumes = await RemoveAttributedVolumesAsync(engine, inspector.Value, candidates, ct);
+            if (!volumes.IsSuccess)
+                return Result.Failed(volumes.Error!);
+        }
+
+        return Result.Success();
     }
 
     public async Task<Result> StopSelfAsync(string nodeName, CancellationToken ct)
@@ -247,6 +268,60 @@ public sealed class PlainEtcdNodeDriver(
            && labels.TryGetValue(LabelKey, out var value)
            && string.Equals(value, LabelValue, StringComparison.Ordinal);
 
+    // Инспектор меток томов движка (явный cast: без него — Failed без удаления/
+    // переиспользования тома).
+    internal static Result<IDockerVolumeInspector> VolumeInspector(IDockerEngine engine)
+        => engine is IDockerVolumeInspector inspector
+            ? Result<IDockerVolumeInspector>.Success(inspector)
+            : Result<IDockerVolumeInspector>.Failed(
+                new ApplicationException("engine does not support volume labels"));
+
+    // Перед созданием нового k: Success(null) — тома нет; атрибутированный
+    // etcdnode=member (от умершего managed-контейнера) — удалить и создать
+    // заново; существующий без метки — Failed без удаления/переиспользования.
+    internal static async Task<Result> PrepareVolumesAsync(
+        IDockerEngine engine, IDockerVolumeInspector inspector,
+        IReadOnlyList<string> names, CancellationToken ct)
+    {
+        foreach (var name in names)
+        {
+            var labels = await inspector.GetVolumeLabelsAsync(name, ct);
+            if (!labels.IsSuccess)
+                return Result.Failed(labels.Error!);
+            if (labels.Value is null)
+                continue; // 404 — тома нет
+            if (!HasMemberLabel(labels.Value))
+                return Result.Failed(new ApplicationException(
+                    $"volume {name} exists without {LabelKey}={LabelValue} label — refusing to reuse or delete"));
+            var deleted = await engine.DeleteVolumeAsync(name, ct);
+            if (!deleted.IsSuccess)
+                return Result.Failed(deleted.Error!);
+        }
+
+        return Result.Success();
+    }
+
+    // Предикат атрибуции при удалении: только существующий том (не null —
+    // 404 отличается от тома без меток) из кандидатов с etcdnode=member.
+    internal static async Task<Result> RemoveAttributedVolumesAsync(
+        IDockerEngine engine, IDockerVolumeInspector inspector,
+        IReadOnlyCollection<string> candidates, CancellationToken ct)
+    {
+        foreach (var name in candidates.Distinct().OrderBy(n => n, StringComparer.Ordinal))
+        {
+            var labels = await inspector.GetVolumeLabelsAsync(name, ct);
+            if (!labels.IsSuccess)
+                return Result.Failed(labels.Error!);
+            if (labels.Value is null || !HasMemberLabel(labels.Value))
+                continue;
+            var deleted = await engine.DeleteVolumeAsync(name, ct);
+            if (!deleted.IsSuccess)
+                return Result.Failed(deleted.Error!);
+        }
+
+        return Result.Success();
+    }
+
     internal static string NodeName(int k)
         => $"etcd-node-{k}";
 
@@ -300,16 +375,41 @@ public sealed class SwarmEtcdNodeDriver(
             if (target is null)
                 throw new ApplicationException($"swarm node with Hostname={spec.Host} not found");
 
-            // Идемпотентность: 409 already-exists — успех (движок); сверка/замена —
-            // решение процессов; label etcdnode=member — атрибуция. Том
-            // слепков — второй EnsureVolume (кэш агента, /snapshots).
+            var name = PlainEtcdNodeDriver.NodeName(spec.K);
+            var dataName = PlainEtcdNodeDriver.VolumeName(spec.K);
+            var snapshotsName = PlainEtcdNodeDriver.SnapshotsVolumeName(spec.K);
+
+            // Существующий сервис (running или stopped) — Failed без создания
+            // сервиса/томов: замена всегда под новым k.
+            var services = await _engine.ListServicesAsync(name, ct);
+            if (!services.IsSuccess)
+                throw services.Error!;
+            if (services.Value.Contains(name, StringComparer.Ordinal))
+                throw new ApplicationException(
+                    $"swarm service {name} already exists — full replacement under a new k is required");
+
+            var volumeEngines = _nodeEngines.TryGetValue(spec.Host, out var nodeEngine)
+                ? new[] { nodeEngine, _engine }
+                : new[] { _engine };
+            foreach (var ve in volumeEngines.Distinct())
+            {
+                var inspector = PlainEtcdNodeDriver.VolumeInspector(ve);
+                if (!inspector.IsSuccess)
+                    throw inspector.Error!;
+                var prepared = await PlainEtcdNodeDriver.PrepareVolumesAsync(
+                    ve, inspector.Value, [dataName, snapshotsName], ct);
+                if (!prepared.IsSuccess)
+                    throw prepared.Error!;
+            }
+
+            // Том слепков — второй EnsureVolume (кэш агента, /snapshots).
             var volume = await _engine.EnsureVolumeAsync(
-                PlainEtcdNodeDriver.VolumeName(spec.K),
+                dataName,
                 PlainEtcdNodeDriver.LabelKey, PlainEtcdNodeDriver.LabelValue, ct);
             if (!volume.IsSuccess)
                 throw volume.Error!;
             var snapshotsVolume = await _engine.EnsureVolumeAsync(
-                PlainEtcdNodeDriver.SnapshotsVolumeName(spec.K),
+                snapshotsName,
                 PlainEtcdNodeDriver.LabelKey, PlainEtcdNodeDriver.LabelValue, ct);
             if (!snapshotsVolume.IsSuccess)
                 throw snapshotsVolume.Error!;
@@ -317,19 +417,16 @@ public sealed class SwarmEtcdNodeDriver(
             var template = new ContainerSpec(
                 spec.Image,
                 [], // публикаций нет (arch/etcdnode/04-placement.md): адресация — имена сети
-                PlainEtcdNodeDriver.NodeName(spec.K),
+                name,
                 Env: spec.Env,
                 Cmd: spec.Cmd,
-                VolumeName: PlainEtcdNodeDriver.VolumeName(spec.K),
+                VolumeName: dataName,
                 VolumeDest: "/etcd-data",
-                SnapshotsVolumeName: PlainEtcdNodeDriver.SnapshotsVolumeName(spec.K),
+                SnapshotsVolumeName: snapshotsName,
                 SnapshotsVolumeDest: "/snapshots",
                 LabelKey: PlainEtcdNodeDriver.LabelKey,
                 Label: PlainEtcdNodeDriver.LabelValue);
-            var serviceSpec = new ServiceSpec(
-                PlainEtcdNodeDriver.NodeName(spec.K),
-                template,
-                target.Id);
+            var serviceSpec = new ServiceSpec(name, template, target.Id);
 
             var created = await _engine.CreateServiceAsync(serviceSpec, ct);
             if (!created.IsSuccess)
@@ -339,21 +436,48 @@ public sealed class SwarmEtcdNodeDriver(
 
     public async Task<Result> RemoveNodeAsync(int k, bool removeVolume, CancellationToken ct)
     {
-        var removed = await _engine.RemoveServiceAsync(PlainEtcdNodeDriver.NodeName(k), ct);
+        var name = PlainEtcdNodeDriver.NodeName(k);
+        var mounts = new List<string>();
+
+        // Mounts running-таска снимаются ДО RemoveServiceAsync (manager
+        // ListTasksAsync → ContainerId/Host → инспект контейнера ноды).
+        var tasks = await _engine.ListTasksAsync(name, ct);
+        if (!tasks.IsSuccess)
+            return Result.Failed(tasks.Error!);
+        var running = tasks.Value.FirstOrDefault(t => t.State == "running" && t.ContainerId is { Length: > 0 });
+        if (running is not null && running.Host is { } taskHost
+            && running.ContainerId is { Length: > 0 } containerId
+            && _nodeEngines.TryGetValue(taskHost, out var nodeEngine))
+        {
+            var inspect = await nodeEngine.InspectContainerAsync(containerId, ct);
+            if (!inspect.IsSuccess)
+            {
+                if (inspect.Error is not DockerHttpException { StatusCode: 404 })
+                    return Result.Failed(inspect.Error!);
+            }
+            else
+            {
+                mounts.AddRange(inspect.Value.VolumeMounts ?? []);
+            }
+        }
+
+        var removed = await _engine.RemoveServiceAsync(name, ct);
         if (!removed.IsSuccess)
             return removed;
 
         if (!removeVolume)
             return Result.Success();
 
+        var candidates = mounts.Concat([
+            PlainEtcdNodeDriver.VolumeName(k), PlainEtcdNodeDriver.SnapshotsVolumeName(k)]).ToList();
         foreach (var engine in _nodeEngines.Values.Append(_engine))
         {
-            var volume = await engine.DeleteVolumeAsync(PlainEtcdNodeDriver.VolumeName(k), ct);
-            if (!volume.IsSuccess)
-                return volume;
-            var snapshotsVolume = await engine.DeleteVolumeAsync(PlainEtcdNodeDriver.SnapshotsVolumeName(k), ct);
-            if (!snapshotsVolume.IsSuccess)
-                return snapshotsVolume;
+            var inspector = PlainEtcdNodeDriver.VolumeInspector(engine);
+            if (!inspector.IsSuccess)
+                return Result.Failed(inspector.Error!);
+            var volumes = await PlainEtcdNodeDriver.RemoveAttributedVolumesAsync(engine, inspector.Value, candidates, ct);
+            if (!volumes.IsSuccess)
+                return Result.Failed(volumes.Error!);
         }
 
         return Result.Success();
@@ -376,7 +500,7 @@ public sealed class SwarmEtcdNodeDriver(
             var inspect = await _engine.InspectContainerAsync(candidate.Id, ct);
             if (inspect.IsSuccess
                 && string.Equals(inspect.Value.Hostname, nodeName, StringComparison.Ordinal))
-                return await _engine.StopContainerAsync(candidate.Id, timeoutSec: 10, ct);
+                return await _engine.StopContainerAsync(candidate.Id, ct: ct, timeoutSec: 10);
         }
 
         return Result.Failed(new ApplicationException(

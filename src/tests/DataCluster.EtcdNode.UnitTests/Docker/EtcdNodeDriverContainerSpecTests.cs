@@ -6,7 +6,8 @@ using Xunit;
 namespace DataCluster.EtcdNode.UnitTests.Docker;
 
 // Managed-узел etcd создаётся БЕЗ host-публикаций (arch/etcdnode/04-placement.md):
-// ContainerSpec (plain) и шаблон сервиса (swarm) — без PortMap и extra_hosts.
+// ContainerSpec (plain) и шаблон сервиса (swarm) — без PortMap и extra_hosts;
+// полная замена члена — только атрибутированные тома, новый контейнер/новые тома.
 public class EtcdNodeDriverContainerSpecTests
 {
     private sealed class FakeFactory(IDockerEngine engine) : DockerEngineFactory
@@ -14,31 +15,112 @@ public class EtcdNodeDriverContainerSpecTests
         public override IDockerEngine Create(string endpoint, string? hostAlias = null) => engine;
     }
 
-    private sealed class CapturingEngine : IDockerEngine
+    private sealed class CapturingEngine : IDockerEngine, IDockerVolumeInspector
     {
         public ContainerSpec? CreatedContainer { get; private set; }
         public ServiceSpec? CreatedService { get; private set; }
+        public List<ContainerSpec> CreatedContainers { get; } = [];
+        public List<string> EnsuredVolumes { get; } = [];
+        public List<string> DeletedVolumes { get; } = [];
+        public List<string> StartedContainers { get; } = [];
+        public List<string> RemovedContainers { get; } = [];
+        public List<string> RemovedServices { get; } = [];
+
+        public List<DockerContainer> Containers { get; } = [];
+        public List<DockerService> Services { get; } = [];
+        public Dictionary<string, DockerContainerInspect> Inspects { get; } = [];
+        public Dictionary<string, IReadOnlyDictionary<string, string>?> VolumeLabels { get; } = [];
+        public List<string> Volumes { get; } = [];
+        public List<DockerTask> Tasks { get; } = [];
 
         public Task<Result<IReadOnlyList<DockerContainer>>> ListContainersAsync(
             string namePrefix, bool all, CancellationToken ct)
             => Task.FromResult(Result<IReadOnlyList<DockerContainer>>.Success(
-                (IReadOnlyList<DockerContainer>)[]));
+                (IReadOnlyList<DockerContainer>)Containers
+                    .Where(c => namePrefix.Length == 0 || c.Names.Any(n => n.StartsWith(namePrefix, StringComparison.Ordinal)))
+                    .ToList()));
 
         public Task<Result<IReadOnlyList<DockerSwarmNode>>> ListNodesAsync(CancellationToken ct)
             => Task.FromResult(Result<IReadOnlyList<DockerSwarmNode>>.Success(
                 (IReadOnlyList<DockerSwarmNode>)[new DockerSwarmNode("node-id", "node-1", "ready", 0)]));
 
         public Task<Result> EnsureVolumeAsync(string name, string labelKey, string label, CancellationToken ct)
+        {
+            EnsuredVolumes.Add(name);
+            if (!Volumes.Contains(name))
+                Volumes.Add(name);
+            VolumeLabels[name] = labelKey is { Length: > 0 } && label is { Length: > 0 }
+                ? new Dictionary<string, string> { [labelKey] = label }
+                : new Dictionary<string, string>();
+            return Task.FromResult(Result.Success());
+        }
+
+        public Task<Result> EnsureVolumeAsync(string name, CancellationToken ct)
+        {
+            EnsuredVolumes.Add(name);
+            if (!Volumes.Contains(name))
+                Volumes.Add(name);
+            VolumeLabels.TryAdd(name, new Dictionary<string, string>());
+            return Task.FromResult(Result.Success());
+        }
+
+        public Task<Result<IReadOnlyDictionary<string, string>?>> GetVolumeLabelsAsync(string name, CancellationToken ct)
+        {
+            if (!Volumes.Contains(name))
+                return Task.FromResult(Result<IReadOnlyDictionary<string, string>?>.Success(null));
+            var labels = VolumeLabels.TryGetValue(name, out var stored) ? stored : null;
+            return Task.FromResult(Result<IReadOnlyDictionary<string, string>?>.Success(
+                labels ?? new Dictionary<string, string>()));
+        }
+
+        public Task<Result> DeleteVolumeAsync(string name, CancellationToken ct)
+        {
+            if (!Volumes.Remove(name))
+                // Идемпотентность реального движка (404 = успех): Swarm-снос
+                // проходит по node-движкам и manager-движку, фактически один том.
+                return Task.FromResult(Result.Success());
+            DeletedVolumes.Add(name);
+            VolumeLabels.Remove(name);
+            return Task.FromResult(Result.Success());
+        }
+
+        public Task<Result<bool>> VolumeExistsAsync(string name, CancellationToken ct)
+            => Task.FromResult(Result<bool>.Success(Volumes.Contains(name)));
+
+        public Task<Result<IReadOnlyList<string>>> ListVolumesAsync(string namePrefix, CancellationToken ct)
+            => Task.FromResult(Result<IReadOnlyList<string>>.Success(
+                (IReadOnlyList<string>)Volumes.Where(v => v.StartsWith(namePrefix, StringComparison.Ordinal))
+                    .OrderBy(v => v, StringComparer.Ordinal).ToList()));
+
+        public Task<Result<DockerContainerInspect>> InspectContainerAsync(string id, CancellationToken ct)
+            => Inspects.TryGetValue(id, out var inspect)
+                ? Task.FromResult(Result<DockerContainerInspect>.Success(inspect))
+                : Task.FromResult(Result<DockerContainerInspect>.Failed(
+                    new DockerHttpException("GET", $"/containers/{id}/json", 404, "No such container")));
+
+        public Task<Result> StartContainerAsync(string idOrName, CancellationToken ct)
+        {
+            StartedContainers.Add(idOrName);
+            return Task.FromResult(Result.Success());
+        }
+
+        public Task<Result> StopContainerAsync(string idOrName, int timeoutSec, CancellationToken ct)
             => Task.FromResult(Result.Success());
+
+        public Task<Result> RemoveContainerAsync(string idOrName, bool force, CancellationToken ct)
+        {
+            RemovedContainers.Add(idOrName);
+            Containers.RemoveAll(c => c.Names.Contains(idOrName, StringComparer.Ordinal));
+            Inspects.Remove(idOrName);
+            return Task.FromResult(Result.Success());
+        }
 
         public Task<Result> CreateContainerAsync(ContainerSpec spec, string name, CancellationToken ct)
         {
             CreatedContainer = spec;
+            CreatedContainers.Add(spec);
             return Task.FromResult(Result.Success());
         }
-
-        public Task<Result> StartContainerAsync(string idOrName, CancellationToken ct)
-            => Task.FromResult(Result.Success());
 
         public Task<Result> CreateServiceAsync(ServiceSpec spec, CancellationToken ct)
         {
@@ -46,30 +128,40 @@ public class EtcdNodeDriverContainerSpecTests
             return Task.FromResult(Result.Success());
         }
 
+        public Task<Result> RemoveServiceAsync(string name, CancellationToken ct)
+        {
+            RemovedServices.Add(name);
+            return Task.FromResult(Result.Success());
+        }
+
+        public Task<Result<IReadOnlyList<string>>> ListServicesAsync(string namePrefix, CancellationToken ct)
+            => Task.FromResult(Result<IReadOnlyList<string>>.Success(
+                (IReadOnlyList<string>)Services.Select(s => s.Name)
+                    .Where(n => namePrefix.Length == 0 || n.StartsWith(namePrefix, StringComparison.Ordinal))
+                    .ToList()));
+
+        public Task<Result<IReadOnlyList<DockerService>>> ListServiceRecordsAsync(string namePrefix, CancellationToken ct)
+            => Task.FromResult(Result<IReadOnlyList<DockerService>>.Success(
+                (IReadOnlyList<DockerService>)Services
+                    .Where(s => namePrefix.Length == 0 || s.Name.StartsWith(namePrefix, StringComparison.Ordinal))
+                    .ToList()));
+
+        public Task<Result<IReadOnlyList<DockerTask>>> ListTasksAsync(string serviceName, CancellationToken ct)
+            => Task.FromResult(Result<IReadOnlyList<DockerTask>>.Success((IReadOnlyList<DockerTask>)Tasks.ToList()));
+
         public ValueTask DisposeAsync() => ValueTask.CompletedTask;
         private static Task<Result> Ns() => Task.FromResult(Result.Failed(new NotSupportedException()));
         private static Task<Result<T>> Ns<T>() => Task.FromResult(Result<T>.Failed(new NotSupportedException()));
         public Task<Result> PingAsync(CancellationToken ct) => Ns();
         public Task<Result<DockerServerVersion>> GetVersionAsync(CancellationToken ct) => Ns<DockerServerVersion>();
-        public Task<Result<DockerContainerInspect>> InspectContainerAsync(string id, CancellationToken ct) => Ns<DockerContainerInspect>();
         public Task<Result<string>> GetContainerLogsAsync(string idOrName, int tail, CancellationToken ct) => Ns<string>();
-        public Task<Result> StopContainerAsync(string idOrName, int timeoutSec, CancellationToken ct) => Ns();
         public Task<Result> KillContainerAsync(string idOrName, CancellationToken ct) => Ns();
-        public Task<Result> RemoveContainerAsync(string idOrName, bool force, CancellationToken ct) => Ns();
         public Task<Result<string>> ExecAsync(string containerId, IReadOnlyList<string> cmd, CancellationToken ct) => Ns<string>();
         public Task<Result> EnsureNetworkAsync(string name, CancellationToken ct) => Ns();
         public Task<Result> DeleteNetworkAsync(string name, CancellationToken ct) => Ns();
         public Task<Result> NetworkConnectAsync(string network, string container, CancellationToken ct) => Ns();
         public Task<Result> RemoveVolumeAsync(string name, CancellationToken ct) => Ns();
-        public Task<Result<bool>> VolumeExistsAsync(string name, CancellationToken ct) => Ns<bool>();
         public Task<Result<bool>> ImageExistsAsync(string image, CancellationToken ct) => Ns<bool>();
-        public Task<Result> EnsureVolumeAsync(string name, CancellationToken ct) => Ns();
-        public Task<Result<IReadOnlyList<string>>> ListVolumesAsync(string namePrefix, CancellationToken ct) => Ns<IReadOnlyList<string>>();
-        public Task<Result> DeleteVolumeAsync(string name, CancellationToken ct) => Ns();
-        public Task<Result> RemoveServiceAsync(string name, CancellationToken ct) => Ns();
-        public Task<Result<IReadOnlyList<string>>> ListServicesAsync(string namePrefix, CancellationToken ct) => Ns<IReadOnlyList<string>>();
-        public Task<Result<IReadOnlyList<DockerService>>> ListServiceRecordsAsync(string namePrefix, CancellationToken ct) => Ns<IReadOnlyList<DockerService>>();
-        public Task<Result<IReadOnlyList<DockerTask>>> ListTasksAsync(string serviceName, CancellationToken ct) => Ns<IReadOnlyList<DockerTask>>();
         public Task<Result<IReadOnlySet<(string Host, int Port)>>> BusyPortsAsync(CancellationToken ct) => Ns<IReadOnlySet<(string Host, int Port)>>();
         public Task<Result<NodeLimits?>> InspectContainerResourcesAsync(string name, CancellationToken ct) => Ns<NodeLimits?>();
         public Task<Result<NodeLimits?>> InspectServiceResourcesAsync(string name, CancellationToken ct) => Ns<NodeLimits?>();
@@ -84,12 +176,19 @@ public class EtcdNodeDriverContainerSpecTests
         k, host, "img:test",
         Cmd: [], Env: new Dictionary<string, string>(), Network: "contour-net");
 
+    private static PlainEtcdNodeDriver Plain(CapturingEngine engine) => new(
+        [new HostEndpoint("local", "unix:///var/run/docker.sock")], new FakeFactory(engine));
+
+    private static SwarmEtcdNodeDriver Swarm(CapturingEngine engine) => new(
+        "tcp://mgr:2376", new FakeFactory(engine), [new HostEndpoint("node-1", "tcp://node-1:2376")]);
+
+    private static Dictionary<string, string> MemberLabels() => new() { ["etcdnode"] = "member" };
+
     [Fact]
     public async Task PlainEnsureNode_ContainerSpecWithoutPortMapAndExtraHosts()
     {
         var engine = new CapturingEngine();
-        var driver = new PlainEtcdNodeDriver(
-            [new HostEndpoint("local", "unix:///var/run/docker.sock")], new FakeFactory(engine));
+        var driver = Plain(engine);
 
         var created = await driver.EnsureNodeAsync(Spec(), TestContext.Current.CancellationToken);
 
@@ -104,8 +203,7 @@ public class EtcdNodeDriverContainerSpecTests
     public async Task PlainEnsureNode_HasNoDockerRestartPolicy()
     {
         var engine = new CapturingEngine();
-        var driver = new PlainEtcdNodeDriver(
-            [new HostEndpoint("local", "unix:///var/run/docker.sock")], new FakeFactory(engine));
+        var driver = Plain(engine);
 
         var created = await driver.EnsureNodeAsync(Spec(), TestContext.Current.CancellationToken);
 
@@ -119,9 +217,7 @@ public class EtcdNodeDriverContainerSpecTests
     public async Task SwarmEnsureNode_ServiceTemplateWithoutPortMapAndExtraHosts()
     {
         var engine = new CapturingEngine();
-        var driver = new SwarmEtcdNodeDriver(
-            "tcp://mgr:2376", new FakeFactory(engine),
-            [new HostEndpoint("node-1", "tcp://node-1:2376")]);
+        var driver = Swarm(engine);
 
         var created = await driver.EnsureNodeAsync(Spec(host: "node-1"), TestContext.Current.CancellationToken);
 
@@ -132,5 +228,190 @@ public class EtcdNodeDriverContainerSpecTests
         service.Template.ExtraHosts.Should().BeNullOrEmpty("managed etcd node does not need host.docker.internal");
         service.Template.RestartPolicy.Should().BeNull(
             "managed etcd node service template does not set docker restart policy");
+    }
+
+    // --- Полная замена члена (Q1-a): атрибуция томов и новые объекты ---
+
+    [Fact]
+    public async Task PlainEnsureNode_ExistingStoppedContainer_ReturnsFailed_NoVolumeDeleteOrCreate()
+    {
+        var engine = new CapturingEngine();
+        engine.Containers.Add(new DockerContainer("c1", ["etcd-node-1"], "exited", "img:test"));
+        var driver = Plain(engine);
+
+        var result = await driver.EnsureNodeAsync(Spec(), TestContext.Current.CancellationToken);
+
+        result.IsSuccess.Should().BeFalse("stopped container is replaced by MembershipProcess under a new k");
+        engine.CreatedContainers.Should().BeEmpty();
+        engine.StartedContainers.Should().BeEmpty();
+        engine.EnsuredVolumes.Should().BeEmpty();
+        engine.DeletedVolumes.Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task PlainEnsureNode_ExistingRunningContainer_NotRecreated()
+    {
+        var engine = new CapturingEngine();
+        engine.Containers.Add(new DockerContainer("c1", ["etcd-node-1"], "running", "img:test"));
+        var driver = Plain(engine);
+
+        var result = await driver.EnsureNodeAsync(Spec(), TestContext.Current.CancellationToken);
+
+        result.IsSuccess.Should().BeTrue(result.Error?.Message);
+        engine.CreatedContainers.Should().BeEmpty();
+        engine.StartedContainers.Should().BeEmpty();
+        engine.EnsuredVolumes.Should().BeEmpty();
+        engine.DeletedVolumes.Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task PlainEnsureNode_UnattributedVolume_NotDeleted_NoReuse()
+    {
+        var engine = new CapturingEngine();
+        engine.Volumes.Add("etcd-node-1-data");
+        engine.VolumeLabels["etcd-node-1-data"] = new Dictionary<string, string>();
+        var driver = Plain(engine);
+
+        var result = await driver.EnsureNodeAsync(Spec(), TestContext.Current.CancellationToken);
+
+        result.IsSuccess.Should().BeFalse("unattributed volume must not be reused or deleted");
+        engine.DeletedVolumes.Should().BeEmpty();
+        engine.CreatedContainers.Should().BeEmpty();
+        engine.EnsuredVolumes.Should().NotContain("etcd-node-1-data", "the old volume was not reused");
+    }
+
+    [Fact]
+    public async Task PlainEnsureNode_AttributedExistingVolume_Recreated()
+    {
+        var engine = new CapturingEngine();
+        engine.Volumes.Add("etcd-node-1-data");
+        engine.VolumeLabels["etcd-node-1-data"] = MemberLabels();
+        var driver = Plain(engine);
+
+        var result = await driver.EnsureNodeAsync(Spec(), TestContext.Current.CancellationToken);
+
+        result.IsSuccess.Should().BeTrue(result.Error?.Message);
+        engine.DeletedVolumes.Should().Contain("etcd-node-1-data", "attributed volume of a dead node is removed");
+        engine.CreatedContainers.Should().ContainSingle().Which.Hostname.Should().Be("etcd-node-1");
+        engine.EnsuredVolumes.Should().Contain("etcd-node-1-data");
+        engine.EnsuredVolumes.Should().Contain("etcd-node-1-snapshots");
+    }
+
+    [Fact]
+    public async Task PlainRemoveNode_DeletesOnlyAttributedVolumes()
+    {
+        var engine = new CapturingEngine();
+        engine.Containers.Add(new DockerContainer("c1", ["etcd-node-1"], "exited", "img:test"));
+        engine.Inspects["etcd-node-1"] = new DockerContainerInspect(
+            "c1", "etcd-node-1", [], [], [], Running: false,
+            VolumeMounts: ["etcd-node-1-data", "etcd-node-1-snapshots", "foreign-data", "attributed-extra"]);
+        engine.Volumes.AddRange(["etcd-node-1-data", "etcd-node-1-snapshots", "foreign-data", "attributed-extra"]);
+        engine.VolumeLabels["etcd-node-1-data"] = MemberLabels();
+        engine.VolumeLabels["etcd-node-1-snapshots"] = MemberLabels();
+        engine.VolumeLabels["foreign-data"] = new Dictionary<string, string>();
+        engine.VolumeLabels["attributed-extra"] = MemberLabels();
+        var driver = Plain(engine);
+
+        var result = await driver.RemoveNodeAsync(1, removeVolume: true, TestContext.Current.CancellationToken);
+
+        result.IsSuccess.Should().BeTrue(result.Error?.Message);
+        engine.RemovedContainers.Should().Contain("etcd-node-1");
+        engine.DeletedVolumes.Should().Contain(["etcd-node-1-data", "etcd-node-1-snapshots", "attributed-extra"]);
+        engine.DeletedVolumes.Should().NotContain("foreign-data", "unattributed volume is kept");
+        engine.Inspects.Should().NotContainKey("etcd-node-1",
+            "the inspect must be taken before RemoveContainerAsync to see the mounts");
+    }
+
+    [Fact]
+    public async Task PlainRemoveNode_AbsentContainer_LabeledVolumeDeleted()
+    {
+        var engine = new CapturingEngine();
+        engine.Volumes.AddRange(["etcd-node-1-data", "etcd-node-1-snapshots"]);
+        engine.VolumeLabels["etcd-node-1-data"] = MemberLabels();
+        engine.VolumeLabels["etcd-node-1-snapshots"] = MemberLabels();
+        var driver = Plain(engine);
+
+        var result = await driver.RemoveNodeAsync(1, removeVolume: true, TestContext.Current.CancellationToken);
+
+        result.IsSuccess.Should().BeTrue(result.Error?.Message);
+        engine.DeletedVolumes.Should().Contain(["etcd-node-1-data", "etcd-node-1-snapshots"]);
+    }
+
+    [Fact]
+    public async Task PlainRemoveNode_AbsentContainer_UnlabeledVolumeKept()
+    {
+        var engine = new CapturingEngine();
+        engine.Volumes.Add("etcd-node-1-data");
+        engine.VolumeLabels["etcd-node-1-data"] = new Dictionary<string, string>();
+        var driver = Plain(engine);
+
+        var result = await driver.RemoveNodeAsync(1, removeVolume: true, TestContext.Current.CancellationToken);
+
+        result.IsSuccess.Should().BeTrue(result.Error?.Message);
+        engine.DeletedVolumes.Should().BeEmpty();
+        engine.Volumes.Should().Contain("etcd-node-1-data");
+    }
+
+    [Fact]
+    public async Task SwarmRemoveNode_AbsentTask_DeletesOnlyAttributedVolumes()
+    {
+        var engine = new CapturingEngine();
+        engine.Services.Add(new DockerService("etcd-node-1", MemberLabels()));
+        engine.Volumes.AddRange(["etcd-node-1-data", "etcd-node-1-snapshots", "foreign-data"]);
+        engine.VolumeLabels["etcd-node-1-data"] = MemberLabels();
+        engine.VolumeLabels["etcd-node-1-snapshots"] = MemberLabels();
+        engine.VolumeLabels["foreign-data"] = new Dictionary<string, string>();
+        var driver = Swarm(engine);
+
+        var result = await driver.RemoveNodeAsync(1, removeVolume: true, TestContext.Current.CancellationToken);
+
+        result.IsSuccess.Should().BeTrue(result.Error?.Message);
+        engine.RemovedServices.Should().Contain("etcd-node-1");
+        engine.DeletedVolumes.Should().Contain(["etcd-node-1-data", "etcd-node-1-snapshots"]);
+        engine.DeletedVolumes.Should().NotContain("foreign-data");
+    }
+
+    [Fact]
+    public async Task SwarmEnsureNode_ExistingStoppedService_ReturnsFailed_NoVolumeDeleteOrCreate()
+    {
+        var engine = new CapturingEngine();
+        engine.Services.Add(new DockerService("etcd-node-1", MemberLabels()));
+        var driver = Swarm(engine);
+
+        var result = await driver.EnsureNodeAsync(Spec(host: "node-1"), TestContext.Current.CancellationToken);
+
+        result.IsSuccess.Should().BeFalse("existing swarm service must not be treated as success");
+        engine.CreatedService.Should().BeNull();
+        engine.CreatedContainers.Should().BeEmpty();
+        engine.EnsuredVolumes.Should().BeEmpty();
+        engine.DeletedVolumes.Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task RemoveOldKThenEnsureNewK_CreatesFreshContainerAndNewVolumes()
+    {
+        var engine = new CapturingEngine();
+        engine.Containers.Add(new DockerContainer("c1", ["etcd-node-1"], "exited", "img:test"));
+        engine.Inspects["etcd-node-1"] = new DockerContainerInspect(
+            "c1", "etcd-node-1", [], [], [], Running: false,
+            VolumeMounts: ["etcd-node-1-data", "etcd-node-1-snapshots"]);
+        engine.Volumes.AddRange(["etcd-node-1-data", "etcd-node-1-snapshots"]);
+        engine.VolumeLabels["etcd-node-1-data"] = MemberLabels();
+        engine.VolumeLabels["etcd-node-1-snapshots"] = MemberLabels();
+        var driver = Plain(engine);
+
+        var removed = await driver.RemoveNodeAsync(1, removeVolume: true, TestContext.Current.CancellationToken);
+        removed.IsSuccess.Should().BeTrue(removed.Error?.Message);
+        engine.RemovedContainers.Should().Contain("etcd-node-1");
+        engine.DeletedVolumes.Should().Contain(["etcd-node-1-data", "etcd-node-1-snapshots"]);
+
+        var ensured = await driver.EnsureNodeAsync(Spec(2), TestContext.Current.CancellationToken);
+        ensured.IsSuccess.Should().BeTrue(ensured.Error?.Message);
+        var created = engine.CreatedContainers.Should().ContainSingle().Subject;
+        created.Hostname.Should().Be("etcd-node-2");
+        created.VolumeName.Should().Be("etcd-node-2-data");
+        created.SnapshotsVolumeName.Should().Be("etcd-node-2-snapshots");
+        engine.EnsuredVolumes.Should().Contain(["etcd-node-2-data", "etcd-node-2-snapshots"]);
+        engine.EnsuredVolumes.Should().NotContain(["etcd-node-1-data", "etcd-node-1-snapshots"]);
     }
 }

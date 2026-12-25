@@ -317,7 +317,6 @@ builder.Services.AddSingleton(sp => new MembershipProcess(
 builder.Services.AddSingleton(sp => new NodeSupervisor(
     sp.GetRequiredService<IEtcdGateway>(), localEndpoints,
     sp.GetRequiredService<EtcdWorkJournal>(), sp.GetRequiredService<IEtcdNodeDriver>(),
-    sp.GetRequiredService<EtcdNodeProvisioner>(),
     sp.GetRequiredService<ClaimStore>(), sp.GetRequiredService<EtcdProvisioningOptions>(),
     sp.GetRequiredService<TimeProvider>()));
 builder.Services.AddSingleton(sp => new SeedLifecycleProcess(

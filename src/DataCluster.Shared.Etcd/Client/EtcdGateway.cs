@@ -11,6 +11,10 @@ namespace DataCluster.Shared.Etcd.Client;
 public sealed class EtcdHttpException(string endpoint, int statusCode, string body)
     : Exception($"etcd {endpoint} responded {statusCode}: {body}")
 {
+    public int StatusCode { get; } = statusCode;
+
+    public string Body { get; } = body;
+
     // Классификация auth-ошибок (arch/etcdnode/processes/g-etcd-auth.md AUTH_PROBE;
     // план задачи 1 п.4). ТЕКСТЫ — фактические для etcd v3.5.21 (сверено пробой
     // против образа 192.168.0.1:5000/quay.io/coreos/etcd:v3.5.21 и исходником
@@ -22,40 +26,40 @@ public sealed class EtcdHttpException(string endpoint, int statusCode, string bo
     //   «etcdserver: authentication failed, invalid user ID or password» — неверный пароль;
     //   «etcdserver: invalid auth token» — невалидный/просроченный токен (HTTP 401).
     public bool IsAuthError =>
-        body.Contains("user name is empty", StringComparison.OrdinalIgnoreCase)
-        || body.Contains("authentication is not enabled", StringComparison.OrdinalIgnoreCase)
-        || body.Contains("user name already exists", StringComparison.OrdinalIgnoreCase)
-        || body.Contains("authentication failed", StringComparison.OrdinalIgnoreCase)
-        || body.Contains("invalid auth token", StringComparison.OrdinalIgnoreCase);
+        Body.Contains("user name is empty", StringComparison.OrdinalIgnoreCase)
+        || Body.Contains("authentication is not enabled", StringComparison.OrdinalIgnoreCase)
+        || Body.Contains("user name already exists", StringComparison.OrdinalIgnoreCase)
+        || Body.Contains("authentication failed", StringComparison.OrdinalIgnoreCase)
+        || Body.Contains("invalid auth token", StringComparison.OrdinalIgnoreCase);
 
     // Токен устарел/не принят — повод пересоздать его и повторить запрос один раз.
     public bool IsStaleTokenError =>
-        body.Contains("invalid auth token", StringComparison.OrdinalIgnoreCase)
-        || body.Contains("user name is empty", StringComparison.OrdinalIgnoreCase);
+        Body.Contains("invalid auth token", StringComparison.OrdinalIgnoreCase)
+        || Body.Contains("user name is empty", StringComparison.OrdinalIgnoreCase);
 
     // etcd v3.5.21: learner отвергает клиентские KV-RPC (range/запись) с HTTP 503
     // «etcdserver: rpc not supported for learner» (code 14). Это НЕ auth-ошибка:
     // managed-член до promote — learner (arch/etcdnode/05-membership.md §2).
     public bool IsLearnerUnsupported =>
-        statusCode == 503
-        && body.Contains("rpc not supported for learner", StringComparison.OrdinalIgnoreCase);
+        StatusCode == 503
+        && Body.Contains("rpc not supported for learner", StringComparison.OrdinalIgnoreCase);
 
     // auth на etcd выключен: токен не нужен, запросы идут без него.
     public bool IsAuthNotEnabled =>
-        body.Contains("authentication is not enabled", StringComparison.OrdinalIgnoreCase);
+        Body.Contains("authentication is not enabled", StringComparison.OrdinalIgnoreCase);
 
     // Идемпотентные «уже существует/включено» (10 §6): успешный исход повторной операции.
     public bool IsUserAlreadyExists =>
-        body.Contains("user name already exists", StringComparison.OrdinalIgnoreCase);
+        Body.Contains("user name already exists", StringComparison.OrdinalIgnoreCase);
 
     public bool IsRoleAlreadyExists =>
-        body.Contains("role already exists", StringComparison.OrdinalIgnoreCase);
+        Body.Contains("role already exists", StringComparison.OrdinalIgnoreCase);
 
     // Defensive: etcd v3.5.21 на повторный /v3/auth/enable с валидным токеном
     // отвечает 200 (идемпотентный успех, 10 §6); ветка по тексту — запасной
     // обработчик нестандартного ответа, на практике не достигается.
     public bool IsAuthAlreadyEnabled =>
-        body.Contains("auth already enabled", StringComparison.OrdinalIgnoreCase);
+        Body.Contains("auth already enabled", StringComparison.OrdinalIgnoreCase);
 }
 
 // Все живые endpoints не ответили (после failover).

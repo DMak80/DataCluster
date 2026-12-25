@@ -12,7 +12,7 @@ namespace DataCluster.Shared.Docker;
 // Общий движок трёх воркеров : pg-канон + влитые методы kfw/vwk,
 // канон-суперсет семантики: start 304-идемпотентен, create при
 // отсутствии образа — pull+retry, exec-ошибка включает stderr И stdout.
-public sealed class DockerEngine(HttpClient httpClient, string? hostAlias) : IDockerEngine, IDockerImageInspector, IDockerHostInspector, IDockerNetworkInspector
+public sealed class DockerEngine(HttpClient httpClient, string? hostAlias) : IDockerEngine, IDockerImageInspector, IDockerHostInspector, IDockerNetworkInspector, IDockerVolumeInspector
 {
     private const string Api = "/v1.44";
 
@@ -110,6 +110,14 @@ public sealed class DockerEngine(HttpClient httpClient, string? hostAlias) : IDo
             //  (arch/etcdnode/04-placement.md §1): ключи NetworkSettings.Networks — факт сетей
             // контейнера (ensure-инвариант кластерной сети движков).
             var networks = networksMap.Keys.ToArray();
+            // Имена volume-монтов — атрибуция томов при полной замене члена:
+            // только Type=="volume" с непустым Name (bind-монты не тома).
+            var volumeMounts = (dto.Mounts ?? [])
+                .Where(m => string.Equals(m.Type, "volume", StringComparison.OrdinalIgnoreCase)
+                            && m.Name is { Length: > 0 })
+                .Select(m => m.Name!)
+                .Distinct()
+                .ToArray();
             // StartedAt (RFC3339) → unix; отсутствие/битая строка → null
             // (бюджет verify-джоба не применяется).
             long? startedAtUnix = DateTimeOffset.TryParse(dto.State?.StartedAt,
@@ -121,7 +129,7 @@ public sealed class DockerEngine(HttpClient httpClient, string? hostAlias) : IDo
                 ports.Distinct().ToArray(),
                 dto.State?.Running, dto.State?.ExitCode, StartedAtUnix: startedAtUnix,
                 Networks: networks, ImageId: dto.Image,
-                HealthStatus: dto.State?.Health?.Status);
+                HealthStatus: dto.State?.Health?.Status, VolumeMounts: volumeMounts);
         });
 
     // GET /containers/<id>/logs — тело raw-stream (мультиплексировано), demux
@@ -325,6 +333,23 @@ public sealed class DockerEngine(HttpClient httpClient, string? hostAlias) : IDo
             catch (DockerHttpException e) when (e.StatusCode == 404)
             {
                 return false; // volume не существует — физически утрачен
+            }
+        });
+
+    // GET /volumes/{name} — факт меток существующего тома: 404 → Success(null),
+    // существующий том (включая "Labels": null) → Success(не-null словарь).
+    public async Task<Result<IReadOnlyDictionary<string, string>?>> GetVolumeLabelsAsync(string name, CancellationToken ct)
+        => await Result<IReadOnlyDictionary<string, string>?>.FromAsync(async () =>
+        {
+            try
+            {
+                var dto = await GetAsync<VolumeInspectDto>($"/volumes/{Uri.EscapeDataString(name)}", ct)
+                          ?? throw new ApplicationException($"volume inspect of {name} is empty");
+                return (IReadOnlyDictionary<string, string>?)(dto.Labels ?? new Dictionary<string, string>());
+            }
+            catch (DockerHttpException e) when (e.StatusCode == 404)
+            {
+                return null; // тома нет — положительный факт отсутствия, не отказ
             }
         });
 
@@ -1394,6 +1419,24 @@ public sealed class DockerEngine(HttpClient httpClient, string? hostAlias) : IDo
         [JsonPropertyName("State")] public ContainerStateDto? State { get; set; }
 
         [JsonPropertyName("NetworkSettings")] public NetworkSettingsDto? NetworkSettings { get; set; }
+
+        [JsonPropertyName("Mounts")] public List<ContainerMountDto>? Mounts { get; set; }
+    }
+
+    // Элемент Mounts инспекта контейнера (только volume-монты дают имя тома).
+    private sealed class ContainerMountDto
+    {
+        [JsonPropertyName("Type")] public string? Type { get; set; }
+
+        [JsonPropertyName("Name")] public string? Name { get; set; }
+    }
+
+    // GET /volumes/{name} — метки тома (null у тома без меток).
+    private sealed class VolumeInspectDto
+    {
+        [JsonPropertyName("Name")] public string? Name { get; set; }
+
+        [JsonPropertyName("Labels")] public Dictionary<string, string>? Labels { get; set; }
     }
 
     private sealed class ContainerStateDto

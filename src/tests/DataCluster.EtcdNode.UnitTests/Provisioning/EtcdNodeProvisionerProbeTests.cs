@@ -20,12 +20,21 @@ public class EtcdNodeProvisionerProbeTests
 
     // Фейк движка: контейнеров нет — драйвер идёт по ветке создания (спека
     // передаётся в CreateContainerAsync, пробы — у provisioner'а).
-    private sealed class FakeEngine : IDockerEngine
+    private sealed class FakeEngine : IDockerEngine, IDockerVolumeInspector
     {
         public Task<Result<IReadOnlyList<DockerContainer>>> ListContainersAsync(
             string namePrefix, bool all, CancellationToken ct)
             => Task.FromResult(Result<IReadOnlyList<DockerContainer>>.Success(
                 (IReadOnlyList<DockerContainer>)[]));
+
+        public Task<Result<IReadOnlyDictionary<string, string>?>> GetVolumeLabelsAsync(string name, CancellationToken ct)
+            => Task.FromResult(Result<IReadOnlyDictionary<string, string>?>.Success(null));
+
+        public Task<Result<bool>> VolumeExistsAsync(string name, CancellationToken ct)
+            => Task.FromResult(Result<bool>.Success(false));
+
+        public Task<Result<IReadOnlyList<string>>> ListVolumesAsync(string namePrefix, CancellationToken ct)
+            => Task.FromResult(Result<IReadOnlyList<string>>.Success((IReadOnlyList<string>)[]));
 
         public Task<Result> EnsureVolumeAsync(string name, string labelKey, string label, CancellationToken ct)
             => Task.FromResult(Result.Success());
@@ -51,10 +60,8 @@ public class EtcdNodeProvisionerProbeTests
         public Task<Result> DeleteNetworkAsync(string name, CancellationToken ct) => Ns();
         public Task<Result> NetworkConnectAsync(string network, string container, CancellationToken ct) => Ns();
         public Task<Result> RemoveVolumeAsync(string name, CancellationToken ct) => Ns();
-        public Task<Result<bool>> VolumeExistsAsync(string name, CancellationToken ct) => Ns<bool>();
         public Task<Result<bool>> ImageExistsAsync(string image, CancellationToken ct) => Ns<bool>();
         public Task<Result> EnsureVolumeAsync(string name, CancellationToken ct) => Ns();
-        public Task<Result<IReadOnlyList<string>>> ListVolumesAsync(string namePrefix, CancellationToken ct) => Ns<IReadOnlyList<string>>();
         public Task<Result> DeleteVolumeAsync(string name, CancellationToken ct) => Ns();
         public Task<Result<IReadOnlyList<DockerSwarmNode>>> ListNodesAsync(CancellationToken ct) => Ns<IReadOnlyList<DockerSwarmNode>>();
         public Task<Result> CreateServiceAsync(ServiceSpec spec, CancellationToken ct) => Ns();

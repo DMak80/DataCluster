@@ -3,11 +3,13 @@ using DataCluster.Shared.Etcd.Client;
 namespace DataCluster.EtcdNode.Core.Membership;
 
 /// <summary>Факт наблюдения supervisor за managed-узлом: ProblemSinceUnix —
-/// метка ПЕРВОГО наблюдения проблемы члена (unstarted ИЛИ health-молчание;
-/// null — проблем нет); EnvironmentMissing — окружение не восстановлено
-/// (контейнер отсутствует/машина недоступна/volume потерян).</summary>
+/// метка ПЕРВОГО наблюдения проблемы члена (health-молчание; null — проблем нет);
+/// EnvironmentMissing — диагностика (равно ContainerNotRunning);
+/// ContainerNotRunning — положительный факт остановки/отсутствия контейнера;
+/// DockerInspectionSucceeded — инспекция docker выполнена (слепой тик не заменяет).</summary>
 public sealed record ManagedDeadFact(
-    ManagedMember Member, long? ProblemSinceUnix, bool EnvironmentMissing);
+    ManagedMember Member, long? ProblemSinceUnix, bool EnvironmentMissing,
+    bool ContainerNotRunning = false, bool DockerInspectionSucceeded = false);
 
 /// <summary>Чистые решения доводки состава (arch/etcdnode/05-membership.md).</summary>
 public static class MembershipDecisions
@@ -30,18 +32,19 @@ public static class MembershipDecisions
     public static bool QuorumRemoveGuard(int totalMembersAfterRemove)
         => totalMembersAfterRemove >= 3;
 
-    /// <summary>Детект авто-замены (решение 2, arch/etcdnode/05-membership.md): проблема члена
-    /// (unstarted ИЛИ health-молчание) наблюдается ≥ NodeDeadSec И окружение не
-    /// восстановлено; не лидер. Порог — для ОБОИХ случаев: unstarted-ветка тоже
-    /// гейтится меткой первого наблюдения (ProblemSinceUnix) — немедленной
-    /// замены нет; метку трекает supervisor (шаг 13).</summary>
+    /// <summary>Детект полной замены члена (Q1-a, arch/etcdnode/05-membership.md):
+    /// успешная инспекция + положительно остановленный/отсутствующий контейнер
+    /// (немедленно) ИЛИ running с health-молчанием ≥ NodeDeadSec; известный лидер
+    /// и не-лидер. Слепая инспекция и неопределённый лидер — кандидата нет;
+    /// из кандидатов берётся минимальный k.</summary>
     public static ManagedMember? DetectDeadReplacement(
         IReadOnlyList<ManagedDeadFact> facts, int nodeDeadSec, ulong? leaderId, long nowUnix)
         => facts
             .Where(f => f.ProblemSinceUnix is { } since
-                        && nowUnix - since >= nodeDeadSec
-                        && f.EnvironmentMissing
-                        && (leaderId is not { } leader || f.Member.Member.Id != leader))
+                        && f.DockerInspectionSucceeded
+                        && (f.ContainerNotRunning || nowUnix - since >= nodeDeadSec)
+                        && leaderId is { } leader
+                        && f.Member.Member.Id != leader)
             .OrderBy(f => f.Member.K)
             .FirstOrDefault()?.Member;
 }

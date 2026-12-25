@@ -87,6 +87,13 @@ public interface IDockerNetworkInspector
     Task<Result<bool>> NetworkExistsAsync(string name, CancellationToken ct);
 }
 
+/// <summary>Факт меток тома (GET /volumes/&lt;name&gt;): 404 — Success(null)
+/// (тома нет), существующий том — Success(словарь меток, не null).</summary>
+public interface IDockerVolumeInspector
+{
+    Task<Result<IReadOnlyDictionary<string, string>?>> GetVolumeLabelsAsync(string name, CancellationToken ct);
+}
+
 // Контейнер из /containers/json (Names — с ведущим "/"; Labels — label'ы
 // контейнера, напр. s3worker=<C> — точность перечисления объектов кластера,
 // null — ответ без labels, фейк-движки).
@@ -120,7 +127,10 @@ public sealed record DockerContainerInspect(
     string? ImageId = null,
     // docker-факт готовности управляемого сервиса (State.Health.Status):
     // healthy/unhealthy/starting; null — healthcheck не задан.
-    string? HealthStatus = null);
+    string? HealthStatus = null,
+    // Имена volume-монтов контейнера из Mounts (Type=="volume" с непустым Name)
+    // — атрибуция томов при полной замене члена; null — инспект без монтов.
+    IReadOnlyList<string>? VolumeMounts = null);
 
 // Swarm-нода из /nodes + число работающих тасков. Labels — node.Spec.Labels
 // (placement-селекторы swarm_labels); у ноды без labels — пустой

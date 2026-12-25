@@ -12,7 +12,7 @@ namespace DataCluster.EtcdNode.App.Loops;
 // Цикл доводки состава (arch/etcdnode/05-membership.md): лидер ClaimStore →
 // кворум-гейт (StatusAsync → LeaderMemberId; без лидера — наблюдательный сон)
 // → надзор (факты проблем) → MembershipProcess (недобор/перебор/замена)
-// → repair → orphan-cleanup; короткий сон ScanIntervalSec (пульсирующий).
+// → orphan-cleanup; короткий сон ScanIntervalSec (пульсирующий).
 // Не лидер — только попытка захвата и сон.
 internal sealed class ReconcileLoop(
     EtcdNodeOptionsProvider options,
@@ -185,9 +185,6 @@ internal sealed class ReconcileLoop(
 
         async Task<Result> SupervisorPhase(LeaderFacts facts, CancellationToken token)
         {
-            var repaired = await supervisor.RepairAsync(facts.Nodes, token);
-            if (!repaired.IsSuccess)
-                return Result.Failed(repaired.Error!);
             return await supervisor.OrphanCleanupAsync(token);
         }
     }

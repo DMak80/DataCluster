@@ -108,7 +108,7 @@ public sealed class MembershipProcessTests(EtcdMembershipEnvironment env)
             gateway, [env.Endpoint], journal, driver, provisioner, claims, options,
             delivery);
         var supervisor = new NodeSupervisor(
-            gateway, [env.Endpoint], journal, driver, provisioner, claims, options, TimeProvider.System);
+            gateway, [env.Endpoint], journal, driver, claims, options, TimeProvider.System);
         return new Rig(membership, supervisor, driver, options, claims, delivery);
     }
 
@@ -345,7 +345,9 @@ public sealed class MembershipProcessTests(EtcdMembershipEnvironment env)
                 if (!name.StartsWith("etcd-node-", StringComparison.Ordinal))
                     continue;
                 var suffix = name["etcd-node-".Length..];
-                var kPart = suffix.EndsWith("-data", StringComparison.Ordinal) ? suffix[..^5] : suffix;
+                var kPart = suffix.EndsWith("-data", StringComparison.Ordinal)
+                    ? suffix[..^5]
+                    : suffix.EndsWith("-snapshots", StringComparison.Ordinal) ? suffix[..^10] : suffix;
                 if (int.TryParse(kPart, out var k))
                     await rig.Driver.RemoveNodeAsync(k, removeVolume: true, ct);
             }
@@ -425,7 +427,9 @@ public sealed class MembershipProcessTests(EtcdMembershipEnvironment env)
 
     // AAA: снос контейнера+тома ОДНОГО из двух managed (кворум выживает:
     // seed + второй узел) → авто-замена: вывод мёртвого ЧЛЕНА и доводка нового
-    // (порог NodeDeadSec, EnvironmentMissing)
+    // по docker-факту (DockerInspectionSucceeded, ContainerNotRunning):
+    // остановленный/отсутствующий контейнер заменяется немедленно, без
+    // ожидания NodeDeadSec; running + health-молчание — после порога.
     [Fact]
     public async Task AutoReplace_DeadNode_NewMember()
     {
@@ -479,14 +483,15 @@ public sealed class MembershipProcessTests(EtcdMembershipEnvironment env)
                        && managed.All(m => m.Member.Id != dead.Member.Id);
             }, budgetSec: 480, "dead member replaced by a new started member");
 
-            // Assert: состава 2 managed, мёртвого ЧЛЕНА нет (заменил новый).
-            // НОМЕР может быть переиспользован — канон NextNumber = max+1 по
-            // чистому составу (листы/ключи выведенного сняты RemoveAsync):
-            // «новость» замены — НОВЫЙ member-ID, не номер (переиспользование
-            // номера после полного вывода — штатно).
+            // Assert: состав 2 managed, мёртвого ЧЛЕНА нет; полная замена
+            // (Q1-a) даёт НОВЫЙ member-ID и следующий номер k (newK > dead.K):
+            // tombstone REMOVING в /etcd/nodes/<oldK> не даёт переиспользовать
+            // старый k; новый контейнер и новые тома создаются заново.
             var managed2 = await ManagedAsync(env);
             managed2.Should().HaveCount(2);
             managed2.Select(m => m.Member.Id).Should().NotContain(dead.Member.Id);
+            managed2.Select(m => m.K).Should().NotContain(dead.K);
+            managed2.Max(m => m.K).Should().BeGreaterThan(dead.K);
             managed2.Should().OnlyContain(m => !m.Member.IsLearner);
         }
         finally
@@ -500,6 +505,10 @@ public sealed class MembershipProcessTests(EtcdMembershipEnvironment env)
     [Fact]
     public async Task Orphan_ContainerWithoutMember_Removed()
     {
+        // Прямой движок для подготовки контрастного состояния (snapshots-only
+        // сирота + own-only неатрибутированный том) и финальной зачистки.
+        await using var directFactory = new DataCluster.Shared.Docker.DockerEngineFactory();
+        await using var directEngine = directFactory.Create("unix:///var/run/docker.sock", "local");
         var rig = NewRig();
         try
         {
@@ -523,6 +532,17 @@ public sealed class MembershipProcessTests(EtcdMembershipEnvironment env)
             }
 
             removed.IsSuccess.Should().BeTrue(removed.Error?.Message);
+            // Убираем контейнер и data-том до orphan-cleanup: остаётся только
+            // snapshots-сирота (контейнера нет) + чужой неатрибутированный том.
+            var containerRemoved = await rig.Driver.RemoveNodeAsync(
+                victim.K, removeVolume: false, TestContext.Current.CancellationToken);
+            containerRemoved.IsSuccess.Should().BeTrue(containerRemoved.Error?.Message);
+            var dataDeleted = await directEngine.DeleteVolumeAsync(
+                $"etcd-node-{victim.K}-data", TestContext.Current.CancellationToken);
+            dataDeleted.IsSuccess.Should().BeTrue(dataDeleted.Error?.Message);
+            var foreignVolume = await directEngine.EnsureVolumeAsync(
+                "etcd-node-9-data", TestContext.Current.CancellationToken);
+            foreignVolume.IsSuccess.Should().BeTrue(foreignVolume.Error?.Message);
             var cleanup = await rig.Supervisor.OrphanCleanupAsync(
                 TestContext.Current.CancellationToken);
 
@@ -533,14 +553,20 @@ public sealed class MembershipProcessTests(EtcdMembershipEnvironment env)
             var objects = await rig.Driver.ListNodeObjectsAsync(TestContext.Current.CancellationToken);
             var nodeObjects = objects.Value
                 .Where(o => o.StartsWith("etcd-node-", StringComparison.Ordinal)).ToList();
-            nodeObjects.Should().NotContain(o => o.StartsWith("etcd-node-2", StringComparison.Ordinal),
-                "orphan container and volume of the removed member are removed");
-            nodeObjects.Should().OnlyContain(o => o.StartsWith("etcd-node-1", StringComparison.Ordinal),
+            nodeObjects.Should().NotContain(o => o.StartsWith($"etcd-node-{victim.K}-", StringComparison.Ordinal),
+                "snapshots-only orphan volume of the removed member is removed by the attributed predicate");
+            nodeObjects.Should().Contain(o => o.StartsWith("etcd-node-1", StringComparison.Ordinal),
                 "the container of the live member is kept by the fact-based orphan cleanup");
+            nodeObjects.Should().Contain("etcd-node-9-data",
+                "unattributed foreign volume is never deleted by orphan cleanup");
         }
         finally
         {
             await CleanupAsync(rig, env);
+            // own-only зачистка неатрибутированного тома (драйвер его не трогает).
+            await directEngine.DeleteVolumeAsync("etcd-node-9-data", TestContext.Current.CancellationToken);
+            (await directEngine.VolumeExistsAsync("etcd-node-9-data", TestContext.Current.CancellationToken))
+                .Value.Should().BeFalse("own-only foreign volume is removed after the test");
         }
     }
 
@@ -665,8 +691,9 @@ public sealed class MembershipProcessTests(EtcdMembershipEnvironment env)
                 budgetSec: 180, "password delivery failure rolls the member back");
 
             // Assert: доставка попыткилась (k=1); откат выполнен — managed-
-            // членов нет, контейнер узла снят (removeVolume=false у гейта; том
-            // убирает CleanupAsync).
+            // членов нет, контейнер узла снят (removeVolume:true у гейта —
+            // атрибутированные тома удалены драйвером, state=k1 остаётся
+            // tombstone REMOVING до следующего k; CleanupAsync убирает ключи).
             rig.Delivery.Delivered.Should().Contain(1, "the gate called delivery for etcd-node-1");
             (await ManagedAsync(env)).Should().BeEmpty(
                 "the member is rolled back by RemoveAsync after a failed password delivery");

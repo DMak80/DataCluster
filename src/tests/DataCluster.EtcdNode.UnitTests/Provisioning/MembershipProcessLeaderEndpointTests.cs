@@ -17,6 +17,8 @@ namespace DataCluster.EtcdNode.UnitTests.Provisioning;
 // определяется по LeaderMemberId из /v3/maintenance/status → член member list →
 // его ClientUrls[0]; лидер не определён/недоступен — transient-ошибка тика,
 // без fallback на localhost. Чтения (member list, status, KV) — с localhost.
+// Полная замена члена (Q1-a): member remove → tombstone REMOVING, новый k,
+// откаты, классификация absent/transient/permanent.
 public class MembershipProcessLeaderEndpointTests
 {
     private const string Endpoint = "http://localhost:2379";
@@ -38,11 +40,16 @@ public class MembershipProcessLeaderEndpointTests
     private sealed class RecordingDelivery : IEtcdNodePasswordDelivery
     {
         public List<int> Delivered { get; } = [];
+        public bool Fail { get; set; }
+        public Action? OnDeliver { get; set; }
 
         public Task<Result> DeliverAndConfirmAsync(int k, ILoopProgress? progress, CancellationToken ct)
         {
             Delivered.Add(k);
-            return Task.FromResult(Result.Success());
+            OnDeliver?.Invoke();
+            return Task.FromResult(Fail
+                ? Result.Failed(new ApplicationException("password delivery failed"))
+                : Result.Success());
         }
 
         public Task<Result> TickAsync(IReadOnlyList<EtcdMember> members, CancellationToken ct)
@@ -51,17 +58,30 @@ public class MembershipProcessLeaderEndpointTests
 
     private sealed class RunningDriver : IEtcdNodeDriver
     {
+        public Func<int, Result<EtcdNodeInspection?>>? InspectOverride { get; set; }
+        public Func<EtcdNodeSpec, Result>? EnsureOverride { get; set; }
+        public List<EtcdNodeSpec> Ensured { get; } = [];
+        public List<(int K, bool RemoveVolume)> Removed { get; } = [];
+
         public Task<Result<IReadOnlyList<string>>> GetSwarmNodesAsync(CancellationToken ct)
             => Task.FromResult(Result<IReadOnlyList<string>>.Success((IReadOnlyList<string>)["local"]));
 
         public Task<Result> EnsureNodeAsync(EtcdNodeSpec spec, CancellationToken ct)
-            => Task.FromResult(Result.Success());
+        {
+            Ensured.Add(spec);
+            return Task.FromResult(EnsureOverride?.Invoke(spec) ?? Result.Success());
+        }
 
         public Task<Result> RemoveNodeAsync(int k, bool removeVolume, CancellationToken ct)
-            => Task.FromResult(Result.Success());
+        {
+            Removed.Add((k, removeVolume));
+            return Task.FromResult(Result.Success());
+        }
 
         public Task<Result<EtcdNodeInspection?>> InspectNodeAsync(int k, CancellationToken ct)
-            => Task.FromResult(Result<EtcdNodeInspection?>.Success(new EtcdNodeInspection("local", Running: true)));
+            => Task.FromResult(InspectOverride is { } inspect
+                ? inspect(k)
+                : Result<EtcdNodeInspection?>.Success(new EtcdNodeInspection("local", Running: true)));
 
         public Task<Result<IReadOnlyList<string>>> ListNodeObjectsAsync(CancellationToken ct)
             => Task.FromResult(Result<IReadOnlyList<string>>.Success((IReadOnlyList<string>)[]));
@@ -83,6 +103,9 @@ public class MembershipProcessLeaderEndpointTests
         public List<(string Endpoint, ulong MemberId)> MemberPromoteCalls { get; } = [];
         public List<(string Endpoint, ulong MemberId)> MemberRemoveCalls { get; } = [];
         public Func<string, ulong, Result>? PromoteOverride { get; set; }
+        public Func<string, ulong, Result>? MemberRemoveOverride { get; set; }
+        public Func<string, IReadOnlyList<string>, bool, Result<EtcdMember>>? MemberAddOverride { get; set; }
+        public Func<string, Result<EtcdStatusPayload>>? StatusOverride { get; set; }
 
         public Task<Result<IReadOnlyList<Kv>>> RangeAsync(string endpoint, string prefix, CancellationToken ct)
             => Task.FromResult(Result<IReadOnlyList<Kv>>.Success((IReadOnlyList<Kv>)Store
@@ -111,6 +134,8 @@ public class MembershipProcessLeaderEndpointTests
 
         public Task<Result<EtcdStatusPayload>> StatusAsync(string endpoint, CancellationToken ct)
         {
+            if (StatusOverride is { } overrideStatus)
+                return Task.FromResult(overrideStatus(endpoint));
             // Health-проба созданного узла в EtcdNodeProvisioner — узел «поднят».
             if (endpoint.StartsWith("http://etcd-node-", StringComparison.Ordinal))
                 return Task.FromResult(Result<EtcdStatusPayload>.Success(
@@ -126,6 +151,8 @@ public class MembershipProcessLeaderEndpointTests
             string endpoint, IReadOnlyList<string> peerUrls, bool isLearner, CancellationToken ct)
         {
             MemberAddCalls.Add((endpoint, peerUrls, isLearner));
+            if (MemberAddOverride is { } overrideAdd)
+                return Task.FromResult(overrideAdd(endpoint, peerUrls, isLearner));
             var name = peerUrls[0]["http://".Length..].Split(':')[0];
             var added = new EtcdMember(
                 ++_nextMemberId, name, peerUrls.ToList(), [$"http://{name}:2379"], isLearner);
@@ -136,6 +163,8 @@ public class MembershipProcessLeaderEndpointTests
         public Task<Result> MemberRemoveAsync(string endpoint, ulong memberId, CancellationToken ct)
         {
             MemberRemoveCalls.Add((endpoint, memberId));
+            if (MemberRemoveOverride is { } overrideRemove)
+                return Task.FromResult(overrideRemove(endpoint, memberId));
             Members.RemoveAll(m => m.Id == memberId);
             return Task.FromResult(Result.Success());
         }
@@ -172,10 +201,10 @@ public class MembershipProcessLeaderEndpointTests
     }
 
     private static MembershipProcess NewMembership(
-        RecordingGateway gateway, RecordingDelivery? delivery = null)
+        RecordingGateway gateway, RecordingDelivery? delivery = null, RunningDriver? driver = null)
     {
         var options = Options();
-        var driver = new RunningDriver();
+        driver ??= new RunningDriver();
         var provisioner = new EtcdNodeProvisioner(driver, gateway, options);
         var journal = new EtcdWorkJournal(gateway, [Endpoint]);
         var claims = new ClaimStore("/etcd", [Endpoint], gateway, TimeProvider.System, instanceId: "unit-rig");
@@ -191,6 +220,9 @@ public class MembershipProcessLeaderEndpointTests
         gateway.Store[EtcdDomainKeys.StateKey(1)] = $"\"{ManagedNodeStates.Provisioning}\"";
         gateway.Store[EtcdDomainKeys.PlacedOnKey(1)] = "\"local\"";
     }
+
+    private static ManagedDeadFact StoppedFact(ManagedMember member, long? sinceUnix)
+        => new(member, sinceUnix, EnvironmentMissing: true, ContainerNotRunning: true, DockerInspectionSucceeded: true);
 
     [Fact]
     public async Task AddAsync_MemberAddAndPromote_GoToLeaderClientUrl_NotLocalhost()
@@ -335,7 +367,251 @@ public class MembershipProcessLeaderEndpointTests
 
         result.IsSuccess.Should().BeFalse("лидер etcd не определён — member add не выполняется, transient-ошибка тика");
         gateway.MemberAddCalls.Should().BeEmpty("без fallback на localhost при неопределённом лидере");
-        gateway.Store.ContainsKey(EtcdDomainKeys.StateKey(1))
-            .Should().BeFalse("откат member-add: листы узла очищены");
+        gateway.Store[EtcdDomainKeys.StateKey(1)].Should().Be($"\"{ManagedNodeStates.Removing}\"",
+            "tombstone member-add: номер k не переиспользуется");
+    }
+
+    // --- Полная замена члена (Q1-a, N8/N11/N23/N26/N28) ---
+
+    [Fact]
+    public async Task Promote_NotInSync_KeepsMemberContainerAndVolumes_RetriesNextTick()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var gateway = new RecordingGateway();
+        SeedProvisioningLearner(gateway, leaderId: 3);
+        gateway.Members.Add(ExternalSeed());
+        gateway.Members.Add(Managed(2, 3)); // лидер etcd с ClientUrls http://etcd-node-2:2379
+        gateway.Members.Add(Managed(1, 2, learner: true));
+        var driver = new RunningDriver
+        {
+            InspectOverride = _ => Result<EtcdNodeInspection?>.Success(new EtcdNodeInspection("local", Running: true)),
+        };
+        gateway.PromoteOverride = (_, _) => Result.Failed(new ApplicationException("etcdserver: not-in-sync"));
+        var membership = NewMembership(gateway, driver: driver);
+
+        var first = await membership.TickAsync([], ct);
+
+        first.IsSuccess.Should().BeFalse("not-in-sync — transient, ретрай следующим тиком");
+        gateway.MemberRemoveCalls.Should().BeEmpty();
+        driver.Removed.Should().BeEmpty();
+        driver.Ensured.Should().BeEmpty();
+        gateway.Store[EtcdDomainKeys.StateKey(1)].Should().Be($"\"{ManagedNodeStates.Provisioning}\"");
+
+        gateway.PromoteOverride = null;
+        var second = await membership.TickAsync([], ct);
+
+        second.IsSuccess.Should().BeTrue(second.Error?.Message);
+        gateway.Store[EtcdDomainKeys.StateKey(1)].Should().Be($"\"{ManagedNodeStates.Running}\"");
+        gateway.MemberPromoteCalls.Should().HaveCount(2);
+        gateway.MemberRemoveCalls.Should().BeEmpty();
+        driver.Removed.Should().BeEmpty();
+        gateway.MemberAddCalls.Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task Resume_ProvisioningVotingLeader_StoppedContainer_DoesNotReplace_RetriesNextTick()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var gateway = new RecordingGateway();
+        SeedProvisioningLearner(gateway, leaderId: 2);
+        gateway.Members.Add(ExternalSeed());
+        gateway.Members.Add(Managed(1, 2)); // лидер etcd, voting, не learner
+        var driver = new RunningDriver
+        {
+            InspectOverride = _ => Result<EtcdNodeInspection?>.Success(new EtcdNodeInspection("local", Running: false)),
+        };
+        var membership = NewMembership(gateway, driver: driver);
+
+        var result = await membership.TickAsync([], ct);
+
+        result.IsSuccess.Should().BeFalse("лидер не заменяется; повтор следующим тиком");
+        gateway.MemberRemoveCalls.Should().BeEmpty();
+        driver.Removed.Should().BeEmpty();
+        gateway.Store[EtcdDomainKeys.StateKey(1)].Should().Be($"\"{ManagedNodeStates.Provisioning}\"");
+    }
+
+    [Theory]
+    [InlineData("ensure")]
+    [InlineData("delivery")]
+    public async Task Rollback_AfterProvisioningFailure_KeepsTombstone_NextAddGetsNextK(string failure)
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var gateway = new RecordingGateway { LeaderId = 1 };
+        gateway.Members.Add(ExternalSeed());
+        gateway.Store[EtcdDomainKeys.ConfigKey] = EtcdConfigJson.Serialize(1, 1);
+        var driver = new RunningDriver();
+        var delivery = new RecordingDelivery();
+        if (failure == "ensure")
+            driver.EnsureOverride = _ => Result.Failed(new ApplicationException("ensure failed"));
+        else
+            delivery.Fail = true;
+        var membership = NewMembership(gateway, delivery, driver);
+
+        var first = await membership.TickAsync([], ct);
+
+        first.IsSuccess.Should().BeFalse("терминальный отказ контейнера/пароля → откат члена");
+        gateway.MemberRemoveCalls.Should().ContainSingle()
+            .Which.Should().Be((LeaderUrl, 101UL));
+        driver.Removed.Should().ContainSingle().Which.Should().Be((1, true));
+        gateway.Store[EtcdDomainKeys.StateKey(1)].Should().Be($"\"{ManagedNodeStates.Removing}\"");
+        gateway.Store.ContainsKey(EtcdDomainKeys.PlacedOnKey(1)).Should().BeTrue("placed_on сохраняется до следующего k");
+
+        driver.EnsureOverride = null;
+        delivery.Fail = false;
+        var addCallsBefore = gateway.MemberAddCalls.Count;
+        var second = await membership.TickAsync([], ct);
+
+        second.IsSuccess.Should().BeTrue(second.Error?.Message);
+        gateway.MemberAddCalls.Should().HaveCount(addCallsBefore + 1);
+        gateway.MemberAddCalls[^1].PeerUrls.Should().ContainSingle().Which.Should().Be("http://etcd-node-2:2380");
+        gateway.Store[EtcdDomainKeys.StateKey(2)].Should().Be($"\"{ManagedNodeStates.Running}\"");
+    }
+
+    private void SetupDeadMember(
+        RecordingGateway gateway, out ManagedMember member,
+        Func<string, ulong, Result>? removeOverride = null)
+    {
+        gateway.LeaderId = 1;
+        gateway.Members.Add(ExternalSeed());
+        gateway.Members.Add(Managed(1, 2));
+        gateway.Store[EtcdDomainKeys.ConfigKey] = EtcdConfigJson.Serialize(1, 1);
+        gateway.Store[EtcdDomainKeys.StateKey(1)] = $"\"{ManagedNodeStates.Running}\"";
+        gateway.Store[EtcdDomainKeys.PlacedOnKey(1)] = "\"local\"";
+        gateway.MemberRemoveOverride = removeOverride;
+        member = new ManagedMember(1, Managed(1, 2));
+    }
+
+    [Fact]
+    public async Task Remove_MemberNotFound_StillRemovesContainerVolumesAndKeepsTombstone()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var gateway = new RecordingGateway();
+        var driver = new RunningDriver();
+        SetupDeadMember(gateway, out var member,
+            (_, _) => Result.Failed(new EtcdHttpException(LeaderUrl, 400, "etcdserver: member not found")));
+        var membership = NewMembership(gateway, driver: driver);
+        var now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+
+        var result = await membership.TickAsync([StoppedFact(member, now - 300)], ct);
+
+        result.IsSuccess.Should().BeTrue(result.Error?.Message);
+        driver.Removed.Should().ContainSingle().Which.Should().Be((1, true));
+        gateway.MemberRemoveCalls.Should().ContainSingle().Which.Should().Be((LeaderUrl, 2UL));
+        gateway.Store[EtcdDomainKeys.StateKey(1)].Should().Be($"\"{ManagedNodeStates.Removing}\"");
+    }
+
+    [Fact]
+    public async Task Remove_MemberRemoveTransient_ReturnsFailedWithoutRemovingResources()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var gateway = new RecordingGateway();
+        var driver = new RunningDriver();
+        SetupDeadMember(gateway, out var member,
+            (_, _) => Result.Failed(new EtcdUnreachableException("leader unavailable")));
+        var membership = NewMembership(gateway, driver: driver);
+        var now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+
+        var result = await membership.TickAsync([StoppedFact(member, now - 300)], ct);
+
+        result.IsSuccess.Should().BeFalse();
+        driver.Removed.Should().BeEmpty("transient remove не трогает контейнер/тома");
+        gateway.MemberRemoveCalls.Should().ContainSingle().Which.Should().Be((LeaderUrl, 2UL));
+        gateway.Store[EtcdDomainKeys.StateKey(1)].Should().Be($"\"{ManagedNodeStates.Running}\"");
+    }
+
+    [Theory]
+    [InlineData(408)]
+    [InlineData(429)]
+    [InlineData(503)]
+    public async Task Remove_MemberRemoveTransientStatus_ReturnsFailedWithoutRemovingResources(int status)
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var gateway = new RecordingGateway();
+        var driver = new RunningDriver();
+        SetupDeadMember(gateway, out var member,
+            (_, _) => Result.Failed(new EtcdHttpException(LeaderUrl, status, "etcdserver: transient")));
+        var membership = NewMembership(gateway, driver: driver);
+        var now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+
+        var result = await membership.TickAsync([StoppedFact(member, now - 300)], ct);
+
+        result.IsSuccess.Should().BeFalse();
+        driver.Removed.Should().BeEmpty();
+        gateway.MemberRemoveCalls.Should().ContainSingle().Which.Should().Be((LeaderUrl, 2UL));
+        gateway.Store[EtcdDomainKeys.StateKey(1)].Should().Be($"\"{ManagedNodeStates.Running}\"");
+    }
+
+    [Fact]
+    public async Task Remove_MemberRemovePermanent_ReturnsFailedWithoutRemovingResources()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var gateway = new RecordingGateway();
+        var driver = new RunningDriver();
+        SetupDeadMember(gateway, out var member,
+            (_, _) => Result.Failed(new EtcdHttpException(LeaderUrl, 403, "etcdserver: permission denied")));
+        var membership = NewMembership(gateway, driver: driver);
+        var now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+
+        var result = await membership.TickAsync([StoppedFact(member, now - 300)], ct);
+
+        result.IsSuccess.Should().BeFalse();
+        driver.Removed.Should().BeEmpty();
+        gateway.MemberRemoveCalls.Should().ContainSingle().Which.Should().Be((LeaderUrl, 2UL));
+        gateway.Store[EtcdDomainKeys.StateKey(1)].Should().Be($"\"{ManagedNodeStates.Running}\"");
+        gateway.Store[EtcdDomainKeys.PlacedOnKey(1)].Should().Be("\"local\"");
+    }
+
+    [Fact]
+    public async Task Promote_MemberVanished_RollsBackToTombstone()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var gateway = new RecordingGateway();
+        SeedProvisioningLearner(gateway, leaderId: 1);
+        gateway.Members.Add(ExternalSeed());
+        gateway.Members.Add(Managed(1, 2, learner: true));
+        var driver = new RunningDriver();
+        var delivery = new RecordingDelivery
+        {
+            OnDeliver = () => gateway.Members.RemoveAll(m => m.Id == 2),
+        };
+        var membership = NewMembership(gateway, delivery, driver);
+
+        var result = await membership.TickAsync([], ct);
+
+        result.IsSuccess.Should().BeTrue(result.Error?.Message);
+        gateway.MemberRemoveCalls.Should().ContainSingle().Which.Should().Be((LeaderUrl, 2UL));
+        driver.Removed.Should().ContainSingle().Which.Should().Be((1, true));
+        gateway.Store[EtcdDomainKeys.StateKey(1)].Should().Be($"\"{ManagedNodeStates.Removing}\"");
+        gateway.MemberAddCalls.Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task Resume_ProvisioningVotingNonLeader_StoppedContainer_Replaced()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var gateway = new RecordingGateway();
+        SeedProvisioningLearner(gateway, leaderId: 1);
+        gateway.Members.Add(ExternalSeed());
+        gateway.Members.Add(Managed(1, 2)); // voting, не лидер
+        var driver = new RunningDriver
+        {
+            InspectOverride = _ => Result<EtcdNodeInspection?>.Success(new EtcdNodeInspection("local", Running: false)),
+        };
+        var membership = NewMembership(gateway, driver: driver);
+
+        var first = await membership.TickAsync([], ct);
+
+        first.IsSuccess.Should().BeTrue(first.Error?.Message);
+        gateway.MemberRemoveCalls.Should().ContainSingle().Which.Should().Be((LeaderUrl, 2UL));
+        driver.Removed.Should().ContainSingle().Which.Should().Be((1, true));
+        gateway.Store[EtcdDomainKeys.StateKey(1)].Should().Be($"\"{ManagedNodeStates.Removing}\"");
+
+        var second = await membership.TickAsync([], ct);
+
+        second.IsSuccess.Should().BeTrue(second.Error?.Message);
+        gateway.MemberAddCalls.Should().ContainSingle()
+            .Which.PeerUrls.Should().ContainSingle().Which.Should().Be("http://etcd-node-2:2380");
+        gateway.Store[EtcdDomainKeys.StateKey(2)].Should().Be($"\"{ManagedNodeStates.Running}\"");
+        driver.Ensured.Should().OnlyContain(s => s.K == 2, "EnsureNodeAsync для старого k=1 не вызывался");
     }
 }

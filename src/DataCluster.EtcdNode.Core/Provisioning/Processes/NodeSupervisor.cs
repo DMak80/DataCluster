@@ -7,18 +7,17 @@ namespace DataCluster.EtcdNode.Core.Provisioning.Processes;
 
 /// <summary>Надзор managed-узлов (arch/etcdnode/06-node-supervision.md): health-пробы
 /// клиентской грани (интервал HealthIntervalSec), трек ПЕРВОГО наблюдения
-/// проблемы члена (unstarted ИЛИ health-молчание — метка для
-/// DetectDeadReplacement; восстановление — сброс), state=UNREACHABLE при
-/// молчании свыше NodeDeadSec; один repair-шаг за тик (контейнер отсутствует
-/// → пересоздание с закреплённым портом; расхождение client-порта →
-/// remove+recreate, volume жив); orphan-cleanup — объекты etcd-node-* без
-/// члена в составе. Слепая docker-проба — никаких действий.</summary>
+/// проблемы члена (health-молчание — метка для DetectDeadReplacement;
+/// восстановление — сброс), state=UNREACHABLE при молчании свыше NodeDeadSec;
+/// docker-инспект даёт положительный факт остановки/отсутствия контейнера;
+/// полная замена выполняется MembershipProcess, supervisor только наблюдает
+/// и ведёт orphan-cleanup (объекты etcd-node-* без члена в составе).
+/// Слепая docker-проба — никаких действий и никаких фактов.</summary>
 public sealed class NodeSupervisor(
     IEtcdGateway gateway,
     string[] endpoints,
     EtcdWorkJournal journal,
     IEtcdNodeDriver driver,
-    EtcdNodeProvisioner provisioner,
     ClaimStore claims,
     EtcdProvisioningOptions options,
     TimeProvider clock)
@@ -78,78 +77,34 @@ public sealed class NodeSupervisor(
                 _problemSince[m.K] = since;
             }
 
-            // Окружение: контейнер узла отсутствует/не running?
+            // Положительный docker-факт: контейнер остановлен/отсутствует?
+            // Слепая инспекция (Failed) — факта нет, замена не запускается.
             var inspect = await driver.InspectNodeAsync(m.K, ct);
-            var environmentMissing = !inspect.IsSuccess || inspect.Value is not { Running: true };
+            if (!inspect.IsSuccess)
+                return Result<IReadOnlyList<ManagedDeadFact>>.Failed(inspect.Error!);
+            var containerNotRunning = inspect.Value is not { Running: true };
 
             if (now - since > options.NodeDeadSec
                 && nodeByK.TryGetValue(m.K, out var node2)
                 && node2.State is ManagedNodeStates.Running or ManagedNodeStates.Unreachable)
                 await PutStateAsync(m.K, ManagedNodeStates.Unreachable, ct);
 
-            facts.Add(new ManagedDeadFact(m, since, environmentMissing));
+            facts.Add(new ManagedDeadFact(
+                m, since, EnvironmentMissing: containerNotRunning,
+                ContainerNotRunning: containerNotRunning, DockerInspectionSucceeded: true));
             progress?.Mark();
         }
 
         return Result<IReadOnlyList<ManagedDeadFact>>.Success(facts);
     }
 
-    /// <summary>Repair (один шаг за тик): заявленный узел без живого контейнера
-    /// — пересоздание (volume жив); размещение — факт inspect, отсутствие
-    /// docker-объекта — конфигурация Plain.</summary>
-    public async Task<Result> RepairAsync(
-        IReadOnlyList<EtcdNodesParser.ManagedNodeState> nodes,
-        CancellationToken ct)
-    {
-        // Состав перечитывается НА МОМЕНТ решения (как OrphanCleanupAsync):
-        // снимок начала тика устаревает, если доводка ЭТОГО же тика вывела
-        // члена (перебор/замена) — repair по старому списку «воскрешал» узел
-        // (state-ключ + контейнер выведенного члена). Узел без члена не
-        // трогаем — мусорщик снесёт (идемпотентность по факту, arch/etcdnode/06-node-supervision.md §3).
-        var members = await MemberListFailoverAsync(ct);
-        if (!members.IsSuccess)
-            return Result.Failed(members.Error!);
-        var (managed, _) = EtcdContourMembers.Build(members.Value);
-        var managedKs = managed.Select(m => m.K).ToHashSet();
-
-        foreach (var node in nodes)
-        {
-            if (node.State is not (ManagedNodeStates.Running or ManagedNodeStates.Unreachable))
-                continue;
-            if (!managedKs.Contains(node.K))
-                continue;
-
-            var inspect = await driver.InspectNodeAsync(node.K, ct);
-            if (!inspect.IsSuccess)
-                return Result.Failed(inspect.Error!);
-            if (inspect.Value is { Running: true })
-                continue; // жив — ничего не делаем
-            var placedOn = inspect.Value?.PlacedOn;
-
-            await PutStateAsync(node.K, ManagedNodeStates.Provisioning, ct);
-            var initialCluster = EtcdNodeSpecBuilder.InitialCluster(members.Value, node.K);
-            var (hasMaterial, cmd, env) = EtcdNodeSpecBuilder.Build(node.K, options, initialCluster);
-            if (!hasMaterial)
-                return Result.Failed(new InvalidOperationException(
-                    $"API TLS material is not available for etcd-node-{node.K} — retry next tick"));
-            var spec = new EtcdNodeSpec(
-                node.K, placedOn ?? options.PlainHost, options.Image, cmd, env, options.Network);
-            var ensured = await provisioner.EnsureNodeAsync(spec, ct);
-            if (!ensured.IsSuccess)
-                return Result.Failed(ensured.Error!);
-            await PutStateAsync(node.K, ManagedNodeStates.Running, ct);
-            return Result.Success(); // один repair-шаг за тик
-        }
-
-        return Result.Success();
-    }
-
     /// <summary>Orphan-cleanup: объекты etcd-node-* (label воркера), чей номер
-    /// не имеет члена в составе — контейнер/сервис + том сносятся. Состав
-    /// перечитывается НА МОМЕНТ решения: снимок начала тика устаревает, если
-    /// доводка этого же тика добавила члена (свежеподнятый узел сносился как
-    /// сирота — bootstrap-дедлок кворума); нечитаемый состав — мусорщик
-    /// молчит (снос без факта небезопасен).</summary>
+    /// не имеет члена в составе — контейнер/сервис + только атрибутированные
+    /// тома сносятся драйвером (RemoveNodeAsync). Состав перечитывается
+    /// НА МОМЕНТ решения: снимок начала тика устаревает, если доводка этого же
+    /// тика добавила члена (свежеподнятый узел сносился как сирота —
+    /// bootstrap-дедлок кворума); нечитаемый состав — мусорщик молчит
+    /// (снос без факта небезопасен).</summary>
     public async Task<Result> OrphanCleanupAsync(CancellationToken ct)
     {
         var objects = await driver.ListNodeObjectsAsync(ct);
@@ -168,9 +123,11 @@ public sealed class NodeSupervisor(
         var managedKs = fresh.Select(m => m.K).ToHashSet();
         foreach (var name in nodeObjects)
         {
-            // etcd-node-<k> | etcd-node-<k>-data
+            // etcd-node-<k> | etcd-node-<k>-data | etcd-node-<k>-snapshots
             var suffix = name["etcd-node-".Length..];
-            var kPart = suffix.EndsWith("-data", StringComparison.Ordinal) ? suffix[..^5] : suffix;
+            var kPart = suffix.EndsWith("-data", StringComparison.Ordinal)
+                ? suffix[..^5]
+                : suffix.EndsWith("-snapshots", StringComparison.Ordinal) ? suffix[..^10] : suffix;
             if (!int.TryParse(kPart, out var k) || k <= 0 || managedKs.Contains(k))
                 continue;
             await journal.WriteAsync("membership", "orphan-cleanup", claims.InstanceId, null, ct);
