@@ -50,8 +50,14 @@ public sealed class EtcdNodeLiveLeaderEnvironment : IAsyncLifetime
     private IContainer? _node2;
     private IContainer? _node3;
     private IContainer? _ownS3;
+    private bool _failed;
 
     private readonly HttpClient _http = new() { Timeout = TimeSpan.FromSeconds(10) };
+
+    // При падении живого сценария teardown сохраняет контейнеры/тома/сеть для
+    // разбора, сняв телеметрию; destructive cleanup после successful-пути не
+    // выполняется.
+    public void MarkFailed() => _failed = true;
 
     // Динамический: после рестарта контейнера (политика unless-stopped) Docker
     // Desktop может выдать новые host-порты — читаем фактический маппинг каждый раз.
@@ -345,7 +351,7 @@ public sealed class EtcdNodeLiveLeaderEnvironment : IAsyncLifetime
 
     public async ValueTask DisposeAsync()
     {
-        if (_node1 is not null && _node2 is not null && _node3 is not null)
+        if (!_failed && _node1 is not null && _node2 is not null && _node3 is not null)
         {
             await Gateway.DeleteAsync(Endpoint, "/etcd/", prefix: true, CancellationToken.None);
             await Gateway.DeleteAsync(Endpoint, "/settings/", prefix: true, CancellationToken.None);
@@ -373,6 +379,8 @@ public sealed class EtcdNodeLiveLeaderEnvironment : IAsyncLifetime
         }
 
         _http.Dispose();
+        if (_failed)
+            return;
         if (_node1 is { } node1) await node1.DisposeAsync();
         if (_node2 is { } node2) await node2.DisposeAsync();
         if (_node3 is { } node3) await node3.DisposeAsync();
