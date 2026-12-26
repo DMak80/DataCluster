@@ -12,7 +12,9 @@ Worktree/ветка: `.worktrees/feat-s3worker-stage-12` / `feat-s3worker-stage-
 - [x] Правки плана тем же автором (`s12-plan-writing`, 321 строка): закрыты N1–N11.
 - [x] Повторное полное ревью плана НОВЫМ субагентом `s12-plan-review-2`: «правки нужны, блокеров нет», Критично 0 / Высокая 1 / Средняя 2 / Низкая 1 (N2 частично, N12–N14).
 - [x] План принят через планера `s12-planner`: `review.md` «принимается», N1–N14 закрыты, 0 замечаний (`logs/plan-accepted-check.log`).
-- [ ] Задача 1: канон `arch/adminpanel/**` (`s12-task1-canon` записал шаги 1–6, обрыв перед шагом 7; `task-1-log.md`) + ревью канона (`s12-task1-review`, запущен).
+- [x] Задача 1: канон `arch/adminpanel/**` (`s12-task1-canon` шаги 1–6, обрыв перед шагом 7; `task-1-log.md`) + ревью канона (`s12-task1-review` — «принимается», 0 замечаний). Закоммичено `9348847`.
+- [ ] Задача 4: SPA (`s12-task4-frontend` — TDD: красный `Cannot find module './workerManagement'`, зелёный `npm run test` 13 passed / `typecheck` / `build` EXIT=0; по ревью исправлены N1–N3, повторно 13 passed/typecheck/build EXIT=0; `task-4-log.md`) + повторное ревью (`s12-task4-review`, запущено).
+- [ ] Задача 2: Core + Etcd + unit TDD (`s12-task2-channel1`: базовый 160 → красный `CS0246` → зелёный build 0 Warning/0 Error → `Passed: 168, Failed: 0, Skipped: 0`; NuGet-кэш вынесен в `/tmp/datacluster-s12-task2-nuget/` из-за отказа прав на `~/.local/share/NuGet/http-cache`; `task-2-log.md`) + ревью (`s12-task2-review`, запущено).
 - [ ] Канон `arch/adminpanel/**` своей части (spec-first, А2).
 - [ ] Код и тесты (TDD).
 - [ ] Ревью кода/канона (`review.md`), правки до чисто.
@@ -27,6 +29,7 @@ Worktree/ветка: `.worktrees/feat-s3worker-stage-12` / `feat-s3worker-stage-
 ## Координация слотов
 
 - Запрошен слот до первого тяжёлого прогона; ответ главного лида: слот сейчас свободен, этап 5 на планировании, но заранее не резервируется — перед первым тяжёлым прогоном написать повторно и дождаться подтверждения на тот момент, затем строго по одной тяжёлой команде в момент времени (зачистка и телеметрия).
+- 2026-12-26, перед задачей 2: слот подтверждён главным лидом для сборки и последующих гейтов этапа 12 (этап 5 на приёмке плана, тяжёлых прогонов нет); перед `DataCluster.E2ePrepare` и интеграционными сериями — повторный запрос подтверждения.
 
 ## Субагенты (идентификаторы)
 
@@ -37,7 +40,12 @@ Worktree/ветка: `.worktrees/feat-s3worker-stage-12` / `feat-s3worker-stage-
 | s12-plan-review-2 | повторное полное ревью плана | stage-12-lead/s12-plan-review-2 | завершён, правки нужны |
 | s12-planner | планер: принятие плана | stage-12-lead/s12-planner | завершён, план принят |
 | s12-task1-canon | задача 1: канон AdminPanel | stage-12-lead/s12-task1-canon | шаги 1–6 записаны, обрыв захода |
-| s12-task1-review | ревью канона задачи 1 | stage-12-lead/s12-task1-review | запущен |
+| s12-task1-review | ревью канона задачи 1 | stage-12-lead/s12-task1-review | завершён, «принимается» 0 замечаний |
+| s12-task4-frontend | задача 4: SPA | stage-12-lead/s12-task4-frontend | завершён, TDD зелёный |
+| s12-task2-channel1 | задача 2: клиент канала 1 | stage-12-lead/s12-task2-channel1 | запущен |
+| s12-task4-review | ревью кода задачи 4 | stage-12-lead/s12-task4-review | запущен |
+| s12-task2-review | ревью кода задачи 2 | stage-12-lead/s12-task2-review | завершён, 1 Средняя (N1), отчёт `review-task2.md` |
+| s12-task4-review | ревью кода задачи 4 | stage-12-lead/s12-task4-review | завершён, 2 Средние + 1 Низкая (N1–N3), отчёт `review.md` |
 
 ## Команды (task_id)
 

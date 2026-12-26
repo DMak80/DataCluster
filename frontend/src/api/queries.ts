@@ -1,6 +1,16 @@
 import { useQuery } from '@tanstack/react-query';
 import { apiFetch } from './client';
-import type { AlertDto, EtcdDto, OverviewDto, WorkersViewDto } from './dto';
+import type {
+  ActiveWorkerAddressesResponseDto,
+  AlertDto,
+  EtcdDto,
+  OverviewDto,
+  WorkerAddressesResponseDto,
+  WorkerCountResponseDto,
+  WorkerServerCertResponseDto,
+  WorkerType,
+  WorkersViewDto,
+} from './dto';
 import { usePollingMs } from '../polling/PollingContext';
 
 export function useOverview() {
@@ -57,4 +67,33 @@ export async function putEtcdConfig(nodes: number): Promise<{ nodes: number }> {
 
 export async function effectiveConfig(): Promise<unknown> {
   return apiFetch<unknown>('/api/workers/etcdnode/effective-config');
+}
+
+export async function putWorkerCount(type: WorkerType, count: number): Promise<WorkerCountResponseDto> {
+  return apiFetch<WorkerCountResponseDto>(`/api/workers/${encodeURIComponent(type)}/count`, {
+    method: 'PUT',
+    body: { count },
+  });
+}
+
+export async function getWorkerAddresses(type: WorkerType): Promise<WorkerAddressesResponseDto> {
+  return apiFetch<WorkerAddressesResponseDto>(`/api/workers/${encodeURIComponent(type)}`);
+}
+
+export async function getActiveWorkerAddresses(
+  type: WorkerType,
+): Promise<ActiveWorkerAddressesResponseDto> {
+  return apiFetch<ActiveWorkerAddressesResponseDto>(
+    `/api/workers/${encodeURIComponent(type)}/active-addresses`,
+  );
+}
+
+export async function getWorkerServerCert(type: WorkerType): Promise<WorkerServerCertResponseDto> {
+  return apiFetch<WorkerServerCertResponseDto>(`/api/workers/${encodeURIComponent(type)}/server-cert`);
+}
+
+export async function postWorkerServerCert(type: WorkerType): Promise<WorkerServerCertResponseDto> {
+  return apiFetch<WorkerServerCertResponseDto>(`/api/workers/${encodeURIComponent(type)}/server-cert`, {
+    method: 'POST',
+  });
 }
