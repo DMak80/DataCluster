@@ -8,14 +8,16 @@ namespace DataCluster.EtcdNode.Core;
 public static class PulseKeys
 {
     /// <summary>Ключ — пульс: префикс /service/ (Patroni-DCS: leader,
-    /// members, sync, initialize, config), мастер-ключ HA-контура
+    /// members, sync, initialize, config), префикс /workers/coordination/
+    /// (координационные отметки живости воркеров), мастер-ключ HA-контура
     /// /clusters/&lt;C&gt;/shards/&lt;X&gt;/master ЛИБО служебные ключи домена
     /// агента: /etcd/leader, префиксы /etcd/instances/, /etcd/api/ и ключ
     /// /etcd/snapshots (состояние самой выгрузки; иначе собственный статус-put
     /// экспортёра давал бы вечные внеочередные слепки). /etcd/config,
-    /// /etcd/nodes/*, /etcd/work — НЕ пульсы.</summary>
+    /// /etcd/nodes/*, /etcd/work, /workers/counts/* — НЕ пульсы.</summary>
     public static bool IsPulse(string key)
         => key.StartsWith("/service/", StringComparison.Ordinal)
+           || key.StartsWith("/workers/coordination/", StringComparison.Ordinal)
            || key == "/etcd/leader"
            || key.StartsWith("/etcd/instances/", StringComparison.Ordinal)
            || key.StartsWith("/etcd/api/", StringComparison.Ordinal)

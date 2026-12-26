@@ -50,6 +50,38 @@ public class PulseKeysTests
         PulseKeys.IsPulse("/etcd/api/node1").Should().BeTrue();
     }
 
+    [Fact]
+    public void WorkerCoordinationHeartbeats_ArePulses_ButWorkerCounts_IsImportant()
+    {
+        // Arrange: отметки живости воркеров (процесс J и POST /api/s3worker/heartbeat)
+        // и рабочий ключ ветки «тип + количество»
+        var etcdHeartbeat = "/workers/coordination/etcdnode/heartbeats/node1";
+        var s3Heartbeat = "/workers/coordination/s3worker/heartbeats/w1";
+        var countsKey = "/workers/counts/s3worker";
+
+        // Act + Assert: отметки — пульсы, рабочий ключ — не пульс
+        PulseKeys.IsPulse(etcdHeartbeat).Should().BeTrue();
+        PulseKeys.IsPulse(s3Heartbeat).Should().BeTrue();
+        PulseKeys.IsPulse(countsKey).Should().BeFalse();
+
+        // Перезапись только отметок не триггерит внеочередной DR-слепок,
+        // появление рабочего ключа — триггерит
+        var baseline = new Dictionary<string, long>
+        {
+            [etcdHeartbeat] = 1,
+            [s3Heartbeat] = 1,
+        };
+        var pulsesOnly = new Dictionary<string, long>
+        {
+            [etcdHeartbeat] = 2,
+            [s3Heartbeat] = 3,
+        };
+        var withCounts = new Dictionary<string, long>(pulsesOnly) { [countsKey] = 1 };
+
+        ChangeMapDiff.IsImportant(baseline, pulsesOnly).Should().BeFalse();
+        ChangeMapDiff.IsImportant(baseline, withCounts).Should().BeTrue();
+    }
+
     [Theory]
     [InlineData("/clusters/shop/shards/s1/routing")]
     [InlineData("/service")]

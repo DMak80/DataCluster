@@ -126,6 +126,7 @@ S3 — потоковая запись из файла (без чтения фа
   | префикс `/service/` | Patroni-DCS (leader, members, sync, initialize, config) | каждые loop_wait ≈ 1–2 с |
   | `/clusters/<C>/shards/<X>/master` | мастер-ключ HA: Patroni-callback, демон master-lease ноды, MasterKeyReconciler | lease-put каждые 1–2 с |
   | `/etcd/leader`, префиксы `/etcd/instances/`, `/etcd/api/`, ключ `/etcd/snapshots` | сам агент EtcdNode (единый лидер-клейм, живость агентов, дискавери API, статус выгрузки) | по событиям тика/выгрузки; lease-обновления |
+  | префикс `/workers/coordination/` | [00-etcd-contract.md](00-etcd-contract.md) §1 | по тику/отметкам живости |
 
   Обоснование: это временные метки живости/указатели работающих сервисов;
   после восстановления из слепка они не актуальны (сервисы перепишут их

@@ -31,6 +31,7 @@ public sealed class EtcdNodeOptions
     public ThresholdsOptions Thresholds { get; set; } = new();
     public LoopsOptions Loops { get; set; } = new();
     public SnapshotOptions Snapshots { get; set; } = new();
+    public WorkerLivenessOptions Workers { get; set; } = new();
     public DockerOptions Docker { get; set; } = new();
     public ServiceCatalog Services { get; set; } = ServiceCatalogParser.Parse(SettingsDocument.Empty);
     public ApiOptions Api { get; set; } = new();
@@ -112,6 +113,12 @@ public sealed class SnapshotOptions
     public int MaintenanceIntervalMin { get; set; } = 60;
 }
 
+public sealed class WorkerLivenessOptions
+{
+    public int ActiveSec { get; set; } = 30;
+    public int UnreachableSec { get; set; } = 90;
+}
+
 public static class EtcdNodeEnv
 {
     public static EtcdNodeOptions Load(Func<string, string?>? getenv = null, string? s3CaPemPath = null)
@@ -172,6 +179,11 @@ public static class EtcdNodeEnv
                 RetentionFiles = Int(getenv, "ETCDNODE_SNAPSHOTS__RETENTION_FILES", 3),
                 RetentionObjects = Int(getenv, "ETCDNODE_SNAPSHOTS__RETENTION_OBJECTS", 3),
                 MaintenanceIntervalMin = Int(getenv, "ETCDNODE_SNAPSHOTS__MAINTENANCE_INTERVAL_MIN", 60),
+            },
+            Workers = new WorkerLivenessOptions
+            {
+                ActiveSec = Int(getenv, "ETCDNODE_WORKERS__ACTIVE_SEC", 30),
+                UnreachableSec = Int(getenv, "ETCDNODE_WORKERS__UNREACHABLE_SEC", 90),
             },
             Docker = new DockerOptions
             {
@@ -253,6 +265,8 @@ public static class EtcdNodeEnv
             ["ETCDNODE_SNAPSHOTS__RETENTION_FILES"] = o.Snapshots.RetentionFiles.ToString(),
             ["ETCDNODE_SNAPSHOTS__RETENTION_OBJECTS"] = o.Snapshots.RetentionObjects.ToString(),
             ["ETCDNODE_SNAPSHOTS__MAINTENANCE_INTERVAL_MIN"] = o.Snapshots.MaintenanceIntervalMin.ToString(),
+            ["ETCDNODE_WORKERS__ACTIVE_SEC"] = o.Workers.ActiveSec.ToString(),
+            ["ETCDNODE_WORKERS__UNREACHABLE_SEC"] = o.Workers.UnreachableSec.ToString(),
         };
         for (var i = 0; i < o.Docker.Hosts.Length; i++)
         {
@@ -429,6 +443,10 @@ public static class EtcdNodeEnv
         sn.RetentionObjects = d.GetInt(DataCluster.EtcdNode.Core.Etcd.SettingsKeys.SnapshotsRetentionObjects) ?? sn.RetentionObjects;
         sn.MaintenanceIntervalMin = d.GetInt(DataCluster.EtcdNode.Core.Etcd.SettingsKeys.SnapshotsMaintenanceIntervalMin) ?? sn.MaintenanceIntervalMin;
 
+        var w = o.Workers;
+        w.ActiveSec = d.GetInt(S.WorkersActiveSec) ?? w.ActiveSec;
+        w.UnreachableSec = d.GetInt(S.WorkersUnreachableSec) ?? w.UnreachableSec;
+
         if (d.GetString(S.DockerNetwork) is { Length: > 0 } network) o.Docker.Network = network;
         if (d.GetString(S.DockerImage) is { Length: > 0 } image) o.Docker.Images.EtcdNode = image;
         // /settings/mode читается, но не применяется: топология Plain/Swarm —
@@ -513,6 +531,11 @@ public static class EtcdNodeEnv
             RetentionObjects = o.Snapshots.RetentionObjects,
             MaintenanceIntervalMin = o.Snapshots.MaintenanceIntervalMin,
         },
+        Workers = new WorkerLivenessOptions
+        {
+            ActiveSec = o.Workers.ActiveSec,
+            UnreachableSec = o.Workers.UnreachableSec,
+        },
         Services = o.Services,
         Docker = new DockerOptions
         {
@@ -593,6 +616,8 @@ public static class EtcdNodeEnv
             [S.SnapshotsRetentionFiles] = o.Snapshots.RetentionFiles.ToString(),
             [S.SnapshotsRetentionObjects] = o.Snapshots.RetentionObjects.ToString(),
             [S.SnapshotsMaintenanceIntervalMin] = o.Snapshots.MaintenanceIntervalMin.ToString(),
+            [S.WorkersActiveSec] = o.Workers.ActiveSec.ToString(),
+            [S.WorkersUnreachableSec] = o.Workers.UnreachableSec.ToString(),
         };
         for (var i = 0; i < o.Docker.Hosts.Length; i++)
         {

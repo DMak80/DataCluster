@@ -16,20 +16,22 @@ internal sealed record LeaderFacts(
 
 /// <summary>Фазовые делегаты лидерского тика: наблюдение, состав, надзор,
 /// доставка пароля членам (g §3), затем завершающая цепочка сертов и сервисов
-/// (arch/etcdnode/08-operability.md §1).</summary>
+/// и формирование отметок воркеров процессом J
+/// (arch/etcdnode/08-operability.md §1, processes/j-worker-coordination.md §1).</summary>
 internal sealed record LeaderTickPhases(
     Func<CancellationToken, Task<Result<LeaderFacts>>> Facts,
     Func<LeaderFacts, CancellationToken, Task<Result>> Membership,
     Func<LeaderFacts, CancellationToken, Task<Result>> Supervisor,
     Func<LeaderFacts, CancellationToken, Task<Result>> Password,
     Func<CancellationToken, Task<Result>> ApiTls,
-    Func<CancellationToken, Task<Result>> Services);
+    Func<CancellationToken, Task<Result>> Services,
+    Func<CancellationToken, Task<Result>> Coordination);
 
-/// <summary>Исполнение лидерского тика под единым клеймом. ApiTls и Services —
-/// завершающая цепочка одного тика, но перед каждым её шагом работает один и
-/// тот же cancellation-гейт: упакованная в Result потеря отмены прерывает
-/// цепочку. Обычные отказы накапливаются; ApiTls/Services вызываются даже
-/// после отказа наблюдения/membership.</summary>
+/// <summary>Исполнение лидерского тика под единым клеймом. ApiTls, Services и
+/// Coordination — завершающая цепочка одного тика, но перед каждым её шагом
+/// работает один и тот же cancellation-гейт: упакованная в Result потеря
+/// отмены прерывает цепочку. Обычные отказы накапливаются; ApiTls/Services/
+/// Coordination вызываются даже после отказа наблюдения/membership.</summary>
 internal sealed class LeaderTick(LeaderTickPhases phases, ILogger<LeaderTick> logger)
 {
     public async Task<Result> RunAsync(CancellationToken ct)
@@ -73,6 +75,8 @@ internal sealed class LeaderTick(LeaderTickPhases phases, ILogger<LeaderTick> lo
         await RunPhaseAsync("api-tls", phases.ApiTls, ct, errors);
         ThrowIfCancellation(ct);
         await RunPhaseAsync("services", phases.Services, ct, errors);
+        ThrowIfCancellation(ct);
+        await RunPhaseAsync("coordination", phases.Coordination, ct, errors);
         ThrowIfCancellation(ct);
 
         return errors.Count == 0
