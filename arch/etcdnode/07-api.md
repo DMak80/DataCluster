@@ -10,7 +10,8 @@
 [processes/h-node-stop.md](processes/h-node-stop.md),
 [processes/i-worker-reconcile.md](processes/i-worker-reconcile.md),
 [processes/j-worker-coordination.md](processes/j-worker-coordination.md),
-[processes/k-worker-server-cert.md](processes/k-worker-server-cert.md).
+[processes/k-worker-server-cert.md](processes/k-worker-server-cert.md),
+[processes/l-etcdnode-server-cert.md](processes/l-etcdnode-server-cert.md).
 
 ## 1. Грань и аутентификация
 
@@ -28,6 +29,18 @@ discovery) обязателен — клиент аутентифицирует�
 seed, external) на `:8080`; URL — `https://<имя узла>:8080`
 (`https://<name>:8080`, `https://etcd-seed:8080`, стенд —
 `https://etcd1:8080` и т. д.).
+
+Для managed-узла до переключения на постоянный серт из локального etcd
+мTLS-грань работает на временном серте из env
+([00-etcd-contract.md](00-etcd-contract.md) §1): на нём принимаются клиентские
+сертификаты с тем же корневым CA, но из запросов, доступных по клиентскому
+сертификату, работает ИСКЛЮЧИТЕЛЬНО `POST /api/etcd/password`; остальные
+запросы по клиентскому сертификату отвергаются с HTTP 403
+([10-etcd-auth.md](10-etcd-auth.md) §5, [01-agent.md](01-agent.md) §4).
+Ограничение временного серта не распространяется
+на открытые грани без клиентского серта (`GET /healthz`, `GET /metrics`,
+`GET /api/discovery/nodes`): `/healthz` — проверка готовности узла принимать
+запросы с новым сертом ([01-agent.md](01-agent.md) §4).
 
 ## 2. Эндпоинты
 
@@ -55,8 +68,8 @@ seed, external) на `:8080`; URL — `https://<имя узла>:8080`
 | `GET /api/admin-panel/cluster/maintenance` | статус обслуживания | 200, 503 |
 | `PUT /api/admin-panel/workers/{type}/count` | `{"count":N}` → `{"type":"<type>","count":N}` | 200, 400, 404, 409, 503 |
 | `GET /api/admin-panel/workers/{type}` | `{"items":[{"instance":"<id>","address":"<url>","status":"<status>","leader":<bool>,"last_seen_unix":<int>}]}` | 200, 404, 503 |
-| `POST /api/admin-panel/workers/{type}/server-cert` | → `{"type":"<type>","generated":<bool>,"items":[{"instance":"<id>","generated":<bool>,"updated_unix":<int>}]}` | 200, 404, 503 |
-| `GET /api/admin-panel/workers/{type}/server-cert` | → `{"type":"<type>","generated":<bool>,"items":[{"instance":"<id>","generated":<bool>,"updated_unix":<int>?}]}` | 200, 404, 503 |
+| `POST /api/admin-panel/workers/{type}/server-cert` | → `{"type":"<type>","generated":<bool>,"items":[{"instance":"<id>","generated":<bool>,"updated_unix":<int>}]}`; для `type=etcdnode` — 404 от маршрутизации без проверки `/etcd/leader`, серты managed-узлов выпускает только процесс [L](processes/l-etcdnode-server-cert.md) | 200, 404, 503 (для `etcdnode` — только 404) |
+| `GET /api/admin-panel/workers/{type}/server-cert` | → `{"type":"<type>","generated":<bool>,"items":[{"instance":"<id>","generated":<bool>,"updated_unix":<int>?}]}`; для `type=etcdnode` — 404 от маршрутизации без проверки `/etcd/leader`, серты managed-узлов выпускает только процесс [L](processes/l-etcdnode-server-cert.md) | 200, 404, 503 (для `etcdnode` — только 404) |
 | `POST /api/s3worker/settings` | `{"items":[{"key":"<ключ>","value_b64":"<base64>"}]}` → `{"written":<int>}` | 200, 400, 503 |
 | `POST /api/s3worker/settings/read` | `{"prefixes":["<префикс>",…]}` → `{"items":[{"key":"<ключ>","value_b64":"<base64>","mod_revision":<int>,"version":<int>}]}` | 200, 400, 503 |
 | `POST /api/s3worker/settings/delete` | `{"prefixes":["<префикс>",…]}` → `{"deleted":<int>}` | 200, 400, 503 |
@@ -104,9 +117,13 @@ managed-узлов (по одному за тик, [05-membership.md](05-members
 
    При доводке недобора лидер добавляет learner через `member add` с полем
    `name` = `<name>` и peer-URL `http://<name>:2380` (формат —
-   [04-placement.md](04-placement.md) §2.1), а серверный серт API
-   перевыпускается с покрытием ожидаемого `<name>` ДО создания контейнера
-   нового члена ([processes/f-api-tls.md](processes/f-api-tls.md) §3).
+   [04-placement.md](04-placement.md) §2.1); до создания контейнера нового
+   члена в точке A5 лидер выпускает ключ
+   `/workers/api_tls/servers/etcdnode/<name>` процессом
+   [L](processes/l-etcdnode-server-cert.md)
+   ([processes/a-membership.md](processes/a-membership.md) A5), общий серт
+   `/workers/api_tls/etcdnode` при этом не перевыпускается
+   ([processes/f-api-tls.md](processes/f-api-tls.md) §3).
 
 ### Тела операций
 
@@ -208,6 +225,18 @@ managed-узлов (по одному за тик, [05-membership.md](05-members
   неизвестный тип; 503 — нет docker-факта атрибутированных контейнеров или
   ошибка etcd; закрытый ключ не отдаётся
   ([processes/k-worker-server-cert.md](processes/k-worker-server-cert.md) §2).
+- Для `type=etcdnode` `POST`/`GET /api/admin-panel/workers/etcdnode/server-cert`
+  возвращают 404 для обоих методов: серт на тип для `etcdnode` не выпускается,
+  маршрут/обработчик для этого типа не регистрируется
+  ([processes/enums.md](processes/enums.md) §13,
+  [processes/k-worker-server-cert.md](processes/k-worker-server-cert.md) §1–§2),
+  поэтому 404 отдаётся от маршрутизации, без проверки `/etcd/leader` (не 503
+  при отсутствии лидера); серты managed-узлов выпускает только автоматически
+  процесс [L](processes/l-etcdnode-server-cert.md), без инициации панелью.
+  `GET /api/admin-panel/workers/etcdnode` (координация) и
+  `PUT /api/admin-panel/workers/etcdnode/count` (отображение на `/etcd/config`)
+  сохраняются без изменений ([processes/enums.md](processes/enums.md) §9,
+  [00-etcd-contract.md](00-etcd-contract.md) §6.2).
 - `POST /api/s3worker/settings`: тело
   `{"items":[{"key":"<ключ>","value_b64":"<base64>"}]}`; непустой массив,
   каждый `key` с ведущим `/` в пределах `/s3/clusters/` или `/s3worker/`,
@@ -261,25 +290,44 @@ managed-узлов (по одному за тик, [05-membership.md](05-members
 
 ## 3. Серверный серт, клиентские серты и дискавери
 
-**Серверный серт API** — ключ `/workers/api_tls/etcdnode` (канон ключа и
-SAN-набора —
-[00-etcd-contract.md](00-etcd-contract.md) §1; пишут seed на бутстрапе и
-лидер EtcdNode при перевыпуске): каждый агент читает ключ при старте и
-поднимает грань на этом серте; клиентский CA для mTLS берётся из поля
-`client_ca_pem` того же ключа (поле опционально: ключ без него валиден —
-обратная совместимость); env-секреты
-`ETCDNODE_API_TLS_{CERT,KEY,CLIENT_CA}` — бутстрап-фолбэк при отсутствии
-ключа/поля. Серт — материал входящей грани: исходящие коммуникации агента
-(etcd, docker, S3) его не используют. Применение нового серверного серта —
-`POST /api/etcd/stop` и дальнейшая Полная замена: managed — полная замена
-контейнера/томов/члена по [06-node-supervision.md](06-node-supervision.md) §5 и
+**Серверный серт API** — выбор источника по роли
+([processes/enums.md](processes/enums.md) §5,
+[processes/l-etcdnode-server-cert.md](processes/l-etcdnode-server-cert.md) §3,
+[01-agent.md](01-agent.md) §4):
+
+| Роль | Источник серверного серта |
+|---|---|
+| `managed` | постоянный серт — только `/workers/api_tls/servers/etcdnode/<ETCDNODE_NODE_NAME>` из локального etcd, без фоллбэка на общий серт `/workers/api_tls/etcdnode` и без env-фоллбэка ([00-etcd-contract.md](00-etcd-contract.md) §1, [processes/l-etcdnode-server-cert.md](processes/l-etcdnode-server-cert.md) §3); до переключения на него — временный серт из env (§1) |
+| `seed` / `external` | `/workers/api_tls/etcdnode` (как сейчас) |
+
+Серверный серт выбирается на каждом новом соединении: после чтения постоянного
+серта managed-узла из локального etcd он подставляется для новых соединений
+вместо временного env-серта, без перезапуска сервера и агента; env-серт
+забывается. Пока подставляется временный env-серт, действует 403-гейт §1;
+после подстановки постоянного серта гейт снимается и все запросы обслуживаются
+постоянным сертом ([01-agent.md](01-agent.md) §4).
+
+Общий `client_ca_pem` ключа `/workers/api_tls/etcdnode` остаётся источником
+доверия клиентов для всех ролей; env-секреты
+`ETCDNODE_API_TLS_{CERT,KEY,CLIENT_CA}` — бутстрап-фоллбэк при отсутствии
+ключа/поля для `seed`/`external` и для CA доверия ([01-agent.md](01-agent.md) §4).
+Канон ключа и SAN-наборов — [00-etcd-contract.md](00-etcd-contract.md) §1;
+общий серт пишут seed на бутстрапе и лидер EtcdNode при перевыпуске по
+[processes/f-api-tls.md](processes/f-api-tls.md) §2–§3, серт managed-узла —
+только лидер EtcdNode под `/etcd/leader`
+([processes/l-etcdnode-server-cert.md](processes/l-etcdnode-server-cert.md) §1).
+Серт — материал входящей грани: исходящие коммуникации агента (etcd, docker,
+S3) его не используют. Отпечаток постоянного серта публикуется в
+`/etcd/api/<id>` → `GET /api/discovery/nodes` только после переключения на него
+([01-agent.md](01-agent.md) §4; раздел «Дискавери»).
+Применение нового серверного серта — `POST /api/etcd/stop` и дальнейшая
+Полная замена: managed — полная замена контейнера/томов/члена по
+[06-node-supervision.md](06-node-supervision.md) §5 и
 [processes/h-node-stop.md](processes/h-node-stop.md) §3 (не подъём того же
 контейнера/члена), seed/external — владелец. Метаданные серта и
 `client_ca_pem` панель видит только через API с redaction
-   ([09-api-sections.md](09-api-sections.md) §5); `key_pem` и
-   `client_ca_key_pem` не отдаются.
-   Перевыпуск при добавлении члена выполняется до создания его контейнера и
-   покрывает ожидаемое `<name>` ([processes/f-api-tls.md](processes/f-api-tls.md) §3).
+([09-api-sections.md](09-api-sections.md) §5); `key_pem` и
+`client_ca_key_pem` не отдаются.
 
 **Клиентские серты** — ключи `/workers/api_tls/clients/<name>`
 ([00-etcd-contract.md](00-etcd-contract.md) §1): пишет только лидер EtcdNode;
@@ -295,7 +343,9 @@ SAN-набора —
 [09-api-sections.md](09-api-sections.md) §1): агрегирует lease-ключи
 `/etcd/api/<id>` (TTL 15 с;
 [00-etcd-contract.md](00-etcd-contract.md) §1; каждый агент ставит свой ключ
-при старте; `<id>` — имя узла (`<name>`, `etcd-seed`, `etcd1/2/3`)) и
+при старте, для managed — только после чтения постоянного серта и переключения
+на него ([01-agent.md](01-agent.md) §4); `<id>` — имя узла (`<name>`,
+`etcd-seed`, `etcd1/2/3`)) и
 отдаёт массив
 `[{"url":"https://etcd-node-00a3-7f3c9a21b4e60d58:8080","instance":"etcd-node-00a3-7f3c9a21b4e60d58","since_unix":0,"cert_thumbprint":"…"}]`;
 URL — из `EtcdNode:Api:AdvertiseUrl` (env `ETCDNODE_API_ADVERTISE_URL`,

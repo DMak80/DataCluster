@@ -128,6 +128,7 @@ public sealed class SnapshotRefresher(
         var nodeItems = Prefix(items, "/etcd/nodes/");
         var snapshotItems = Prefix(items, "/etcd/snapshots");
         var serverCertItems = Prefix(items, "/workers/api_tls/etcdnode");
+        var nodeServerCertItems = Prefix(items, "/workers/api_tls/servers/etcdnode/");
         var clientItems = Prefix(items, "/workers/api_tls/clients/");
         var serviceItems = Prefix(items, "/settings/services/");
         var reads = new (string Prefix, IReadOnlyList<PanelKey> Items)[]
@@ -136,6 +137,7 @@ public sealed class SnapshotRefresher(
             ("/etcd/nodes/", nodeItems),
             ("/etcd/snapshots", snapshotItems),
             ("/workers/api_tls/etcdnode", serverCertItems),
+            ("/workers/api_tls/servers/etcdnode/", nodeServerCertItems),
             ("/workers/api_tls/clients/", clientItems),
             ("/settings/services/", serviceItems),
         };
@@ -172,6 +174,15 @@ public sealed class SnapshotRefresher(
         var certErrors = new List<KeyParseError>();
         if (serverCertParsed.Error is { } serverError)
             certErrors.Add(serverError);
+        // Метаданные индивидуальных сертов managed-узлов: ключ /workers/api_tls/servers/etcdnode/<name>
+        foreach (var kv in nodeServerCertItems)
+        {
+            var parsed = WorkerCertParser.Parse(kv.Key, kv);
+            if (parsed.Cert is { } cert)
+                certs.Add(new(kv.Key["/workers/api_tls/servers/etcdnode/".Length..], cert, parsed.RawData));
+            if (parsed.Error is { } error)
+                certErrors.Add(error);
+        }
         foreach (var kv in clientItems)
         {
             var name = kv.Key[(kv.Key.LastIndexOf('/') + 1)..];

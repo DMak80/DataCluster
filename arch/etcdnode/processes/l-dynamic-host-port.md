@@ -4,7 +4,7 @@
 если `ports/<i>/host` в декларации не задан. Контракт ключей —
 [../00-etcd-contract.md](../00-etcd-contract.md) §6; сопровождение сервиса —
 [e-services.md](e-services.md) §3–§7; определения состояний и действий —
-[enums.md](enums.md) §14–§15.
+[enums.md](enums.md) §15–§16.
 
 ## 1. Исполнитель и вход
 
@@ -17,7 +17,7 @@
 
 ## 2. Состояния и переходы
 
-| Состояние (определения — [enums.md](enums.md) §14) | Условие | Действие (определения — [enums.md](enums.md) §15) | Переход |
+| Состояние (определения — [enums.md](enums.md) §15) | Условие | Действие (определения — [enums.md](enums.md) §16) | Переход |
 |---|---|---|---|
 | NOT_APPLICABLE | Во всех портах декларации `Host != null` | None | PENDING_WRITE при появлении `Host is null` в декларации |
 | PORT_UNAVAILABLE | Инспект после `create`/`start` не дал публикации с `ContainerPort == p.Container` и `HostPort > 0` (или инспект отказал) | RetryOnNextTick: лог «сервис, `host-port-inspect`, причина» без секретов; **в операции фиксации docker-мутаций нет** | На следующем тике `ServiceDecision.Decide` (при `Host is null` и `HostPort == 0`) даёт DRIFTED → `Replace` по [e-services.md](e-services.md) §4–§5; после пересоздания с `HostPort > 0` → PENDING_WRITE; NOT_APPLICABLE при появлении ключа в декларации |
@@ -27,7 +27,7 @@
 
 ## 3. Действия
 
-Полный набор значений — [enums.md](enums.md) §15 (`None`,
+Полный набор значений — [enums.md](enums.md) §16 (`None`,
 `InspectAndWrite`, `RetryOnNextTick`), условия выбора — §2 настоящего
 документа. Ни одно действие фиксации не выполняет `create`/`start`/`remove`
 (решение о `Replace` при `HostPort == 0` принимается на следующем тике

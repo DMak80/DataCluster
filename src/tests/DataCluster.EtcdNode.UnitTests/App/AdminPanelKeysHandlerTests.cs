@@ -117,6 +117,83 @@ public class AdminPanelKeysHandlerTests
     }
 
     [Fact]
+    public async Task Handle_RedactsNodeAndWorkerTypeServerCerts_KeepsPublicFields()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        // Оба префикса серверных сертов (/workers/api_tls/servers/etcdnode/<name>
+        // и /workers/api_tls/servers/<type>) редактируются по полю key_pem.
+        const string nodeKey = "/workers/api_tls/servers/etcdnode/etcd-node-00a3-7f3c9a21b4e60d58";
+        const string workerKey = "/workers/api_tls/servers/s3worker";
+        var store = Store(
+            (nodeKey,
+                "{\"cert_pem\":\"NODE-CERT\",\"key_pem\":\"SECRET-NODE-KEY\",\"updated_unix\":101,\"updated_by\":\"etcdnode\"}"),
+            (workerKey,
+                "{\"cert_pem\":\"WORKER-CERT\",\"key_pem\":\"SECRET-WORKER-KEY\",\"updated_unix\":202,\"updated_by\":\"adminpanel\"}"));
+        var fake = new FakeEtcdGateway(store) { Revision = 42, Version = 7 };
+        var handler = new AdminPanelKeysHandler(fake, AdminPanelKeyPolicy.AllowAll);
+
+        var result = await handler.HandleAsync(Req("/workers/api_tls/servers/"), ct);
+
+        result.IsSuccess.Should().BeTrue(result.Error?.Message);
+        result.Value.Items.Should().HaveCount(2);
+        result.Value.Items.Select(i => i.Key).Should().Equal(nodeKey, workerKey);
+        foreach (var item in result.Value.Items)
+        {
+            using var doc = Decode(item);
+            var root = doc.RootElement;
+            root.TryGetProperty("key_pem", out _).Should().BeFalse();
+            item.ModRevision.Should().Be(42UL);
+            item.Version.Should().Be(7UL);
+        }
+
+        using (var node = Decode(result.Value.Items[0]))
+        {
+            node.RootElement.GetProperty("cert_pem").GetString().Should().Be("NODE-CERT");
+            node.RootElement.GetProperty("updated_unix").GetInt64().Should().Be(101);
+            node.RootElement.GetProperty("updated_by").GetString().Should().Be("etcdnode");
+        }
+
+        using (var worker = Decode(result.Value.Items[1]))
+        {
+            worker.RootElement.GetProperty("cert_pem").GetString().Should().Be("WORKER-CERT");
+            worker.RootElement.GetProperty("updated_unix").GetInt64().Should().Be(202);
+            worker.RootElement.GetProperty("updated_by").GetString().Should().Be("adminpanel");
+        }
+
+        var json = JsonSerializer.Serialize(result.Value);
+        json.Should().NotContain("SECRET-NODE-KEY");
+        json.Should().NotContain("SECRET-WORKER-KEY");
+    }
+
+    [Fact]
+    public async Task Handle_MalformedNodeServerCert_ReturnsErrorItem_WithoutValue()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var store = Store(
+            ("/workers/api_tls/servers/etcdnode/etcd-node-00a3-7f3c9a21b4e60d58", "{not-json"),
+            ("/workers/api_tls/servers/etcdnode/etcd-node-7f3c9a21b4e60d58", "[1,2]"));
+        var handler = new AdminPanelKeysHandler(new FakeEtcdGateway(store), AdminPanelKeyPolicy.AllowAll);
+
+        var result = await handler.HandleAsync(Req("/workers/api_tls/servers/etcdnode/"), ct);
+
+        result.IsSuccess.Should().BeTrue(result.Error?.Message);
+        result.Value.Items.Should().HaveCount(2);
+        foreach (var item in result.Value.Items)
+        {
+            item.Error.Should().Be("value is not a JSON object; redaction required");
+            item.ValueB64.Should().BeNull();
+            item.ModRevision.Should().BeNull();
+            item.Version.Should().BeNull();
+        }
+
+        var json = JsonSerializer.Serialize(result.Value);
+        json.Should().NotContain(Convert.ToBase64String(Encoding.UTF8.GetBytes("{not-json")));
+        json.Should().NotContain(Convert.ToBase64String(Encoding.UTF8.GetBytes("[1,2]")));
+        json.Should().NotContain("{not-json");
+        json.Should().NotContain("[1,2]");
+    }
+
+    [Fact]
     public async Task Handle_RedactsOtherClientKey_ButNotAdminPanelOwn()
     {
         var ct = TestContext.Current.CancellationToken;

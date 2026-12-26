@@ -64,7 +64,11 @@ B3 orphan-cleanup: перечисление драйвером ListNodeObjectsAs
     согласованно с A6: при CleanupOrphanKeysAsync ключи защищают только
     активные/запущенные объекты (Plain: running-контейнеры; Swarm:
     running-таски); состав нечитаем — мусорщик молчит (снос без факта
-    небезопасен)
+    небезопасен). При отсутствии активных/запущенных docker-объектов и
+    отсутствии члена в member list A6 удаляет вместе с
+    /etcd/nodes/<n>/{state,placed_on} и /etcd/nodes/used/<name> также
+    /workers/api_tls/servers/etcdnode/<name>; активные объекты защищают серт
+    наравне с ключами ноды; B серт не удаляет
 ```
 
 Слепая docker-инспекция — Failed-тик без действий; слепая health-проба —

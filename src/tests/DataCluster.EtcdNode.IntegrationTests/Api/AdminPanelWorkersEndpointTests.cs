@@ -203,4 +203,34 @@ public sealed class AdminPanelWorkersEndpointTests(EtcdNodeEnvironment env)
         noCert.StatusCode.Should().Be(HttpStatusCode.Unauthorized,
             "closed /api/* requires a client certificate");
     }
+
+    // 4. Регрессионная проверка исключения etcdnode из процесса K
+    // (07-api.md §2, 09-api-sections.md §2, внешняя спеку §2.4/§5.3):
+    // POST/GET server-cert не зарегистрированы и отдают 404 до обработчика,
+    // серт на тип /workers/api_tls/servers/etcdnode не создаётся,
+    // координация GET /api/admin-panel/workers/etcdnode сохраняется.
+    // Окружение и полный teardown — фикстура EtcdNodeEnvironment.DisposeAsync.
+    [Fact]
+    public async Task ServerCertEtcdnode_404_ForPostAndGet()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        const string certPath = "/api/admin-panel/workers/etcdnode/server-cert";
+        using var admin = ClientForCn("adminpanel");
+
+        using var post = await admin.PostAsync(certPath, content: null, ct);
+        using var get = await admin.GetAsync(certPath, ct);
+        using var workers = await admin.GetAsync("/api/admin-panel/workers/etcdnode", ct);
+
+        post.StatusCode.Should().Be(HttpStatusCode.NotFound,
+            "POST server-cert for etcdnode is not registered (404 from routing, not 503 from leader check)");
+        get.StatusCode.Should().Be(HttpStatusCode.NotFound,
+            "GET server-cert for etcdnode is not registered (404 from routing, not 503)");
+        workers.StatusCode.Should().Be(HttpStatusCode.OK,
+            "GET /api/admin-panel/workers/etcdnode (coordination) must remain available");
+
+        var typeCert = await env.Gateway.GetAsync(env.Endpoint, "/workers/api_tls/servers/etcdnode", ct);
+        typeCert.IsSuccess.Should().BeTrue(typeCert.Error?.Message);
+        typeCert.Value.Should().BeNull(
+            "the type-level etcdnode server cert must not be created (only per-node keys under .../etcdnode/<name>)");
+    }
 }
