@@ -54,6 +54,12 @@
 - Дополнительные проверки, фон job `bash-c14a6ff933264641`, полный лог `/tmp/datacluster-stage4-checks/t1-canon-extra.log`, `EXIT=0`: `grep -Fc 'зарезервирован без операций' arch/etcdnode/09-api-sections.md` = `0`; `git diff --stat arch/etcdnode/` = ровно 9 файлов из карты §2.1 (`152 insertions(+), 67 deletions(-)`); `git status --short` — только 9 канонических файлов + новая папка `stage-4/` (артефакт `t1-canon.md` и план лида); кода/тестов не менялись.
 - Полный дифф канона сохранён в `/tmp/datacluster-stage4-checks/t1-canon-diff.log` (фон job `bash-8aef0acfa71e4ad1`, `EXIT=0`) и проверен чтением: правки точечные, по заданным разделам; ссылки строго иерархичны (уровень 3 ↔ уровень 3 / родитель уровня 4, уровень 4 → родитель уровня 3 / сосед уровня 4); единственное место параметров — `00-etcd-contract.md` §1, единственная таблица состояний — `processes/enums.md` §13, описание процесса — `processes/k-worker-server-cert.md`; факты не дублируются.
 
+### Правка по ревью этапа 4 (N1 Низкая, канон первичен)
+
+- `arch/etcdnode/00-etcd-contract.md:40` — в описании писателя `/workers/api_tls/servers/<type>/<instance>` добавлено «при `INVALID` — перевыпуск по `ModRevisionEqual`; оба пути txn — §2 настоящего документа» без пересказа деталей.
+- `arch/etcdnode/processes/k-worker-server-cert.md:28–29` — в §1 добавлено «при `INVALID` — `TxnCompare.ModRevisionEqual` (§2 настоящего документа)» со ссылкой на таблицу переходов, без её пересказа.
+- Проверки (фон job `bash-16463bca1ed44a99`, полный лог `/tmp/datacluster-stage4-checks/t1-canon-review-fix.log`, `EXIT=0`): `ModRevisionEqual` есть в обоих файлах; `git diff --check` чист (`DIFF_CHECK_EXIT=0`); повторный полный зелёный гейт — без `MISSING:`, `NO_404_409`, `NO_STALE_KEY`; дифф правки — 2 файла (`2 insertions(+), 1 deletion(-)`). Прочие файлы не тронуты.
+
 ### Полные логи команд из `/tmp/datacluster-stage4-checks/`
 
 #### `/tmp/datacluster-stage4-checks/t1-canon-red.log` (job `bash-b56ce09b5fed4ec6`)
@@ -534,6 +540,27 @@ index 504769e..779ad86 100644
  
  ## 4. Доверие на API воркера
  
+EXIT=0
+```
+
+#### `/tmp/datacluster-stage4-checks/t1-canon-review-fix.log` (job `bash-16463bca1ed44a99`)
+
+```text
+--- MODREVISIONEQUAL
+arch/etcdnode/00-etcd-contract.md:40:| `/workers/api_tls/servers/<type>/<instance>` | JSON `{"cert_pem":"<PEM>","key_pem":"<PEM>","updated_unix":<int>,"updated_by":"etcdnode"}` | агент EtcdNode (процесс K): по панельному `POST /api/admin-panel/workers/{type}/server-cert` (лидер под `/etcd/leader`) **для каждого атрибутированного контейнера типа**, либо по выдаче воркеру `POST /api/s3worker/server-cert` с `{"instance":"<id>"}` (обработчик любого живого агента, атомарная мутация txn по отсутствию ключа адресуется клиентскому URL лидера etcd по правилу [07-api.md](07-api.md) §2 «Декларация состава», не перезаписывая параллельный выпуск; при `INVALID` — перевыпуск по `ModRevisionEqual`; оба пути txn — §2 настоящего документа) | API-обработчик секции `s3worker` (`POST /api/s3worker/server-cert`, выдача всегда чтением из etcd) и API-обработчик секции `admin-panel` — только факты `generated`/`items` в `GET /api/admin-panel/workers/{type}/server-cert` и redacted-значение в `POST /api/admin-panel/keys` (redaction — [09-api-sections.md](09-api-sections.md) §5); закрытый ключ ни панели, ни в логи | серверный серт воркера конкретного контейнера `(type, instance)`, дочерний от главного CA |
+arch/etcdnode/00-etcd-contract.md:165:  с условной заменой по `ModRevisionEqual(key, read.ModRevision)`, не трогая
+arch/etcdnode/processes/k-worker-server-cert.md:29:  при `INVALID` — `TxnCompare.ModRevisionEqual` (§2 настоящего документа);
+arch/etcdnode/processes/k-worker-server-cert.md:46:| `INVALID` | Битый PEM / истёк / неверный EKU / чужой CA / CN или SAN не совпадает с DNS-именем контейнера | Перевыпуск с новым `updated_unix`: при панельном `POST` — `generated:true` для этого контейнера; при выдаче воркеру — перевыпуск с условной заменой по `TxnCompare.ModRevisionEqual(key, read.ModRevision)`, не трогая валидный параллельный выпуск, затем обязательная валидация прочитанного из etcd серта; при проигрыше сравнения — повторное чтение и валидация, при невозможности получить валидный серт — 503 (недоступность/ошибка etcd), невалидный серт не выдаётся | `VALID` (`ISSUED` при выдаче) либо `GENERATION_FAILED` |
+arch/etcdnode/processes/k-worker-server-cert.md:61:генерацию исключают условные txn (`NotExists` / `ModRevisionEqual`) по
+--- DIFF_CHECK
+DIFF_CHECK_EXIT=0
+--- GREEN_GATE
+NO_404_409
+NO_STALE_KEY
+--- DIFF_STAT
+ arch/etcdnode/00-etcd-contract.md               | 2 +-
+ arch/etcdnode/processes/k-worker-server-cert.md | 1 +
+ 2 files changed, 2 insertions(+), 1 deletion(-)
 EXIT=0
 ```
 
