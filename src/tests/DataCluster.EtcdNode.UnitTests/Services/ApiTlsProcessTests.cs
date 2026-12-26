@@ -186,6 +186,11 @@ public class ApiTlsProcessTests
         var (certPem, keyPem) = ApiTlsCertificateFactory.IssueClient(ValidCaMaterial, "app", Now);
         var original = ApiTlsJson.SerializeClient(new ApiTlsClientMaterial(certPem, keyPem, 42, "it"));
         gateway.Store["/workers/api_tls/clients/app"] = original;
+        // Безусловный выпуск s3worker для этого теста — no-op, чтобы ClientCertsWritten
+        // отражал только проверяемую декларацию сервиса.
+        var (s3CertPem, s3KeyPem) = ApiTlsCertificateFactory.IssueClient(ValidCaMaterial, "s3worker", Now);
+        gateway.Store["/workers/api_tls/clients/s3worker"] = ApiTlsJson.SerializeClient(
+            new ApiTlsClientMaterial(s3CertPem, s3KeyPem, 42, "it"));
         var process = NewProcess(gateway, Catalog(declaration));
 
         var result = await process.TickAsync(CancellationToken.None);
@@ -214,8 +219,14 @@ public class ApiTlsProcessTests
         expired.Store["/workers/api_tls/clients/app"] = ApiTlsJson.SerializeClient(
             new ApiTlsClientMaterial(expiredCert, expiredKey, 1, "expired"));
 
+        var (s3CertPem, s3KeyPem) = ApiTlsCertificateFactory.IssueClient(ValidCaMaterial, "s3worker", Now);
+        var s3WorkerOriginal = ApiTlsJson.SerializeClient(
+            new ApiTlsClientMaterial(s3CertPem, s3KeyPem, 42, "it"));
         foreach (var gateway in new[] { broken, foreign, expired })
         {
+            // Безусловный выпуск s3worker для этого теста — no-op, чтобы ClientCertsWritten
+            // отражал только перевыпуск проверяемой декларации сервиса.
+            gateway.Store["/workers/api_tls/clients/s3worker"] = s3WorkerOriginal;
             var process = NewProcess(gateway, Catalog(declaration));
             var result = await process.TickAsync(CancellationToken.None);
 
@@ -322,6 +333,67 @@ public class ApiTlsProcessTests
         using var cert = request.Create(
             issuer, issuer.NotBefore.AddSeconds(1), Now.AddSeconds(-1), Guid.NewGuid().ToByteArray());
         return (cert.ExportCertificatePem(), rsa.ExportPkcs8PrivateKeyPem());
+    }
+
+    // Безусловный выпуск /workers/api_tls/clients/s3worker вне деклараций сервисов
+    // (arch/etcdnode/processes/f-api-tls.md §1/§4, 00-etcd-contract.md §1/§2).
+    [Fact]
+    public async Task S3WorkerClientCert_IsIssuedWithoutServiceDeclaration()
+    {
+        var gateway = ValidServerGateway();
+        var process = NewProcess(gateway, Catalog());
+
+        var result = await process.TickAsync(CancellationToken.None);
+
+        result.IsSuccess.Should().BeTrue();
+        gateway.Store.ContainsKey("/workers/api_tls/clients/s3worker")
+            .Should().BeTrue("f-api-tls §4: unconditional s3worker client cert");
+        var material = ApiTlsJson.ParseClient(gateway.Store["/workers/api_tls/clients/s3worker"])!;
+        material.Should().NotBeNull();
+        material.UpdatedBy.Should().Be("etcdnode");
+        using var cert = X509Certificate2.CreateFromPem(material.CertPem, material.KeyPem);
+        using var ca = X509Certificate2.CreateFromPem(ValidCa.CaPem);
+        ApiTlsValidator.IsClient(cert, ca, Now).Should().BeTrue();
+    }
+
+    [Fact]
+    public async Task S3WorkerClientCert_ValidKey_IsNotReissued()
+    {
+        var gateway = ValidServerGateway();
+        var (certPem, keyPem) = ApiTlsCertificateFactory.IssueClient(ValidCaMaterial, "s3worker", Now);
+        var original = ApiTlsJson.SerializeClient(new ApiTlsClientMaterial(certPem, keyPem, 42, "it"));
+        gateway.Store["/workers/api_tls/clients/s3worker"] = original;
+        var process = NewProcess(gateway, Catalog());
+
+        var result = await process.TickAsync(CancellationToken.None);
+
+        result.IsSuccess.Should().BeTrue();
+        result.Value!.ClientCertsWritten.Should().Be(0);
+        gateway.Store["/workers/api_tls/clients/s3worker"].Should().Be(original);
+        ApiTlsJson.ParseClient(gateway.Store["/workers/api_tls/clients/s3worker"])!.UpdatedUnix
+            .Should().Be(42);
+    }
+
+    [Fact]
+    public async Task S3WorkerClientCert_InvalidKey_IsReissued()
+    {
+        var gateway = ValidServerGateway();
+        var (otherCert, otherKey) = TestPki.IssueCertificate(ValidCa.CaPem, ValidCa.CaKeyPem, "other");
+        gateway.Store["/workers/api_tls/clients/s3worker"] = ApiTlsJson.SerializeClient(
+            new ApiTlsClientMaterial(otherCert, otherKey, 1, "it"));
+        var process = NewProcess(gateway, Catalog());
+
+        var result = await process.TickAsync(CancellationToken.None);
+
+        result.IsSuccess.Should().BeTrue();
+        var material = ApiTlsJson.ParseClient(gateway.Store["/workers/api_tls/clients/s3worker"])!;
+        material.Should().NotBeNull();
+        material.UpdatedBy.Should().Be("etcdnode");
+        material.UpdatedUnix.Should().BeGreaterThan(1);
+        using var cert = X509Certificate2.CreateFromPem(material.CertPem, material.KeyPem);
+        using var ca = X509Certificate2.CreateFromPem(ValidCa.CaPem);
+        cert.Subject.Should().Contain("CN=s3worker");
+        ApiTlsValidator.IsClient(cert, ca, Now).Should().BeTrue();
     }
 
     private sealed class FixedTimeProvider(DateTimeOffset now) : TimeProvider

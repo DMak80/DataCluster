@@ -16,6 +16,7 @@ using DataCluster.EtcdNode.Core.Provisioning.Processes;
 using DataCluster.EtcdNode.Core.Services;
 using DataCluster.EtcdNode.Core.Tls;
 using DataCluster.EtcdNode.Core.Workers;
+using DataCluster.Shared.Core.Docker;
 using DataCluster.Shared.Core.Hosting;
 using DataCluster.Shared.Core.HealthChecks;
 using DataCluster.Shared.Etcd.Client;
@@ -322,10 +323,37 @@ builder.Services.AddSingleton(sp => new EtcdNodeWorkerImplementer(
         sp.GetRequiredService<EtcdNodeOptionsProvider>().Current.Workers.UnreachableSec),
     sp.GetRequiredService<TimeProvider>(),
     sp.GetRequiredService<ILoggerFactory>().CreateLogger<EtcdNodeWorkerImplementer>()));
+// Процесс I (arch/etcdnode/processes/i-worker-reconcile.md §1–§3): один DockerEngine
+// на все три интерфейса инспекции и имплементер s3worker с тегом по M §1.
+builder.Services.AddSingleton(sp =>
+{
+    var provider = sp.GetRequiredService<EtcdNodeOptionsProvider>();
+    var loggerFactory = sp.GetRequiredService<ILoggerFactory>();
+    var docker = provider.Current.Docker;
+    var factory = new DockerEngineFactory(
+        docker.Tls, docker.Ssh,
+        loggerFactory.CreateLogger<DockerEngineFactory>(), loggerFactory);
+    var host = docker.Hosts.First();
+    return (DockerEngine)factory.Create(host.Endpoint, host.Name);
+});
+builder.Services.AddSingleton<IDockerEngine>(sp => sp.GetRequiredService<DockerEngine>());
+builder.Services.AddSingleton<IDockerVolumeInspector>(sp => sp.GetRequiredService<DockerEngine>());
+builder.Services.AddSingleton<IDockerImageInspector>(sp => sp.GetRequiredService<DockerEngine>());
+builder.Services.AddSingleton(sp => new S3WorkerImplementer(
+    sp.GetRequiredService<IEtcdGateway>(), localEndpoints,
+    sp.GetRequiredService<IDockerEngine>(), sp.GetRequiredService<IDockerVolumeInspector>(),
+    sp.GetRequiredService<IDockerImageInspector>(),
+    sp.GetRequiredService<WorkerReconcileBudget>(), sp.GetRequiredService<WorkerCoordinationStore>(),
+    () => (sp.GetRequiredService<EtcdNodeOptionsProvider>().Current.Workers.ActiveSec,
+        sp.GetRequiredService<EtcdNodeOptionsProvider>().Current.Workers.UnreachableSec),
+    sp.GetRequiredService<TimeProvider>(),
+    sp.GetRequiredService<ILoggerFactory>().CreateLogger<S3WorkerImplementer>(),
+    image: S3WorkerSpecBuilder.ResolveImage(BranchImageName.Tag)));
 builder.Services.AddSingleton<IReadOnlyDictionary<string, IWorkerImplementer>>(sp =>
     new Dictionary<string, IWorkerImplementer>(StringComparer.Ordinal)
     {
-        ["etcdnode"] = sp.GetRequiredService<EtcdNodeWorkerImplementer>()
+        ["etcdnode"] = sp.GetRequiredService<EtcdNodeWorkerImplementer>(),
+        ["s3worker"] = sp.GetRequiredService<S3WorkerImplementer>()
     });
 builder.Services.AddSingleton(sp => new WorkerReconcileProcess(
     sp.GetRequiredService<IReadOnlyDictionary<string, IWorkerImplementer>>(),

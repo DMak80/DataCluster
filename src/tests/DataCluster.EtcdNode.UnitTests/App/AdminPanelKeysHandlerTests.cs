@@ -324,4 +324,32 @@ public class AdminPanelKeysHandlerTests
         json.Should().NotContain("not-json");
         json.Should().NotContain("[1,2]");
     }
+
+    [Fact]
+    public async Task Handle_RedactsS3WorkerEtcdBackupPair()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var store = Store(
+            ("/settings/s3worker/etcd-backup/accesskey", "it-ak-redaction"),
+            ("/settings/s3worker/etcd-backup/secretkey", "it-sk-redaction"));
+        var handler = new AdminPanelKeysHandler(new FakeEtcdGateway(store), AdminPanelKeyPolicy.AllowAll);
+
+        var result = await handler.HandleAsync(Req("/settings/s3worker/etcd-backup/"), ct);
+
+        result.IsSuccess.Should().BeTrue(result.Error?.Message);
+        result.Value.Items.Should().HaveCount(2);
+        foreach (var item in result.Value.Items)
+        {
+            item.ValueB64.Should().BeNull();
+            item.ModRevision.Should().BeNull();
+            item.Version.Should().BeNull();
+            item.Error.Should().Be("value is redacted");
+        }
+
+        var json = JsonSerializer.Serialize(result.Value);
+        json.Should().NotContain("it-ak-redaction");
+        json.Should().NotContain("it-sk-redaction");
+        json.Should().NotContain(Convert.ToBase64String(Encoding.UTF8.GetBytes("it-ak-redaction")));
+        json.Should().NotContain(Convert.ToBase64String(Encoding.UTF8.GetBytes("it-sk-redaction")));
+    }
 }

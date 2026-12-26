@@ -118,6 +118,9 @@ public sealed class EtcdNodeServicesEnvironment : IAsyncLifetime
             .WithEnvironment("ETCDNODE_DOCKER__HOSTS__0__ENDPOINT", "unix:///var/run/docker.sock")
             .WithEnvironment("ETCDNODE_DOCKER__NETWORK", NetworkName)
             .WithEnvironment("ETCDNODE_DOCKER__IMAGES__ETCD_NODE", BranchImageTag.Image("datacluster/etcdnode"))
+            // Канон M §1: харнесс передаёт тег ветки в агент, чтобы имплементер
+            // s3worker брал datacluster/s3worker:<branch-tag> из E2ePrepare.
+            .WithEnvironment("DC_IMAGE_TAG", BranchImageTag.Current)
             .WithEnvironment("ETCDNODE_THRESHOLDS__NODE_BOOT_SEC", "60")
             .WithEnvironment("ETCDNODE_LOOPS__SCAN_INTERVAL_SEC", "1")
             .WithEnvironment("ETCDNODE_LOOPS__KEEPALIVE_SEC", "2")

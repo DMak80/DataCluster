@@ -107,6 +107,13 @@ public sealed class AdminPanelKeysHandler(
     private static bool TryRedact(
         string key, string value, out string redacted, out string? error)
     {
+        if (key.StartsWith("/settings/s3worker/etcd-backup/", StringComparison.Ordinal))
+        {
+            redacted = string.Empty;
+            error = "value is redacted";
+            return false;
+        }
+
         string[]? forbidden = key switch
         {
             EtcdDomainKeys.CertKey => new[] { "key_pem", "client_ca_key_pem" },

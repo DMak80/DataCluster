@@ -71,4 +71,12 @@ public static class SettingsKeys
     public static string ServiceEnv(string name, string key)
         => $"{ServicesPrefix}{name}/env/{key}";
     public static string ServiceApiClient(string name) => $"{ServicesPrefix}{name}/api-client";
+
+    /// <summary>Спец-пара etcd-backup кластера S3Worker: полупара — fail-fast
+    /// старта, чтение через панель маскируется полностью
+    /// (arch/etcdnode/00-etcd-contract.md §1, 09-api-sections.md §5,
+    /// spec.md §6.2).</summary>
+    public const string S3WorkerEtcdBackupPrefix = Prefix + "s3worker/etcd-backup/";
+    public const string S3WorkerEtcdBackupAccessKey = S3WorkerEtcdBackupPrefix + "accesskey";
+    public const string S3WorkerEtcdBackupSecretKey = S3WorkerEtcdBackupPrefix + "secretkey";
 }
