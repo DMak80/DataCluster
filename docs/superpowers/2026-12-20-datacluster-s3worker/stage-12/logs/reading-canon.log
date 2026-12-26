@@ -1,0 +1,106 @@
+=== FILE LIST ===
+/Users/demakaev/ZCodeProject/DataCluster/.worktrees/feat-s3worker/arch/adminpanel/01-architecture.md
+/Users/demakaev/ZCodeProject/DataCluster/.worktrees/feat-s3worker/arch/adminpanel/02-etcd-contract.md
+/Users/demakaev/ZCodeProject/DataCluster/.worktrees/feat-s3worker/arch/adminpanel/03-panels.md
+/Users/demakaev/ZCodeProject/DataCluster/.worktrees/feat-s3worker/arch/adminpanel/README.md
+/Users/demakaev/ZCodeProject/DataCluster/.worktrees/feat-s3worker/arch/etcdnode/00-etcd-contract.md
+/Users/demakaev/ZCodeProject/DataCluster/.worktrees/feat-s3worker/arch/etcdnode/01-agent.md
+/Users/demakaev/ZCodeProject/DataCluster/.worktrees/feat-s3worker/arch/etcdnode/02-snapshots.md
+/Users/demakaev/ZCodeProject/DataCluster/.worktrees/feat-s3worker/arch/etcdnode/03-restore.md
+/Users/demakaev/ZCodeProject/DataCluster/.worktrees/feat-s3worker/arch/etcdnode/04-placement.md
+/Users/demakaev/ZCodeProject/DataCluster/.worktrees/feat-s3worker/arch/etcdnode/05-membership.md
+/Users/demakaev/ZCodeProject/DataCluster/.worktrees/feat-s3worker/arch/etcdnode/06-node-supervision.md
+/Users/demakaev/ZCodeProject/DataCluster/.worktrees/feat-s3worker/arch/etcdnode/07-api.md
+/Users/demakaev/ZCodeProject/DataCluster/.worktrees/feat-s3worker/arch/etcdnode/08-operability.md
+/Users/demakaev/ZCodeProject/DataCluster/.worktrees/feat-s3worker/arch/etcdnode/09-api-sections.md
+/Users/demakaev/ZCodeProject/DataCluster/.worktrees/feat-s3worker/arch/etcdnode/10-etcd-auth.md
+/Users/demakaev/ZCodeProject/DataCluster/.worktrees/feat-s3worker/arch/etcdnode/11-workers.md
+/Users/demakaev/ZCodeProject/DataCluster/.worktrees/feat-s3worker/arch/etcdnode/12-worker-coordination.md
+/Users/demakaev/ZCodeProject/DataCluster/.worktrees/feat-s3worker/arch/etcdnode/README.md
+/Users/demakaev/ZCodeProject/DataCluster/.worktrees/feat-s3worker/arch/etcdnode/processes/a-membership.md
+/Users/demakaev/ZCodeProject/DataCluster/.worktrees/feat-s3worker/arch/etcdnode/processes/b-node-supervisor.md
+/Users/demakaev/ZCodeProject/DataCluster/.worktrees/feat-s3worker/arch/etcdnode/processes/c-snapshot-export.md
+/Users/demakaev/ZCodeProject/DataCluster/.worktrees/feat-s3worker/arch/etcdnode/processes/d-seed-lifecycle.md
+/Users/demakaev/ZCodeProject/DataCluster/.worktrees/feat-s3worker/arch/etcdnode/processes/e-services.md
+/Users/demakaev/ZCodeProject/DataCluster/.worktrees/feat-s3worker/arch/etcdnode/processes/enums.md
+/Users/demakaev/ZCodeProject/DataCluster/.worktrees/feat-s3worker/arch/etcdnode/processes/f-api-tls.md
+/Users/demakaev/ZCodeProject/DataCluster/.worktrees/feat-s3worker/arch/etcdnode/processes/g-etcd-auth.md
+/Users/demakaev/ZCodeProject/DataCluster/.worktrees/feat-s3worker/arch/etcdnode/processes/h-node-stop.md
+/Users/demakaev/ZCodeProject/DataCluster/.worktrees/feat-s3worker/arch/etcdnode/processes/i-worker-reconcile.md
+/Users/demakaev/ZCodeProject/DataCluster/.worktrees/feat-s3worker/arch/etcdnode/processes/j-worker-coordination.md
+/Users/demakaev/ZCodeProject/DataCluster/.worktrees/feat-s3worker/arch/etcdnode/processes/k-worker-server-cert.md
+/Users/demakaev/ZCodeProject/DataCluster/.worktrees/feat-s3worker/arch/etcdnode/processes/l-dynamic-host-port.md
+=== GIT LOG ===
+cb9f6bd Мерж этапа 4: серверные серты воркеров
+5c8f4ba Этап 4: финальная запись журнала лида
+7d643ce Этап 4: уточнение канона двух txn-путей и перечня метрик API
+34989cf Этап 4: устойчивый discovery API-портов в живых тестах сертов
+2dbb1e0 Слияние feat-s3worker в этап 4 (канон енумов и маршруты панели)
+ee898d7 Этап 4: EtcdNode — по-контейнерные серверные серты воркеров
+0b13473 Мерж этапа 3: ветка тип+количество и выравнивание
+8b1722e Этап 3: финальный журнал гейтов
+a018286 Этап 3: приведение тестового фейка ListNodeObjectsAsync к сигнатуре после мержа
+5375d15 Merge branch 'feat-s3worker' into feat-s3worker-stage-3
+d70621f Этап 3: EtcdNode — ветка «тип + количество» и выравнивание воркеров
+e6accbd Мерж фикса: динамический порт админ-панели в тестах
+28bb396 Мерж фикса: изоляция контуров по installationId
+2424bdc Динамический host-порт управляемых сервисов: опциональный ports/<i>/host и write-once фиксация факта
+04bcb0c Изоляция контуров EtcdNode по installationId
+f02fe2d Мерж этапа 2: общая координация воркеров
+e8f91bf Спека: маршрутизацию выпуска серта к лидеру etcd выполняет агент EtcdNode, не воркер
+7231448 Этап 2: EtcdNode — общая координация воркеров
+bfd55f9 Спека: EtcdNode выпускает серверный серт воркера по запросу атомарно
+b246540 Слияние main в feat-s3worker после этапа 7
+=== STAGE DIRS ===
+/Users/demakaev/ZCodeProject/DataCluster/.worktrees/feat-s3worker/docs/superpowers/2026-12-20-datacluster-s3worker/draft.md
+/Users/demakaev/ZCodeProject/DataCluster/.worktrees/feat-s3worker/docs/superpowers/2026-12-20-datacluster-s3worker/lead-tasks/branch-image-tag.md
+/Users/demakaev/ZCodeProject/DataCluster/.worktrees/feat-s3worker/docs/superpowers/2026-12-20-datacluster-s3worker/lead-tasks/contour-interference.md
+/Users/demakaev/ZCodeProject/DataCluster/.worktrees/feat-s3worker/docs/superpowers/2026-12-20-datacluster-s3worker/lead-tasks/contour-isolation.md
+/Users/demakaev/ZCodeProject/DataCluster/.worktrees/feat-s3worker/docs/superpowers/2026-12-20-datacluster-s3worker/lead-tasks/dynamic-admin-port.md
+/Users/demakaev/ZCodeProject/DataCluster/.worktrees/feat-s3worker/docs/superpowers/2026-12-20-datacluster-s3worker/spec.md
+/Users/demakaev/ZCodeProject/DataCluster/.worktrees/feat-s3worker/docs/superpowers/2026-12-20-datacluster-s3worker/stage-1/cmd-cleanup-merge-main.log
+/Users/demakaev/ZCodeProject/DataCluster/.worktrees/feat-s3worker/docs/superpowers/2026-12-20-datacluster-s3worker/stage-1/cmd-commit.log
+/Users/demakaev/ZCodeProject/DataCluster/.worktrees/feat-s3worker/docs/superpowers/2026-12-20-datacluster-s3worker/stage-1/cmd-conflict-detail.log
+/Users/demakaev/ZCodeProject/DataCluster/.worktrees/feat-s3worker/docs/superpowers/2026-12-20-datacluster-s3worker/stage-1/cmd-draft-info.log
+/Users/demakaev/ZCodeProject/DataCluster/.worktrees/feat-s3worker/docs/superpowers/2026-12-20-datacluster-s3worker/stage-1/cmd-eservices-links.log
+/Users/demakaev/ZCodeProject/DataCluster/.worktrees/feat-s3worker/docs/superpowers/2026-12-20-datacluster-s3worker/stage-1/cmd-finalize.log
+/Users/demakaev/ZCodeProject/DataCluster/.worktrees/feat-s3worker/docs/superpowers/2026-12-20-datacluster-s3worker/stage-1/cmd-merge-main-final.log
+/Users/demakaev/ZCodeProject/DataCluster/.worktrees/feat-s3worker/docs/superpowers/2026-12-20-datacluster-s3worker/stage-1/cmd-merge-stage1.log
+/Users/demakaev/ZCodeProject/DataCluster/.worktrees/feat-s3worker/docs/superpowers/2026-12-20-datacluster-s3worker/stage-1/cmd-stage1-ls.log
+/Users/demakaev/ZCodeProject/DataCluster/.worktrees/feat-s3worker/docs/superpowers/2026-12-20-datacluster-s3worker/stage-1/cmd-worktree-add.log
+/Users/demakaev/ZCodeProject/DataCluster/.worktrees/feat-s3worker/docs/superpowers/2026-12-20-datacluster-s3worker/stage-1/cmd-worktree-list.log
+/Users/demakaev/ZCodeProject/DataCluster/.worktrees/feat-s3worker/docs/superpowers/2026-12-20-datacluster-s3worker/stage-1/impl-log.md
+/Users/demakaev/ZCodeProject/DataCluster/.worktrees/feat-s3worker/docs/superpowers/2026-12-20-datacluster-s3worker/stage-1/lead-log.md
+/Users/demakaev/ZCodeProject/DataCluster/.worktrees/feat-s3worker/docs/superpowers/2026-12-20-datacluster-s3worker/stage-1/plan.md
+/Users/demakaev/ZCodeProject/DataCluster/.worktrees/feat-s3worker/docs/superpowers/2026-12-20-datacluster-s3worker/stage-2/lead-log.md
+/Users/demakaev/ZCodeProject/DataCluster/.worktrees/feat-s3worker/docs/superpowers/2026-12-20-datacluster-s3worker/stage-2/plan.md
+/Users/demakaev/ZCodeProject/DataCluster/.worktrees/feat-s3worker/docs/superpowers/2026-12-20-datacluster-s3worker/stage-2/pulse-fix-log.md
+/Users/demakaev/ZCodeProject/DataCluster/.worktrees/feat-s3worker/docs/superpowers/2026-12-20-datacluster-s3worker/stage-2/task-1-log.md
+/Users/demakaev/ZCodeProject/DataCluster/.worktrees/feat-s3worker/docs/superpowers/2026-12-20-datacluster-s3worker/stage-2/task-2-log.md
+/Users/demakaev/ZCodeProject/DataCluster/.worktrees/feat-s3worker/docs/superpowers/2026-12-20-datacluster-s3worker/stage-2/task-3-log.md
+/Users/demakaev/ZCodeProject/DataCluster/.worktrees/feat-s3worker/docs/superpowers/2026-12-20-datacluster-s3worker/stage-2/task-4-log.md
+/Users/demakaev/ZCodeProject/DataCluster/.worktrees/feat-s3worker/docs/superpowers/2026-12-20-datacluster-s3worker/stage-2/task-5-log.md
+/Users/demakaev/ZCodeProject/DataCluster/.worktrees/feat-s3worker/docs/superpowers/2026-12-20-datacluster-s3worker/stage-2/task-6-log.md
+/Users/demakaev/ZCodeProject/DataCluster/.worktrees/feat-s3worker/docs/superpowers/2026-12-20-datacluster-s3worker/stage-3/lead-log.md
+/Users/demakaev/ZCodeProject/DataCluster/.worktrees/feat-s3worker/docs/superpowers/2026-12-20-datacluster-s3worker/stage-3/nit-fix-log.md
+/Users/demakaev/ZCodeProject/DataCluster/.worktrees/feat-s3worker/docs/superpowers/2026-12-20-datacluster-s3worker/stage-3/plan.md
+/Users/demakaev/ZCodeProject/DataCluster/.worktrees/feat-s3worker/docs/superpowers/2026-12-20-datacluster-s3worker/stage-3/swarm-labels-fix-log.md
+/Users/demakaev/ZCodeProject/DataCluster/.worktrees/feat-s3worker/docs/superpowers/2026-12-20-datacluster-s3worker/stage-3/task-2-log.md
+/Users/demakaev/ZCodeProject/DataCluster/.worktrees/feat-s3worker/docs/superpowers/2026-12-20-datacluster-s3worker/stage-3/task-3-log.md
+/Users/demakaev/ZCodeProject/DataCluster/.worktrees/feat-s3worker/docs/superpowers/2026-12-20-datacluster-s3worker/stage-3/task-4-log.md
+/Users/demakaev/ZCodeProject/DataCluster/.worktrees/feat-s3worker/docs/superpowers/2026-12-20-datacluster-s3worker/stage-3/task-5-fix-log.md
+/Users/demakaev/ZCodeProject/DataCluster/.worktrees/feat-s3worker/docs/superpowers/2026-12-20-datacluster-s3worker/stage-3/task-5-log.md
+/Users/demakaev/ZCodeProject/DataCluster/.worktrees/feat-s3worker/docs/superpowers/2026-12-20-datacluster-s3worker/stage-3/task-6-log.md
+/Users/demakaev/ZCodeProject/DataCluster/.worktrees/feat-s3worker/docs/superpowers/2026-12-20-datacluster-s3worker/stage-3/task-7-fix-log.md
+/Users/demakaev/ZCodeProject/DataCluster/.worktrees/feat-s3worker/docs/superpowers/2026-12-20-datacluster-s3worker/stage-3/task-7-log.md
+/Users/demakaev/ZCodeProject/DataCluster/.worktrees/feat-s3worker/docs/superpowers/2026-12-20-datacluster-s3worker/stage-4/lead-log.md
+/Users/demakaev/ZCodeProject/DataCluster/.worktrees/feat-s3worker/docs/superpowers/2026-12-20-datacluster-s3worker/stage-4/plan.md
+/Users/demakaev/ZCodeProject/DataCluster/.worktrees/feat-s3worker/docs/superpowers/2026-12-20-datacluster-s3worker/stage-4/t1-canon.md
+/Users/demakaev/ZCodeProject/DataCluster/.worktrees/feat-s3worker/docs/superpowers/2026-12-20-datacluster-s3worker/stage-4/t2-core.md
+/Users/demakaev/ZCodeProject/DataCluster/.worktrees/feat-s3worker/docs/superpowers/2026-12-20-datacluster-s3worker/stage-4/t3-redaction.md
+/Users/demakaev/ZCodeProject/DataCluster/.worktrees/feat-s3worker/docs/superpowers/2026-12-20-datacluster-s3worker/stage-4/t4-handler.md
+/Users/demakaev/ZCodeProject/DataCluster/.worktrees/feat-s3worker/docs/superpowers/2026-12-20-datacluster-s3worker/stage-4/t5-routes.md
+/Users/demakaev/ZCodeProject/DataCluster/.worktrees/feat-s3worker/docs/superpowers/2026-12-20-datacluster-s3worker/stage-4/t6-integration.md
+/Users/demakaev/ZCodeProject/DataCluster/.worktrees/feat-s3worker/docs/superpowers/2026-12-20-datacluster-s3worker/stage-7/lead-log.md
+/Users/demakaev/ZCodeProject/DataCluster/.worktrees/feat-s3worker/docs/superpowers/2026-12-20-datacluster-s3worker/stage-7/plan.md
+/Users/demakaev/ZCodeProject/DataCluster/.worktrees/feat-s3worker/docs/superpowers/2026-12-20-datacluster-s3worker/stage-7/static-checks.log

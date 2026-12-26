@@ -19,10 +19,17 @@
 | `GET /api/alerts` | алерты; фильтры severity/kind | 200 |
 | `PUT /api/etcd/config` | прокси декларации N (агент — `PUT /api/admin-panel/config`, [../etcdnode/07-api.md](../etcdnode/07-api.md) §2) | 200 / 400 / 409 / 503 |
 | `GET /api/workers/etcdnode/effective-config` | read-only прокси: агент — `GET /api/admin-panel/config` | 200 / 503 |
+| `PUT /api/workers/{type}/count` | задать число воркеров типа; прокси канала 1 — `PUT /api/admin-panel/workers/{type}/count` ([../etcdnode/07-api.md](../etcdnode/07-api.md) §2) | 200 / 400 / 404 / 409 / 503 |
+| `GET /api/workers/{type}` | адреса и статус воркеров типа; прокси канала 1 — `GET /api/admin-panel/workers/{type}` ([../etcdnode/07-api.md](../etcdnode/07-api.md) §2) | 200 / 404 / 503 |
+| `POST /api/workers/{type}/server-cert` | генерация серверных сертов воркеров по контейнерам; прокси канала 1 — `POST /api/admin-panel/workers/{type}/server-cert` ([../etcdnode/07-api.md](../etcdnode/07-api.md) §2) | 200 / 404 / 503 |
+| `GET /api/workers/{type}/server-cert` | проверка серверных сертов воркеров по контейнерам; прокси канала 1 — `GET /api/admin-panel/workers/{type}/server-cert` ([../etcdnode/07-api.md](../etcdnode/07-api.md) §2) | 200 / 404 / 503 |
+| `GET /api/workers/{type}/active-addresses` | только `ACTIVE` для канала 2; прокси канала 1 — `GET /api/admin-panel/workers/{type}` ([../etcdnode/07-api.md](../etcdnode/07-api.md) §2) | 200 / 404 / 503 |
 
 Все эндпоинты, кроме `login` и `healthz`, требуют cookie-сессию и без неё
-возвращают 401. Проверка сертов — поле `certs` ответа `GET /api/workers`,
-отдельного эндпоинта нет.
+возвращают 401. Проверка сертов клиентов/целевых сертов — поле `certs` ответа
+`GET /api/workers`: отдельного эндпоинта проверки сертов клиентов/целевых
+сертов по `keys` нет; проверка серверных сертов воркеров —
+`GET /api/workers/{type}/server-cert`.
 
 ## 2. DTO
 
@@ -35,6 +42,11 @@
 | `WorkerEndpoint` | url, instance, sinceUnix, certThumbprint |
 | `WorkerHealth` | instanceId, healthy, error, checkedUnix |
 | `Alert` | kind, severity, target, message, details, sinceUnix, remedy |
+| `WorkerCountResponse` | `type`, `count` |
+| `WorkerAddressStatusItem` | `instance`, `address`, `status`, `leader`, `last_seen_unix` |
+| `WorkerServerCertItem` | `instance`, `generated`, `updated_unix` (отсутствует при `generated=false` в GET) |
+| `WorkerServerCertBatch` | `type`, `generated`, `items` (по контейнерам) |
+| `ActiveWorkerAddressItem` | `instance`, `address` |
 
 Тип `WorkJournalInfo` не входит: ключ `/etcd/work` вне панельного контракта
 ([02-etcd-contract.md](02-etcd-contract.md) §4).
@@ -59,8 +71,25 @@
   останова/подъёма узла;
 - блок «Серты»: серверный `/workers/api_tls/etcdnode` плюс все сервисы
   `api-client=true` из `/settings/services/**`; статус зелёный/красный;
-  кнопок «Сгенерировать», «Загрузить», «Убрать сертификат» нет — выпуск
-  сертов не входит в панель.
+  кнопок «Загрузить», «Убрать сертификат» нет; выпуск серверных сертов
+  воркеров по контейнерам из панели («Сгенерировать» через канал 1);
+  закрытый ключ и главный CA не отдаются.
+
+### Секция «Управление воркерами» (страница «Воркеры»)
+
+- Для каждого типа (`etcdnode`, `s3worker`): поле количества и кнопка
+  «Задать количество» (`PUT /api/workers/{type}/count`), таблица
+  `instance`/`address`/`status`/`leader`/`last_seen_unix`
+  (`GET /api/workers/{type}`), кнопки «Проверить серты»
+  (`GET /api/workers/{type}/server-cert`) и «Сгенерировать серты»
+  (`POST /api/workers/{type}/server-cert`), таблица по-контейнерных фактов
+  `instance`/`generated`/`updated_unix`, выбор адреса для канала 2
+  (`GET /api/workers/{type}/active-addresses`).
+- Закрытый ключ и главный CA не отдаются: ни в API, ни в UI, ни в логи панели.
+- Выбор адреса живого воркера с failover —
+  [processes/m-worker-address-failover.md](processes/m-worker-address-failover.md).
+- Генерация и проверка серверных сертов, отображение по-контейнерных фактов —
+  [processes/n-worker-server-cert-ui.md](processes/n-worker-server-cert-ui.md).
 
 ## 4. Алерты
 
@@ -86,4 +115,5 @@ runbook; тексты — в `message`/`details`. Других правил в �
   (кроме запроса формы логина) → редирект `/login`.
 - При stale-снапшоте — бейдж возраста данных; проверка сертов при отсутствии
   клиентского серта красная, мутации недоступны.
-- В карточке сертов показывается сообщение «серты не выпускаются из панели».
+- Выпуск серверных сертов воркеров — по контейнерам, из панели; закрытый
+  ключ и главный CA не отдаются.
