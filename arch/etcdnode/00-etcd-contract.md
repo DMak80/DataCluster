@@ -80,12 +80,8 @@ pg/kafka/valkey/s3).
 `S3WORKER_API__TLS__CLIENT_CA_PEM`, поле `ca_pem` ответа
 `POST /api/s3worker/server-cert`; спецификация §5.3–§5.4).
 Параметры выпуска серверного серта managed-узла `etcdnode`
-`/workers/api_tls/servers/etcdnode/<name>` (процесс L, частный случай общего
-пути при `type=etcdnode`): CN `<name>`, EKU `serverAuth`, срок 3650 дней,
-подпись `client_ca_key_pem` ключа `/workers/api_tls/etcdnode`; SAN: `<name>`,
-`localhost`, `host.docker.internal`, IP `127.0.0.1`;
-`updated_by:"etcdnode"` (полное описание и правила взаимодействия с CA — ниже
-в настоящем §1).
+`/workers/api_tls/servers/etcdnode/<name>` (процесс L) — полное описание ниже
+в настоящем §1 («Серверный серт ключа `/workers/api_tls/servers/etcdnode/<name>`»).
 
 Семантика полей координационной отметки
 `/workers/coordination/<type>/heartbeats/<instance>`: `unix` — время отметки,

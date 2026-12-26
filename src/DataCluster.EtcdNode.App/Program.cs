@@ -593,9 +593,10 @@ await app.WaitForShutdownAsync();
 
 public partial class Program;
 
-// Отложенный старт циклов managed-узла: до подстановки постоянного серта
-// ClaimStore не резолвится, /etcd/api/<id>, /etcd/instances/<id> и статус
-// RUNNING не декларируются.
+// Отложенный старт циклов managed-узла: старт KeepaliveLoop (владельца
+// ClaimStore.StartAsync) и циклов отложен до managedCertReady;
+// /etcd/api/<id>, /etcd/instances/<id> и статус RUNNING не декларируются;
+// отпечаток обновляется через ClaimStore.SetCertThumbprint до старта.
 internal sealed class DeferredHostedService(Task ready, Func<IHostedService> factory) : IHostedService
 {
     private readonly CancellationTokenSource _stopCts = new();

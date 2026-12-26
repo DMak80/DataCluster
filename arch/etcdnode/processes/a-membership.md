@@ -112,10 +112,13 @@ A5 недобор (managed < N): добавление —
        [../01-agent.md](../01-agent.md) §3,
        [../05-membership.md](../05-membership.md) §2) до создания контейнера;
        при `ISSUE_FAILED` контейнер не создаётся, member add и запись
-       `state=PROVISIONING` уже выполнены, повтор на следующем тике через
-       `ResumeAsync`; постоянный серт агент читает только из локального etcd по
-       `<ETCDNODE_NODE_NAME>` без фоллбэка на общий серт и без env-фоллбэка
-       ([L](l-etcdnode-server-cert.md) §3, [../01-agent.md](../01-agent.md) §4) →
+       `state=PROVISIONING` уже выполнены; на следующем тике `ResumeAsync`
+       не находит running-контейнера и выполняет полную замену члена
+       (`RemoveAsync(..., keepTombstone:true)`), после чего новый `<n>/<name>`
+       проходит A5 заново; постоянный серт агент читает только из локального
+       etcd по `<ETCDNODE_NODE_NAME>` без фоллбэка на общий серт и без
+       env-фоллбэка ([L](l-etcdnode-server-cert.md) §3,
+       [../01-agent.md](../01-agent.md) §4) →
        НОВЫЙ контейнер и НОВЫЕ data/snapshots-тома
    (флаги [04-placement.md](../04-placement.md) §2, initial-cluster — полный
    состав + сам узел, единая сеть контура установки, без host-публикаций) →
