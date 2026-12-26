@@ -12,6 +12,13 @@ public static class EtcdDomainKeys
     public const string ApiPrefix = "/etcd/api/";
     public const string CertKey = "/workers/api_tls/etcdnode";
 
+    /// <summary>Ключи серверных сертов воркеров по экземпляру
+    /// (arch/etcdnode/00-etcd-contract.md §1).</summary>
+    public const string WorkerServerCertPrefix = "/workers/api_tls/servers/";
+
+    public static string WorkerServerCertKey(string type, string instance)
+        => $"{WorkerServerCertPrefix}{type}/{instance}";
+
     /// <summary>Внутренний клиентский серт CN etcdnode (00-etcd-contract.md §1,
     /// 09-api-sections.md §3): лидер EtcdNode; seed — на бутстрапе, если ключа
     /// нет. Формат JSON: {"cert_pem","key_pem","updated_unix","updated_by"}.</summary>
