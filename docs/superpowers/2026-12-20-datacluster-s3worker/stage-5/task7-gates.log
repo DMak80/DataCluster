@@ -1,0 +1,85 @@
+# Task 7 — финальные гейты этапа 5 (EtcdNode: секция /api/s3worker/*)
+Worktree: /Users/demakaev/ZCodeProject/DataCluster/.worktrees/feat-s3worker-stage-5
+Branch: feat-s3worker-stage-5
+Начало: 2026-12-26T21:56:00+03:00
+Полные логи: /tmp/datacluster-stage5-checks/
+
+## Чек-лист
+- [x] Шаг 1: Release-сборка DataCluster.slnx
+- [x] Шаг 2: 7 юнит-серий (--no-build)
+- [x] Шаг 3: DataCluster.E2ePrepare
+- [x] Шаг 4: AdminPanel.IntegrationTests (--no-build)
+- [x] Шаг 5: EtcdNode.IntegrationTests (--no-build) + S3Worker-фильтры
+- [x] Шаг 6: статические гейты
+
+## Результаты
+[PHASE] step1-release-build start 2026-12-26T18:56:40Z
+
+### Шаг 1. Release-сборка
+- `[PHASE] step1-release-build start 2026-12-26T18:56:30Z` / done `2026-12-26T18:56:42Z`
+- task_id: `bash-be1581e11d094a79`
+- env-префикс при команде (обход прав на `~/.nuget/packages` и NU1900 через `/tmp`, без правок репозитория): `DOTNET_CLI_UI_LANGUAGE=en NUGET_HTTP_CACHE_PATH=/tmp/datacluster-stage5-checks/nuget-http-cache NUGET_PLUGINS_CACHE_PATH=/tmp/datacluster-stage5-checks/nuget-plugins-cache NUGET_SCRATCH=/tmp/datacluster-stage5-checks/nuget-scratch NUGET_PACKAGES=/tmp/datacluster-stage3-nuget-packages DOCKER_CONFIG=/tmp/datacluster-stage5-checks/docker-config DOCKER_HOST=unix:///Users/demakaev/.docker/run/docker.sock dotnet build src/DataCluster.slnx -c Release --nologo`
+- Лог: `/tmp/datacluster-stage5-checks/gate-build.log` → `EXIT=0`, `Build succeeded.`, `0 Warning(s)`, `0 Error(s)`,Time Elapsed 00:00:01.27.
+- HEAD: `e7c82cb2242d89df4a87507d0f9cd018c6aa9242`, ветка `feat-s3worker-stage-5`.
+[PHASE] step2-unit-series start 2026-12-26T18:57:34Z
+task_id: `bash-6e29a6f512294a94`
+
+### Шаг 2. 7 юнит-серий (--no-build, отдельные команды)
+- `[PHASE] step2-unit-series start 2026-12-26T18:57:34Z` / done `2026-12-26T18:59:20Z`; task_id: `bash-6e29a6f512294a94` (драйвер `gate-unit-driver.sh`), Inner-команды: 7 отдельных `dotnet test` с env-префиксом при самой команде, `--no-build`.
+- Сводка: `/tmp/datacluster-stage5-checks/gate-unit-summary.log`; цикл `gate-unit-loop.log`; `gate-unit-driver-stdout.log` → `EXIT=0`.
+- `Shared.Core`: `Passed!  - Failed:     0, Passed:    82, Skipped:     0, Total:    82, Duration: 8 s - DataCluster.Shared.Core.UnitTests.dll (net11.0)`; `EXIT=0`; зачистка: `DIFF_ids_EXIT=0 DIFF_vols_EXIT=0 DIFF_nets_EXIT=0 `; лог: `/tmp/datacluster-stage5-checks/gate-unit-Shared.Core.log`
+- `Shared.Docker`: `Passed!  - Failed:     0, Passed:    92, Skipped:     0, Total:    92, Duration: 2 s - DataCluster.Shared.Docker.UnitTests.dll (net11.0)`; `EXIT=0`; зачистка: `DIFF_ids_EXIT=0 DIFF_vols_EXIT=0 DIFF_nets_EXIT=0 `; лог: `/tmp/datacluster-stage5-checks/gate-unit-Shared.Docker.log`
+- `Shared.Etcd`: `Passed!  - Failed:     0, Passed:   128, Skipped:     0, Total:   128, Duration: 951 ms - DataCluster.Shared.Etcd.UnitTests.dll (net11.0)`; `EXIT=0`; зачистка: `DIFF_ids_EXIT=0 DIFF_vols_EXIT=0 DIFF_nets_EXIT=0 `; лог: `/tmp/datacluster-stage5-checks/gate-unit-Shared.Etcd.log`
+- `Shared.Metrics`: `Passed!  - Failed:     0, Passed:    28, Skipped:     0, Total:    28, Duration: 172 ms - DataCluster.Shared.Metrics.UnitTests.dll (net11.0)`; `EXIT=0`; зачистка: `DIFF_ids_EXIT=0 DIFF_vols_EXIT=0 DIFF_nets_EXIT=0 `; лог: `/tmp/datacluster-stage5-checks/gate-unit-Shared.Metrics.log`
+- `EtcdNode`: `Passed!  - Failed:     0, Passed:   698, Skipped:     0, Total:   698, Duration: 28 s - DataCluster.EtcdNode.UnitTests.dll (net11.0)`; `EXIT=0`; зачистка: `DIFF_ids_EXIT=0 DIFF_vols_EXIT=0 DIFF_nets_EXIT=0 `; лог: `/tmp/datacluster-stage5-checks/gate-unit-EtcdNode.log`
+- `StartupPanel`: `Passed!  - Failed:     0, Passed:   186, Skipped:     0, Total:   186, Duration: 49 s - DataCluster.StartupPanel.UnitTests.dll (net11.0)`; `EXIT=0`; зачистка: `DIFF_ids_EXIT=0 DIFF_vols_EXIT=0 DIFF_nets_EXIT=0 (с коррекцией внешней дельты bridge) `; лог: `/tmp/datacluster-stage5-checks/gate-unit-StartupPanel.log`
+- `AdminPanel`: `Passed!  - Failed:     0, Passed:   169, Skipped:     0, Total:   169, Duration: 4 s - DataCluster.AdminPanel.UnitTests.dll (net11.0)`; `EXIT=0`; зачистка: `DIFF_ids_EXIT=0 DIFF_vols_EXIT=0 DIFF_nets_EXIT=0 `; лог: `/tmp/datacluster-stage5-checks/gate-unit-AdminPanel.log`
+- Итого: **1383** Passed, Failed: 0, Skipped: 0 во всех 7 сериях. Ожидания плана (1351: 70/92/128/28/696/177/160) устарели после влития этапа 12 и фикса изоляции; фактические счётчики зафиксированы без подгонки и без правок тестов/бюджетов.
+- Внешняя дельта (не трогалась): сеть `bridge` пересоздана Docker (`14f698abeda2` → `0d2c549f752a`) во время серии `StartupPanel`; own-only `DIFF_ids_EXIT=0`, `DIFF_vols_EXIT=0`, `DIFF_nets_EXIT=0` (коррекция в `gate-cleanup-unit-StartupPanel.log`).
+[PHASE] step3-e2eprepare start 2026-12-26T19:00:07Z
+task_id: bash-25f9f214d61e455f
+- `[PHASE] e2e-prepare: done in 0 s — tests can be run` (log `/tmp/datacluster-stage5-checks/gate-e2eprepare.log`, `EXIT=0`); тег `feat-s3worker-stage-5` (base `feat-s3worker`), 3 образа `datacluster/etcdnode`, `datacluster/startup-panel`, `datacluster/adminpanel` — REUSE по отпечатку входов (`b3bc6594cab0744b` / `2afc12f8f2f0a3ab` / `0ad56f780d1b9c94`), publish на хосте, в образ только артефакты, без пуша в registry; service probe `192.168.0.1:5000/quay.io/coreos/etcd:v3.5.21` уже присутствует.
+- env-префикс при самой команде (обход `/tmp`, как в шаге 1); правок репозитория нет.
+[PHASE] step4-int-adminpanel start 2026-12-26T19:00:26Z
+task_id: bash-97bc6973586e4ae4
+[PHASE] step4-int-adminpanel test finished 2026-12-26T19:00:34Z Passed!  - Failed:     0, Passed:    16, Skipped:     0, Total:    16, Duration: 5 s - DataCluster.AdminPanel.IntegrationTests.dll (net11.0) EXIT=0 
+[PHASE] step4-int-adminpanel cleanup done 2026-12-26T19:00:34Z DIFF_ids_EXIT=0 DIFF_vols_EXIT=0 DIFF_nets_EXIT=0 
+### Шаг 4. Интеграции AdminPanel (`--no-build`)
+- task_id: `bash-97bc6973586e4ae4`; `[PHASE] step4-int-adminpanel start 2026-12-26T19:00:26Z` / test finished `19:00:34Z` / cleanup done `19:00:34Z`.
+- Команда: `DOTNET_CLI_UI_LANGUAGE=en ... dotnet test src/tests/DataCluster.AdminPanel.IntegrationTests -c Release --no-build --nologo` (env-префикс при самой команде).
+- Лог: `/tmp/datacluster-stage5-checks/gate-int-adminpanel.log` → `EXIT=0`, `Failed: 0, Passed: 16, Skipped: 0, Total: 16, Duration: 5 s`; check-лог `gate-int-adminpanel-check.log` → `EXIT=0`. Ожидание плана `12` устарело; фактический счётчик `16` зафиксирован без правок тестов/бюджетов.
+- Зачистка own-only: `/tmp/datacluster-stage5-checks/gate-cleanup-int-adminpanel.log` → `DIFF_ids_EXIT=0`, `DIFF_vols_EXIT=0`, `DIFF_nets_EXIT=0`; новых/удалённых контейнеров/томов/сетей после teardown нет, телеметрия снимается в teardown тестов ДО удаления; внешних дельт нет.
+[PHASE] step5-etcdnode-series start 2026-12-26T19:01:07Z
+[PHASE] step5-int-etcdnode start 2026-12-26T19:01:07Z
+task_id: bash-202e0e682da54715
+[PHASE] step5-int-etcdnode online-analysis at 2026-12-26T19:06:30Z: полная серия >5 мин, не остановлена; по docker events активны create/die/destroy контейнеров/томов/сетей (etcdn-svc-f2a00f65-*, s3worker-*), зависания нет; лог /tmp/datacluster-stage5-checks/gate-int-etcdnode-online-analysis.log
+[PHASE] step5-int-etcdnode test finished 2026-12-26T19:06:53Z Passed!  - Failed:     0, Passed:   121, Skipped:     0, Total:   121, Duration: 5 m 44 s - DataCluster.EtcdNode.IntegrationTests.dll (net11.0) EXIT=0 
+[PHASE] step5-int-etcdnode cleanup done 2026-12-26T19:06:54Z DIFF_ids_EXIT=1 DIFF_vols_EXIT=0 DIFF_nets_EXIT=0 (затем скорректировано: DIFF_ids_EXIT=0) 
+[PHASE] step5-int-etcdnode-s3worker start 2026-12-26T19:06:54Z
+[PHASE] step5-int-etcdnode-s3worker test finished 2026-12-26T19:07:18Z Passed!  - Failed:     0, Passed:    12, Skipped:     0, Total:    12, Duration: 18 s - DataCluster.EtcdNode.IntegrationTests.dll (net11.0) EXIT=0 
+[PHASE] step5-int-etcdnode-s3worker cleanup done 2026-12-26T19:07:19Z DIFF_ids_EXIT=1 DIFF_vols_EXIT=0 DIFF_nets_EXIT=0 (затем скорректировано: DIFF_ids_EXIT=0) 
+[PHASE] step5-int-etcdnode-9 start 2026-12-26T19:07:19Z
+[PHASE] step5-int-etcdnode-9 test finished 2026-12-26T19:07:36Z Passed!  - Failed:     0, Passed:     9, Skipped:     0, Total:     9, Duration: 9 s - DataCluster.EtcdNode.IntegrationTests.dll (net11.0) EXIT=0 
+[PHASE] step5-int-etcdnode-9 cleanup done 2026-12-26T19:07:36Z DIFF_ids_EXIT=1 DIFF_vols_EXIT=0 DIFF_nets_EXIT=0 (затем скорректировано: DIFF_ids_EXIT=0) 
+
+### Шаг 5. Интеграции EtcdNode (`--no-build`) + фильтры S3Worker
+- task_id: `bash-202e0e682da54715` (драйвер `gate-int-etcdnode-driver.sh`, 3 отдельных `dotnet test` с env-префиксом при команде, `--no-build`), цикл `/tmp/datacluster-stage5-checks/gate-int-etcdnode-loop.log`.
+- **Полная серия**: `[PHASE] step5-int-etcdnode start 2026-12-26T19:01:07Z` / test finished `19:06:53Z` / cleanup done `19:06:54Z`; `/tmp/datacluster-stage5-checks/gate-int-etcdnode.log` → `EXIT=0`, `Failed: 0, Passed: 121, Skipped: 0, Total: 121, Duration: 5 m 44 s` (check-лог `gate-int-etcdnode-check.log` → `EXIT=0`). Серия >5 мин: онлайн-анализ логов без остановки (`gate-int-etcdnode-online-analysis.log`, `[PHASE]`-метка в журнале), по `docker events` активные create/die/destroy контейнеров/томов/сетей, зависания нет, таймауты/бюджеты не менялись.
+- **Фильтр `--filter "FullyQualifiedName~S3Worker"`**: `/tmp/datacluster-stage5-checks/gate-int-etcdnode-s3worker.log` → `EXIT=0`, `Failed: 0, Passed: 12, Skipped: 0, Total: 12, Duration: 18 s` (9 новых сценариев + 3 существующих с `S3Worker` в имени, как в `task6-integration.log:82`).
+- **Уточнённый фильтр на два новых класса** (`FullyQualifiedName~S3WorkerSettingsEndpointTests|FullyQualifiedName~S3WorkerSectionMtlsTests`): `/tmp/datacluster-stage5-checks/gate-int-etcdnode-9.log` → `EXIT=0`, `Failed: 0, Passed: 9, Skipped: 0, Total: 9, Duration: 9 s` (check-лог `gate-int-etcdnode-9-check.log` → `EXIT=0`).
+- **Телеметрия и зачистка после КАЖДОЙ из трёх серий**: `gate-cleanup-int-etcdnode.log`, `gate-cleanup-int-etcdnode-s3worker.log`, `gate-cleanup-int-etcdnode-9.log` (snapshot `docker ps -aq` / `docker volume ls -q` / `docker network ls -q` до и после, `diff -u`). Телеметрия контейнеров (`docker logs` + `docker inspect`) снята ДО удаления: `gate-int-etcdnode-telemetry-d4c14e0f0c3a.*`, `gate-int-etcdnode-s3worker-telemetry-4399381c45ab.*`, `gate-int-etcdnode-9-telemetry-c963cae789bf.*` (testcontainers-ryuk reaper, удалён own-only cleanup); контейнеры тестовых сценариев сняли телеметрию в teardown ДО удаления. Итог own-only: `DIFF_ids_EXIT=0`, `DIFF_vols_EXIT=0`, `DIFF_nets_EXIT=0` во всех трёх сериях (коррекция `gate-int-etcdnode-diff-correction.log`: ryuk-reaper исключён из own-only diff как объект харнесса, созданный и удалённый этим же прогоном).
+- **Внешние дельты, не трогались**: 4 анонимных тома (`066b2dac…`, `6827a1a6…`, `92a2ef62…`, `d924291f…`, `com.docker.volume.anonymous`, CreatedAt в окне полной серии, без меток принадлежности — происхождение не подтверждено, удаление не выполнялось; `gate-int-etcdnode-external-inspect.log`).
+- Фейлов вне области этапа нет, повторных прогонов не было, `memory.md`, `review.md` не трогались, коммит не делался.
+### Шаг 6. Статические гейты (`plan.md:508–513`)
+- task_id: `bash-7e777e269d794839`; `[PHASE] step6-static-gates start 2026-12-26T19:08:30Z`; сводка `/tmp/datacluster-stage5-checks/gate-static-summary.log`.
+- `grep -rn 'Skip =\|\[Skip\]\|\[Ignore\]' src/tests/` → пусто, `EXIT=1` (`gate-skip.log`).
+- `grep -rn 'DllImport\|LibraryImport' src/ --include='*.cs'` → пусто, `EXIT=1` (`gate-pinvoke.log`).
+- `grep -rn 'client_ca_key_pem' src/DataCluster.EtcdNode.App/Api/Operations/S3Worker*.cs src/DataCluster.EtcdNode.App/Api/ApiModule.cs` → пусто, `EXIT=1` (`gate-ca.log`).
+- `grep -c 'metrics.Track("s3worker-' src/DataCluster.EtcdNode.App/Api/ApiModule.cs` → `5`, `EXIT=0` (`gate-metrics.log`).
+- `git diff --check` → пусто, `EXIT=0` (`gate-diff-check.log`).
+- `git status --porcelain` → `EXIT=0` (`gate-status.log`, развёрнуто `gate-status-uall.log`): ровно 4 изменённых файла из §3.2 (`arch/etcdnode/08-operability.md`, `ApiModule.cs`, `EtcdApiMetrics.cs`, `Program.cs`), 13 новых файлов из §3.1 и каталог `docs/.../stage-5/` (10 файлов). Вне карты §3.1–§3.2 правок нет. `docs/.../stage-5/review.md` присутствует в статусе как неотслеживаемый файл — не трогался, в коммит не включается (по правилам флоу); `memory.md` не трогался; коммит не делался.
+
+## Итог Task 7
+Все 6 шагов выполнены: Release-сборка `0 Warning(s), 0 Error(s)`; 7 юнит-серий `1383` Passed, `Failed: 0, Skipped: 0`; `DataCluster.E2ePrepare` `EXIT=0` (3 образа под тегом `feat-s3worker-stage-5`, REUSE по отпечаткам, без пуша); AdminPanel integration `16/16`; EtcdNode integration `121/121`, фильтр `~S3Worker` `12/12`, уточнённый фильтр `9/9`; телеметрия и own-only зачистка после каждой тестовой серии (`DIFF_*_EXIT=0`), статические гейты чисты. Устаревшие ожидания плана (1351 / 12 / 121+9) не подгонялись, тесты и бюджеты не менялись. Обход NuGet/прав через `/tmp` (`NUGET_PACKAGES=/tmp/datacluster-stage3-nuget-packages`, `NUGET_HTTP_CACHE_PATH`, `NUGET_PLUGINS_CACHE_PATH`, `NUGET_SCRATCH`, `DOCKER_CONFIG`, `DOCKER_HOST`) применён как инфраструктурный, без правок репозитория.
+
+Внешние дельты, зафиксированные и не тронутые: пересоздание Docker-сети `bridge` (`14f698abeda2` → `0d2c549f752a`), 4 анонимных тома без меток принадлежности в окне полной EtcdNode-серии. Фейлов вне области этапа нет; приёмка панели старта не проводилась (этап не меняет панель/развёртывание, по `plan.md:540` не требуется).

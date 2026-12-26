@@ -1,0 +1,80 @@
+# Task 1 канона этапа 5 — EtcdNode: секция /api/s3worker/*
+
+Артефакт изменения: `arch/etcdnode/08-operability.md` (§4, строки 122–129)
+
+## Чек-лист шагов
+- [x] Прочтение обязательных документов
+- [x] Шаг 1: красная фаза канона (grep-команды из plan.md:169 → /tmp/datacluster-stage5-checks/t1-canon-red.log)
+- [x] Шаг 2: зелёная фаза, точечная правка 3 фрагментов в §4
+- [x] Шаг 3: проверка (grep из plan.md:171 → /tmp/datacluster-stage5-checks/t1-canon-green.log, git diff --stat, grep -c)
+
+## Прочтение обязательных документов
+Прочитаны: `AGENTS.base.md`, `TASKS.md` §5–§7, `REVIEW.md`, `AGENTS.md` worktree, `spec.md` §1–§5/§7/§8, `draft.md`, `stage-5/plan.md` (Task 1, строки 162–177), `arch/etcdnode/08-operability.md` §4, `arch/etcdnode/07-api.md` §2, `arch/etcdnode/09-api-sections.md` §2.
+
+## Шаг 1 — красная фаза
+Каталог: `/tmp/datacluster-stage5-checks` (создан).
+Фоновый task_id: `bash-23c7dbc04a5c4610`.
+Лог: `/tmp/datacluster-stage5-checks/t1-canon-red.log` (полный вывод, без обрезки):
+```
+EXIT=1
+--- CMD2: grep -n '8 операций воркеров\|отдельная метка для' arch/etcdnode/08-operability.md ---
+122:Дополнительно 8 операций воркеров: `admin-put-worker-count`,
+129:не меняется, отдельная метка для `settings/delete` не вводится.
+EXIT=0
+```
+Итог красной фазы: `grep -n 's3worker-settings-delete'` → `EXIT=1`, пустой вывод (метка отсутствует); `grep -n '8 операций воркеров\|отдельная метка для'` → `EXIT=0`, ровно 2 строки (`122`, `129`) — ожидаемое расхождение подтверждено.
+
+## Шаг 2 — зелёная фаза
+Точечная правка ровно 3 фрагментов в `arch/etcdnode/08-operability.md` §4:
+1. Строка 122: «Дополнительно 8 операций воркеров» → «Дополнительно 9 операций воркеров».
+2. Строка 125: после `s3worker-settings-read` вставлено `s3worker-settings-delete` (перенос строки 125→126).
+3. Строки 128–130: «...учитывают по-контейнерные операции; набор имён меток не меняется, отдельная метка для `settings/delete` не вводится.» → «...учитывают по-контейнерные операции; метка `s3worker-settings-delete` учитывает операцию удаления настроек воркера.»
+
+Итоговый §4 (строки 122–130):
+```
+Дополнительно 9 операций воркеров: `admin-put-worker-count`,
+`admin-get-workers`, `admin-post-worker-server-cert`,
+`admin-get-worker-server-cert`, `s3worker-settings`,
+`s3worker-settings-read`, `s3worker-settings-delete`,
+`s3worker-heartbeat`, `s3worker-server-cert`;
+метка `code` — фактический код ответа ([07-api.md](07-api.md) §2). Метки
+`admin-post-worker-server-cert`, `admin-get-worker-server-cert` и
+`s3worker-server-cert` учитывают по-контейнерные операции; метка
+`s3worker-settings-delete` учитывает операцию удаления настроек воркера.
+```
+Прочие файлы/разделы не тронуты; код не тронут; ссылка `[07-api.md](07-api.md)` — соседний документ того же уровня.
+
+## Шаг 3 — проверка
+Фоновый task_id: `bash-f439e8fd30ff4f90`.
+
+`grep -nE '9 операций воркеров|s3worker-settings|s3worker-heartbeat|s3worker-server-cert|s3worker-settings-delete' arch/etcdnode/08-operability.md > /tmp/datacluster-stage5-checks/t1-canon-green.log 2>&1; echo EXIT=$? >> /tmp/datacluster-stage5-checks/t1-canon-green.log`
+Полный лог `/tmp/datacluster-stage5-checks/t1-canon-green.log`:
+```
+122:Дополнительно 9 операций воркеров: `admin-put-worker-count`,
+124:`admin-get-worker-server-cert`, `s3worker-settings`,
+125:`s3worker-settings-read`, `s3worker-settings-delete`,
+126:`s3worker-heartbeat`, `s3worker-server-cert`;
+129:`s3worker-server-cert` учитывают по-контейнерные операции; метка
+130:`s3worker-settings-delete` учитывает операцию удаления настроек воркера.
+EXIT=0
+```
+Все 5 подстрок найдены.
+
+`git diff --stat arch/etcdnode/` → полный лог `/tmp/datacluster-stage5-checks/t1-canon-diffstat.log`:
+```
+ arch/etcdnode/08-operability.md | 9 +++++----
+ 1 file changed, 5 insertions(+), 4 deletions(-)
+EXIT=0
+```
+Ровно 1 файл.
+
+`grep -c 's3worker-settings-delete' arch/etcdnode/08-operability.md` → полный лог `/tmp/datacluster-stage5-checks/t1-canon-count.log`:
+```
+2
+EXIT=0
+```
+Совпадает с ожидаемым `2`.
+
+## Итог
+Task 1 выполнена буквально: красная фаза подтвердила расхождение (`EXIT=1` на метке, строки 122/129), зелёная фаза внесла ровно 3 фрагмента в §4 `arch/etcdnode/08-operability.md`, проверки зелёные (`EXIT=0`, 1 файл в диффе, счётчик `2`). Код, `memory.md`, `review.md`, коммит не тронуты; тяжёлые сборки/тесты не запускались.
+Не проверено: сборка/тесты не запускались по условию задачи (arch-only правка); ревью канона и коммит — за лидом этапа.

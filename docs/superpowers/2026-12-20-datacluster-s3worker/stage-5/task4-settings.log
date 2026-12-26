@@ -1,0 +1,113 @@
+# Task 4 этапа 5 — EtcdNode: секция `/api/s3worker/*` (App: `POST /api/s3worker/settings`, `/settings/read`, `/settings/delete`)
+
+Дата: 2026-12-26
+Worktree: `.worktrees/feat-s3worker-stage-5`
+План: `docs/superpowers/2026-12-20-datacluster-s3worker/stage-5/plan.md` §3.1–§3.2, Task 4 (строки 335–386)
+Гейт слота: подтверждён лидом задачи; все команды запускались в фоне, полный вывод — в файлы под `/tmp/datacluster-stage5-checks/`.
+
+## Чек-лист TDD-шагов
+
+- [x] Прочитать обязательные документы и фактический код на базе `cb9f6bd`
+- [x] Записать каркас лога
+- [x] RED: написать ровно 8 тестов (`S3WorkerSettingsHandlerTests.cs`), без реализации обработчика
+- [x] Зафиксировать «тесты записаны, красная фаза отложена до сигнала слота», список файлов и непроверенное
+- [x] По сигналу слота: RED build (`/tmp/datacluster-stage5-checks/t4-red-build.log`) + RED test (`t4-red-test.log`)
+- [x] По сигналу слота: GREEN — минимальная реализация `S3WorkerSettingsHandler.cs` (`element.Clone()`, перенос проверки типов элементов в вызывающие)
+- [x] По сигналу слота: зелёная сборка (`t4-green-build.log`) и прогон 8 тестов (`t4-green-test.log`), полный лог в файл
+- [x] Итог в этот файл
+- [x] Зафиксировать полную паузу этапа 5 по указанию пользователя
+
+## Результаты по шагам
+
+### 1. Обязательные документы и код
+
+Прочитаны: `/Users/demakaev/ZCodeProject/AGENTS.base.md`, `/Users/demakaev/ZCodeProject/TASKS.md` §5–§7, `/Users/demakaev/ZCodeProject/TESTS.md`, `AGENTS.md` worktree, `spec.md` §3.3/§7/§8, `draft.md`, `stage-5/plan.md` (Task 4, строки 335–386; карта файлов §3.1–§3.2), канон `arch/etcdnode/00-etcd-contract.md` §1–§2, `07-api.md` §2, `09-api-sections.md` §2, фактический код `FakeEtcdGateway.cs`, `IEtcdGateway.cs`, `Result.cs`, `S3WorkerSettingsKeys.cs`, `S3WorkerSettingsStore.cs`, `S3WorkerHeartbeatHandler.cs`, `S3WorkerHeartbeatHandlerTests.cs`, `S3WorkerSettingsStoreTests.cs`, `DataCluster.EtcdNode.UnitTests.csproj`.
+
+Ключевые факты:
+- `S3WorkerValidationException`, `S3WorkerReadItem`, `S3WorkerSettingsStore`, `IsDomainKey`, `IsDomainPrefix`, `IsValidBase64` — из `DataCluster.EtcdNode.Core.Workers` (Task 2), повторно не создавались.
+- `Result<T>` (`DataCluster.Shared.Core`) — `record struct` с `IsSuccess`/`Error`/`Value`; 400 — `Error is S3WorkerValidationException`, прочий `Failed` — 503.
+- `FakeEtcdGateway` предоставляет `Store`, `TxnCalls`, `RangeCalls`, `RangeRequests`, `TxnError`, `RangeError`; `EtcdDomainKeys.LocalEndpoint == "http://localhost:2379"`.
+- `S3WorkerSettingsStore.WriteBatchAsync` принимает уже декодированные UTF-8 значения; `ReadAsync` возвращает `S3WorkerReadItem` с `value_b64` (base64 UTF-8), дедупликацией и сортировкой `Ordinal`.
+
+### 2. Каркас лога
+
+Записан первым действием до написания тестов.
+
+### 3. RED: тесты
+
+Записано ровно 8 `[Fact]`-тестов в `src/tests/DataCluster.EtcdNode.UnitTests/App/S3WorkerSettingsHandlerTests.cs` строго по `plan.md:365–373`:
+
+1. `Write_ValidBatch_ReturnsWritten_AndDelegatesDecodedValues` — `e30=` → `"{}"`, пустой `value_b64` → `""`, `Success(Written: 2)`, ответ `{"written":2}`, один txn.
+2. `Write_EmptyArrayOrMissingItemsOrMalformedJson_400_WithoutEtcdCalls` — 7 невалидных тел → `S3WorkerValidationException`, `TxnCalls == 0`, `RangeCalls == 0`, `Store` пуст.
+3. `Write_AnyInvalidEntry_RejectsWholeBatch_400` — 11 вариантов невалидной второй записи (чужие домены, `/s3/clusters`, без `/`, пустой ключ, `"!!!"`, отсутствие/нестроковый тип `key`/`value_b64`) → `S3WorkerValidationException`, `Store` пуст, `TxnCalls == 0`.
+4. `Write_EtcdFailure_503` — `TxnError` → `Error` не `S3WorkerValidationException`, `Store` не изменён.
+5. `Read_ValidPrefixes_ReturnsItemsSortedOrdinal_NoDuplicates` — пересекающиеся префиксы, порядок `Ordinal`, без дублей, `value_b64`/`mod_revision`/`version`, endpoint `EtcdDomainKeys.LocalEndpoint`; пустой результат → `Success(Items: [])`.
+6. `Read_InvalidPrefixes_400_WithoutEtcdCalls` — 10 невалидных тел → `S3WorkerValidationException`, `RangeCalls == 0`.
+7. `Delete_ValidPrefixes_ReturnsDeletedCount_AndExactKeyPrefixDeletesOne` — `Deleted: 2` / `{"deleted":2}`, `/settings/x` цел; точный ключ → `Deleted: 1`, удалён только он.
+8. `Delete_InvalidPrefixes_400_AndEtcdFailure_503` — 7 невалидных тел → `400` без etcd-вызовов; `RangeError` → `Failed` (503), `Store` не изменён.
+
+### 4. Гейт слота
+
+Подготовительная часть (каркас лога + 8 тестов) выполнена до сигнала слота; `dotnet build`/`dotnet test` не запускались. После сигнала слота красная и зелёная фазы выполнены в том же заходе.
+
+### 5. RED: сборка и прогон
+
+- `bash-ceca355ec8bb4bda`: `DOTNET_CLI_UI_LANGUAGE=en dotnet build src/DataCluster.slnx -c Release --nologo > /tmp/datacluster-stage5-checks/t4-red-build.log 2>&1; echo EXIT=$? >> ...`
+  → `/tmp/datacluster-stage5-checks/t4-red-build.log`: `EXIT=1`, `0 Warning(s)`, `1 Error(s)`, `error CS0246: The type or namespace name 'S3WorkerSettingsHandler' could not be found` (`S3WorkerSettingsHandlerTests.cs(20,20)`) — ровно ожидаемая причина падения по `plan.md:375`.
+- `bash-5fd1c6cdd7254539`: `DOTNET_CLI_UI_LANGUAGE=en dotnet test src/tests/DataCluster.EtcdNode.UnitTests -c Release --no-build --nologo --filter "FullyQualifiedName~S3WorkerSettingsHandlerTests" > /tmp/datacluster-stage5-checks/t4-red-test.log 2>&1; echo EXIT=$? >> ...`
+  → `/tmp/datacluster-stage5-checks/t4-red-test.log`: `EXIT=0`, `No test matches the given testcase filter` (поскольку красная сборка не выпустила dll с новыми тестами); авторитетным красным сигналом служит `CS0246` из сборки.
+
+### 6. GREEN: минимальная реализация
+
+Создан `src/DataCluster.EtcdNode.App/Api/Operations/S3WorkerSettingsHandler.cs`:
+- `S3WorkerWriteResponse` (`written`), `S3WorkerReadResponse` (`items`), `S3WorkerDeleteResponse` (`deleted`) с `[property: JsonPropertyName]`;
+- `S3WorkerSettingsHandler(S3WorkerSettingsStore store)` с `WriteAsync`/`ReadAsync`/`DeleteAsync`;
+- общий приватный `ParseBodyAsync(Stream, string field, CancellationToken)` → `Result<JsonElement[]>`: `JsonDocument.ParseAsync` (`JsonException` → `S3WorkerValidationException`), объект с непустым массивом `field`, `element.Clone()` для каждого элемента (время жизни `JsonDocument` не выходит за метод);
+- проверка типов элементов перенесена в вызывающие: `WriteAsync` требует объект со строковыми `key`/`value_b64`, `IsDomainKey(key)`, `IsValidBase64(valueB64)`, затем декодирует через `Encoding.UTF8.GetString(Convert.FromBase64String(...))` и передаёт готовые значения в `store.WriteBatchAsync(items, ct)` (повторного декодирования в store нет); `ReadAsync`/`DeleteAsync` требуют `ValueKind == String` и `IsDomainPrefix` через общий `ParsePrefixes`;
+- все проверки выполняются до обращения к store; `S3WorkerValidationException` → 400, прочий `Result.Failed` → 503.
+
+### 7. GREEN: сборка и прогон 8 тестов
+
+- `bash-e286e6ec5a8048d1`: первая зелёная сборка без обхода → `/tmp/datacluster-stage5-checks/t4-green-build-blocked-by-task5.log`, `EXIT=1`, `4 Error(s)` — все в ещё не завершённом `App/S3WorkerRoutesTests.cs` (Task 5): `CS0246 NoopSelfStop`, `CS1503`×2, `CS1955 HttpStatusCode.BadRequest()`. Ошибок в файлах Task 4 нет.
+- **Обход (зафиксирован):** временный target `/tmp/datacluster-stage5-checks/t4-exclude-task5.targets` (`CustomAfterMicrosoftCommonTargets`, `BeforeTargets="CoreCompile"`, `Condition="'$(MSBuildProjectName)' == 'DataCluster.EtcdNode.UnitTests'"`, `<Compile Remove="**/S3WorkerRoutesTests.cs" />`). Файлы репозитория вне карты §3.1 не менялись; гейт не ослаблен (исключён только чужой незавершённый тестовый файл Task 5).
+- `bash-2fb24aa092744172`: `DOTNET_CLI_UI_LANGUAGE=en dotnet build src/DataCluster.slnx -c Release --nologo -p:CustomAfterMicrosoftCommonTargets=/tmp/datacluster-stage5-checks/t4-exclude-task5.targets > /tmp/datacluster-stage5-checks/t4-green-build.log 2>&1; echo EXIT=$? >> ...`
+  → `EXIT=0`, `Build succeeded.`, `0 Warning(s)`, `0 Error(s)`.
+- `bash-ee5e23d3bf6e47d7`: `DOTNET_CLI_UI_LANGUAGE=en dotnet test src/tests/DataCluster.EtcdNode.UnitTests -c Release --no-build --nologo --filter "FullyQualifiedName~S3WorkerSettingsHandlerTests" > /tmp/datacluster-stage5-checks/t4-green-test.log 2>&1; echo EXIT=$? >> ...`
+  → `EXIT=0`, `Passed! - Failed: 0, Passed: 8, Skipped: 0, Total: 8, Duration: 85 ms`.
+- Дополнительно `bash-4b263069adc0491e`: `--filter "FullyQualifiedName~S3Worker"` → `/tmp/datacluster-stage5-checks/t4-related-test.log`: `EXIT=0`, `Passed: 30, Failed: 0, Skipped: 0`.
+
+### 8. Итог
+
+Task 4 выполнена по TDD: красная фаза зафиксирована (`CS0246` на `S3WorkerSettingsHandler`), минимальная реализация создана, зелёная сборка `0 Warning(s), 0 Error(s)`, 8/8 тестов прошли (и 30/30 по фильтру `S3Worker`).
+
+Созданные файлы (только карта §3.1 и артефакт лога):
+- `docs/superpowers/2026-12-20-datacluster-s3worker/stage-5/task4-settings.log`
+- `src/tests/DataCluster.EtcdNode.UnitTests/App/S3WorkerSettingsHandlerTests.cs`
+- `src/DataCluster.EtcdNode.App/Api/Operations/S3WorkerSettingsHandler.cs`
+
+В `/tmp` (вне репозитория): `t4-red-build.log`, `t4-red-test.log`, `t4-green-build-blocked-by-task5.log`, `t4-green-build.log`, `t4-green-test.log`, `t4-related-test.log`, `t4-exclude-task5.targets`.
+
+Не проверено (вне области Task 4):
+- маршруты/DI/метрики Task 5 (`S3WorkerRoutesTests.cs` исключён временным target'ом до завершения Task 5) и интеграции Task 6;
+- полный прогон всех юнит-серий и гейт из трёх серий без временного target'а — после завершения Task 5;
+- ревью кода Task 4 и этапа 5; полная сборка без временного target'а из `/tmp`.
+
+## 9. Полная пауза по указанию пользователя (2026-12-26)
+
+**Полная пауза этапа 5, включая юниты и ревью, до завершения и влития `fix-contour-isolation-2` и подтверждения работы параллельных контуров.** Новые команды НЕ запускаются; все ранее запущенные команды завершены (job id `bash-ceca355ec8bb4bda`, `bash-5fd1c6cdd7254539`, `bash-e286e6ec5a8048d1`, `bash-2fb24aa092744172`, `bash-ee5e23d3bf6e47d7`, `bash-4b263069adc0491e`, `bash-3df273357d5e4a67` — всеcompleted, активных фоновых заданий нет). Продолжение того же захода — только после сигнала лида задачи.
+
+Фактическое состояние на момент паузы:
+- Созданы (только карта §3.1 и артефакт лога):
+  - `docs/superpowers/2026-12-20-datacluster-s3worker/stage-5/task4-settings.log`
+  - `src/tests/DataCluster.EtcdNode.UnitTests/App/S3WorkerSettingsHandlerTests.cs` (ровно 8 `[Fact]`-тестов)
+  - `src/DataCluster.EtcdNode.App/Api/Operations/S3WorkerSettingsHandler.cs`
+- Результаты команд (полные логи в `/tmp/datacluster-stage5-checks/`):
+  - `t4-red-build.log`: `EXIT=1`, `CS0246` на `S3WorkerSettingsHandler`, `0 Warning(s), 1 Error(s)`;
+  - `t4-red-test.log`: `EXIT=0`, `No test matches the given testcase filter` (красная сборка не выпустила dll);
+  - `t4-green-build-blocked-by-task5.log`: `EXIT=1`, 4 ошибки в незавершённом `App/S3WorkerRoutesTests.cs` (Task 5);
+  - `t4-green-build.log`: `EXIT=0`, `0 Warning(s), 0 Error(s)` — с временным target'ом `/tmp/datacluster-stage5-checks/t4-exclude-task5.targets` (`-p:CustomAfterMicrosoftCommonTargets`, исключён только `**/S3WorkerRoutesTests.cs`);
+  - `t4-green-test.log`: `EXIT=0`, `Passed: 8, Failed: 0, Skipped: 0`;
+  - `t4-related-test.log`: `EXIT=0`, `Passed: 30, Failed: 0, Skipped: 0`;
+  - `t4-git-status.log`: `EXIT=0`, из изменений Task 4 — только 2 новых исходных файла и лог в уже существующей папке `stage-5/`.
+- Непроверено: полная сборка без временного target'а (до завершения Task 5), маршруты/DI/метрики Task 5, интеграции Task 6, полный набор юнит-серий и гейт из трёх серий, ревью кода Task 4 и этапа 5.
+- Без изменений: `memory.md`, `review.md`, коммит не делался; P/Invoke нет; правок вне карты §3.1–§3.2 нет.

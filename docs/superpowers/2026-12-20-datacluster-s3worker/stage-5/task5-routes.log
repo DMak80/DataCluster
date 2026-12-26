@@ -1,0 +1,84 @@
+# Task 5 — EtcdNode: секция /api/s3worker/* (5 POST-маршрутов, метрики, DI)
+
+Дата: 2026-12-26
+Worktree: `.worktrees/feat-s3worker-stage-5`
+Источник: `docs/superpowers/2026-12-20-datacluster-s3worker/stage-5/plan.md` §3.1/§3.2, Task 5 (строки 390–445)
+
+## Чек-лист TDD-шагов
+
+- [x] Прочитать обязательные документы и фактический код
+- [x] Записать 7 тестов в `src/tests/DataCluster.EtcdNode.UnitTests/App/S3WorkerRoutesTests.cs`
+- [x] Красная фаза: сборка `EXIT=0`, затем `--no-build` тест `Failed: 7, Passed: 0`
+- [x] Аддитивная реализация: `ApiModule.cs` (+5 `MapPost`, +`using` после строки 6), `EtcdApiMetrics.cs` (+1 комментарий), `Program.cs` (+4 DI-регистрации после `WorkerReconcileProcess`)
+- [x] Зелёная сборка
+- [x] Прогон 7 тестов
+- [x] Регрессия полного `DataCluster.EtcdNode.UnitTests`
+- [x] Итог записан в этот лог
+
+## Результаты по шагам
+
+### Шаг 0. Обязательное чтение
+
+Прочитаны: `/Users/demakaev/ZCodeProject/AGENTS.base.md`, `/Users/demakaev/ZCodeProject/TASKS.md` §5–§7, `/Users/demakaev/ZCodeProject/TESTS.md`, `AGENTS.md` worktree, `docs/superpowers/2026-12-20-datacluster-s3worker/spec.md` §3.3/§7/§8, `draft.md`, `stage-5/plan.md` (Task 5, строки 390–445; интерфейсы Tasks 2–4, строки 180–386), `arch/etcdnode/07-api.md` §2, `08-operability.md` §4, `09-api-sections.md` §2, а также код `ApiModule.cs`, `EtcdApiMetrics.cs`, `Program.cs`, `WorkerCountRouteTests.cs:32–91`, `WorkerServerCertIssuerTests.cs:425–431`, `FakeEtcdGateway.cs`, `WorkerServerCertIssuer.cs`, `S3WorkerHeartbeatHandlerTests.cs`, `S3WorkerServerCertHandlerTests.cs`, `S3WorkerSettingsHandler.cs`, `DataCluster.EtcdNode.UnitTests.csproj`.
+
+Факты, учтённые при написании тестов:
+- 5 маршрутов из `plan.md:402–408` и метрики `s3worker-settings`, `s3worker-settings-read`, `s3worker-settings-delete`, `s3worker-heartbeat`, `s3worker-server-cert` (`08-operability.md:122–130`).
+- `FakeEtcdGateway.StatusPayload` с `LeaderMemberId = 42` и `Members` с `ClientUrls[0] = http://leader:2379` (по образцу `WorkerServerCertIssuerTests.cs:425–431`) — иначе `EtcdLeaderEndpoint.ResolveAsync` даст 503 вместо 200.
+- Инъекции 503 по `plan.md:421–425`: `TxnError`, `RangeError`, `FailPutKeys` на точном ключе `/workers/coordination/s3worker/heartbeats/w1`, `GetError` на чтении главного CA.
+- Ключ главного CA засевается через `ApiTlsJson.SerializeServer(new ApiTlsServerMaterial(Ca.CaPem, Ca.CaPem, Ca.CaPem, Ca.CaKeyPem, now, "seed"))`, `containers` у `WorkerServerCertIssuer` переопределён на `[new WorkerContainerInfo("inst-a", "s3worker-0123456789abcdef")]`.
+
+### Шаг 1. Тесты записаны
+
+Подготовительная часть выполнена до сигнала слота; после сигнала слота тот же заход продолжен без перезапуска.
+
+Файл: `src/tests/DataCluster.EtcdNode.UnitTests/App/S3WorkerRoutesTests.cs` — ровно 7 `[Fact]` по `plan.md:412–425`:
+1. `SettingsPost_200_WrittenAndMetric` — 200 `{"written":1}`, запись `"{}"` в `/s3/clusters/g1/config`, метрика `("s3worker-settings","200")`.
+2. `SettingsReadPost_200_ItemsAndMetric` — засеянный ключ → 200 `{"items":[...]}` с `key`, `value_b64`, `mod_revision`, `version`, метрика `("s3worker-settings-read","200")`.
+3. `SettingsDeletePost_200_DeletedAndMetric` — засеянный ключ → 200 `{"deleted":1}`, ключ удалён, метрика `("s3worker-settings-delete","200")`.
+4. `HeartbeatPost_200_AcceptedAndMetric` — 200 `{"accepted":true}`, ключ отметки записан, метрика `("s3worker-heartbeat","200")`.
+5. `ServerCertPost_200_FourFieldsAndMetric` — 200 ровно 4 поля (`ca_pem`, `cert_pem`, `key_pem`, `updated_unix`), без утечки `client_ca_key_pem`, ключ серта создан, метрика `("s3worker-server-cert","200")`.
+6. `AllRoutes_InvalidBody_400_AndMetrics` — 5 невалидных тел → 400 и метрика `"400"` для каждой операции; `POST /api/s3worker/ping` → 404; без etcd-мутаций.
+7. `AllRoutes_EtcdFailure_503_AndMetrics` — 5 отдельных инъекций (`TxnError`, `RangeError` ×2, `FailPutKeys`, `GetError`) → 503 и метрика `"503"` для каждой операции.
+
+Хост: Kestrel `UseUrls("http://127.0.0.1:0")`, `MeterListener` до `EtcdApiMetrics`, DI по образцу `WorkerCountRouteTests.cs:32–91` + `IEtcdGateway`, `S3WorkerSettingsStore`, `S3WorkerSettingsHandler`, `S3WorkerHeartbeatHandler`, `WorkerServerCertIssuer` (переопределённый `containers`), `S3WorkerServerCertHandler`.
+
+### Шаг 2. Красная фаза
+
+Сигнал слота получен. Команды (`plan.md:426–428`), логи в `/tmp/datacluster-stage5-checks/`:
+- `DOTNET_CLI_UI_LANGUAGE=en dotnet build src/DataCluster.slnx -c Release --nologo > /tmp/datacluster-stage5-checks/t5-red-build.log 2>&1; echo EXIT=$? >> /tmp/datacluster-stage5-checks/t5-red-build.log` — `EXIT=0`, `0 Warning(s)`, `0 Error(s)` (первый прогон выявил 4 ошибки компиляции в подготовленном тестовом файле: `NoopSelfStop` — приватный вложенный класс в каждом тесте, `NotContain(..., StringComparison)` и `Be(HttpStatusCode.BadRequest(...))`; исправлено в тестах, production-код не менялся).
+- `DOTNET_CLI_UI_LANGUAGE=en dotnet test src/tests/DataCluster.EtcdNode.UnitTests -c Release --no-build --nologo --filter "FullyQualifiedName~S3WorkerRoutesTests" > /tmp/datacluster-stage5-checks/t5-red-test.log 2>&1; echo EXIT=$? >> /tmp/datacluster-stage5-checks/t5-red-test.log` — `EXIT=1`, `Failed: 7, Passed: 0, Skipped: 0, Total: 7`.
+- Причина падения всех 7 тестов: `Expected the enum to be HttpStatusCode.OK {value: 200}, but found HttpStatusCode.NotFound {value: 404}` — маршруты `/api/s3worker/*` ещё не зарегистрированы, метрики не пишутся.
+
+### Шаг 3. Аддитивная реализация
+
+Выполнено аддитивно, существующие строки не переставлялись (`plan.md:430–437`):
+- `src/DataCluster.EtcdNode.App/Api/ApiModule.cs`: `+using DataCluster.EtcdNode.Core.Workers;` после строки 6; 2 новые строки в заголовочный комментарий (секция `/api/s3worker/*` и 5 имён метрик); 5 блоков `endpoints.MapPost(...)` перед `POST /api/etcd/stop` — `/api/s3worker/settings`, `/settings/read`, `/settings/delete`, `/heartbeat`, `/server-cert`. Резолв обработчиков через `context.RequestServices.GetRequiredService<T>()`; `S3WorkerValidationException` → 400, прочие отказы → 503; `metrics.Track(operation, GetStatusCode(response))` в каждом маршруте с метками `s3worker-settings`, `s3worker-settings-read`, `s3worker-settings-delete`, `s3worker-heartbeat`, `s3worker-server-cert`.
+- `src/DataCluster.EtcdNode.App/Api/EtcdApiMetrics.cs`: +1 строка комментария с 5 `s3worker-*` операциями после строки 15 (код не менялся).
+- `src/DataCluster.EtcdNode.App/Program.cs`: +4 DI-регистрации после `WorkerReconcileProcess` (строка 333): `S3WorkerSettingsStore`, `S3WorkerSettingsHandler`, `S3WorkerHeartbeatHandler`, `S3WorkerServerCertHandler`.
+
+Дополнительно в тестовом хосте `S3WorkerRoutesTests.cs` зарегистрирован `IEtcdGateway` (первый зелёный прогон дал 500 на 5 маршрутах настроек из-за отсутствия этой регистрации в DI хоста; production-код не менялся).
+
+### Шаг 4. Зелёная сборка / 7 тестов / регрессия
+
+Все команды в фоне, полный вывод в файлы `/tmp/datacluster-stage5-checks/`:
+- `DOTNET_CLI_UI_LANGUAGE=en dotnet build src/DataCluster.slnx -c Release --nologo > /tmp/datacluster-stage5-checks/t5-green-build.log 2>&1; echo EXIT=$? >> /tmp/datacluster-stage5-checks/t5-green-build.log` → `EXIT=0`, `0 Warning(s)`, `0 Error(s)` (итоговый прогон после правки DI тестового хоста).
+- `DOTNET_CLI_UI_LANGUAGE=en dotnet test src/tests/DataCluster.EtcdNode.UnitTests -c Release --no-build --nologo --filter "FullyQualifiedName~S3WorkerRoutesTests" > /tmp/datacluster-stage5-checks/t5-green-test.log 2>&1; echo EXIT=$? >> /tmp/datacluster-stage5-checks/t5-green-test.log` → `EXIT=0`, `Failed: 0, Passed: 7, Skipped: 0, Total: 7`.
+- `DOTNET_CLI_UI_LANGUAGE=en dotnet test src/tests/DataCluster.EtcdNode.UnitTests -c Release --no-build --nologo > /tmp/datacluster-stage5-checks/t5-regression-test.log 2>&1; echo EXIT=$? >> /tmp/datacluster-stage5-checks/t5-regression-test.log` → `EXIT=0`, `Failed: 0, Passed: 698, Skipped: 0, Total: 698` (Duration 27 s).
+- Контрольная база без новых маршрутных тестов: `... --filter "FullyQualifiedName!~S3WorkerRoutesTests" > /tmp/datacluster-stage5-checks/t5-baseline-test.log` → `EXIT=0`, `Failed: 0, Passed: 691, Skipped: 0, Total: 691`; 691 + 7 = 698. План (`plan.md:442`) ожидал 696 — расхождение на 2 теста в текущем состоянии preceding-набора, не связано с Task 5; фейлов и скипов нет.
+- `git status --short > /tmp/datacluster-stage5-checks/t5-git-status.log 2>&1` — в worktree только файлы Tasks 1–5 + `arch/etcdnode/08-operability.md` (канон этапа); чужих правок нет.
+
+### Список файлов
+
+- Создан: `src/tests/DataCluster.EtcdNode.UnitTests/App/S3WorkerRoutesTests.cs` (7 тестов)
+- Создан/ведётся: `docs/superpowers/2026-12-20-datacluster-s3worker/stage-5/task5-routes.log`
+- Изменены аддитивно: `src/DataCluster.EtcdNode.App/Api/ApiModule.cs`, `src/DataCluster.EtcdNode.App/Api/EtcdApiMetrics.cs`, `src/DataCluster.EtcdNode.App/Program.cs`
+- Не тронуты: `memory.md`, `review.md`, файлы вне карты §3.1–§3.2; коммит не делался.
+
+### Непроверено
+
+- В рамках Task 5 непроверенного нет: red/green и регрессия выполнены.
+- Вне объёма Task 5: гейт из трёх серий (`DataCluster.E2ePrepare`, интеграционные серии) и ревью задачи — за лидом этапа.
+
+### Итог
+
+Task 5 завершён: красная фаза `Failed: 7, Passed: 0` (404), аддитивная реализация 5 POST-маршрутов/метрик/DI, зелёная сборка `EXIT=0` (0 Warning, 0 Error), 7/7 маршрутных тестов, полная регрессия `Failed: 0, Passed: 698, Skipped: 0, Total: 698` (база 691 + 7; план ожидал 696).
