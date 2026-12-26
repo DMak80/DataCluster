@@ -5,7 +5,7 @@
 Процессы — [A](processes/a-membership.md), [B](processes/b-node-supervisor.md),
 [C](processes/c-snapshot-export.md), [D](processes/d-seed-lifecycle.md),
 [I](processes/i-worker-reconcile.md), [J](processes/j-worker-coordination.md),
-[K](processes/k-worker-server-cert.md);
+[K](processes/k-worker-server-cert.md), [L](processes/l-etcdnode-server-cert.md);
 перечисления — [processes/enums.md](processes/enums.md).
 
 ## 1. Циклы и лидерство
@@ -49,6 +49,49 @@ etcd — лидер etcd-кластера:** `/v3/maintenance/status` локал
 orphan-cleanup — два последних шага перечитывают состав и объекты на момент
 решения ([06-node-supervision.md](06-node-supervision.md) §2–§3).
 
+**Приоритет в цикле лидера и сериализация по типу ноды**
+([07-api.md](07-api.md) §2, [11-workers.md](11-workers.md) §4,
+[L](processes/l-etcdnode-server-cert.md) §2–§4):
+
+1. **Начатую замену довести до конца** — непрерываема ни операциями состава,
+   ни новыми кандидатами. При потере лидерства/перехвате новый лидер доигрывает
+   начатую замену по факту member list, ключей ноды и docker-объектов
+   ([05-membership.md](05-membership.md) §4, §6,
+   [00-etcd-contract.md](00-etcd-contract.md) §2), tombstone `REMOVING`
+   сохраняется до успешного нового члена, не начиная новую операцию поверх
+   незавершённой.
+2. **Операции состава/надзора и выравнивание процесса I** —
+   `MembershipProcess`, orphan-cleanup, надзор
+   [B](processes/b-node-supervisor.md),
+   `PUT /api/admin-panel/workers/{type}/count`
+   ([07-api.md](07-api.md) §2, [11-workers.md](11-workers.md) §4); важнее
+   начала новой ротации.
+3. **Новые кандидаты на ротацию** — только если нет (1) и нет (2) для типа
+   `etcdnode`.
+
+Сериализация по типу ноды: не более одной структурной операции за раз на тип
+`etcdnode`; параллельная или конвейерная замена нескольких узлов `etcdnode`
+запрещена. `s3worker` выравнивается процессом
+[I](processes/i-worker-reconcile.md) независимо, не более одного действия на
+каждый тип за тик ([I](processes/i-worker-reconcile.md) §3); это не является
+нарушением ограничения для `etcdnode`. `managed` — способ управления, не тип
+([processes/enums.md](processes/enums.md) §3, §9); seed и внешние узлы в
+ротации не участвуют ([L](processes/l-etcdnode-server-cert.md) §1, §3).
+
+**Признак полного восстановления узла** перед переходом к следующему
+кандидату ([L](processes/l-etcdnode-server-cert.md) §2, §4) — выполняются
+**все** условия:
+
+1. новый member promoted и находится в состоянии `RUNNING` (`state`-ключ
+   ноды);
+2. агент нового узла отвечает на health-пробу `:8080/healthz`;
+3. в discovery `/etcd/api/<id>` у нового узла отпечаток совпадает с
+   отпечатком `/workers/api_tls/servers/etcdnode/<new name>`;
+4. кворум и состав контура в норме (`external + N ≥ 3`, лидер etcd известен);
+5. полная замена доведена до конца: старый контейнер, старые тома,
+   `/etcd/nodes/<n>/{state,placed_on}`, `/etcd/nodes/used/<old name>` и
+   `/workers/api_tls/servers/etcdnode/<old name>` удалены.
+
 Приём heartbeat (`POST /api/s3worker/heartbeat`), вычисление статусов по
 давности отметок (`STATUS_DERIVED` на каждый запрос) и выдача
 `GET /api/admin-panel/workers/{type}` — работа API-обработчиков на каждом
@@ -68,9 +111,10 @@ DR-слепки и обслуживание контура — вторая гр
   лидера не оставляет «полу-руководства»: member-операции атомарны на
   стороне etcd, docker-операции идемпотентны, журнал — носитель возобновляемости
   ([00-etcd-contract.md](00-etcd-contract.md) §2).
-- **Одна структурная операция за тик** (add/remove/replace); Полная замена —
-  одна структурная операция, отдельного шага подъёма контейнера нет — кворум
-  не проседает серией параллельных операций.
+- **Одна структурная операция за тик** (add/remove/replace) на тип `etcdnode`;
+  приоритет и сериализация по типу ноды — §1. Полная замена — одна
+  структурная операция, отдельного шага подъёма контейнера нет — кворум не
+  проседает серией параллельных операций.
 - **Атомарность**: декларация — RMW по `mod_revision`.
 - **Выравнивание воркеров** по ветке «тип + количество»:
   идемпотентность и takeover — по docker-факту и отметкам, без локального
@@ -92,6 +136,8 @@ DR-слепки и обслуживание контура — вторая гр
   молчащих узлов отмечает прогресс между узлами).
 - **Слепые пробы**: слепая health-проба не даёт фактов для авто-замены; слепая
   docker-инспекция — никаких действий ([06-node-supervision.md](06-node-supervision.md) §4).
+- **Тревога расхождения серта managed-узла `etcdnode`** — `R8` /
+  `etcdnode-cert-mismatch`, §6.
 
 ## 4. Наблюдаемость
 
@@ -187,6 +233,7 @@ Per-install S3-пар НЕТ (цель резолвится из `/s3/`).
 | R5 | Plain-контур живёт на ОДНОМ docker-хосте: потеря хоста = потеря всего контура (кворум не переживается) | осознанное следствие адресации по именам сети: переживание — DR-слепки в S3 (восстановление — [03-restore.md](03-restore.md)); отказоустойчивый контур = Swarm с разносом узлов по swarm-нодам ([04-placement.md](04-placement.md) §4) |
 | R6 | Seed остаётся в контуре после достижения состава (деградация кворума при его незапланированной смерти) | автоматический вывод seed-агентом при выполнении условия: move-leader etcd (если seed — лидер), `member remove`, self-stop контейнера; повторы на следующем тике; условие и состояния — [processes/d-seed-lifecycle.md](processes/d-seed-lifecycle.md); панель показывает состав (managed/external) — висящий seed виден |
 | R7 | На external-контуре (стенд без etcd-backup S3-кластера) DR-выгрузка даёт `FAILED` с маркером `etcd-backup-missing` | принято: агент есть на каждом узле, слепки снимаются локально, выгрузка ждёт появления etcd-backup кластера; панель показывает `FAILED` с маркером «не настроено» по [02-snapshots.md](02-snapshots.md) §1; в режиме `N=0` managed-узлы не создаются |
+| R8 | Расхождение отпечатка серта managed-узла `etcdnode` (`etcdnode-cert-mismatch`): отпечаток в `/etcd/api/<id>` отсутствует или не совпадает с отпечатком `/workers/api_tls/servers/etcdnode/<name>` | тревога активна, пока есть хотя бы один managed-узел с расхождением, включая штатную очередь ротации ([L](processes/l-etcdnode-server-cert.md) §2), и снимается, когда расхождений нет; автоматическая ротация строго по одному — §1, [L](processes/l-etcdnode-server-cert.md) §2, §4; источник факта — `/etcd/api/<id>` и `/workers/api_tls/servers/etcdnode/<name>` ([00-etcd-contract.md](00-etcd-contract.md) §1–§2, [07-api.md](07-api.md) §3); диагностика — `GET /api/workers`, `GET /api/discovery/nodes` и `POST /api/admin-panel/keys` с redaction ([09-api-sections.md](09-api-sections.md) §5); новых счётчиков и изменения бюджетов нет (§4, §5), события пишутся в логи лидера и журнал фаз `/etcd/work` по существующим правилам без значений секретов ([00-etcd-contract.md](00-etcd-contract.md) §2, [05-membership.md](05-membership.md) §6) |
 
 ## 7. HA-etcd контур: подъём, вывод seed, стендовое зеркало, чеки
 
