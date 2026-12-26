@@ -5,7 +5,8 @@
 процессы — [A](a-membership.md), [B](b-node-supervisor.md),
 [C](c-snapshot-export.md), [D](d-seed-lifecycle.md),
 [G](g-etcd-auth.md), [H](h-node-stop.md), [I](i-worker-reconcile.md),
-[J](j-worker-coordination.md), [K](k-worker-server-cert.md).
+[J](j-worker-coordination.md), [K](k-worker-server-cert.md),
+[L](l-etcdnode-server-cert.md).
 
 ## 1. Состояние managed-узла (`/etcd/nodes/<n>/state`)
 
@@ -164,6 +165,10 @@ Docker-политика перезапуска контейнеров EtcdNode �
 
 Полная таблица состояний ключа `/workers/api_tls/servers/<type>`; все
 переходы и условия — [K](k-worker-server-cert.md) §2.
+Область ACTION таблицы K — типы с сертом на тип (сейчас `s3worker`): для
+`etcdnode` серт на тип не создаётся, `POST`/`GET .../workers/etcdnode/server-cert` → 404
+([../07-api.md](../07-api.md) §2); серты managed-узлов `etcdnode` выпускает
+процесс [L](l-etcdnode-server-cert.md).
 
 | Значение | Условие |
 |---|---|
@@ -173,3 +178,19 @@ Docker-политика перезапуска контейнеров EtcdNode �
 | `VALID` | Серт парсится, не истёк, EKU `serverAuth`, подпись совпадает с `client_ca_pem`, SAN покрывает канонический набор |
 | `INVALID` | Битый PEM, истёк, неверный EKU, чужой CA или SAN не покрывает DNS-имена контейнеров; требуется перевыпуск |
 | `ISSUED` | Воркер получил `cert_pem`, `key_pem`, `ca_pem` и `updated_unix` по `POST /api/s3worker/server-cert`; состояние etcd не меняется |
+
+## 14. Состояния серта узла `etcdnode` (`/workers/api_tls/servers/etcdnode/<name>`)
+
+Полная таблица всех значений состояния серта managed-узла `etcdnode`; формат
+ключа и параметры выпуска — [../00-etcd-contract.md](../00-etcd-contract.md)
+§1–§2, все переходы, условия и действия — [L](l-etcdnode-server-cert.md) §2.
+
+| Значение | Условие |
+|---|---|
+| `ABSENT` | managed-узел запланирован/создаётся, ключа `/workers/api_tls/servers/etcdnode/<name>` нет; выпуск и запись ключа до создания контейнера |
+| `ISSUE_FAILED` | Нет или не парсится `client_ca_key_pem`, либо ошибка выпуска или записи; существующий ключ не меняется, создание контейнера не начинается, повтор на следующем тике |
+| `VALID` | Ключ парсится, не истёк, EKU `serverAuth`, подпись совпадает с `client_ca_pem`, SAN покрывает `<name>` + служебные имена по [../00-etcd-contract.md](../00-etcd-contract.md) §1; действий нет |
+| `REISSUE_PENDING` | Существующий ключ невалиден: битый PEM, истёк, неверный EKU, чужой CA или SAN не покрывает `<name>` + служебные имена; перевыпуск с новым `updated_unix`, `updated_by:"etcdnode"` |
+| `APPLIED` | Агент запущен, его `cert_thumbprint` в `/etcd/api/<id>` ([../00-etcd-contract.md](../00-etcd-contract.md) §1) совпадает с отпечатком ключа узла; действий нет (этап 2) |
+| `CERT_MISMATCH` | Отпечаток агента отсутствует или не совпадает с отпечатком ключа узла; узел становится кандидатом на ротацию, панель/алерты показывают «ошибка серта» (этап 2) |
+| `DELETED` | Ключи ноды удалены (перебор / A6 / `CleanupOrphanKeysAsync`), ключ `/workers/api_tls/servers/etcdnode/<name>` удаляется в той же точке; конечное состояние |

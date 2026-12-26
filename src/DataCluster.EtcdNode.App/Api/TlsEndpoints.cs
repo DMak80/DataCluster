@@ -9,7 +9,8 @@ namespace DataCluster.EtcdNode.App.Api;
 public static class TlsEndpoints
 {
     public static ApiTlsSetup ConfigureMtls(
-        WebApplicationBuilder builder, TlsOptions tls, int port, ManagedCertRead? managedCert = null)
+        WebApplicationBuilder builder, TlsOptions tls, int port, ManagedCertRead? managedCert = null,
+        EtcdNodeRole role = EtcdNodeRole.Seed)
     {
         if (tls.AllowInsecureHttp)
         {
@@ -24,9 +25,18 @@ public static class TlsEndpoints
         string? warning = null;
         switch (managedCert?.Status)
         {
+            // Managed-узел не имеет фоллбэка на общий/env-серт: при отсутствии
+            // или невалидности ключа узла старт прерывается (arch/etcdnode/07-api.md §3).
+            case var status when role == EtcdNodeRole.Managed && status != ManagedCertStatus.Found:
+                var keyHint = managedCert?.Key is { Length: > 0 } key ? $" (key: {key})" : "";
+                throw new ApplicationException(
+                    $"EtcdNode:Api:Tls: managed node server certificate is {status?.ToString() ?? "null"} ({managedCert?.Error}) — "
+                    + "fail-fast without fallback to the shared certificate" + keyHint);
             case ManagedCertStatus.Found:
                 serverCert = TlsMaterial.LoadPemPair(managedCert.CertPem!, managedCert.KeyPem!);
-                source = "etcd:/workers/api_tls/etcdnode";
+                source = role == EtcdNodeRole.Managed
+                    ? "etcd:" + (managedCert.Key ?? "/workers/api_tls/servers/etcdnode/<name>")
+                    : "etcd:/workers/api_tls/etcdnode";
                 break;
             case ManagedCertStatus.Broken:
                 throw new ApplicationException(
@@ -42,10 +52,12 @@ public static class TlsEndpoints
         if (serverCert is null)
             throw new ApplicationException(
                 "EtcdNode:Api:Tls: server certificate/key not set (ETCDNODE_API_TLS_CERT/KEY or *_PATH; etcd key /workers/api_tls/etcdnode)");
-        // Отсутствующий managed-ключ — штатный env-фоллбек; битый ключ —
-        // fail-fast: лидер перевыпустит его на следующем тике.
+        // Для seed/external: отсутствующий managed-ключ — штатный env-фоллбек;
+        // битый ключ — fail-fast (лидер перевыпустит его на следующем тике).
+        // Для managed fail-fast без фоллбэка выполняется в switch выше.
         // Клиентский CA mTLS: client_ca_pem ключа /workers/api_tls/etcdnode
-        // (arch/etcdnode/07-api.md §3); поля нет (старый ключ) — env-фоллбек.
+        // (arch/etcdnode/07-api.md §3); для managed — публичный CA общего ключа
+        // из managedCert.ClientCaPem; поля нет (старый ключ) — env-фоллбек.
         var clientCaPem = managedCert?.Status == ManagedCertStatus.Found
                           && !string.IsNullOrWhiteSpace(managedCert.ClientCaPem)
             ? managedCert.ClientCaPem

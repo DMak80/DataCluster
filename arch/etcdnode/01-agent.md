@@ -216,12 +216,23 @@ ETCDNODE_ROLE=managed|seed|external
   (фаза бутстрапа; host loopback — исключение §2) → проба auth
   ([processes/g-etcd-auth.md](processes/g-etcd-auth.md)) → (seed) ожидание
   пароля от стартовой панели → member check → bootstrap auth →
-  bootstrap-записи → переключение доверия API на CA контура → циклы;
-  для managed/external — API на env-серте → проба auth → пароль от лидера
-  ([10-etcd-auth.md](10-etcd-auth.md) §3) → циклы. Managed-член до promote —
-  learner: его клиентские KV-RPC отвергаются 503
-  ([05-membership.md](05-membership.md) §2), поэтому стартовое чтение
-  `/settings/**` и серта API до promote идёт по env-фоллбеку, а проба auth
+  bootstrap-записи → переключение доверия API на CA контура → циклы.
+  Далее правила по роли:
+  - `managed`: до поднятия Kestrel `:8080` агент читает
+    `/workers/api_tls/servers/etcdnode/<ETCDNODE_NODE_NAME>` из локального
+    etcd ([00-etcd-contract.md](00-etcd-contract.md) §1,
+    [processes/l-etcdnode-server-cert.md](processes/l-etcdnode-server-cert.md) §3);
+    при отсутствии или невалидности ключа — fail-fast старта без фоллбэка на
+    общий серт `/workers/api_tls/etcdnode` и без env-фоллбэка: `:8080` не
+    поднимается, узел подлежит штатной полной замене. `client_ca_pem` для
+    доверия mTLS берётся из `/workers/api_tls/etcdnode` (или env-фоллбек
+    `ETCDNODE_API_TLS_CLIENT_CA`); затем проба auth → пароль от лидера
+    ([10-etcd-auth.md](10-etcd-auth.md) §3) → циклы.
+  - `external` (и seed): API на env-серте и env-фоллбек без изменений
+    ([07-api.md](07-api.md) §3).
+  Managed-член до promote — learner: его произвольные клиентские KV-RPC
+  отвергаются 503 ([05-membership.md](05-membership.md) §2), поэтому стартовое
+  чтение `/settings/**` до promote идёт по env-фоллбеку, а проба auth
   остаётся в `AUTH_PROBE`; после promote (voter) агент подтверждает креды
   (`ETCD_AUTHENTICATED`), перечитывает `/settings/**` и открывает гейт
   циклов. Ошибка любого шага — fail-fast (supervisord перезапускает

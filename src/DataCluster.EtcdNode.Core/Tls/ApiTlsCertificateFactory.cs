@@ -16,8 +16,18 @@ public static class ApiTlsCertificateFactory
         IReadOnlyCollection<string> dnsNames,
         IReadOnlyCollection<System.Net.IPAddress> ipAddresses,
         DateTimeOffset now)
+        => IssueServer(ca, "etcdnode", dnsNames, ipAddresses, now);
+
+    /// <summary>Выпуск серверного серта с произвольным CN (серт managed-узла
+    /// /workers/api_tls/servers/etcdnode/&lt;name&gt;, arch/etcdnode/00-etcd-contract.md §1).</summary>
+    public static (string CertPem, string KeyPem) IssueServer(
+        ApiTlsCaMaterial ca,
+        string commonName,
+        IReadOnlyCollection<string> dnsNames,
+        IReadOnlyCollection<System.Net.IPAddress> ipAddresses,
+        DateTimeOffset now)
     {
-        var (request, rsa) = CreateRequest("etcdnode", "1.3.6.1.5.5.7.3.1", dnsNames, ipAddresses);
+        var (request, rsa) = CreateRequest(commonName, "1.3.6.1.5.5.7.3.1", dnsNames, ipAddresses);
         using (rsa)
             return Issue(ca, request, rsa, now);
     }

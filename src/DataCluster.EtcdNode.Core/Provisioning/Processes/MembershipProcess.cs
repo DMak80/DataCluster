@@ -3,6 +3,7 @@ using DataCluster.EtcdNode.Core.Membership;
 using DataCluster.EtcdNode.Core.Docker.Drivers;
 using DataCluster.EtcdNode.Core.Etcd;
 using DataCluster.EtcdNode.Core.Services;
+using DataCluster.EtcdNode.Core.Tls;
 using DataCluster.Shared.Core.Hosting;
 using DataCluster.Shared.Etcd.Client;
 
@@ -204,18 +205,32 @@ public sealed class MembershipProcess(
         if (!provisioningPut.IsSuccess)
             return Result.Failed(provisioningPut.Error!);
 
-        // Перевыпуск серверного серта API с покрытием ожидаемого <name> ДО
-        // создания контейнера (f-api-tls.md §3); обновлённый материал уходит
-        // в env managed-узла через options.ApiTlsMaterial.
+        // Выпуск серверного серта managed-узла ДО создания контейнера
+        // (l-etcdnode-server-cert.md §3, a-membership.md A5); при ISSUE_FAILED
+        // контейнер не создаётся, повтор на следующем тике. Серверный серт не
+        // передаётся в env: агент читает его из локального etcd по ключу
+        // /workers/api_tls/servers/etcdnode/<name> с fail-fast без фоллбэка.
         if (apiTls is not null)
         {
-            var freshServer = await apiTls.EnsureServerCertCoversAsync(nodeName, ct);
-            if (!freshServer.IsSuccess)
-                return Result.Failed(freshServer.Error!);
-            var freshMaterial = new ApiTlsMaterial(
-                freshServer.Value.CertPem, freshServer.Value.KeyPem, freshServer.Value.ClientCaPem,
+            var nodeCert = await apiTls.IssueNodeServerCertAsync(nodeName, ct);
+            if (!nodeCert.IsSuccess)
+                return Result.Failed(nodeCert.Error!);
+
+            // Fail-closed чтение публичного CA из /workers/api_tls/etcdnode:
+            // без client_ca_pem managed-узел не стартует (env несёт только CA и
+            // внутренний клиентский серт, без серверного материала).
+            var commonRead = await GetFailoverAsync(EtcdDomainKeys.CertKey, ct);
+            if (!commonRead.IsSuccess)
+                return Result.Failed(commonRead.Error!);
+            var common = commonRead.Value is { } certKv
+                ? ApiTlsJson.ParseServer(certKv.Value)
+                : null;
+            if (common is null || string.IsNullOrWhiteSpace(common.ClientCaPem))
+                return Result.Failed(new ApplicationException(
+                    "client_ca_pem is missing or invalid in /workers/api_tls/etcdnode — fail-closed"));
+            options.ApiTlsMaterial = new ApiTlsMaterial(
+                null, null, common.ClientCaPem,
                 options.ApiTlsMaterial?.ClientCertPem, options.ApiTlsMaterial?.ClientKeyPem);
-            options.ApiTlsMaterial = freshMaterial;
         }
 
         // Контейнер (сеть контура, флаги EtcdNodeSpecBuilder, адресация —
@@ -489,6 +504,11 @@ public sealed class MembershipProcess(
         await DeleteFailoverAsync(EtcdDomainKeys.PlacedOnKey(nodeId), ct);
         foreach (var entry in used.Where(u => u.NodeId == nodeId))
             await DeleteFailoverAsync(EtcdDomainKeys.UsedNameKey(entry.Name), ct);
+        // Серверный серт узла удаляется в той же точке, что и ключи ноды
+        // (00-etcd-contract.md §2, a-membership.md A4/A6); при tombstone
+        // REMOVING CleanupKeysAsync не вызывается.
+        foreach (var entry in used.Where(u => u.NodeId == nodeId))
+            await DeleteFailoverAsync(EtcdDomainKeys.NodeServerCertKey(entry.Name), ct);
     }
 
     private async Task<Result<EtcdStatusPayload>> StatusFailoverAsync(CancellationToken ct)

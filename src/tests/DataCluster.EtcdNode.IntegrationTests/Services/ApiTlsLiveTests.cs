@@ -12,14 +12,17 @@ namespace DataCluster.EtcdNode.IntegrationTests.Services;
 [Collection(EtcdNodeServicesCollection.Name)]
 public sealed class ApiTlsLiveTests(EtcdNodeServicesEnvironment env)
 {
-    // SAN серверного серта: core + фактические имена членов member list
-    // (arch/etcdnode/00-etcd-contract.md §1).
+    // SAN общего серта: каноническое ядро + внешние/стендовые имена member list
+    // (arch/etcdnode/00-etcd-contract.md §1), без managed-имён из /etcd/nodes/used/.
     private string[] CanonicalDns =>
     [
         "etcdnode", "etcd-seed", "localhost", "host.docker.internal",
         env.NodeName(1), env.NodeName(2), env.NodeName(3),
     ];
     private static readonly IPAddress CanonicalIp = IPAddress.Parse("127.0.0.1");
+
+    // Ожидаемое managed-имя нового узла: не включается в SAN общего серта.
+    private const string ExpectedManagedName = "etcd-node-00a3-7f3c9a21b4e60d58";
 
     [Fact]
     public async Task Leader_IssuesClientCert_ForApiClientService()
@@ -152,12 +155,74 @@ public sealed class ApiTlsLiveTests(EtcdNodeServicesEnvironment env)
                 .SelectMany(e => e.EnumerateIPAddresses())
                 .Should().Contain(CanonicalIp);
 
+            var used = await env.Gateway.RangeAsync(
+                env.Endpoint, EtcdDomainKeys.UsedNamesPrefix, TestContext.Current.CancellationToken);
+            used.IsSuccess.Should().BeTrue(used.Error?.Message);
+            var usedNames = EtcdNodesParser.ParseUsed(used.Value).Select(u => u.Name).ToArray();
+            var san = serverCert.Extensions.OfType<X509SubjectAlternativeNameExtension>()
+                .ToArray();
+            var sanDns = san.SelectMany(e => e.EnumerateDnsNames()).ToArray();
+            var sanIps = san.SelectMany(e => e.EnumerateIPAddresses()).ToArray();
+            sanDns.Should().BeEquivalentTo(CanonicalDns,
+                "the common cert SAN is exactly the canonical core plus external node names");
+            sanIps.Should().Equal(new[] { CanonicalIp });
+            if (usedNames.Length > 0)
+                sanDns.Should().NotContain(usedNames,
+                    "managed names from /etcd/nodes/used/ are excluded from the common cert SAN");
+            sanDns.Should().NotContain(ExpectedManagedName,
+                "the expected managed node name is excluded from the common cert SAN");
+
             var logs = await DockerLogsAsync();
             logs.Should().Contain("node restart required", "server cert reissue is observable in leader logs");
         }
         finally
         {
             await RestoreServerJsonAsync();
+        }
+    }
+
+    [Fact]
+    public async Task CommonServerCert_NotReissued_WhenUsedManagedNameAppears()
+    {
+        var usedKey = EtcdDomainKeys.UsedNameKey(ExpectedManagedName);
+        await env.ResetScenarioAsync("used-name");
+        try
+        {
+            // Фикстура стартует с неполным SAN: сначала дожидаемся канонического
+            // перевыпуска, чтобы он не был принят за эффект used-записи.
+            await EtcdNodeServicesEnvironment.PollUntilAsync(async () =>
+            {
+                var server = ApiTlsJson.ParseServer(await ServerJsonAsync())!;
+                using var cert = X509Certificate2.CreateFromPem(server.CertPem, server.KeyPem);
+                var san = cert.Extensions.OfType<X509SubjectAlternativeNameExtension>().ToArray();
+                var dns = san.SelectMany(e => e.EnumerateDnsNames()).ToArray();
+                var ips = san.SelectMany(e => e.EnumerateIPAddresses()).ToArray();
+                return dns.Length == CanonicalDns.Length
+                       && CanonicalDns.All(name => dns.Contains(name, StringComparer.Ordinal))
+                       && ips.Length == 1 && ips[0].Equals(CanonicalIp);
+            }, "canonical common server cert SAN");
+
+            var before = ApiTlsJson.ParseServer(await ServerJsonAsync())!;
+            var put = await env.Gateway.PutAsync(
+                env.Endpoint, usedKey, "7f3c9a21b4e60d58", null,
+                TestContext.Current.CancellationToken);
+            put.IsSuccess.Should().BeTrue(put.Error?.Message);
+
+            // Два тика f-api-tls наблюдаются по маркеру выпуска клиентских
+            // сертов двух деклараций, без фиксированного sleep.
+            await WaitForTwoTicksAsync("used-name");
+
+            var after = ApiTlsJson.ParseServer(await ServerJsonAsync())!;
+            after.UpdatedUnix.Should().Be(before.UpdatedUnix);
+            after.CertPem.Should().Be(before.CertPem);
+            after.KeyPem.Should().Be(before.KeyPem);
+        }
+        finally
+        {
+            var deleted = await env.Gateway.DeleteAsync(
+                env.Endpoint, usedKey, prefix: false, TestContext.Current.CancellationToken);
+            deleted.IsSuccess.Should().BeTrue(deleted.Error?.Message);
+            await env.CleanupScenarioAsync("used-name");
         }
     }
 

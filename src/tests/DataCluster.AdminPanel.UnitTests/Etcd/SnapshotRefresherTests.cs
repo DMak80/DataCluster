@@ -1,3 +1,5 @@
+using System.Security.Cryptography;
+using System.Security.Cryptography.X509Certificates;
 using DataCluster.AdminPanel.Core;
 using DataCluster.AdminPanel.Core.Alerting;
 using DataCluster.AdminPanel.Core.Alerting.Rules;
@@ -500,6 +502,141 @@ public class SnapshotRefresherTests
         (await refresher.RefreshOnceAsync(CancellationToken.None)).IsSuccess.Should().BeTrue();
         store.Current!.Domain.Should().BeSameAs(third.Domain);
         store.Current.ParseErrors.Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task RefreshOnceAsync_IncludesPerNodeEtcdnodeCerts()
+    {
+        var (caPem, caKeyPem) = TestPki.GenerateCa();
+        var (serverPem, serverKey) = TestPki.Issue(caPem, caKeyPem, "etcdnode", TestPki.ServerAuth);
+        const string nodeName = "etcd-node-00a3-7f3c9a21b4e60d58";
+        var (nodePem, nodeKey) = TestPki.Issue(caPem, caKeyPem, nodeName, TestPki.ServerAuth);
+        using var nodeCert = X509Certificate2.CreateFromPem(nodePem);
+        var nodeThumbprint = Convert.ToHexString(SHA256.HashData(nodeCert.RawData)).ToLowerInvariant();
+        var nodeCertJson = $$"""{"cert_pem":{{System.Text.Json.JsonSerializer.Serialize(nodePem)}},"key_pem":{{System.Text.Json.JsonSerializer.Serialize(nodeKey)}},"updated_unix":1757123456,"updated_by":"etcdnode"}""";
+        var data = new StubAdminPanelDataGateway(new Dictionary<string, string>
+        {
+            ["/etcd/config"] = """{"nodes":1,"created_unix":1759330000}""",
+            ["/workers/api_tls/etcdnode"] = CertJson(serverPem, serverKey, caPem),
+            ["/workers/api_tls/servers/etcdnode/" + nodeName] = nodeCertJson,
+        });
+        var store = new SnapshotStore();
+        var refresher = new SnapshotRefresher(
+            data, new AlertEngine([]), store, new EtcdNodeHealthStore(), new DiscoveryStore(),
+            Options.Create(new EtcdOptions { RefreshIntervalSeconds = 1 }),
+            new FixedTimeProvider(), NullLogger<SnapshotRefresher>.Instance);
+
+        var result = await refresher.RefreshOnceAsync(CancellationToken.None);
+
+        result.IsSuccess.Should().BeTrue();
+        var snapshot = store.Current!;
+        // Индивидуальный серт узла и общий серт сосуществуют под разными именами записей.
+        snapshot.WorkerCerts.Should().ContainSingle(e => e.Name == nodeName
+            && e.Cert.Thumbprint == nodeThumbprint
+            && e.Cert.UpdatedUnix == 1757123456L
+            && e.Cert.UpdatedBy == "etcdnode");
+        snapshot.WorkerCerts.Should().ContainSingle(e => e.Name == "etcdnode");
+        snapshot.ParseErrors.Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task RefreshOnceAsync_BrokenNodeCert_ReportsParseError()
+    {
+        var (caPem, caKeyPem) = TestPki.GenerateCa();
+        var (serverPem, serverKey) = TestPki.Issue(caPem, caKeyPem, "etcdnode", TestPki.ServerAuth);
+        const string nodeName = "etcd-node-00a3-7f3c9a21b4e60d58";
+        const string nodeKey = "/workers/api_tls/servers/etcdnode/" + nodeName;
+        var data = new StubAdminPanelDataGateway(new Dictionary<string, string>
+        {
+            ["/etcd/config"] = """{"nodes":1,"created_unix":1759330000}""",
+            ["/workers/api_tls/etcdnode"] = CertJson(serverPem, serverKey, caPem),
+            [nodeKey] = """{"cert_pem":"-----BEGIN CERTIFICATE-----\nZZ\n-----END CERTIFICATE-----","key_pem":"broken","updated_unix":1757123456,"updated_by":"etcdnode"}""",
+        });
+        var store = new SnapshotStore();
+        var refresher = new SnapshotRefresher(
+            data, new AlertEngine([]), store, new EtcdNodeHealthStore(), new DiscoveryStore(),
+            Options.Create(new EtcdOptions { RefreshIntervalSeconds = 1 }),
+            new FixedTimeProvider(), NullLogger<SnapshotRefresher>.Instance);
+
+        var result = await refresher.RefreshOnceAsync(CancellationToken.None);
+
+        result.IsSuccess.Should().BeTrue();
+        var snapshot = store.Current!;
+        snapshot.ParseErrors.Should().Contain(e => e.Key == nodeKey
+            && e.Reason.StartsWith("broken certificate PEM:", StringComparison.Ordinal));
+        snapshot.WorkerCerts.Should().NotContain(e => e.Name == nodeName);
+        snapshot.WorkerCerts.Should().ContainSingle(e => e.Name == "etcdnode");
+    }
+
+    [Fact]
+    public async Task RefreshOnceAsync_NodeCertKeyChanges_RebuildSnapshot()
+    {
+        var (caPem, caKeyPem) = TestPki.GenerateCa();
+        var (serverPem, serverKey) = TestPki.Issue(caPem, caKeyPem, "etcdnode", TestPki.ServerAuth);
+        const string nodeName = "etcd-node-00a3-7f3c9a21b4e60d58";
+        const string nodeKey = "/workers/api_tls/servers/etcdnode/" + nodeName;
+        var (firstPem, firstKey) = TestPki.Issue(caPem, caKeyPem, nodeName, TestPki.ServerAuth);
+        var (secondPem, secondKey) = TestPki.Issue(caPem, caKeyPem, nodeName, TestPki.ServerAuth);
+        using var firstCert = X509Certificate2.CreateFromPem(firstPem);
+        using var secondCert = X509Certificate2.CreateFromPem(secondPem);
+        var firstThumbprint = Convert.ToHexString(SHA256.HashData(firstCert.RawData)).ToLowerInvariant();
+        var secondThumbprint = Convert.ToHexString(SHA256.HashData(secondCert.RawData)).ToLowerInvariant();
+        var keys = new Dictionary<string, string>
+        {
+            ["/etcd/config"] = """{"nodes":1,"created_unix":1759330000}""",
+            ["/workers/api_tls/etcdnode"] = CertJson(serverPem, serverKey, caPem),
+        };
+        var data = new StubAdminPanelDataGateway(keys);
+        var store = new SnapshotStore();
+        var refresher = new SnapshotRefresher(
+            data, new AlertEngine([]), store, new EtcdNodeHealthStore(), new DiscoveryStore(),
+            Options.Create(new EtcdOptions { RefreshIntervalSeconds = 1 }),
+            new FixedTimeProvider(), NullLogger<SnapshotRefresher>.Instance);
+
+        (await refresher.RefreshOnceAsync(CancellationToken.None)).IsSuccess.Should().BeTrue();
+        var initial = store.Current!;
+        initial.WorkerCerts.Should().ContainSingle(e => e.Name == "etcdnode");
+        initial.WorkerCerts.Should().NotContain(e => e.Name == nodeName);
+
+        // Без изменений KV TickUnchanged не пересобирает серты.
+        (await refresher.RefreshOnceAsync(CancellationToken.None)).IsSuccess.Should().BeTrue();
+        store.Current!.WorkerCerts.Should().BeSameAs(initial.WorkerCerts);
+
+        // Появление ключа managed-узла инвалидирует TickUnchanged.
+        keys[nodeKey] = NodeCertJson(firstPem, firstKey, 1757123456);
+        (await refresher.RefreshOnceAsync(CancellationToken.None)).IsSuccess.Should().BeTrue();
+        var added = store.Current!;
+        added.WorkerCerts.Should().NotBeSameAs(initial.WorkerCerts);
+        added.WorkerCerts.Should().ContainSingle(e => e.Name == nodeName
+            && e.Cert.Thumbprint == firstThumbprint
+            && e.Cert.UpdatedUnix == 1757123456L
+            && e.Cert.UpdatedBy == "etcdnode");
+        added.WorkerCerts.Should().ContainSingle(e => e.Name == "etcdnode");
+
+        (await refresher.RefreshOnceAsync(CancellationToken.None)).IsSuccess.Should().BeTrue();
+        store.Current!.WorkerCerts.Should().BeSameAs(added.WorkerCerts);
+
+        // Перевыпуск серта (новый отпечаток и updated_unix) инвалидирует TickUnchanged.
+        keys[nodeKey] = NodeCertJson(secondPem, secondKey, 1757999999);
+        (await refresher.RefreshOnceAsync(CancellationToken.None)).IsSuccess.Should().BeTrue();
+        var reissued = store.Current!;
+        reissued.WorkerCerts.Should().NotBeSameAs(added.WorkerCerts);
+        reissued.WorkerCerts.Should().ContainSingle(e => e.Name == nodeName
+            && e.Cert.Thumbprint == secondThumbprint
+            && e.Cert.UpdatedUnix == 1757999999L
+            && e.Cert.UpdatedBy == "etcdnode");
+
+        // Удаление ключа инвалидирует TickUnchanged и убирает запись из снапшота.
+        keys.Remove(nodeKey);
+        (await refresher.RefreshOnceAsync(CancellationToken.None)).IsSuccess.Should().BeTrue();
+        var removed = store.Current!;
+        removed.WorkerCerts.Should().NotBeSameAs(reissued.WorkerCerts);
+        removed.WorkerCerts.Should().NotContain(e => e.Name == nodeName);
+        removed.WorkerCerts.Should().ContainSingle(e => e.Name == "etcdnode");
+        removed.ParseErrors.Should().BeEmpty();
+
+        static string NodeCertJson(string certPem, string keyPem, long updatedUnix)
+            => $$"""{"cert_pem":{{System.Text.Json.JsonSerializer.Serialize(certPem)}},"key_pem":{{System.Text.Json.JsonSerializer.Serialize(keyPem)}},"updated_unix":{{updatedUnix}},"updated_by":"etcdnode"}""";
     }
 
     internal static string CertJson(string certPem, string keyPem, string? caPem)

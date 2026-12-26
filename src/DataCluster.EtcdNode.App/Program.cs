@@ -26,8 +26,11 @@ using DataCluster.Shared.Metrics.Worker;
 // на localhost:2379, KeepaliveLoop + ReconcileLoop + SnapshotLoop под одним
 // лидер-клеймом /etcd/leader.
 // Порядок старта (arch/etcdnode/01-agent.md §4): локальный etcd → API на
-// env-серте → проба auth → (seed) пароль/бутстрап; (managed/external) пароль
-// от лидера → перечитывание /settings/** аутентифицированным gateway → циклы.
+// серте узла /workers/api_tls/servers/etcdnode/<ETCDNODE_NODE_NAME> из
+// локального etcd (managed, arch/etcdnode/07-api.md §3; без фоллбэка на
+// общий/env-серт) либо на env-серте (seed/external) → проба auth →
+// (seed) пароль/бутстрап; (managed/external) пароль от лидера →
+// перечитывание /settings/** аутентифицированным gateway → циклы.
 // Для managed/external начальные опции — env-фоллбек: auth-ошибка чтения
 // /settings/** без кредов не роняет агент (пароль приходит в API после старта).
 // Ошибка настоящего шага — fail-fast (supervisord перезапускает агента).
@@ -108,11 +111,14 @@ builder.Services.AddSingleton<IEtcdGateway>(sp =>
         sp.GetRequiredService<IHttpClientFactory>().CreateClient("etcd"),
         sp.GetRequiredService<EtcdCredentialStore>()));
 
-// Серверный серт API: ключ /workers/api_tls/etcdnode > env; читается ДО Kestrel.
+// Серверный серт API: источник по роли (arch/etcdnode/07-api.md §3); читается ДО Kestrel.
+// Managed — ключ узла без фоллбэка; seed/external — общий ключ /workers/api_tls/etcdnode > env.
 ManagedCertRead? managedCert = options.Api.Tls.AllowInsecureHttp
     ? null
-    : await WorkerApiCertReader.ReadAsync(localEndpoints, "etcdnode", CancellationToken.None);
-var apiTls = TlsEndpoints.ConfigureMtls(builder, options.Api.Tls, port: 8080, managedCert);
+    : options.Role == EtcdNodeRole.Managed
+        ? await WorkerApiCertReader.ReadNodeServerCertAsync(localEndpoints, options.NodeName, CancellationToken.None)
+        : await WorkerApiCertReader.ReadAsync(localEndpoints, "etcdnode", CancellationToken.None);
+var apiTls = TlsEndpoints.ConfigureMtls(builder, options.Api.Tls, port: 8080, managedCert, role: options.Role);
 var apiCertThumbprint = apiTls.ServerCert is { } appliedCert
     ? Convert.ToHexString(SHA256.HashData(appliedCert.RawData)).ToLowerInvariant()
     : null;

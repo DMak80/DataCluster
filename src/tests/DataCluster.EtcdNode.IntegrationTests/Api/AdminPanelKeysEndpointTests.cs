@@ -149,6 +149,77 @@ public sealed class AdminPanelKeysEndpointTests(EtcdApiFixture fx)
         }
     }
 
+    // 2a. Индивидуальный серт managed-узла /workers/api_tls/servers/etcdnode/<name>
+    // (09-api-sections.md §5): key_pem вырезается, прочие поля и метаданные
+    // сохраняются; не-JSON-объект по этому префиксу — {"key","error"} без
+    // значения и метаданных. Свои GUID-ключи удаляются точным DeleteExactAsync
+    // в finally с ассертом отсутствия.
+    [Fact]
+    public async Task Keys_RedactsNodeServerCert_AndMalformedAsError()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var tag = Guid.NewGuid().ToString("N")[..16];
+        var validKey = $"/workers/api_tls/servers/etcdnode/etcd-node-00a3-{tag}";
+        var malformedKey = $"/workers/api_tls/servers/etcdnode/etcd-node-00a3-{tag}-bad";
+        var entries = new (string Key, string Value)[]
+        {
+            (validKey,
+                """{"cert_pem":"NODE-CERT","key_pem":"SECRET-NODE-KEY","updated_unix":101,"updated_by":"etcdnode"}"""),
+            (malformedKey, "{not-json"),
+        };
+        try
+        {
+            foreach (var (key, value) in entries)
+            {
+                var put = await fx.Env.Gateway.PutAsync(fx.Env.Endpoint, key, value, null, ct);
+                put.IsSuccess.Should().BeTrue(put.Error?.Message);
+            }
+
+            using var client = fx.Factory.CreateClient();
+            var body = JsonSerializer.Serialize(
+                new { prefixes = entries.Select(e => e.Key).ToArray() });
+            using var response = await client.PostAsync("/api/admin-panel/keys", Json(body), ct);
+            var responseBody = await response.Content.ReadAsStringAsync(ct);
+
+            response.StatusCode.Should().Be(HttpStatusCode.OK);
+            using var doc = JsonDocument.Parse(responseBody);
+            var items = doc.RootElement.GetProperty("items").EnumerateArray().ToArray();
+            items.Should().HaveCount(2);
+            var byKey = items.ToDictionary(
+                i => i.GetProperty("key").GetString()!, i => i);
+
+            var valid = byKey[validKey];
+            using (var redacted = JsonDocument.Parse(DecodeValue(valid)))
+            {
+                var root = redacted.RootElement;
+                root.TryGetProperty("key_pem", out _).Should().BeFalse();
+                root.GetProperty("cert_pem").GetString().Should().Be("NODE-CERT");
+                root.GetProperty("updated_unix").GetInt64().Should().Be(101);
+                root.GetProperty("updated_by").GetString().Should().Be("etcdnode");
+            }
+            valid.GetProperty("mod_revision").GetUInt64().Should().BeGreaterThan(0);
+            valid.GetProperty("version").GetUInt64().Should().BeGreaterThan(0);
+
+            var malformed = byKey[malformedKey];
+            malformed.GetProperty("error").GetString().Should().NotBeNullOrEmpty();
+            malformed.TryGetProperty("value_b64", out _).Should().BeFalse();
+            malformed.TryGetProperty("mod_revision", out _).Should().BeFalse();
+            malformed.TryGetProperty("version", out _).Should().BeFalse();
+        }
+        finally
+        {
+            foreach (var (key, _) in entries)
+                await DeleteExactAsync(key);
+            foreach (var (key, _) in entries)
+            {
+                var remaining = await fx.Env.Gateway.GetAsync(
+                    fx.Env.Endpoint, key, CancellationToken.None);
+                remaining.IsSuccess.Should().BeTrue(remaining.Error?.Message);
+                remaining.Value.Should().BeNull();
+            }
+        }
+    }
+
     // 3. Редактируемое значение не-JSON-объект → элемент key/error без
     // value_b64 и метаданных; несекретный битый JSON — raw base64 без error.
     [Fact]

@@ -61,6 +61,8 @@ public class ApiTlsProcessTests
         gateway.Store[EtcdDomainKeys.CertKey] = ServerJson(
             TestPki.IssueCertificate(ca.CaPem, ca.CaKeyPem, Name1),
             ca.CaPem, ca.CaKeyPem);
+        // Имя managed-узла в реестре used исключается из SAN общего серта.
+        gateway.Store[EtcdDomainKeys.UsedNameKey(Name1)] = "00a37f3c9a21b4e6";
         var process = NewProcess(gateway, Catalog());
 
         var result = await process.TickAsync(CancellationToken.None);
@@ -71,7 +73,8 @@ public class ApiTlsProcessTests
         json.UpdatedBy.Should().Be("etcdnode");
         json.CertPem.Should().Contain("BEGIN CERTIFICATE");
         var dns = DnsNames(json.CertPem);
-        dns.Should().Contain(["etcdnode", "etcd-seed", Name1, "localhost", "host.docker.internal"]);
+        dns.Should().Contain(["etcdnode", "etcd-seed", "localhost", "host.docker.internal"]);
+        dns.Should().NotContain(Name1).And.NotContain(Name2);
         json.ClientCaPem.Should().Be(ca.CaPem);
         json.ClientCaKeyPem.Should().Be(ca.CaKeyPem);
     }
@@ -82,8 +85,9 @@ public class ApiTlsProcessTests
         var ca = TestPki.GenerateCa("api-tls-san");
         var (serverCert, serverKey) = ApiTlsCertificateFactory.IssueServer(
             new ApiTlsCaMaterial(ca.CaPem, ca.CaKeyPem),
-            ["etcdnode", "etcd-seed", "localhost", "host.docker.internal"], [System.Net.IPAddress.Parse("127.0.0.1")], Now);
+            ["etcdnode", "localhost"], [System.Net.IPAddress.Parse("127.0.0.1")], Now);
         var gateway = NewGateway();
+        gateway.Store[EtcdDomainKeys.UsedNameKey(Name1)] = "00a37f3c9a21b4e6";
         gateway.Store[EtcdDomainKeys.CertKey] = ServerJson((serverCert, serverKey), ca.CaPem, ca.CaKeyPem);
         var process = NewProcess(gateway, Catalog());
 
@@ -91,8 +95,9 @@ public class ApiTlsProcessTests
 
         result.IsSuccess.Should().BeTrue();
         result.Value!.ServerCertReissued.Should().BeTrue();
-        DnsNames(ApiTlsJson.ParseServer(gateway.Store[EtcdDomainKeys.CertKey])!.CertPem)
-            .Should().Contain(Name1);
+        var dns = DnsNames(ApiTlsJson.ParseServer(gateway.Store[EtcdDomainKeys.CertKey])!.CertPem);
+        dns.Should().Contain(["etcdnode", "etcd-seed", "localhost", "host.docker.internal"]);
+        dns.Should().NotContain(Name1).And.NotContain(Name2);
     }
 
     [Fact]
@@ -104,6 +109,7 @@ public class ApiTlsProcessTests
             CanonicalDns(), [System.Net.IPAddress.Parse("127.0.0.1")], Now);
         var original = ServerJson((serverCert, serverKey), ca.CaPem, ca.CaKeyPem, 42);
         var gateway = NewGateway();
+        gateway.Store[EtcdDomainKeys.UsedNameKey(Name1)] = "00a37f3c9a21b4e6";
         gateway.Store[EtcdDomainKeys.CertKey] = original;
         var process = NewProcess(gateway, Catalog());
 
@@ -252,60 +258,229 @@ public class ApiTlsProcessTests
     private static ApiTlsCaMaterial ValidCaMaterial { get; } = new(ValidCa.CaPem, ValidCa.CaKeyPem);
 
     private static FakeEtcdGateway ValidServerGateway()
+        => ServerGateway(ValidCa);
+
+    private static FakeEtcdGateway ServerGateway((string CaPem, string CaKeyPem) ca)
     {
         var gateway = NewGateway();
+        gateway.Store[EtcdDomainKeys.UsedNameKey(Name1)] = "00a37f3c9a21b4e6";
         var (certPem, keyPem) = ApiTlsCertificateFactory.IssueServer(
-            ValidCaMaterial, CanonicalDns(), [System.Net.IPAddress.Parse("127.0.0.1")], Now);
+            new ApiTlsCaMaterial(ca.CaPem, ca.CaKeyPem),
+            CanonicalDns(), [System.Net.IPAddress.Parse("127.0.0.1")], Now);
         gateway.Store[EtcdDomainKeys.CertKey] = ServerJson(
-            (certPem, keyPem), ValidCa.CaPem, ValidCa.CaKeyPem);
+            (certPem, keyPem), ca.CaPem, ca.CaKeyPem);
         return gateway;
     }
 
     private static string[] CanonicalDns()
     {
-        var dns = new List<string>
-        {
-            "etcdnode", "etcd-seed", "localhost", "host.docker.internal",
-        };
-        dns.Add(Name1);
-        return [.. dns];
+        return ["etcdnode", "etcd-seed", "localhost", "host.docker.internal"];
     }
 
     [Fact]
-    public async Task EnsureServerCertCoversAsync_ReissuesWithPendingMemberName()
+    public async Task CommonServerCert_IsNotReissued_ForManagedUsedName()
     {
-        // Arrange — валидный серверный серт покрывает текущих членов, но не нового члена
-        var ca = TestPki.GenerateCa("api-tls-pending");
+        // Общий серт покрывает только ядро; managed-имя из used в него не входит.
+        var ca = TestPki.GenerateCa("api-tls-managed-used");
         var (certPem, keyPem) = ApiTlsCertificateFactory.IssueServer(
             new ApiTlsCaMaterial(ca.CaPem, ca.CaKeyPem),
             CanonicalDns(), [System.Net.IPAddress.Parse("127.0.0.1")], Now);
         var gateway = NewGateway();
-        gateway.Store[EtcdDomainKeys.CertKey] = ServerJson((certPem, keyPem), ca.CaPem, ca.CaKeyPem, 42);
+        gateway.Store[EtcdDomainKeys.UsedNameKey(Name1)] = "00a37f3c9a21b4e6";
+        var original = ServerJson((certPem, keyPem), ca.CaPem, ca.CaKeyPem, 42);
+        gateway.Store[EtcdDomainKeys.CertKey] = original;
         var process = NewProcess(gateway, Catalog());
 
-        // Act — имя нового члена ДО создания его контейнера (f-api-tls.md §3)
-        var result = await process.EnsureServerCertCoversAsync(Name2, CancellationToken.None);
+        var result = await process.TickAsync(CancellationToken.None);
 
-        // Assert — перевыпуск с SAN нового имени, CA-поля сохранены
         result.IsSuccess.Should().BeTrue(result.Error?.Message);
-        var json = ApiTlsJson.ParseServer(gateway.Store[EtcdDomainKeys.CertKey])!;
-        DnsNames(json.CertPem).Should().Contain([Name1, Name2]);
+        result.Value!.ServerCertReissued.Should().BeFalse();
+        gateway.Store[EtcdDomainKeys.CertKey].Should().Be(original);
+    }
+
+    private static string[] NodeDns() => [Name1, "localhost", "host.docker.internal"];
+
+    [Fact]
+    public async Task IssueNodeServerCertAsync_Absent_IssuesValidNodeCertWithCnAndExactSan()
+    {
+        var ca = TestPki.GenerateCa("api-tls-node-absent");
+        var gateway = ServerGateway(ca);
+        var nodeKey = EtcdDomainKeys.NodeServerCertKey(Name1);
+        gateway.Store.Should().NotContainKey(nodeKey);
+        var process = NewProcess(gateway, Catalog());
+
+        var result = await process.IssueNodeServerCertAsync(Name1, CancellationToken.None);
+
+        result.IsSuccess.Should().BeTrue(result.Error?.Message);
+        gateway.Store.Should().ContainKey(nodeKey);
+        gateway.Store[nodeKey].Should().NotContain("client_ca_pem").And.NotContain("client_ca_key_pem");
+        var json = ApiTlsJson.ParseClient(gateway.Store[nodeKey])!;
         json.UpdatedBy.Should().Be("etcdnode");
-        json.ClientCaPem.Should().Be(ca.CaPem);
-        json.ClientCaKeyPem.Should().Be(ca.CaKeyPem);
+        json.UpdatedUnix.Should().Be(Now.ToUnixTimeSeconds());
+        using var cert = X509Certificate2.CreateFromPem(json.CertPem, json.KeyPem);
+        using var caCert = X509Certificate2.CreateFromPem(ca.CaPem);
+        cert.Subject.Should().Be($"CN={Name1}");
+        ApiTlsValidator.IsServer(
+            cert, caCert, NodeDns(), [System.Net.IPAddress.Parse("127.0.0.1")], Now)
+            .Should().BeTrue();
+        DnsNames(json.CertPem).Should().BeEquivalentTo(NodeDns());
+        IpAddresses(json.CertPem).Should().ContainSingle()
+            .Which.Should().Be(System.Net.IPAddress.Parse("127.0.0.1"));
+    }
+
+    [Fact]
+    public async Task IssueNodeServerCertAsync_Valid_IsNotRewritten()
+    {
+        var ca = TestPki.GenerateCa("api-tls-node-valid");
+        var gateway = ServerGateway(ca);
+        var (certPem, keyPem) = ApiTlsCertificateFactory.IssueServer(
+            new ApiTlsCaMaterial(ca.CaPem, ca.CaKeyPem), Name1,
+            NodeDns(), [System.Net.IPAddress.Parse("127.0.0.1")], Now);
+        var nodeKey = EtcdDomainKeys.NodeServerCertKey(Name1);
+        var original = ApiTlsJson.SerializeClient(
+            new ApiTlsClientMaterial(certPem, keyPem, 42, "it"));
+        gateway.Store[nodeKey] = original;
+        var process = NewProcess(gateway, Catalog());
+
+        var result = await process.IssueNodeServerCertAsync(Name1, CancellationToken.None);
+
+        result.IsSuccess.Should().BeTrue(result.Error?.Message);
+        gateway.Store[nodeKey].Should().Be(original);
+        var json = ApiTlsJson.ParseClient(gateway.Store[nodeKey])!;
+        json.UpdatedUnix.Should().Be(42);
+        json.CertPem.Should().Be(certPem);
+        json.KeyPem.Should().Be(keyPem);
+    }
+
+    [Fact]
+    public async Task IssueNodeServerCertAsync_ReissuePending_InvalidSanOrForeignCnOrExpired_IsReissued()
+    {
+        var ca = TestPki.GenerateCa("api-tls-node-reissue");
+        var caMaterial = new ApiTlsCaMaterial(ca.CaPem, ca.CaKeyPem);
+        var ip = new[] { System.Net.IPAddress.Parse("127.0.0.1") };
+        var nodeKey = EtcdDomainKeys.NodeServerCertKey(Name1);
+        var (missingSanCert, missingSanKey) = ApiTlsCertificateFactory.IssueServer(
+            caMaterial, Name1, ["localhost", "host.docker.internal"], ip, Now);
+        var (foreignCnCert, foreignCnKey) = ApiTlsCertificateFactory.IssueServer(
+            caMaterial, "etcdnode", [.. NodeDns(), "etcdnode", "etcd-seed"], ip, Now);
+        var (expiredCert, expiredKey) = ExpiredNodeServerCert(ca, Name1, NodeDns(), ip);
+
+        foreach (var (certPem, keyPem) in new[]
+                 {
+                     (missingSanCert, missingSanKey),
+                     (foreignCnCert, foreignCnKey),
+                     (expiredCert, expiredKey),
+                 })
+        {
+            var gateway = ServerGateway(ca);
+            var original = ApiTlsJson.SerializeClient(
+                new ApiTlsClientMaterial(certPem, keyPem, 1, "it"));
+            gateway.Store[nodeKey] = original;
+            var process = NewProcess(gateway, Catalog());
+
+            var result = await process.IssueNodeServerCertAsync(Name1, CancellationToken.None);
+
+            result.IsSuccess.Should().BeTrue(result.Error?.Message);
+            gateway.Store[nodeKey].Should().NotBe(original);
+            var json = ApiTlsJson.ParseClient(gateway.Store[nodeKey])!;
+            json.UpdatedUnix.Should().Be(Now.ToUnixTimeSeconds());
+            json.UpdatedBy.Should().Be("etcdnode");
+            using var cert = X509Certificate2.CreateFromPem(json.CertPem, json.KeyPem);
+            using var caCert = X509Certificate2.CreateFromPem(ca.CaPem);
+            cert.Subject.Should().Be($"CN={Name1}");
+            ApiTlsValidator.IsServer(cert, caCert, NodeDns(), ip, Now).Should().BeTrue();
+        }
+    }
+
+    [Fact]
+    public async Task IssueNodeServerCertAsync_IssueFailed_NoCaKeyOrPutFailure_LeavesExistingKeyUnchanged()
+    {
+        var ca = TestPki.GenerateCa("api-tls-node-failed");
+        var ip = new[] { System.Net.IPAddress.Parse("127.0.0.1") };
+        var (certPem, keyPem) = ApiTlsCertificateFactory.IssueServer(
+            new ApiTlsCaMaterial(ca.CaPem, ca.CaKeyPem), Name1, NodeDns(), ip, Now);
+        var nodeKey = EtcdDomainKeys.NodeServerCertKey(Name1);
+        var existing = ApiTlsJson.SerializeClient(
+            new ApiTlsClientMaterial(certPem, keyPem, 42, "it"));
+
+        var noCa = ServerGateway(ca);
+        noCa.Store[EtcdDomainKeys.CertKey] = ServerJson((certPem, keyPem), ca.CaPem, null);
+        noCa.Store[nodeKey] = existing;
+        var noCaResult = await NewProcess(noCa, Catalog())
+            .IssueNodeServerCertAsync(Name1, CancellationToken.None);
+        noCaResult.IsSuccess.Should().BeFalse();
+        noCa.Store[nodeKey].Should().Be(existing);
+
+        var noCaAbsent = ServerGateway(ca);
+        noCaAbsent.Store[EtcdDomainKeys.CertKey] = ServerJson((certPem, keyPem), ca.CaPem, null);
+        var noCaAbsentResult = await NewProcess(noCaAbsent, Catalog())
+            .IssueNodeServerCertAsync(Name1, CancellationToken.None);
+        noCaAbsentResult.IsSuccess.Should().BeFalse();
+        noCaAbsent.Store.Should().NotContainKey(nodeKey);
+
+        var putFailed = ServerGateway(ca);
+        putFailed.Store[nodeKey] = "{broken";
+        putFailed.FailPutKeys.Add(nodeKey);
+        var putFailedResult = await NewProcess(putFailed, Catalog())
+            .IssueNodeServerCertAsync(Name1, CancellationToken.None);
+        putFailedResult.IsSuccess.Should().BeFalse();
+        putFailed.Store[nodeKey].Should().Be("{broken");
+
+        var putFailedAbsent = ServerGateway(ca);
+        putFailedAbsent.FailPutKeys.Add(nodeKey);
+        var putFailedAbsentResult = await NewProcess(putFailedAbsent, Catalog())
+            .IssueNodeServerCertAsync(Name1, CancellationToken.None);
+        putFailedAbsentResult.IsSuccess.Should().BeFalse();
+        putFailedAbsent.Store.Should().NotContainKey(nodeKey);
     }
 
     private static IReadOnlyList<string> DnsNames(string certPem)
     {
         // SYSLIB0057: загрузка из PEM выполняется управляемым DER-лоадером .NET 11.
+        using var cert = LoadCertificate(certPem);
+        return cert.Extensions.OfType<X509SubjectAlternativeNameExtension>()
+            .SelectMany(e => e.EnumerateDnsNames())
+            .ToArray();
+    }
+
+    private static IReadOnlyList<System.Net.IPAddress> IpAddresses(string certPem)
+    {
+        using var cert = LoadCertificate(certPem);
+        return cert.Extensions.OfType<X509SubjectAlternativeNameExtension>()
+            .SelectMany(e => e.EnumerateIPAddresses())
+            .ToArray();
+    }
+
+    private static X509Certificate2 LoadCertificate(string certPem)
+    {
         var der = Convert.FromBase64String(string.Concat(certPem
             .Split('\n')
             .Where(line => !line.Contains("-----", StringComparison.Ordinal))
             .Select(line => line.Trim())));
-        using var cert = X509CertificateLoader.LoadCertificate(der);
-        return cert.Extensions.OfType<X509SubjectAlternativeNameExtension>()
-            .SelectMany(e => e.EnumerateDnsNames())
-            .ToArray();
+        return X509CertificateLoader.LoadCertificate(der);
+    }
+
+    private static (string CertPem, string KeyPem) ExpiredNodeServerCert(
+        (string CaPem, string CaKeyPem) ca, string nodeName,
+        IReadOnlyCollection<string> dnsNames, IReadOnlyCollection<System.Net.IPAddress> ipAddresses)
+    {
+        using var caCert = X509Certificate2.CreateFromPem(ca.CaPem, ca.CaKeyPem);
+        using var rsa = RSA.Create(2048);
+        var request = new CertificateRequest(
+            $"CN={nodeName}", rsa, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
+        request.CertificateExtensions.Add(new X509BasicConstraintsExtension(false, false, 0, true));
+        request.CertificateExtensions.Add(new X509EnhancedKeyUsageExtension(
+            [new Oid("1.3.6.1.5.5.7.3.1")], true));
+        var san = new SubjectAlternativeNameBuilder();
+        foreach (var dns in dnsNames)
+            san.AddDnsName(dns);
+        foreach (var ip in ipAddresses)
+            san.AddIpAddress(ip);
+        request.CertificateExtensions.Add(san.Build());
+        using var cert = request.Create(
+            caCert, caCert.NotBefore.AddSeconds(1), Now.AddSeconds(-1), Guid.NewGuid().ToByteArray());
+        return (cert.ExportCertificatePem().ReplaceLineEndings("\n").TrimEnd() + "\n",
+            rsa.ExportPkcs8PrivateKeyPem().ReplaceLineEndings("\n").TrimEnd() + "\n");
     }
 
     private static (string CertPem, string KeyPem) ExpiredClientCert()

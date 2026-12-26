@@ -81,6 +81,7 @@ Redaction секретов в ответах `POST /api/admin-panel/keys` — о
 | `/workers/api_tls/clients/adminpanel` | ничего (свой серт и ключ панели) |
 | `/workers/api_tls/clients/<имя>` | `key_pem` |
 | `/workers/api_tls/servers/<type>` | `key_pem` (остальные поля, включая `cert_pem` и `updated_unix`, сохраняются) |
+| `/workers/api_tls/servers/etcdnode/<name>` | `key_pem` (остальные поля `cert_pem`, `updated_unix`, `updated_by` сохраняются) |
 | `/settings/s3worker/etcd-backup/**` | значение полностью маскируется элементом `{"key","error"}` с фиксированным текстом без секрета |
 
 Redaction выполняется по JSON-полям значения: ключ
@@ -95,8 +96,9 @@ Redaction выполняется по JSON-полям значения: ключ
 (битый JSON, массив, строка, число и т. п.), не отдаётся: элемент
 возвращается как `{"key","error"}` (без `value_b64`, `mod_revision`,
 `version`), чтобы закрытый ключ не утёк; текст `error` фиксированный и
-значения не содержит. Это правило распространяется на оба префикса
-`/workers/api_tls/servers/<type>` и `/settings/s3worker/etcd-backup/**`.
+значения не содержит. Это правило распространяется на префиксы
+`/workers/api_tls/servers/<type>`, `/workers/api_tls/servers/etcdnode/<name>` и
+`/settings/s3worker/etcd-backup/**`.
 Несекретные ключи возвращаются как есть (в том
 числе невалидный JSON — raw base64). Список разрешённых префиксов на
 этапе 1 — все ключи; его сужение — roadmap `t06`, redaction от него не

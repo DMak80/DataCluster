@@ -4,10 +4,14 @@ using DataCluster.EtcdNode.Core.Etcd;
 using DataCluster.EtcdNode.Core.Membership;
 using DataCluster.EtcdNode.Core.Provisioning;
 using DataCluster.EtcdNode.Core.Provisioning.Processes;
+using DataCluster.EtcdNode.Core.Services;
+using DataCluster.EtcdNode.Core.Tls;
+using DataCluster.EtcdNode.IntegrationTests.Api;
 using DataCluster.Shared.Core;
 using DataCluster.Shared.Core.Hosting;
 using DataCluster.Shared.Etcd.Client;
 using DataCluster.Shared.Etcd.Coordination;
+using Microsoft.Extensions.Logging.Abstractions;
 
 namespace DataCluster.EtcdNode.UnitTests.Provisioning;
 
@@ -25,6 +29,9 @@ public class MembershipProcessLeaderEndpointTests
     private const string Endpoint = "http://localhost:2379";
     private const string LeaderUrl = "http://etcd-seed:2379";
     private const ushort Install = 0x00a3;
+    // Префикс сертов managed-узлов (00-etcd-contract.md §1); константа в тесте,
+    // чтобы красная фаза на базовом коммите была ассертом, а не ошибкой компиляции.
+    private const string NodeCertPrefix = "/workers/api_tls/servers/etcdnode/";
 
     private static string NodeId(int k) => k.ToString("x16", CultureInfo.InvariantCulture);
     private static string Name(int k) => EtcdNodeName.Format(Install, (ulong)k);
@@ -73,6 +80,8 @@ public class MembershipProcessLeaderEndpointTests
         public Func<EtcdNodeSpec, Result>? EnsureOverride { get; set; }
         public List<EtcdNodeSpec> Ensured { get; } = [];
         public List<(string Name, bool RemoveVolume)> Removed { get; } = [];
+        // Общий с шлюзом журнал порядка операций (выпуск серта → EnsureNodeAsync, A5).
+        public List<string> Operations { get; set; } = [];
         // Защита ключей только по активным/запущенным объектам (решение №5).
         public Func<CancellationToken, Result<IReadOnlyList<string>>>? RunningNodeIdsOverride { get; set; }
         public Func<CancellationToken, Result<IReadOnlyList<string>>>? ListNodeObjectsOverride { get; set; }
@@ -82,6 +91,7 @@ public class MembershipProcessLeaderEndpointTests
 
         public Task<Result> EnsureNodeAsync(EtcdNodeSpec spec, CancellationToken ct)
         {
+            Operations.Add("EnsureNodeAsync");
             Ensured.Add(spec);
             return Task.FromResult(EnsureOverride?.Invoke(spec) ?? Result.Success());
         }
@@ -119,6 +129,8 @@ public class MembershipProcessLeaderEndpointTests
         public Dictionary<string, string> Store { get; } = [];
         public List<EtcdMember> Members { get; } = [];
         public ulong? LeaderId { get; set; }
+        public List<string> Operations { get; } = [];
+        public bool FailCertPut { get; set; }
         public List<(string Endpoint, IReadOnlyList<string> PeerUrls, bool IsLearner, string? Name)> MemberAddCalls { get; } = [];
         public List<(string Endpoint, ulong MemberId)> MemberPromoteCalls { get; } = [];
         public List<(string Endpoint, ulong MemberId)> MemberRemoveCalls { get; } = [];
@@ -183,6 +195,13 @@ public class MembershipProcessLeaderEndpointTests
 
         public Task<Result> PutAsync(string endpoint, string key, string value, long? lease, CancellationToken ct)
         {
+            if (key.StartsWith(NodeCertPrefix, StringComparison.Ordinal))
+            {
+                Operations.Add($"{key} put");
+                if (FailCertPut)
+                    return Task.FromResult(Result.Failed(
+                        new ApplicationException($"node server cert put failed: {key}")));
+            }
             Store[key] = value;
             return Task.FromResult(Result.Success());
         }
@@ -264,16 +283,18 @@ public class MembershipProcessLeaderEndpointTests
     }
 
     private static MembershipProcess NewMembership(
-        RecordingGateway gateway, RecordingDelivery? delivery = null, RunningDriver? driver = null)
+        RecordingGateway gateway, RecordingDelivery? delivery = null, RunningDriver? driver = null,
+        ApiTlsProcess? apiTls = null)
     {
         var options = Options();
         driver ??= new RunningDriver();
+        driver.Operations = gateway.Operations;
         var provisioner = new EtcdNodeProvisioner(driver, gateway, options);
         var journal = new EtcdWorkJournal(gateway, [Endpoint]);
         var claims = new ClaimStore("/etcd", [Endpoint], gateway, TimeProvider.System, instanceId: "unit-rig");
         return new MembershipProcess(
             gateway, [Endpoint], journal, driver, provisioner, claims, options,
-            delivery ?? new RecordingDelivery());
+            delivery ?? new RecordingDelivery(), null, apiTls);
     }
 
     private static void SeedProvisioningLearner(RecordingGateway gateway, ulong? leaderId)
@@ -773,5 +794,151 @@ public class MembershipProcessLeaderEndpointTests
         gateway.Store[EtcdDomainKeys.StateKey(parts.NodeId.ToString("x16", CultureInfo.InvariantCulture))]
             .Should().Be($"\"{ManagedNodeStates.Running}\"");
         driver.Ensured.Should().OnlyContain(s => s.Name == added.Name, "EnsureNodeAsync для старого узла не вызывался");
+    }
+
+    private static string NodeCertJson()
+        => ApiTlsJson.SerializeClient(new ApiTlsClientMaterial("cert", "key", 1, "etcdnode"));
+
+    private static ApiTlsProcess NewApiTls(RecordingGateway gateway)
+        => new(gateway, [Endpoint], () => new ServiceCatalog([], []),
+            TimeProvider.System, NullLogger<ApiTlsProcess>.Instance);
+
+    [Fact]
+    public async Task AddAsync_IssuesNodeCertBeforeContainerAndBlocksOnIssueFailure()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var gateway = new RecordingGateway { LeaderId = 1 };
+        gateway.Members.Add(ExternalSeed());
+        gateway.Store[EtcdDomainKeys.ConfigKey] = EtcdConfigJson.Serialize(1, 1);
+        // Валидный JSON с реальной парой CA из TestPki.GenerateCa: fail-closed чтение
+        // /workers/api_tls/etcdnode в A5 проходит (l-etcdnode-server-cert.md §3).
+        var ca = TestPki.GenerateCa("api-tls");
+        var (commonCert, commonKey) = TestPki.IssueCertificate(ca.CaPem, ca.CaKeyPem, "etcdnode");
+        gateway.Store[EtcdDomainKeys.CertKey] = ApiTlsJson.SerializeServer(
+            new ApiTlsServerMaterial(commonCert, commonKey, ca.CaPem, ca.CaKeyPem, 1, "it"));
+        var driver = new RunningDriver();
+        var membership = NewMembership(gateway, driver: driver, apiTls: NewApiTls(gateway));
+
+        var first = await membership.TickAsync([], ct);
+
+        first.IsSuccess.Should().BeTrue(first.Error?.Message);
+        var addedName = gateway.MemberAddCalls.Should().ContainSingle().Subject.Name!;
+        var nodeCertKey = NodeCertPrefix + addedName;
+        // Явный ассерт индексов: запись ключа серта узла раньше EnsureNodeAsync (A5).
+        gateway.Operations.IndexOf($"{nodeCertKey} put").Should().BeLessThan(
+            gateway.Operations.IndexOf("EnsureNodeAsync"),
+            "выпуск ключа серта узла предшествует созданию контейнера (a-membership.md A5)");
+        gateway.Operations.IndexOf($"{nodeCertKey} put").Should().BeGreaterThanOrEqualTo(0);
+        gateway.Operations.IndexOf("EnsureNodeAsync").Should().BeGreaterThanOrEqualTo(0);
+        var spec = driver.Ensured.Should().ContainSingle().Subject;
+        spec.Env.Should().NotContainKey("ETCDNODE_API_TLS_CERT");
+        spec.Env.Should().NotContainKey("ETCDNODE_API_TLS_KEY");
+        var validNodeCert = gateway.Store[nodeCertKey];
+
+        // Повторный тик после успешной записи не переписывает валидный ключ.
+        var repeat = await membership.TickAsync([], ct);
+
+        repeat.IsSuccess.Should().BeTrue(repeat.Error?.Message);
+        gateway.Store[nodeCertKey].Should().Be(validNodeCert, "валидный ключ не переписывается");
+
+        // ISSUE_FAILED: отказ записи ключа серта блокирует создание контейнера.
+        var failedGateway = new RecordingGateway { LeaderId = 1 };
+        failedGateway.Members.Add(ExternalSeed());
+        failedGateway.Store[EtcdDomainKeys.ConfigKey] = EtcdConfigJson.Serialize(1, 1);
+        failedGateway.Store[EtcdDomainKeys.CertKey] = gateway.Store[EtcdDomainKeys.CertKey];
+        failedGateway.FailCertPut = true;
+        var failedDriver = new RunningDriver();
+        var failedMembership = NewMembership(failedGateway, driver: failedDriver, apiTls: NewApiTls(failedGateway));
+
+        var blocked = await failedMembership.TickAsync([], ct);
+
+        blocked.IsSuccess.Should().BeFalse("ISSUE_FAILED блокирует создание контейнера");
+        failedDriver.Ensured.Should().BeEmpty();
+        failedGateway.Operations.Should().NotContain("EnsureNodeAsync");
+        var failedName = failedGateway.MemberAddCalls.Should().ContainSingle().Subject.Name!;
+        failedGateway.Store.Should().NotContainKey(NodeCertPrefix + failedName);
+    }
+
+    [Fact]
+    public async Task RemoveAsync_KeepTombstoneFalse_DeletesNodeCertWithNodeKeys()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var gateway = new RecordingGateway { LeaderId = 1 };
+        gateway.Members.Add(ExternalSeed());
+        // Второй external — кворум-гвард remove (после вывода останется ≥ 3 членов).
+        gateway.Members.Add(new EtcdMember(4, "etcd2", ["http://etcd2:2380"], ["http://etcd2:2379"], false));
+        gateway.Members.Add(Managed(1, 2));
+        gateway.Members.Add(Managed(2, 3));
+        gateway.Store[EtcdDomainKeys.ConfigKey] = EtcdConfigJson.Serialize(1, 1);
+        var nodeCertKey = NodeCertPrefix + Name(1);
+        gateway.Store[nodeCertKey] = NodeCertJson();
+        var membership = NewMembership(gateway);
+
+        var result = await membership.TickAsync([], ct);
+
+        result.IsSuccess.Should().BeTrue(result.Error?.Message);
+        gateway.Store.Should().NotContainKey(EtcdDomainKeys.StateKey(NodeId(1)));
+        gateway.Store.Should().NotContainKey(EtcdDomainKeys.PlacedOnKey(NodeId(1)));
+        gateway.Store.Should().NotContainKey(EtcdDomainKeys.UsedNameKey(Name(1)));
+        gateway.Store.Should().NotContainKey(nodeCertKey);
+    }
+
+    [Fact]
+    public async Task RemoveAsync_KeepTombstoneTrue_KeepsNodeCert()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var gateway = new RecordingGateway();
+        var driver = new RunningDriver();
+        SetupDeadMember(gateway, out var member,
+            (_, _) => Result.Failed(new EtcdHttpException(LeaderUrl, 400, "etcdserver: member not found")));
+        var nodeCertKey = NodeCertPrefix + Name(1);
+        gateway.Store[nodeCertKey] = NodeCertJson();
+        var membership = NewMembership(gateway, driver: driver);
+        var now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+
+        var result = await membership.TickAsync([StoppedFact(member, now - 300)], ct);
+
+        result.IsSuccess.Should().BeTrue(result.Error?.Message);
+        gateway.Store[EtcdDomainKeys.StateKey(NodeId(1))].Should().Be($"\"{ManagedNodeStates.Removing}\"");
+        gateway.Store.Should().ContainKey(EtcdDomainKeys.PlacedOnKey(NodeId(1)));
+        gateway.Store.Should().ContainKey(EtcdDomainKeys.UsedNameKey(Name(1)));
+        gateway.Store.Should().ContainKey(nodeCertKey,
+            "tombstone REMOVING сохраняет серт узла вместе с ключами ноды (keepTombstone:true)");
+    }
+
+    [Fact]
+    public async Task CleanupOrphanKeysAsync_DeletesNodeCertForOrphanNode()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var gateway = new RecordingGateway { LeaderId = 1 };
+        gateway.Members.Add(ExternalSeed());
+        gateway.Members.Add(Managed(1, 2));
+        gateway.Store[EtcdDomainKeys.ConfigKey] = EtcdConfigJson.Serialize(1, 1);
+        // Осиротевший <n> без члена и без running-объекта: ключи ноды и серт удаляются;
+        // running-объект защищает ключи и серт другого узла (A6).
+        foreach (var k in new[] { 4, 6 })
+        {
+            gateway.Store[EtcdDomainKeys.StateKey(NodeId(k))] = $"\"{ManagedNodeStates.Running}\"";
+            gateway.Store[EtcdDomainKeys.PlacedOnKey(NodeId(k))] = "\"local\"";
+            gateway.Store[EtcdDomainKeys.UsedNameKey(Name(k))] = NodeId(k);
+            gateway.Store[NodeCertPrefix + Name(k)] = NodeCertJson();
+        }
+        var driver = new RunningDriver
+        {
+            RunningNodeIdsOverride = _ => Result<IReadOnlyList<string>>.Success((IReadOnlyList<string>)[NodeId(6)]),
+        };
+        var membership = NewMembership(gateway, driver: driver);
+
+        var result = await membership.TickAsync([], ct);
+
+        result.IsSuccess.Should().BeTrue(result.Error?.Message);
+        gateway.Store.Should().NotContainKey(EtcdDomainKeys.StateKey(NodeId(4)));
+        gateway.Store.Should().NotContainKey(EtcdDomainKeys.PlacedOnKey(NodeId(4)));
+        gateway.Store.Should().NotContainKey(EtcdDomainKeys.UsedNameKey(Name(4)));
+        gateway.Store.Should().NotContainKey(NodeCertPrefix + Name(4));
+        gateway.Store.Should().ContainKey(EtcdDomainKeys.StateKey(NodeId(6)));
+        gateway.Store.Should().ContainKey(EtcdDomainKeys.PlacedOnKey(NodeId(6)));
+        gateway.Store.Should().ContainKey(EtcdDomainKeys.UsedNameKey(Name(6)));
+        gateway.Store.Should().ContainKey(NodeCertPrefix + Name(6));
     }
 }

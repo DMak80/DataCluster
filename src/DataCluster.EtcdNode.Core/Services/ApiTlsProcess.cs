@@ -71,24 +71,24 @@ public sealed class ApiTlsProcess(
         }
     }
 
-    /// <summary>Гарантия покрытия SAN ожидаемого имени нового члена ДО создания
-    /// его контейнера (arch/etcdnode/processes/f-api-tls.md §3): если серверный
-    /// серт не покрывает nodeName, перевыпускается с сохранением
-    /// client_ca_pem/client_ca_key_pem и updated_by:"etcdnode". Возвращает
-    /// актуальный материал для инжекта в env managed-узла.</summary>
-    public async Task<Result<ApiTlsServerMaterial>> EnsureServerCertCoversAsync(
+    /// <summary>Выпуск или проверка серверного серта managed-узла
+    /// /workers/api_tls/servers/etcdnode/&lt;name&gt; (процесс L,
+    /// arch/etcdnode/processes/l-etcdnode-server-cert.md §2): ABSENT и
+    /// REISSUE_PENDING перевыпускаются, VALID возвращается без записи,
+    /// ISSUE_FAILED возвращает Result.Failed, не меняя существующий ключ.
+    /// Отмена (потеря лидерства) пробрасывается OperationCanceledException.</summary>
+    public async Task<Result<ApiTlsClientMaterial>> IssueNodeServerCertAsync(
         string nodeName, CancellationToken ct)
     {
         var serverMaterial = await ReadServerMaterialAsync(ct);
         ct.ThrowIfCancellationRequested();
         if (!serverMaterial.IsSuccess)
-            return Result<ApiTlsServerMaterial>.Failed(serverMaterial.Error!);
+            return NodeCertIssueFailed(serverMaterial.Error!);
         if (serverMaterial.Value is not { } material)
-            return Result<ApiTlsServerMaterial>.Failed(
-                new ApplicationException("server API TLS key is missing"));
+            return NodeCertIssueFailed(new ApplicationException("server API TLS key is missing"));
         if (string.IsNullOrWhiteSpace(material.ClientCaPem)
             || string.IsNullOrWhiteSpace(material.ClientCaKeyPem))
-            return Result<ApiTlsServerMaterial>.Failed(
+            return NodeCertIssueFailed(
                 new ApplicationException("client_ca_pem/client_ca_key_pem are not set"));
 
         X509Certificate2 ca;
@@ -98,22 +98,82 @@ public sealed class ApiTlsProcess(
         }
         catch (Exception e)
         {
-            return Result<ApiTlsServerMaterial>.Failed(e);
+            return NodeCertIssueFailed(e);
         }
 
         using (ca)
         {
-            var (valid, _) = await ValidateServerAsync(ca, material, ct, nodeName);
+            var nodeKey = EtcdDomainKeys.NodeServerCertKey(nodeName);
+            var existing = await ReadAsync(nodeKey, ct);
             ct.ThrowIfCancellationRequested();
-            if (valid)
-                return Result<ApiTlsServerMaterial>.Success(material);
+            if (!existing.IsSuccess)
+                return NodeCertIssueFailed(existing.Error!);
 
-            logger.LogWarning(
-                "API server certificate does not cover pending member {Node} — reissuing before container creation",
-                nodeName);
-            return await ReissueServerAsync(ca, material, [nodeName], ct);
+            var now = time.GetUtcNow();
+            // Битый JSON/PEM или невалидный серт — REISSUE_PENDING, не отказ чтения.
+            if (existing.Value is { } current
+                && IsValidNodeServerCert(current, ca, nodeName, now))
+                return Result<ApiTlsClientMaterial>.Success(current);
+
+            string certPem;
+            string keyPem;
+            try
+            {
+                (certPem, keyPem) = ApiTlsCertificateFactory.IssueServer(
+                    new ApiTlsCaMaterial(material.ClientCaPem!, material.ClientCaKeyPem!),
+                    nodeName,
+                    [nodeName, "localhost", "host.docker.internal"],
+                    [System.Net.IPAddress.Parse("127.0.0.1")],
+                    now);
+            }
+            catch (Exception e)
+            {
+                return NodeCertIssueFailed(e);
+            }
+
+            var issued = new ApiTlsClientMaterial(
+                certPem, keyPem, now.ToUnixTimeSeconds(), "etcdnode");
+            var put = await PutAsync(nodeKey, ApiTlsJson.SerializeClient(issued), ct);
+            ct.ThrowIfCancellationRequested();
+            if (!put.IsSuccess)
+                return NodeCertIssueFailed(put.Error!);
+
+            return Result<ApiTlsClientMaterial>.Success(issued);
         }
     }
+
+    private Result<ApiTlsClientMaterial> NodeCertIssueFailed(Exception error)
+    {
+        // Лог без значений секретов: только причина отказа выпуска.
+        logger.LogWarning("выпуск серта узла невозможен: {Reason}", error.Message);
+        return Result<ApiTlsClientMaterial>.Failed(error);
+    }
+
+    private static bool IsValidNodeServerCert(
+        ApiTlsClientMaterial material, X509Certificate2 ca, string nodeName, DateTimeOffset now)
+    {
+        try
+        {
+            using var cert = X509Certificate2.CreateFromPem(material.CertPem, material.KeyPem);
+            // ApiTlsValidator.IsServer не проверяет CN: без точного сравнения серт
+            // одного managed-узла был бы VALID для другого.
+            return cert.NotAfter > now
+                   && HasExactCommonName(cert, nodeName)
+                   && ApiTlsValidator.IsServer(
+                       cert, ca,
+                       [nodeName, "localhost", "host.docker.internal"],
+                       [System.Net.IPAddress.Parse("127.0.0.1")],
+                       now);
+        }
+        catch (Exception)
+        {
+            // Битый PEM/ключ — состояние REISSUE_PENDING.
+            return false;
+        }
+    }
+
+    private static bool HasExactCommonName(X509Certificate2 cert, string nodeName)
+        => string.Equals(cert.Subject, $"CN={nodeName}", StringComparison.Ordinal);
 
     private async Task<Result<ApiTlsServerMaterial?>> ReadServerMaterialAsync(CancellationToken ct)
     {
@@ -148,24 +208,23 @@ public sealed class ApiTlsProcess(
         logger.LogWarning(
             "API server certificate is invalid ({Reason}) — will be reissued", reason);
 
-        var updated = await ReissueServerAsync(ca, material, [], ct);
+        var updated = await ReissueServerAsync(ca, material, ct);
         return updated.IsSuccess
             ? Result<ApiTlsTickResult>.Success(new ApiTlsTickResult(true, 0))
             : Result<ApiTlsTickResult>.Failed(updated.Error!);
     }
 
     private async Task<Result<ApiTlsServerMaterial>> ReissueServerAsync(
-        X509Certificate2 ca, ApiTlsServerMaterial material, string[] extraDns, CancellationToken ct)
+        X509Certificate2 ca, ApiTlsServerMaterial material, CancellationToken ct)
     {
-        var members = await MemberListFailoverAsync(ct);
+        var dns = await CanonicalDns(ct);
         ct.ThrowIfCancellationRequested();
-        if (!members.IsSuccess)
-            return Result<ApiTlsServerMaterial>.Failed(members.Error!);
+        if (!dns.IsSuccess)
+            return Result<ApiTlsServerMaterial>.Failed(dns.Error!);
 
-        var dns = CanonicalDns(members.Value, extraDns);
         var ip = new[] { System.Net.IPAddress.Parse("127.0.0.1") };
         var (certPem, keyPem) = ApiTlsCertificateFactory.IssueServer(
-            new ApiTlsCaMaterial(material.ClientCaPem!, material.ClientCaKeyPem!), dns, ip,
+            new ApiTlsCaMaterial(material.ClientCaPem!, material.ClientCaKeyPem!), dns.Value, ip,
             time.GetUtcNow());
 
         var updated = material with
@@ -184,19 +243,17 @@ public sealed class ApiTlsProcess(
     }
 
     private async Task<(bool Valid, string Reason)> ValidateServerAsync(
-        X509Certificate2 ca, ApiTlsServerMaterial material, CancellationToken ct,
-        params string[] extraDns)
+        X509Certificate2 ca, ApiTlsServerMaterial material, CancellationToken ct)
     {
         try
         {
             using var cert = X509Certificate2.CreateFromPem(material.CertPem, material.KeyPem);
-            var members = await MemberListFailoverAsync(ct);
+            var dns = await CanonicalDns(ct);
             ct.ThrowIfCancellationRequested();
-            if (!members.IsSuccess)
-                return (false, members.Error!.Message);
-            var dns = CanonicalDns(members.Value, extraDns);
+            if (!dns.IsSuccess)
+                return (false, dns.Error!.Message);
             var ip = new[] { System.Net.IPAddress.Parse("127.0.0.1") };
-            var valid = ApiTlsValidator.IsServer(cert, ca, dns, ip, time.GetUtcNow());
+            var valid = ApiTlsValidator.IsServer(cert, ca, dns.Value, ip, time.GetUtcNow());
             return (valid, valid ? "" : "expired, EKU, chain or SAN");
         }
         catch (Exception e) when (e is not OperationCanceledException)
@@ -302,17 +359,52 @@ public sealed class ApiTlsProcess(
         return Result.Failed(new ApplicationException("etcd endpoints are not set"));
     }
 
-    private static string[] CanonicalDns(IReadOnlyList<EtcdMember> members, params string[] extra)
+    /// <summary>Канонический SAN общего серта (arch/etcdnode/00-etcd-contract.md §1):
+    /// ядро и DNS внешних/стендовых членов member list, без имён из реестра
+    /// /etcd/nodes/used/ (managed). Отказ чтения used — Result.Failed без перевыпуска.</summary>
+    private async Task<Result<string[]>> CanonicalDns(CancellationToken ct)
     {
+        var members = await MemberListFailoverAsync(ct);
+        ct.ThrowIfCancellationRequested();
+        if (!members.IsSuccess)
+            return Result<string[]>.Failed(members.Error!);
+
+        var used = await UsedNamesFailoverAsync(ct);
+        ct.ThrowIfCancellationRequested();
+        if (!used.IsSuccess)
+            return Result<string[]>.Failed(used.Error!);
+
+        var managedNames = used.Value
+            .Select(u => u.Name)
+            .ToHashSet(StringComparer.Ordinal);
         var names = new List<string>
         {
             "etcdnode", "etcd-seed", "localhost", "host.docker.internal",
         };
-        names.AddRange(members
-            .Where(m => !string.IsNullOrWhiteSpace(m.Name))
+        names.AddRange(members.Value
+            .Where(m => !string.IsNullOrWhiteSpace(m.Name) && !managedNames.Contains(m.Name!))
             .Select(m => m.Name!));
-        names.AddRange(extra.Where(n => !string.IsNullOrWhiteSpace(n)));
-        return [.. names.Distinct(StringComparer.Ordinal)];
+        return Result<string[]>.Success([.. names.Distinct(StringComparer.Ordinal)]);
+    }
+
+    private async Task<Result<IReadOnlyList<EtcdNodesParser.UsedName>>> UsedNamesFailoverAsync(
+        CancellationToken ct)
+    {
+        Result<IReadOnlyList<Kv>>? last = null;
+        foreach (var endpoint in endpoints)
+        {
+            var range = await etcd.RangeAsync(endpoint, EtcdDomainKeys.UsedNamesPrefix, ct);
+            ct.ThrowIfCancellationRequested();
+            if (range.IsSuccess)
+                return Result<IReadOnlyList<EtcdNodesParser.UsedName>>.Success(
+                    EtcdNodesParser.ParseUsed(range.Value));
+            last = range;
+        }
+
+        return last?.Error is { } error
+            ? Result<IReadOnlyList<EtcdNodesParser.UsedName>>.Failed(error)
+            : Result<IReadOnlyList<EtcdNodesParser.UsedName>>.Failed(
+                new ApplicationException("etcd endpoints are not set"));
     }
 
     private async Task<Result<IReadOnlyList<EtcdMember>>> MemberListAsync(CancellationToken ct)
