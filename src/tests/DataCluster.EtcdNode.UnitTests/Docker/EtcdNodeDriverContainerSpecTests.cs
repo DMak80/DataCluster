@@ -1,4 +1,5 @@
 using DataCluster.EtcdNode.Core.Docker.Drivers;
+using DataCluster.EtcdNode.Core.Membership;
 using DataCluster.Shared.Core;
 using DataCluster.Shared.Docker;
 using Xunit;
@@ -466,5 +467,42 @@ public class EtcdNodeDriverContainerSpecTests
         var swarmRunning = await Swarm(swarmEngine).ListRunningNodeIdsAsync(TestContext.Current.CancellationToken);
         swarmRunning.IsSuccess.Should().BeTrue(swarmRunning.Error?.Message);
         swarmRunning.Value.Should().Equal("7f3c9a21b4e60d58");
+    }
+
+    // N27: перечисление кандидатов orphan-cleanup / occupiedNames ограничено
+    // своим installationId (<i> сразу после etcd-node-); чужой <i> с меткой
+    // etcdnode=member и томами -data/-snapshots в список не попадает.
+    [Fact]
+    public async Task PlainListNodeObjects_FiltersByOwnInstallationId()
+    {
+        var engine = new CapturingEngine();
+        var own = EtcdNodeName.Format(0x00a3, 0x1111111111111111UL);
+        var foreign = EtcdNodeName.Format(0x8e52, 0x2222222222222222UL);
+        engine.Containers.Add(new DockerContainer("c-own", [own], "running", "img:test", MemberLabels()));
+        engine.Containers.Add(new DockerContainer("c-foreign", [foreign], "running", "img:test", MemberLabels()));
+        engine.Volumes.AddRange([$"{own}-data", $"{own}-snapshots", $"{foreign}-data", $"{foreign}-snapshots"]);
+
+        var result = await Plain(engine).ListNodeObjectsAsync(0x00a3, TestContext.Current.CancellationToken);
+
+        result.IsSuccess.Should().BeTrue(result.Error?.Message);
+        result.Value.Should().Equal(own, $"{own}-data", $"{own}-snapshots");
+        result.Value.Should().NotContain(n => n.Contains("8e52", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task SwarmListNodeObjects_FiltersByOwnInstallationId()
+    {
+        var engine = new CapturingEngine();
+        var own = EtcdNodeName.Format(0x00a3, 0x1111111111111111UL);
+        var foreign = EtcdNodeName.Format(0x8e52, 0x2222222222222222UL);
+        engine.Services.Add(new DockerService(own, MemberLabels()));
+        engine.Services.Add(new DockerService(foreign, MemberLabels()));
+        engine.Volumes.AddRange([$"{own}-data", $"{own}-snapshots", $"{foreign}-data", $"{foreign}-snapshots"]);
+
+        var result = await Swarm(engine).ListNodeObjectsAsync(0x00a3, TestContext.Current.CancellationToken);
+
+        result.IsSuccess.Should().BeTrue(result.Error?.Message);
+        result.Value.Should().Equal(own, $"{own}-data", $"{own}-snapshots");
+        result.Value.Should().NotContain(n => n.Contains("8e52", StringComparison.Ordinal));
     }
 }
