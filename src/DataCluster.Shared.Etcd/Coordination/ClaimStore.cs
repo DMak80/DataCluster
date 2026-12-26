@@ -17,7 +17,7 @@ public sealed class ClaimStore(string keyPrefix, string[] endpoints, IEtcdGatewa
     private static readonly TimeSpan KeepaliveInterval = TimeSpan.FromSeconds(5);
 
     private readonly string? _advertiseApiUrl = advertiseApiUrl;
-    private readonly string? _certThumbprint = certThumbprint;
+    private string? _certThumbprint = certThumbprint;
 
     private readonly object _sync = new();
     private readonly Dictionary<string, long> _clusterLeases = []; // cluster → lease (live)
@@ -44,6 +44,14 @@ public sealed class ClaimStore(string keyPrefix, string[] endpoints, IEtcdGatewa
     // ключ живости /etcd/instances/<имя узла>, arch/etcdnode/00-etcd-contract.md §1)
     // либо GUID по умолчанию.
     public string InstanceId { get; } = instanceId ?? Guid.NewGuid().ToString("N")[..12];
+
+    // Отпечаток постоянного серта API публикуется в discovery после активации
+    // серта (managed-узел), без блокировки конструктора ClaimStore.
+    public void SetCertThumbprint(string? thumbprint)
+    {
+        lock (_sync)
+            _certThumbprint = thumbprint;
+    }
 
     // Пер-кластерный клэйм: txn compare version==0 → put lease TTL 15с.
     public async Task<Result<bool>> TryClaimClusterAsync(string cluster, CancellationToken ct)

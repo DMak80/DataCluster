@@ -143,11 +143,6 @@ var managedCertReady = options.Role == EtcdNodeRole.Managed
     ? new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
     : null;
 var apiCertThumbprint = managedCertReady is null ? CertThumbprint(apiTls.ServerCert) : (string?)null;
-string? WaitManagedThumbprint()
-{
-    managedCertReady!.Task.GetAwaiter().GetResult();
-    return CertThumbprint(apiTls.ActiveServerCert);
-}
 
 // --- Задача 6: auth-контур старта (g §1) ---
 // Гейт «auth завершён»: циклы/поллер ждут его перед первым тиком; /healthz открыт.
@@ -217,7 +212,7 @@ builder.Services.AddSingleton(sp => new PasswordHandler(
 builder.Services.AddSingleton(sp => new ClaimStore(
     "/etcd", localEndpoints, sp.GetRequiredService<IEtcdGateway>(),
     sp.GetRequiredService<TimeProvider>(), options.Api.AdvertiseUrl,
-    managedCertReady is null ? apiCertThumbprint : WaitManagedThumbprint(),
+    apiCertThumbprint,
     instanceId: options.NodeName));
 // Гейт лидерства (08-operability.md §1): etcdNode-лидер только на ноде, где
 // локальный etcd — лидер etcd-кластера (клейм /etcd/leader).
@@ -450,9 +445,9 @@ if (managedCertReady is null)
 }
 else
 {
-    builder.Services.AddHostedService(sp => new DeferredHostedService(managedCertReady.Task, sp.GetRequiredService<KeepaliveLoop>));
-    builder.Services.AddHostedService(sp => new DeferredHostedService(managedCertReady.Task, sp.GetRequiredService<ReconcileLoop>));
-    builder.Services.AddHostedService(sp => new DeferredHostedService(managedCertReady.Task, sp.GetRequiredService<SnapshotLoop>));
+    builder.Services.AddHostedService(sp => new DeferredHostedService(managedCertReady.Task, () => sp.GetRequiredService<KeepaliveLoop>()));
+    builder.Services.AddHostedService(sp => new DeferredHostedService(managedCertReady.Task, () => sp.GetRequiredService<ReconcileLoop>()));
+    builder.Services.AddHostedService(sp => new DeferredHostedService(managedCertReady.Task, () => sp.GetRequiredService<SnapshotLoop>()));
 }
 builder.Services.AddSingleton<EtcdNodeLoopsVitality>();
 builder.Services.AddSingleton<ILoopsVitality>(sp => sp.GetRequiredService<EtcdNodeLoopsVitality>());
@@ -499,8 +494,6 @@ app.MapWorkerApi();
 // (аутентифицированный gateway; отказ/невалид — прежний снапшот жив, паттерн
 // SettingsPollerHost), затем EtcdAuthGate.Open() (циклы/поллер стартуют). Ошибки
 // auth-процесса не роняют хост (повтор на тике автомата g).
-await app.StartAsync();
-
 _ = Task.Run(async () =>
 {
     try
@@ -538,6 +531,8 @@ _ = Task.Run(async () =>
                     apiTls.ActivateNodeCertificate(cert);
                     app.Logger.LogInformation(
                         "EtcdNode:Api:Tls: API server certificate — source {Source}", apiTls.ActiveCertSource);
+                    app.Services.GetRequiredService<ClaimStore>()
+                        .SetCertThumbprint(CertThumbprint(apiTls.ActiveServerCert));
                     managedCertReady.TrySetResult();
                     activated = true;
                     break;
@@ -591,6 +586,8 @@ _ = Task.Run(async () =>
     app.Services.GetRequiredService<EtcdAuthGate>().Open();
 });
 
+await app.StartAsync();
+
 await app.WaitForShutdownAsync();
 
 public partial class Program;
@@ -600,15 +597,39 @@ public partial class Program;
 // RUNNING не декларируются.
 internal sealed class DeferredHostedService(Task ready, Func<IHostedService> factory) : IHostedService
 {
+    private readonly CancellationTokenSource _stopCts = new();
     private IHostedService? _inner;
+    private Task? _startTask;
 
-    public async Task StartAsync(CancellationToken ct)
+    public Task StartAsync(CancellationToken ct)
     {
-        await ready.WaitAsync(ct);
-        _inner = factory();
-        await _inner.StartAsync(ct);
+        // Не блокируем app.StartAsync(): GenericWebHostService (Kestrel) в .NET
+        // регистрируется позже пользовательских хостед-сервисов, поэтому ожидание
+        // managedCertReady и старт циклов идут в отдельной задаче.
+        _startTask = Task.Run(async () =>
+        {
+            await ready.WaitAsync(_stopCts.Token);
+            _inner = factory();
+            await _inner.StartAsync(_stopCts.Token);
+        });
+        return Task.CompletedTask;
     }
 
-    public Task StopAsync(CancellationToken ct)
-        => _inner?.StopAsync(ct) ?? Task.CompletedTask;
+    public async Task StopAsync(CancellationToken ct)
+    {
+        await _stopCts.CancelAsync();
+        if (_startTask is not null)
+        {
+            try
+            {
+                await _startTask.WaitAsync(ct);
+            }
+            catch (OperationCanceledException)
+            {
+                // фоновое ожидание отменено при остановке хоста
+            }
+        }
+        if (_inner is not null)
+            await _inner.StopAsync(ct);
+    }
 }

@@ -158,16 +158,25 @@ public sealed class PerNodeCertLiveTests(EtcdNodeLiveLeaderEnvironment env)
 
             // До чтения постоянного серта и перехода PROVISIONING → RUNNING
             // доступность ноды не декларируется: статус, /etcd/api/<name>,
-            // /etcd/instances/<name>. /healthz без серта работает отдельно и
-            // служит лишь проверкой готовности принимать запросы с новым сертом.
+            // /etcd/instances/<name>. Единый range даёт согласованный снимок:
+            // лидер может успеть promote между отдельными чтениями, поэтому
+            // инвариант проверяется по одному снимку, а при уже RUNNING тест
+            // переходит к ожиданию декларации с постоянным отпечатком ниже.
             var own = (await OwnUsedNamesAsync(ct)).Single(u => u.Name == nodeName);
-            (await env.GetAsync(EtcdDomainKeys.StateKey(own.NodeId))).Value?.Value.Trim('"')
-                .Should().Be(ManagedNodeStates.Provisioning,
-                    "node stays in PROVISIONING until its permanent cert is read");
-            (await env.GetAsync($"{EtcdDomainKeys.ApiPrefix}{nodeName}")).Value.Should().BeNull(
-                "/etcd/api/<name> must not be written before the node cert is read");
-            (await env.GetAsync($"{EtcdDomainKeys.InstancesPrefix}{nodeName}")).Value.Should().BeNull(
-                "/etcd/instances/<name> must not be written before the node cert is read");
+            var snapshot = await env.Gateway.RangeAsync(env.Endpoint, "/etcd/", ct);
+            snapshot.IsSuccess.Should().BeTrue(snapshot.Error?.Message);
+            var snapshotByKey = (snapshot.Value ?? [])
+                .ToDictionary(kv => kv.Key, kv => kv.Value, StringComparer.Ordinal);
+            var state = snapshotByKey.GetValueOrDefault(EtcdDomainKeys.StateKey(own.NodeId))?.Trim('"');
+            (state == ManagedNodeStates.Provisioning || state == ManagedNodeStates.Running)
+                .Should().BeTrue("managed node state must be PROVISIONING or RUNNING at first container");
+            if (state == ManagedNodeStates.Provisioning)
+            {
+                snapshotByKey.Should().NotContainKey($"{EtcdDomainKeys.ApiPrefix}{nodeName}",
+                    "/etcd/api/<name> must not be written before the node cert is read");
+                snapshotByKey.Should().NotContainKey($"{EtcdDomainKeys.InstancesPrefix}{nodeName}",
+                    "/etcd/instances/<name> must not be written before the node cert is read");
+            }
 
             // После promote и ожидания полной готовности локального etcd агент
             // читает постоянный серт, переключается на него и публикует отпечаток.
@@ -290,70 +299,49 @@ public sealed class PerNodeCertLiveTests(EtcdNodeLiveLeaderEnvironment env)
             // /healthz без сертификата работает и служит проверкой готовности
             // узла принимать запросы с новым сертом, а НЕ признаком доступности
             // ноды по постоянному серту.
+            string healthThumbprint = "";
             await WaitUntilAsync(async () =>
             {
-                var (up, _) = await ProbeHealthAsync(env.NodeName(1), nodeName!);
+                var (up, _, thumbprint) = await ProbeHealthAsync(env.NodeName(1), nodeName!);
+                if (up) healthThumbprint = thumbprint;
                 return up;
             }, ProbeBudgetSec, "healthz of the managed node on the temporary env cert", ct);
-
-            var (otherClientCert, otherClientKey) =
-                Api.TestPki.IssueCertificate(env.ApiCaPem, env.ApiCaKeyPem, "etcdnode");
-            var (adminClientCert, adminClientKey) =
-                Api.TestPki.IssueCertificate(env.ApiCaPem, env.ApiCaKeyPem, "adminpanel");
-            var passwordBody = $$"""{"password":{{JsonSerializer.Serialize(EtcdNodeLiveLeaderEnvironment.TestPassword)}}}""";
-            var results = await ProbeManagedApiAsync(env.NodeName(1), nodeName!,
-            [
-                new("healthz-open", "GET", "/healthz", null),
-                new("metrics-open", "GET", "/metrics", null),
-                new("discovery-open", "GET", "/api/discovery/nodes", null),
-                new("discovery-with-cert", "GET", "/api/discovery/nodes", "harness"),
-                new("password-other-ca", "POST", "/api/etcd/password", "other", passwordBody),
-                new("config-harness", "GET", "/api/etcd/config", "harness"),
-                new("config-other-ca", "GET", "/api/etcd/config", "other"),
-                new("admin-config", "GET", "/api/admin-panel/config", "admin"),
-            ],
-            new Dictionary<string, (string CertPem, string KeyPem)>
-            {
-                ["harness"] = (env.EtcdNodeClientCertPem, env.EtcdNodeClientKeyPem),
-                ["other"] = (otherClientCert, otherClientKey),
-                ["admin"] = (adminClientCert, adminClientKey),
-            }, ct);
-
-            // Временный env-серт: только POST /api/etcd/password по клиентскому
-            // сертификату (принимаются другие серты с тем же корневым CA),
-            // остальные запросы по клиентскому сертификату → HTTP 403; открытые
-            // грани без клиентского серта ограничению не подчиняются.
-            results["healthz-open"].Status.Should().Be(200,
-                "/healthz works without a client certificate as a readiness probe");
-            results["healthz-open"].Thumbprint.Should().Be(tempThumbprint,
-                "temporary env cert is served, with no fallback to the common cert");
-            results["healthz-open"].Thumbprint.Should().NotBe(commonThumbprint,
+            healthThumbprint.Should().Be(tempThumbprint,
+                "readiness probe /healthz is served by the temporary env cert, with no fallback to the common cert");
+            healthThumbprint.Should().NotBe(commonThumbprint,
                 "managed node must not fall back to /workers/api_tls/etcdnode");
-            results["metrics-open"].Status.Should().Be(200, "metrics open edge is not restricted");
-            results["discovery-open"].Status.Should().Be(200, "discovery open edge is not restricted");
-            results["discovery-with-cert"].Status.Should().Be(200,
-                "discovery open edge is not restricted even with a client certificate");
-            results["password-other-ca"].Status.Should().Be(200,
-                "another client cert with the same root CA is accepted for POST /api/etcd/password");
-            results["config-harness"].Status.Should().Be(403,
-                "other requests by client cert are rejected with HTTP 403 on the temporary env cert");
-            results["config-other-ca"].Status.Should().Be(403,
-                "other requests by another client cert with the same CA are rejected with HTTP 403");
-            results["admin-config"].Status.Should().Be(403,
-                "other sections by client cert are rejected with HTTP 403 on the temporary env cert");
+
+            // Fail-fast (§3.3): при отсутствии ключа постоянного серта агент
+            // прекращает старт без фоллбэка, не переходит на постоянный/общий
+            // серт и не поднимает циклы. Разграничение 403/открытые грани на
+            // временном серте покрыто юнит-тестом 19, в живом тесте не гоняем
+            // батч запросов параллельно с shutdown.
+            string failFastLogs = "";
+            await WaitUntilAsync(async () =>
+            {
+                var logs = await DockerBestEffortAsync($"logs --tail 20000 {nodeName}");
+                failFastLogs = logs.Length > logsBeforeRestart.Length
+                    ? logs[logsBeforeRestart.Length..]
+                    : logs;
+                return failFastLogs.Contains("fail-fast without fallback: status Missing", StringComparison.Ordinal);
+            }, ProbeBudgetSec, "fail-fast without fallback: status Missing in managed agent logs", ct);
+            failFastLogs.Should().Contain("fail-fast without fallback: status Missing",
+                "managed agent must fail fast when its permanent cert key is missing");
+            failFastLogs.Should().NotContain("source etcd:",
+                "managed node must not activate a permanent cert while its key is missing");
+            failFastLogs.Should().NotContain("keepalive loop started",
+                "managed node must not start loops after fail-fast");
 
             // До чтения постоянного серта доступность ноды не декларируется:
-            // статус остаётся PROVISIONING, lease-ключи /etcd/api/<name> и
-            // /etcd/instances/<name> отсутствуют (протухают ≤15 с после рестарта).
+            // lease-ключи /etcd/api/<name> и /etcd/instances/<name> отсутствуют
+            // (протухают ≤15 с после рестарта). State может быть RUNNING: для
+            // уже promoted (voting) члена это факт лидера, а не декларация агента.
             await WaitUntilAsync(async () =>
             {
                 var api = await env.GetAsync($"{EtcdDomainKeys.ApiPrefix}{nodeName}");
                 var instance = await env.GetAsync($"{EtcdDomainKeys.InstancesPrefix}{nodeName}");
                 return api.Value is null && instance.Value is null;
             }, ProbeBudgetSec, "no availability declaration while the permanent cert is missing", ct);
-            (await env.GetAsync(EtcdDomainKeys.StateKey(own.NodeId))).Value?.Value.Trim('"')
-                .Should().Be(ManagedNodeStates.Provisioning,
-                    "node stays in PROVISIONING without its permanent cert");
             (await env.GetAsync($"{EtcdDomainKeys.ApiPrefix}{nodeName}")).Value.Should().BeNull(
                 "/etcd/api/<name> must not be written without the node cert");
             (await env.GetAsync($"{EtcdDomainKeys.InstancesPrefix}{nodeName}")).Value.Should().BeNull(
@@ -383,7 +371,9 @@ public sealed class PerNodeCertLiveTests(EtcdNodeLiveLeaderEnvironment env)
             try
             {
                 await CaptureTelemetryAsync("fail-fast");
-                if (!_failed && nodeName is not null && certKey is not null && savedCertJson is not null)
+                // Восстановление ключа выполняется независимо от _failed: падение
+                // сценария не должно заражать следующие тесты в общей коллекции.
+                if (nodeName is not null && certKey is not null && savedCertJson is not null)
                 {
                     var cleanupCt = CancellationToken.None;
                     var restored = await env.Gateway.PutAsync(
@@ -392,7 +382,7 @@ public sealed class PerNodeCertLiveTests(EtcdNodeLiveLeaderEnvironment env)
                     await env.DockerCliAsync($"restart {nodeName}");
                     await WaitUntilAsync(async () =>
                     {
-                        var (up, _) = await ProbeHealthAsync(env.NodeName(1), nodeName);
+                        var (up, _, _) = await ProbeHealthAsync(env.NodeName(1), nodeName);
                         return up;
                     }, ProbeBudgetSec, "restored managed node healthz 200", cleanupCt);
                     var restoredName = await WaitForManagedNodeWithCertAsync(cleanupCt);
@@ -673,23 +663,26 @@ public sealed class PerNodeCertLiveTests(EtcdNodeLiveLeaderEnvironment env)
     }
 
     // Проба :8080/healthz managed-узла из внешнего узла сети контура:
-    // открытая TLS-грань, код 200 и тело Healthy/Degraded.
-    private async Task<(bool Up, string Output)> ProbeHealthAsync(string probeContainer, string nodeName)
+    // открытая TLS-грань, код 200, тело Healthy/Degraded и отпечаток сервера.
+    private async Task<(bool Up, string Output, string Thumbprint)> ProbeHealthAsync(string probeContainer, string nodeName)
     {
-        var script = "import ssl,urllib.request; "
+        var script = "import hashlib,http.client,ssl; "
             + "ctx=ssl._create_unverified_context(); "
-            + $"r=urllib.request.urlopen('https://{nodeName}:8080/healthz', context=ctx, timeout=2); "
-            + "print(r.status); print(r.read().decode())";
+            + $"c=http.client.HTTPSConnection('{nodeName}',8080,context=ctx,timeout=2); "
+            + "c.request('GET','/healthz'); "
+            + "r=c.getresponse(); body=r.read().decode(); "
+            + "print(r.status); print(body); print(hashlib.sha256(c.sock.getpeercert(binary_form=True)).hexdigest())";
         try
         {
             var output = await env.DockerCliAsync($"exec {probeContainer} python3 -c \"{script}\"");
             var lines = output.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
             return (lines.Length > 0 && lines[0] == "200"
-                    && (lines.Length < 2 || lines[1] is "Healthy" or "Degraded"), output.Trim());
+                    && (lines.Length < 2 || lines[1] is "Healthy" or "Degraded"),
+                output.Trim(), lines.Length > 2 ? lines[2] : "");
         }
         catch (ApplicationException e)
         {
-            return (false, e.Message);
+            return (false, e.Message, "");
         }
     }
 

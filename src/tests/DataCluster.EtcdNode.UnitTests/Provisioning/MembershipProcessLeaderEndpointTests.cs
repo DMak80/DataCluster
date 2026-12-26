@@ -976,7 +976,7 @@ public class MembershipProcessLeaderEndpointTests
         }
         var driver = new RunningDriver
         {
-            RunningNodeIdsOverride = _ => Result<IReadOnlyList<string>>.Success((IReadOnlyList<string>)[NodeId(6)]),
+            RunningNodeIdsOverride = (_, _) => Result<IReadOnlyList<string>>.Success((IReadOnlyList<string>)[NodeId(6)]),
         };
         var membership = NewMembership(gateway, driver: driver);
 
