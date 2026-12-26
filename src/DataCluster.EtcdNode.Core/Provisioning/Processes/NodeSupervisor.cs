@@ -114,7 +114,7 @@ public sealed class NodeSupervisor(
         if (options.InstallationId is not { } installationId)
             return Result.Success(); // без installation ID объекты установки не различаем
 
-        var objects = await driver.ListNodeObjectsAsync(ct);
+        var objects = await driver.ListNodeObjectsAsync(installationId, ct);
         if (!objects.IsSuccess)
             return Result.Failed(objects.Error!);
         var nodeObjects = objects.Value

@@ -135,7 +135,7 @@ public sealed class MembershipProcess(
             if (EtcdContourMembers.TryResolve(m, installationId, usedRevisions, out var resolved))
                 occupiedNames.Add(resolved.Name);
         }
-        var dockerObjects = await driver.ListNodeObjectsAsync(ct);
+        var dockerObjects = await driver.ListNodeObjectsAsync(installationId, ct);
         if (!dockerObjects.IsSuccess)
             return Result.Failed(dockerObjects.Error!);
         foreach (var o in dockerObjects.Value)
