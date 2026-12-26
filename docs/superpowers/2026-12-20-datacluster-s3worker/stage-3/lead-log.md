@@ -45,3 +45,11 @@
 - Запущен `s3-3-swarm-labels` (`stage-3/swarm-labels-fix-log.md`) на объединение `spec.Template.Labels` с legacy-парой в `BuildServiceBody` + Swarm-юнит-тест (только лёгкие проверки).
 - Повторное ревью Swarm-правки `s3-3-review-swarm` (`stage-3/review-swarm.md`): «принимается», 0/0/0/0/0; `DockerEngine.cs:1205-1212,1257-1262`, Swarm-тест `EtcdNodeDriverAttributionLabelsTests.cs:193-233`, счётчики 92/617. Все замечания ревью этапа закрыты, кроме подтверждения зелёного прогона Task 7 4/0/0 (зависит от тяжёлых гейтов).
 - Лёгкая проверка 7 юнит-серий (`--no-build`, полные логи `/tmp/datacluster-stage3-unit-*.log`): `70/92/128/28/617/177/160` = **1272** (`Failed: 0, Skipped: 0`, `EXIT=0` в каждой). Тяжёлые гейты (`E2ePrepare`, интеграции) остаются на паузе до сигнала лида по per-branch тегам.
+- Финальные гейты после `git merge feat-s3worker` (без конфликтов; `CS0535` на тестовом фейке `SingleActionEtcdNodeDriver.ListNodeObjectsAsync` исправлен приведением сигнатуры):
+  - Release-сборка `0 Warning(s)/0 Error(s) EXIT=0` (`/tmp/datacluster-stage3-gate-build2.log`);
+  - 7 юнит-серий `70/92/128/28/632/177/160` = **1287** (`Failed: 0, Skipped: 0`, `EXIT=0` в каждой, зачистка `DIFF_*_EXIT=0`);
+  - `DataCluster.E2ePrepare` «done in 45 s», `EXIT=0` (`/tmp/datacluster-stage3-e2eprepare4.log`; обход прав NuGet/Docker только через `/tmp`: `NUGET_PACKAGES` + копии arm64-паков, `DOCKER_CONFIG`);
+  - интеграции AdminPanel `12/0/0 EXIT=0`, зачистка `DIFF_ids/vols/nets_EXIT=0`;
+  - полная интеграция EtcdNode `105/1/0` из 106 (`Failed: 1` — известный внеобластной `SeedBootstrapIntegrationTests.Bootstrap_WritesMissingKeys_Idempotent_NoOverwrite`, захардкоженный `notBefore=29.08.2025`; не чинится), зачистка `DIFF_*_EXIT=0`;
+  - целевой прогон `WorkerCountEndpointTests` `4/0/0 EXIT=0` + grep `EXIT=0`, зачистка `DIFF_*_EXIT=0`, телеметрия `/tmp/datacluster-etcdn-it-*`.
+- Все замечания ревью этапа закрыты (включая Swarm-метки и value-ассерты Task 7). Файлы ревью удалены и не коммитятся. Побочный `wwwroot/index.html` от E2ePrepare откачен. HEAD `a018286`, рабочее дерево чистое.
