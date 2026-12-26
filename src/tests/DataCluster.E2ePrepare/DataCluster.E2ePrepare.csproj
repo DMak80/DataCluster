@@ -8,4 +8,9 @@
         <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
     </PropertyGroup>
 
+    <ItemGroup>
+        <Compile Include="..\BranchImageTag.cs" Link="BranchImageTag.cs"/>
+        <ProjectReference Include="..\..\DataCluster.Shared.Core\DataCluster.Shared.Core.csproj"/>
+    </ItemGroup>
+
 </Project>

@@ -26,7 +26,7 @@ namespace DataCluster.AdminPanel.IntegrationTests;
 
 /// <summary>
 /// Живой контур для одной интеграционной серии: in-process панель общается с настоящим
-/// контейнером datacluster/etcdnode:dev (роль external, без docker.sock). Харнесс в роли
+/// контейнером datacluster/etcdnode с тегом ветки (роль external, без docker.sock). Харнесс в роли
 /// seed заполняет etcd каноническими ключами под контракт имён etcd-node-&lt;i&gt;-&lt;n&gt;,
 /// включает auth и раздаёт пароль агенту. GUID во всех именах, динамические host-порты,
 /// телеметрия снимается до удаления, при падении окружение сохраняется.
@@ -76,7 +76,7 @@ public sealed class LiveEtcdNodeFixture : IAsyncLifetime
         Gateway = new EtcdGateway(new HttpClient { Timeout = TimeSpan.FromSeconds(10) }, credentials);
 
         _network = new NetworkBuilder().WithName(NetworkName).Build();
-        _container = new ContainerBuilder("datacluster/etcdnode:dev")
+        _container = new ContainerBuilder(BranchImageTag.Image("datacluster/etcdnode"))
             .WithName(ContainerName)
             .WithNetwork(_network)
             .WithNetworkAliases(NodeName)
@@ -105,7 +105,7 @@ public sealed class LiveEtcdNodeFixture : IAsyncLifetime
             .WithEnvironment("ETCDNODE_DOCKER__HOSTS__0__NAME", "local")
             .WithEnvironment("ETCDNODE_DOCKER__HOSTS__0__ENDPOINT", "unix:///run/etcdnode-no-docker.sock")
             .WithEnvironment("ETCDNODE_DOCKER__NETWORK", NetworkName)
-            .WithEnvironment("ETCDNODE_DOCKER__IMAGES__ETCD_NODE", "datacluster/etcdnode:dev")
+            .WithEnvironment("ETCDNODE_DOCKER__IMAGES__ETCD_NODE", BranchImageTag.Image("datacluster/etcdnode"))
             .WithEnvironment("ETCDNODE_THRESHOLDS__NODE_BOOT_SEC", "60")
             .WithEnvironment("ETCDNODE_THRESHOLDS__NODE_DEAD_SEC", "300")
             .WithEnvironment("ETCDNODE_THRESHOLDS__HEALTH_INTERVAL_SEC", "15")
@@ -317,7 +317,7 @@ public sealed class LiveEtcdNodeFixture : IAsyncLifetime
         await put("/settings/docker/hosts/0/name", "local");
         await put("/settings/docker/hosts/0/endpoint", "unix:///run/etcdnode-no-docker.sock");
         await put("/settings/docker/network", NetworkName);
-        await put("/settings/docker/image", "datacluster/etcdnode:dev");
+        await put("/settings/docker/image", BranchImageTag.Image("datacluster/etcdnode"));
         await put("/settings/etcdnode/installationId", InstallationId);
         await put("/settings/etcdnode/thresholds/nodeBootSec", "60");
         await put("/settings/etcdnode/thresholds/nodeDeadSec", "300");

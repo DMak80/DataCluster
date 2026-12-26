@@ -74,7 +74,7 @@ public sealed class MembershipProcessTests(EtcdMembershipEnvironment env)
             ["ETCDNODE_DOCKER__HOSTS__0__NAME"] = "local",
             ["ETCDNODE_DOCKER__HOSTS__0__ENDPOINT"] = "unix:///var/run/docker.sock",
             ["ETCDNODE_DOCKER__NETWORK"] = env.NetworkName,
-            ["ETCDNODE_DOCKER__IMAGES__ETCD_NODE"] = "datacluster/etcdnode:dev",
+            ["ETCDNODE_DOCKER__IMAGES__ETCD_NODE"] = BranchImageTag.Image("datacluster/etcdnode"),
             ["ETCDNODE_THRESHOLDS__NODE_BOOT_SEC"] = "60",
             ["ETCDNODE_THRESHOLDS__NODE_DEAD_SEC"] = nodeDeadSec.ToString(),
             ["ETCDNODE_THRESHOLDS__HEALTH_INTERVAL_SEC"] = "1",
@@ -89,7 +89,7 @@ public sealed class MembershipProcessTests(EtcdMembershipEnvironment env)
             ["ETCDNODE_SNAPSHOTS__MAINTENANCE_INTERVAL_MIN"] = "60",
         };
         var options = new EtcdProvisioningOptions(
-            "Plain", env.NetworkName, "datacluster/etcdnode:dev", "local",
+            "Plain", env.NetworkName, BranchImageTag.Image("datacluster/etcdnode"), "local",
             60, nodeDeadSec, 1, agentEnv,
             new ApiTlsMaterial(apiCert, apiKey, apiCa.CaPem, nodeClientCert, nodeClientKey));
         options.InstallationId = env.InstallationId;
@@ -663,7 +663,7 @@ public sealed class MembershipProcessTests(EtcdMembershipEnvironment env)
                 createdVolumes.Add(volume);
             }
             RunDocker(
-                $"create --name {foreignName} --label etcdnode=member --network {foreignNetwork} --volume {dataVolume}:/data datacluster/etcdnode:dev");
+                $"create --name {foreignName} --label etcdnode=member --network {foreignNetwork} --volume {dataVolume}:/data {BranchImageTag.Image("datacluster/etcdnode")}");
             createdContainer = true;
 
             var rig = NewRig();
@@ -978,7 +978,7 @@ public sealed class MembershipProcessTests(EtcdMembershipEnvironment env)
         await put(DataCluster.EtcdNode.Core.Etcd.SettingsKeys.DockerHostName(0), "local");
         await put(DataCluster.EtcdNode.Core.Etcd.SettingsKeys.DockerHostEndpoint(0), "unix:///var/run/docker.sock");
         await put(DataCluster.EtcdNode.Core.Etcd.SettingsKeys.DockerNetwork, env.NetworkName);
-        await put(DataCluster.EtcdNode.Core.Etcd.SettingsKeys.DockerImage, "datacluster/etcdnode:dev");
+        await put(DataCluster.EtcdNode.Core.Etcd.SettingsKeys.DockerImage, BranchImageTag.Image("datacluster/etcdnode"));
         await put(DataCluster.EtcdNode.Core.Etcd.SettingsKeys.ThresholdsNodeBootSec, options.NodeBootSec.ToString());
         await put(DataCluster.EtcdNode.Core.Etcd.SettingsKeys.ThresholdsNodeDeadSec, options.NodeDeadSec.ToString());
         await put(DataCluster.EtcdNode.Core.Etcd.SettingsKeys.ThresholdsHealthIntervalSec, options.HealthIntervalSec.ToString());

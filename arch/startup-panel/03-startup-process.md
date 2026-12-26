@@ -108,7 +108,7 @@ CA и держит её в памяти до своей остановки. Пр
 Имена шагов-объектов: managed — префикс `etcd-node-` (формат —
 [../etcdnode/04-placement.md](../etcdnode/04-placement.md) §2.1; точных
 предсказуемых имён нет), сеть — из формы (дефолт `datacluster-contour`);
-образ managed/seed — фиксированный `datacluster/etcdnode:dev`.
+образ managed/seed — `datacluster/etcdnode:dev`.
 
 ## 4. Зачистка при ошибке и идемпотентность
 

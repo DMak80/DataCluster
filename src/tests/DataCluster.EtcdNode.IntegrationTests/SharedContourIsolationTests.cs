@@ -36,7 +36,7 @@ public sealed class SharedContourIsolationTests(EtcdNodeEnvironment env)
                 .Should().Be(sentinelVolume);
             createdVolume = true;
             await env.DockerCliAsync(
-                $"create --name {sentinelName} --label etcdnode=member --network {foreignNetwork} --volume {sentinelVolume}:/data datacluster/etcdnode:dev");
+                $"create --name {sentinelName} --label etcdnode=member --network {foreignNetwork} --volume {sentinelVolume}:/data {BranchImageTag.Image("datacluster/etcdnode")}");
             createdContainer = true;
             // Окно наблюдения ≥2 тиков ScanIntervalSec=1: агент общего контура не удаляет чужое.
             await Task.Delay(TimeSpan.FromSeconds(5), ct);

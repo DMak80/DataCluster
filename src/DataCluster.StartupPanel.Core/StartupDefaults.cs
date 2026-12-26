@@ -1,3 +1,5 @@
+using DataCluster.Shared.Core.Docker;
+
 namespace DataCluster.StartupPanel.Core;
 
 /// <summary>Канонические дефолты настроек контура, передаваемые seed-контейнеру
@@ -19,8 +21,11 @@ public static class StartupDefaults
     /// доступ через bind docker.sock.</summary>
     public const string PlainHostEndpoint = "unix:///var/run/docker.sock";
 
-    /// <summary>Образ узла (/settings/docker/image).</summary>
-    public const string Image = "datacluster/etcdnode:dev";
+    /// <summary>Образ узла (/settings/docker/image): дефолт dev либо тег из DC_IMAGE_TAG.</summary>
+    public static string Image => BranchImageName.For("datacluster/etcdnode");
+
+    /// <summary>Передаётся в env seed-контейнера панелью старта.</summary>
+    public static string ImageTag => BranchImageName.Tag;
 
     // ===== Пороги (thresholds) =====
 

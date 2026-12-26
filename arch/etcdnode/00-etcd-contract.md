@@ -353,6 +353,9 @@ managed-узлов; ссылка на [07-api.md](07-api.md) §3 /
 | `/settings/services/adminpanel/ports/0/host` | `7080` |
 | `/settings/services/adminpanel/api-client` | `true` |
 
+Подстановка тега при работе харнесса из ветки —
+[processes/m-branch-image-tag.md](processes/m-branch-image-tag.md).
+
 Runtime-имя контейнера, hostname и network-alias сервиса — `adminpanel-<i>`,
 где `<i>` — `/settings/etcdnode/installationId`
 ([processes/e-services.md](processes/e-services.md) §3);

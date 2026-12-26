@@ -1,4 +1,5 @@
 using DataCluster.Shared.Docker;
+using DataCluster.Shared.Core.Docker;
 using DataCluster.StartupPanel.Core.Bootstrap;
 using DataCluster.StartupPanel.Core.Images;
 using DataCluster.StartupPanel.Core.Tls;
@@ -14,7 +15,7 @@ namespace DataCluster.StartupPanel.Core.Docker;
 /// параметров docker-подключения формы.</summary>
 public sealed class StartupOrchestrator
 {
-    private const string AdminPanelImage = "datacluster/adminpanel:dev";
+    private static string AdminPanelImage => BranchImageName.For("datacluster/adminpanel");
 
     private readonly StartupParametersStore _store;
     private readonly StartupRunState _state;

@@ -34,4 +34,8 @@
         <ProjectReference Include="..\..\DataCluster.Shared.Etcd\DataCluster.Shared.Etcd.csproj"/>
     </ItemGroup>
 
+    <ItemGroup>
+        <Compile Include="..\BranchImageTag.cs" Link="BranchImageTag.cs"/>
+    </ItemGroup>
+
 </Project>

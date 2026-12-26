@@ -93,7 +93,7 @@ public sealed class EtcdNodeServicesEnvironment : IAsyncLifetime
     private IContainer BuildNode(int index)
     {
         var name = NodeName(index);
-        return new ContainerBuilder("datacluster/etcdnode:dev")
+        return new ContainerBuilder(BranchImageTag.Image("datacluster/etcdnode"))
             .WithName(name)
             .WithNetwork(_network)
             .WithNetworkAliases(name)
@@ -117,7 +117,7 @@ public sealed class EtcdNodeServicesEnvironment : IAsyncLifetime
             .WithEnvironment("ETCDNODE_DOCKER__HOSTS__0__NAME", "local")
             .WithEnvironment("ETCDNODE_DOCKER__HOSTS__0__ENDPOINT", "unix:///var/run/docker.sock")
             .WithEnvironment("ETCDNODE_DOCKER__NETWORK", NetworkName)
-            .WithEnvironment("ETCDNODE_DOCKER__IMAGES__ETCD_NODE", "datacluster/etcdnode:dev")
+            .WithEnvironment("ETCDNODE_DOCKER__IMAGES__ETCD_NODE", BranchImageTag.Image("datacluster/etcdnode"))
             .WithEnvironment("ETCDNODE_THRESHOLDS__NODE_BOOT_SEC", "60")
             .WithEnvironment("ETCDNODE_LOOPS__SCAN_INTERVAL_SEC", "1")
             .WithEnvironment("ETCDNODE_LOOPS__KEEPALIVE_SEC", "2")
@@ -138,7 +138,8 @@ public sealed class EtcdNodeServicesEnvironment : IAsyncLifetime
     public async ValueTask InitializeAsync()
     {
         var ct = TestContext.Current.CancellationToken;
-        await EnsureImageAsync("datacluster/etcdnode:dev", "datacluster/etcdnode:dev");
+        var nodeImage = BranchImageTag.Image("datacluster/etcdnode");
+        await EnsureImageAsync(nodeImage, nodeImage);
         await EnsureImageAsync(ProbeImage, ProbeImage);
         (ApiCaPem, ApiCaKeyPem) = Api.TestPki.GenerateCa("etcdnode-services-it");
         (ServerCertPem, ServerKeyPem) = Api.TestPki.IssueCertificate(
@@ -260,7 +261,7 @@ public sealed class EtcdNodeServicesEnvironment : IAsyncLifetime
         await put(SettingsKeys.DockerHostName(0), "local");
         await put(SettingsKeys.DockerHostEndpoint(0), "unix:///var/run/docker.sock");
         await put(SettingsKeys.DockerNetwork, NetworkName);
-        await put(SettingsKeys.DockerImage, "datacluster/etcdnode:dev");
+        await put(SettingsKeys.DockerImage, BranchImageTag.Image("datacluster/etcdnode"));
         await put(SettingsKeys.ThresholdsNodeBootSec, "60");
         await put(SettingsKeys.ThresholdsNodeDeadSec, "300");
         await put(SettingsKeys.ThresholdsHealthIntervalSec, "15");
