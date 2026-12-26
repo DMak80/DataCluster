@@ -1,0 +1,83 @@
+=== /tmp/dc-stage7-prep.log ===
+PREP_EXIT=0
+=== /tmp/dc-stage7-gate1-git.log ===
+GIT_EXIT=0
+=== /tmp/dc-stage7-gate1-count.log ===
+28
+1
+=== /tmp/dc-stage7-gate1-forbidden.log ===
+FORBIDDEN_EXIT=1
+=== /tmp/dc-stage7-gate1-stage1.log ===
+STAGE1_EXIT=0
+=== /tmp/dc-stage7-gate2.log ===
+     618 docs/superpowers/2026-12-20-datacluster-s3worker/stage-7/plan.md
+EXIT=0
+=== /tmp/dc-stage7-gate3.log ===
+EXIT=1
+=== /tmp/dc-stage7-gate4.log ===
+Файлов: 67, ссылок внутри arch: 1583, DEFERRED=0, BAD_LINKS=0
+EXIT=0
+=== /tmp/dc-stage7-gate4-strict.log ===
+Файлов: 67, ссылок внутри arch: 1583, DEFERRED=0, BAD_LINKS=0
+EXIT=0
+=== /tmp/dc-stage7-gate5.log ===
+6
+4
+8
+EXIT=0
+=== /tmp/dc-stage7-gate6.log ===
+arch/s3worker/processes/a-provisioning.md
+arch/s3worker/processes/b-deprovisioning.md
+arch/s3worker/processes/c-node-supervisor.md
+arch/s3worker/processes/d-add-node.md
+arch/s3worker/processes/e-remove-node.md
+arch/s3worker/processes/enums.md
+arch/s3worker/processes/f-sync-probe.md
+arch/s3worker/processes/g-mesh-governance.md
+arch/s3worker/processes/h-credentials-rotator.md
+8
+=== /tmp/dc-stage7-gate6-steps.log ===
+EXIT=0
+0
+=== /tmp/dc-stage7-gate7.log ===
+EXIT=0
+0
+=== /tmp/dc-stage7-gate8.log ===
+LIST_EXIT=1
+STATUS_EXIT=1
+2
+EXIT=0
+=== /tmp/dc-stage7-gate9.log ===
+EXIT=1
+=== /tmp/dc-stage7-gates-done.log ===
+ALL_GATES_DONE
+=== gate1.log ===
+ M arch/README.md
+?? arch/s3-clusters/01-transport.md
+?? arch/s3-clusters/02-keys.md
+?? arch/s3-clusters/03-observation-statuses.md
+?? arch/s3-clusters/04-placement.md
+?? arch/s3-clusters/05-platform.md
+?? arch/s3-clusters/06-secrets.md
+?? arch/s3-clusters/07-client-pool.md
+?? arch/s3-clusters/08-coordination.md
+?? arch/s3-clusters/09-panel.md
+?? arch/s3-clusters/README.md
+?? arch/s3worker/01-placement.md
+?? arch/s3worker/02-cluster-lifecycle.md
+?? arch/s3worker/03-node-scaling.md
+?? arch/s3worker/04-security.md
+?? arch/s3worker/05-mesh-governance.md
+?? arch/s3worker/06-sync-probes.md
+?? arch/s3worker/07-api.md
+?? arch/s3worker/08-operability.md
+?? arch/s3worker/README.md
+?? arch/s3worker/processes/a-provisioning.md
+?? arch/s3worker/processes/b-deprovisioning.md
+?? arch/s3worker/processes/c-node-supervisor.md
+?? arch/s3worker/processes/d-add-node.md
+?? arch/s3worker/processes/e-remove-node.md
+?? arch/s3worker/processes/enums.md
+?? arch/s3worker/processes/f-sync-probe.md
+?? arch/s3worker/processes/g-mesh-governance.md
+?? arch/s3worker/processes/h-credentials-rotator.md
