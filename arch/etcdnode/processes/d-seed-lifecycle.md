@@ -10,8 +10,10 @@
 Процесс исполняет seed-агент (`ETCDNODE_ROLE=seed`, имя узла `etcd-seed`)
 на каждом тике `ScanIntervalSec=5` **независимо от того, держит ли он
 лидер-клейм `/etcd/leader`**. Состояние процесса — только память процесса;
-в etcd, кроме декларации `ADMINPANEL_API__ENDPOINTS__0..N` при достижении
-условия вывода ([00-etcd-contract.md](../00-etcd-contract.md) §6.1), ключей не
+в etcd, кроме bootstrap-записей (§0, [G](g-etcd-auth.md) §4, включая
+`/settings/s3worker/etcd-backup/{accesskey,secretkey}`) и декларации
+`ADMINPANEL_API__ENDPOINTS__0..N` при достижении условия вывода
+([00-etcd-contract.md](../00-etcd-contract.md) §6.1), ключей не
 пишет (свои `/etcd/instances/etcd-seed` и `/etcd/api/etcd-seed` держит
 штатный keepalive). После рестарта контейнера
   seed получает пароль от стартовой панели
@@ -24,6 +26,22 @@ Bootstrap-фазы (member check, auth, записи) исполняет про�
 [G](g-etcd-auth.md) §2/§4; значения — [enums.md](enums.md) §6. `D` начинается
 после завершения `g` (auth подтверждена, `BOOTSTRAP_WRITE` завершён) входом
 `OBSERVING`; собственных bootstrap-состояний у `d` нет.
+
+### Bootstrap-записи
+
+После включения auth ([G](g-etcd-auth.md) §4) seed генерирует и пишет
+транзакцией «ключа нет» (без перезаписи) `/settings/s3worker/etcd-backup/accesskey`
+и `/settings/s3worker/etcd-backup/secretkey`: два независимых 16-байтовых
+CSPRNG-секрета в hex по 32 символа; значения не логируются, не перезаписываются,
+оператор ею не управляет; формат и читатель —
+[../00-etcd-contract.md](../00-etcd-contract.md) §1. При повторном seed с
+сохранёнными данными значения перенимаются из etcd.
+
+Seed НЕ пишет `/workers/counts/**` и НЕ создаёт декларации
+`/settings/services/etcdnode/**` или `/settings/services/s3worker/**`; запись
+`ADMINPANEL_API__ENDPOINTS__0..N` сохраняется только для не-воркера
+`adminpanel` ([../00-etcd-contract.md](../00-etcd-contract.md) §6.1,
+[e-services.md](e-services.md)).
 
 ## 1. Условие вывода seed
 

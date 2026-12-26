@@ -7,7 +7,10 @@
 [09-api-sections.md](09-api-sections.md); аутентификация etcd —
 [10-etcd-auth.md](10-etcd-auth.md); процессы —
 [processes/g-etcd-auth.md](processes/g-etcd-auth.md),
-[processes/h-node-stop.md](processes/h-node-stop.md).
+[processes/h-node-stop.md](processes/h-node-stop.md),
+[processes/i-worker-reconcile.md](processes/i-worker-reconcile.md),
+[processes/j-worker-coordination.md](processes/j-worker-coordination.md),
+[processes/k-worker-server-cert.md](processes/k-worker-server-cert.md).
 
 ## 1. Грань и аутентификация
 
@@ -50,7 +53,14 @@ seed, external) на `:8080`; URL — `https://<имя узла>:8080`
 | `GET /api/admin-panel/cluster/members` | члены etcd | 200, 503 |
 | `GET /api/admin-panel/cluster/alarms` | тревоги etcd | 200, 503 |
 | `GET /api/admin-panel/cluster/maintenance` | статус обслуживания | 200, 503 |
-| `/api/s3worker/*` | зарезервировано; операций нет | 404 |
+| `PUT /api/admin-panel/workers/{type}/count` | `{"count":N}` → `{"type":"<type>","count":N}` | 200, 400, 404, 409, 503 |
+| `GET /api/admin-panel/workers/{type}` | `{"items":[{"instance":"<id>","address":"<url>","status":"<status>","leader":<bool>,"last_seen_unix":<int>}]}` | 200, 404, 503 |
+| `POST /api/admin-panel/workers/{type}/server-cert` | → `{"type":"<type>","generated":<bool>,"updated_unix":<int>}` | 200, 404, 503 |
+| `GET /api/admin-panel/workers/{type}/server-cert` | → `{"type":"<type>","generated":<bool>,"updated_unix":<int>?}` | 200, 404, 503 |
+| `POST /api/s3worker/settings` | `{"items":[{"key":"<ключ>","value_b64":"<base64>"}]}` → `{"written":<int>}` | 200, 400, 503 |
+| `POST /api/s3worker/settings/read` | `{"prefixes":["<префикс>",…]}` → `{"items":[{"key":"<ключ>","value_b64":"<base64>","mod_revision":<int>,"version":<int>}]}` | 200, 400, 503 |
+| `POST /api/s3worker/heartbeat` | `{"instance":"<id>","address":"<url>","leader_claim":<bool>,"unix":<int>}` → `{"accepted":<bool>}` | 200, 400, 503 |
+| `POST /api/s3worker/server-cert` | пустое → `{"cert_pem":"<PEM>","key_pem":"<PEM>","ca_pem":"<PEM>","updated_unix":<int>}` | 200, 404, 409, 503 |
 
 Прежние маршруты операции рестарта и публичного чтения конфига удалены без
 замены: с валидным клиентским сертом обращения к ним получают 404 (без
@@ -156,8 +166,65 @@ managed-узлов (по одному за тик, [05-membership.md](05-members
   `name`: `endpoint=""`, статус не запрашивается, `reachable=false`,
   `version=""`, `db_size=0`, `leader=false`, `raft_term=0`,
   `errors=["member name is empty"]`. Ошибка чтения списка членов — 503;
-  отказ статуса отдельного члена — не 503, а `reachable=false` в ответе
-  200.
+   отказ статуса отдельного члена — не 503, а `reachable=false` в ответе
+   200.
+- `PUT /api/admin-panel/workers/{type}/count`: тело `{"count":N}`, `N` —
+  целое `≥ 0`; ответ `{"type":"<type>","count":N}`; 400 — невалидное тело,
+  отрицательное или дробное `N`; 404 — неизвестный тип
+  ([processes/enums.md](processes/enums.md) §9); 409 — нарушение гварда
+  кворума `0..7` / `external + N ≥ 3` при `type=etcdnode` (по правилу
+  «Декларация состава» §2); запись — RMW по `mod_revision` (ключа нет — txn
+  `version==0`), адресуется клиентскому URL лидера etcd напрямую по правилу
+  «Декларация состава» §2, проигранная гонка — 503, клиент повторяет; для
+  `etcdnode` — RMW по `/etcd/config` с сохранением `created_unix` и тем же
+  гвардом кворума ([00-etcd-contract.md](00-etcd-contract.md) §6.2).
+- `GET /api/admin-panel/workers/{type}`: ответ
+  `{"items":[{"instance":"<id>","address":"<url>","status":"<status>","leader":<bool>,"last_seen_unix":<int>}]}`;
+  сортировка по `instance` (`Ordinal`); пустой список — 200 `{"items":[]}`;
+  404 — неизвестный тип; 503 — etcd недоступен; `status` и `leader` — по
+  [12-worker-coordination.md](12-worker-coordination.md) §2–§3, `address` =
+  поле `address` отметки, `last_seen_unix` = поле `unix` отметки
+  ([processes/j-worker-coordination.md](processes/j-worker-coordination.md) §3).
+- `POST /api/admin-panel/workers/{type}/server-cert`: ответ
+  `{"type":"<type>","generated":<bool>,"updated_unix":<int>}`; 404 —
+  неизвестный тип; 503 — нет `client_ca_key_pem` или ошибка etcd; повтор
+  идемпотентен (`generated=false`, если валидный серт уже есть); закрытый
+  ключ не отдаётся ([09-api-sections.md](09-api-sections.md) §5;
+  [processes/k-worker-server-cert.md](processes/k-worker-server-cert.md) §2–§3).
+  Генерация выполняется только лидером под `/etcd/leader`
+  ([processes/k-worker-server-cert.md](processes/k-worker-server-cert.md) §1):
+  на агенте без клейма `/etcd/leader` возвращается 503 с повтором клиента.
+- `GET /api/admin-panel/workers/{type}/server-cert`: ответ
+  `{"type":"<type>","generated":<bool>,"updated_unix":<int>?}`
+  (`updated_unix` отсутствует при `generated=false`); 404 — неизвестный тип;
+  503 — etcd недоступен.
+- `POST /api/s3worker/settings`: тело
+  `{"items":[{"key":"<ключ>","value_b64":"<base64>"}]}`; непустой массив,
+  каждый `key` с ведущим `/` в пределах `/s3/clusters/` или `/s3worker/`,
+  `value_b64` — валидный base64; атомарная батч-запись одним txn через
+  gateway агента с кредами `root` ([10-etcd-auth.md](10-etcd-auth.md) §2);
+  любая невалидная запись (в т. ч. `/settings/**`, `/workers/**`, `/etcd/**`)
+  отклоняет батч целиком — 400; ответ `{"written":<int>}`; ошибка etcd — 503;
+  семантику значений определяет воркер, EtcdNode её не проверяет.
+- `POST /api/s3worker/settings/read`: тело
+  `{"prefixes":["<префикс>",…]}`; непустой массив непустых строк с ведущим
+  `/` в пределах `/s3/clusters/` и `/s3worker/`; ответ
+  `{"items":[{"key":"<ключ>","value_b64":"<base64>","mod_revision":<int>,"version":<int>}]}`;
+  порядок по ключу (`Ordinal`), пересечения не дублируются; пустой результат —
+  200 `{"items":[]}`; невалидное тело/префикс — 400; ошибка etcd — 503.
+- `POST /api/s3worker/heartbeat`: тело
+  `{"instance":"<id>","address":"<url>","leader_claim":<bool>,"unix":<int>}`;
+  запись в `/workers/coordination/s3worker/heartbeats/<instance>`
+  ([00-etcd-contract.md](00-etcd-contract.md) §1,
+  [processes/j-worker-coordination.md](processes/j-worker-coordination.md) §2);
+  ответ `{"accepted":<bool>}`; 400 — невалидное тело (пустой `instance`,
+  не-https-URL без хоста, не-bool `leader_claim`, `unix ≤ 0`); 503 — ошибка
+  etcd.
+- `POST /api/s3worker/server-cert`: тело пустое; ответ
+  `{"cert_pem":"<PEM>","key_pem":"<PEM>","ca_pem":"<PEM>","updated_unix":<int>}`
+  по валидному клиентскому серту `s3worker`; до генерации панелью — 404/409,
+  воркер повторяет; 503 — ошибка etcd; полный автомат —
+  [processes/k-worker-server-cert.md](processes/k-worker-server-cert.md).
 
 ## 3. Серверный серт, клиентские серты и дискавери
 
@@ -220,12 +287,15 @@ discovery. Конкретика клиента — его контракт (па
 ## 4. Потребители
 
 - **AdminPanel** — клиент только секции `/api/admin-panel/*`: декларация
-  состава, чтение конфига, чтение ключей, кластерные метаданные
-  ([09-api-sections.md](09-api-sections.md) §2). Панель etcd не читает и
+  состава, чтение конфига, чтение ключей, кластерные метаданные плюс 4 новые
+  операции воркеров (`count`, `GET /workers/{type}`, генерация и проверка
+  серверного серта воркера, §2;
+  [09-api-sections.md](09-api-sections.md) §2). Панель etcd не читает и
   рестарт не вызывает; источник живых узлов — discovery
-  (`GET /api/discovery/nodes`, §3).
+  (`GET /api/discovery/nodes`, §3), адресов и статусов воркеров — канал 1
+  (`GET /api/admin-panel/workers/{type}`).
 - **EtcdNode-сосед** — клиент секции `/api/etcd/*`: config, stop, password
-  ([09-api-sections.md](09-api-sections.md) §2).
-- **S3Worker** (будущее) — задел секции `/api/s3worker/*`; операций нет
-  ([09-api-sections.md](09-api-sections.md) §2).
+   ([09-api-sections.md](09-api-sections.md) §2).
+- **S3Worker** — активный клиент секции `/api/s3worker/*`: 4 операции §2
+   ([09-api-sections.md](09-api-sections.md) §2).
 - **Приложения** в API не ходят.

@@ -58,8 +58,13 @@ managed-узлы не создаются; внешние узлы автомат
   [10-etcd-auth.md](10-etcd-auth.md) §2); панель и прочие клиенты — только
   через HTTP API по своей секции
   ([09-api-sections.md](09-api-sections.md) §2); панель etcd не читает.
-  Ветку `/workers/api_tls/**` пишут seed (bootstrap) и лидер EtcdNode;
-  панель её не пишет.
+   Ветку `/workers/api_tls/**` пишут seed (bootstrap) и лидер EtcdNode;
+   панель её не пишет. Ветки `/workers/counts/**`,
+   `/workers/coordination/**`, `/workers/api_tls/servers/**` пишет EtcdNode;
+   `/settings/services/**` сопровождает только сервисы, не переведённые на
+   воркеров (`adminpanel`); главный CA (`client_ca_pem` +
+   `client_ca_key_pem` ключа `/workers/api_tls/etcdnode`) не отдаётся никому
+   ([00-etcd-contract.md](00-etcd-contract.md) §1).
 - **Единственный**, кто меняет состав кластера etcd (member add/remove/
   promote), создаёт/удаляет managed-контейнеры и их volume: образ узла —
   `datacluster/etcdnode:dev`, конфигурация доставляется env
@@ -85,6 +90,8 @@ managed-узлы не создаются; внешние узлы автомат
 | Функция | Содержание | Документ |
 |---|---|---|
 | Контракт домена | ключи `/etcd/*`, `/settings/**`, `/workers/api_tls/**`, их форматы, писатели, читатели и инварианты записи | [00-etcd-contract.md](00-etcd-contract.md) |
+| Воркеры: ветка «тип + количество» | общий интерфейс имплементеров, спецификации `etcdnode` и `s3worker`, выравнивание и атрибутированная чистка | [11-workers.md](11-workers.md) |
+| Координация воркеров | координационное пространство по типам, отметки живости, статусы по давности отметки и наблюдение гонки за лидерство | [12-worker-coordination.md](12-worker-coordination.md) |
 | Сопровождение управляемых сервисов | ensure контейнеров по декларации `/settings/services/**` | [00-etcd-contract.md](00-etcd-contract.md) §6, [01-agent.md](01-agent.md) |
 | Серты API: сверка и выпуск | серверный серт и клиентские серты сервисов пишет лидер; внешней инициации нет | [00-etcd-contract.md](00-etcd-contract.md) §1, [01-agent.md](01-agent.md) |
 | Модель агента и контейнера | образ, supervisord, роли seed/external/managed, env-конфигурация, API и внутренние порты, тома, адресация | [01-agent.md](01-agent.md) |
@@ -105,8 +112,16 @@ managed-узлы не создаются; внешние узлы автомат
 ## 4. Взаимодействие
 
 - **Клиенты API**: панель — `/api/admin-panel/*`; EtcdNode-сосед —
-  `/api/etcd/*`; discovery — открыт
-  ([09-api-sections.md](09-api-sections.md) §2).
+   `/api/etcd/*`; S3Worker — `/api/s3worker/*`; discovery — открыт
+   ([09-api-sections.md](09-api-sections.md) §2).
+- **Три канала взаимодействия** (раскладка — [07-api.md](07-api.md) §2, §4):
+   1. панель → EtcdNode (`/api/admin-panel/*`): задаёт количество воркеров по
+      типам, запрашивает адреса и статус воркеров, генерацию и проверку
+      серверного серта воркера типа;
+   2. панель → S3Worker (`/api/admin-panel/*` воркера): прикладные операции
+      настройки S3-кластера; адрес воркера панель берёт из канала 1;
+   3. S3Worker → EtcdNode (`/api/s3worker/*`): батч-запись и чтение настроек,
+      координационная отметка, запрос своего серверного серта.
 - **EtcdNode → etcd**: к своему узлу `http://localhost:2379` (с кредами
   `root`, [10-etcd-auth.md](10-etcd-auth.md) §2) — координация, чтения
   (member list, status, KV), слепок `/v3/snapshot/save`; member-мутации
@@ -148,5 +163,11 @@ managed-узлы не создаются; внешние узлы автомат
 - Смерть агента не роняет узел: supervisord перезапускает процесс, etcd-член
   живёт независимо ([01-agent.md](01-agent.md) §1).
 - Auth etcd и отсутствие docker-политики перезапуска —
-  [10-etcd-auth.md](10-etcd-auth.md) §2 и
-  [06-node-supervision.md](06-node-supervision.md) §5.
+   [10-etcd-auth.md](10-etcd-auth.md) §2 и
+   [06-node-supervision.md](06-node-supervision.md) §5.
+- Координация воркеров и вывод статусов не привязаны к лидерству etcd
+   ([12-worker-coordination.md](12-worker-coordination.md) §3): статус и адрес
+   воркера выводятся из давности отметки, а не из `/etcd/leader`.
+- Атрибутированная чистка трогает только объекты с метками EtcdNode; чужие и
+   неатрибутированные контейнеры, сети и тома не затрагиваются
+   ([11-workers.md](11-workers.md) §3).

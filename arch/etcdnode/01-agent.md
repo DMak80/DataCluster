@@ -7,7 +7,10 @@ supervisord, роли узла, env-конфигурация, API и адрес�
 [07-api.md](07-api.md); процессы — [processes/a-membership.md](processes/a-membership.md),
 [processes/b-node-supervisor.md](processes/b-node-supervisor.md),
 [processes/c-snapshot-export.md](processes/c-snapshot-export.md),
-[processes/d-seed-lifecycle.md](processes/d-seed-lifecycle.md), [processes/e-services.md](processes/e-services.md), [processes/f-api-tls.md](processes/f-api-tls.md).
+[processes/d-seed-lifecycle.md](processes/d-seed-lifecycle.md), [processes/e-services.md](processes/e-services.md), [processes/f-api-tls.md](processes/f-api-tls.md),
+[processes/i-worker-reconcile.md](processes/i-worker-reconcile.md),
+[processes/j-worker-coordination.md](processes/j-worker-coordination.md),
+[processes/k-worker-server-cert.md](processes/k-worker-server-cert.md).
 
 ## 1. Единый контейнер и образ
 
@@ -166,8 +169,14 @@ ETCDNODE_ROLE=managed|seed|external
   `/settings/adminpanel/**` — лидер (процесс `e-services` через
   аутентифицированный gateway для инжекта env;
   [00-etcd-contract.md](00-etcd-contract.md) §7,
-  [processes/e-services.md](processes/e-services.md) §3, §5); панель
-  получает их через env контейнера.
+   [processes/e-services.md](processes/e-services.md) §3, §5); панель
+   получает их через env контейнера.
+- **`/workers/counts/**`, `/workers/coordination/**`,
+  `/workers/api_tls/servers/**` и `/settings/s3worker/etcd-backup/**` — не
+  конфигурация агента** и в эффективный конфиг не входят: env воркеров
+  формирует соответствующий имплементер ([11-workers.md](11-workers.md) §4–§5);
+  пороги живости воркеров читаются из `/settings/etcdnode/workers/**`
+  ([00-etcd-contract.md](00-etcd-contract.md) §5).
 - **Секции `EtcdNode:Etcd` (endpoints etcd) нет** — свой узел всегда
   `http://localhost:2379`. `GET /api/etcd/config` или
   `GET /api/admin-panel/config` отдают группы `thresholds`,
@@ -225,10 +234,22 @@ ETCDNODE_ROLE=managed|seed|external
   `/etcd/config` с localhost.
 - **Лидер** исполняет состав/надзор, сопровождение сервисов
   ([processes/e-services.md](processes/e-services.md)), сверку/выпуск сертов
-  API ([processes/f-api-tls.md](processes/f-api-tls.md)) и DR-слепки/
-  обслуживание — под единым клейм-ключом `/etcd/leader`
-  ([08-operability.md](08-operability.md) §1). Отдельных клеймов нет.
-  **Не-лидер** только продлевает lease, держит API и пытается перехватить
+   API ([processes/f-api-tls.md](processes/f-api-tls.md)) и DR-слепки/
+   обслуживание — под единым клейм-ключом `/etcd/leader`
+   ([08-operability.md](08-operability.md) §1). Отдельных клеймов нет.
+   Дополнительно под `/etcd/leader` (с cancellation-гвардом при потере
+   лидерства) исполняются выравнивание воркеров
+   ([processes/i-worker-reconcile.md](processes/i-worker-reconcile.md)) и
+   формирование/запись отметок типа `etcdnode` процессом J
+   ([processes/j-worker-coordination.md](processes/j-worker-coordination.md) §1).
+   Приём heartbeat (`POST /api/s3worker/heartbeat`), вычисление статусов по
+   давности отметок и выдача `GET /api/admin-panel/workers/{type}` — работа
+   API-обработчиков на каждом агенте
+   ([processes/j-worker-coordination.md](processes/j-worker-coordination.md) §1–§2),
+   не прерываемая потерей `/etcd/leader`; статусы воркеров выводятся из
+   давности отметок и от `/etcd/leader` не зависят
+   ([12-worker-coordination.md](12-worker-coordination.md) §3).
+   **Не-лидер** только продлевает lease, держит API и пытается перехватить
   лидерство ≤ TTL + тик (если локальный etcd — лидер etcd-кластера). Потеря
   лидерства (включая потерю локальным etcd лидерства etcd-кластера — клейм
   освобождается) прерывает все лидерские функции cancellation-гвардом.
@@ -242,10 +263,13 @@ ETCDNODE_ROLE=managed|seed|external
    `/etcd/nodes/used/`, все `/etcd/nodes/<n>/state=RUNNING`; условие —
    [processes/d-seed-lifecycle.md](processes/d-seed-lifecycle.md) §1) выводит
    себя: move-leader etcd (если seed — лидер etcd), `member remove`, self-stop
-   контейнера через docker API. До вывода seed записывает только
+   контейнера через docker API. После завершения bootstrap-записей
+   ([processes/d-seed-lifecycle.md](processes/d-seed-lifecycle.md) §0,
+   [processes/g-etcd-auth.md](processes/g-etcd-auth.md) §4, включая
+   `/settings/s3worker/etcd-backup/**`) и до вывода seed записывает только
    `ADMINPANEL_API__ENDPOINTS__0..N` декларации `adminpanel`
    ([00-etcd-contract.md](00-etcd-contract.md) §6.1); других ключей, кроме своих
-   `instances`/`api`, не пишет. Полный процесс — [processes/d-seed-lifecycle.md](processes/d-seed-lifecycle.md);
+   `instances`/`api` и bootstrap-записей, не пишет. Полный процесс — [processes/d-seed-lifecycle.md](processes/d-seed-lifecycle.md);
   сводка — [08-operability.md](08-operability.md) §7.
 - **Остановка контейнера** (снос/замена узла, self-stop seed): lease истекают
   ≤ 15 с; лидерство и живость уходят без ручных шагов.

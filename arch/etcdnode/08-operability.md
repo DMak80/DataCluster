@@ -3,7 +3,9 @@
 Уровень 3. Функция «эксплуатация»: циклы и единое лидерство, надёжность,
 наблюдаемость, конфигурация и риски, HA-etcd контур, восстановление.
 Процессы — [A](processes/a-membership.md), [B](processes/b-node-supervisor.md),
-[C](processes/c-snapshot-export.md), [D](processes/d-seed-lifecycle.md);
+[C](processes/c-snapshot-export.md), [D](processes/d-seed-lifecycle.md),
+[I](processes/i-worker-reconcile.md), [J](processes/j-worker-coordination.md),
+[K](processes/k-worker-server-cert.md);
 перечисления — [processes/enums.md](processes/enums.md).
 
 ## 1. Циклы и лидерство
@@ -21,7 +23,7 @@
 | Цикл | Кто исполняет | Что делает | Сон |
 |---|---|---|---|
 | **KeepaliveLoop** | каждый агент | lease-клеймы, живость `/etcd/instances/<id>`, дискавери `/etcd/api/<id>`, продление удерживаемых lease (включая уже удерживаемый лидер-клейм `/etcd/leader`) | `KeepaliveSec` |
-| **ReconcileLoop** | каждый агент (тик — только лидер) | гейт лидерства (`EtcdLeaderGate`, условие §1): захват/удержание `/etcd/leader`; у лидера — доводка состава и надзор: кворум-гейт (лидер etcd известен) → наблюдение фактов → `MembershipProcess` (недобор/перебор/Полная замена) → orphan-cleanup; далее сопровождение сервисов (`e-services`) и сверка/выпуск сертов API (`f-api-tls`) | `ScanIntervalSec` (пульсирующий) |
+| **ReconcileLoop** | каждый агент (тик — только лидер) | гейт лидерства (`EtcdLeaderGate`, условие §1): захват/удержание `/etcd/leader`; у лидера — доводка состава и надзор: кворум-гейт (лидер etcd известен) → наблюдение фактов → `MembershipProcess` (недобор/перебор/Полная замена) → orphan-cleanup; далее сопровождение сервисов (`e-services`) и сверка/выпуск сертов API (`f-api-tls`), затем выравнивание воркеров ([I](processes/i-worker-reconcile.md)) и формирование/запись отметок типа `etcdnode` процессом J ([J](processes/j-worker-coordination.md) §1) — под тем же `/etcd/leader` с cancellation-гвардом при потере лидерства | `ScanIntervalSec` (пульсирующий) |
 | **SnapshotLoop** | каждый агент (тик — только лидер) | гейт лидерства (`EtcdLeaderGate`, условие §1): захват/удержание `/etcd/leader`; у лидера — DR-слепки и обслуживание контура: доводка отставания, снятие/выгрузка/ретенция, compact + defrag, статус `/etcd/snapshots` | расписание слепков и обслуживания ([02-snapshots.md](02-snapshots.md) §3, [C](processes/c-snapshot-export.md)) |
 
 Обе группы функций (`ReconcileLoop`, `SnapshotLoop`) прерываются при
@@ -47,6 +49,13 @@ etcd — лидер etcd-кластера:** `/v3/maintenance/status` локал
 orphan-cleanup — два последних шага перечитывают состав и объекты на момент
 решения ([06-node-supervision.md](06-node-supervision.md) §2–§3).
 
+Приём heartbeat (`POST /api/s3worker/heartbeat`), вычисление статусов по
+давности отметок (`STATUS_DERIVED` на каждый запрос) и выдача
+`GET /api/admin-panel/workers/{type}` — работа API-обработчиков на каждом
+агенте ([J](processes/j-worker-coordination.md) §1–§2), не прерываемая
+потерей `/etcd/leader`; статусы по давности отметок при смене лидера не
+сбрасываются.
+
 DR-слепки и обслуживание контура — вторая группа функций того же лидера
 (`SnapshotLoop`), а не цикл отдельного воркера.
 
@@ -63,6 +72,10 @@ DR-слепки и обслуживание контура — вторая гр
   одна структурная операция, отдельного шага подъёма контейнера нет — кворум
   не проседает серией параллельных операций.
 - **Атомарность**: декларация — RMW по `mod_revision`.
+- **Выравнивание воркеров** по ветке «тип + количество»:
+  идемпотентность и takeover — по docker-факту и отметкам, без локального
+  кэша ([I](processes/i-worker-reconcile.md) §4,
+  [00-etcd-contract.md](00-etcd-contract.md) §6.2).
 
 ## 3. Надёжность
 
@@ -106,6 +119,11 @@ DR-выгрузки слепков — ключ `/etcd/snapshots` (панель�
 `admin-keys`, `admin-cluster-members`, `admin-cluster-alarms`,
 `admin-cluster-maintenance`, `password`, `discovery-nodes`; метка `code`
 — фактический код ответа обработчика (`200`/`400`/`409`/`503`).
+Дополнительно 8 операций воркеров: `admin-put-worker-count`,
+`admin-get-workers`, `admin-post-worker-server-cert`,
+`admin-get-worker-server-cert`, `s3worker-settings`,
+`s3worker-settings-read`, `s3worker-heartbeat`, `s3worker-server-cert`;
+метка `code` — фактический код ответа ([07-api.md](07-api.md) §2).
 `POST /api/etcd/stop` не учитывается.
 
 ## 5. Конфигурация из etcd и fail-fast
@@ -131,6 +149,9 @@ env контейнера — минимальный старт и фоллбек
   ([06-node-supervision.md](06-node-supervision.md) §5,
   [processes/h-node-stop.md](processes/h-node-stop.md) §3). Невалидный
   набор не применяется, прежние значения сохраняются, факт отказа — в лог.
+- **Пороги живости воркеров** `/settings/etcdnode/workers/{activeSec,unreachableSec}`
+  применяются со следующего тика после валидации `0 < activeSec < unreachableSec`
+  ([00-etcd-contract.md](00-etcd-contract.md) §5, [processes/enums.md](processes/enums.md) §10).
 - **Bootstrap**: seed пишет отсутствующие ключи `/settings/**`,
   `/workers/api_tls/etcdnode`, `/workers/api_tls/clients/etcdnode` и
   `/etcd/config`; member check и записи — после включения auth

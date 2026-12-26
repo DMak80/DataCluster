@@ -6,10 +6,21 @@
 [../00-etcd-contract.md](../00-etcd-contract.md) §6; модель агента и тики —
 [../01-agent.md](../01-agent.md); docker-транспорт —
 [../04-placement.md](../04-placement.md) §1; выпуск и проверка сертов —
-[f-api-tls.md](f-api-tls.md).
+[f-api-tls.md](f-api-tls.md); выравнивание воркеров —
+[i-worker-reconcile.md](i-worker-reconcile.md).
 
 ## 1. Исполнитель и вход
 
+- **Область процесса сужена**: процесс сопровождает ТОЛЬКО сервисы,
+  не переведённые на воркеров (сегодня — `adminpanel`,
+  [../00-etcd-contract.md](../00-etcd-contract.md) §6.1). Типы `etcdnode` и
+  `s3worker` в область процесса НЕ входят и этим механизмом не
+  сопровождаются: для `etcdnode` желаемое число хранится в `/etcd/config`
+  (отображение — [../00-etcd-contract.md](../00-etcd-contract.md) §6.2), для
+  `s3worker` — в `/workers/counts/s3worker` ([../11-workers.md](../11-workers.md));
+  переходы описаны в соседнем [i-worker-reconcile.md](i-worker-reconcile.md).
+  Таблицы валидации, инжекта, состояний и дрифта ниже (§2–§5) применимы
+  только к оставшимся декларациям.
 - Исполнитель — только лидер под единым клейм-ключом `/etcd/leader`; процесс
   выполняется на каждом тике `scanIntervalSec` внутри `ReconcileLoop`
   ([../01-agent.md](../01-agent.md) §4, [../08-operability.md](../08-operability.md) §1).
@@ -180,3 +191,8 @@
 `/workers/api_tls/clients/<name>` сохраняется
 ([../00-etcd-contract.md](../00-etcd-contract.md) §1). Удаление контейнера —
 отдельная явная операция вне этого процесса.
+
+Оговорка о применимости (§2–§5): всё сказанное выше (§2–§5) относится только к
+сервисам, не переведённым на воркеров (§1). Для управляемых воркеров удаление
+контейнера при `count = 0` выполняет процесс
+[I](i-worker-reconcile.md), а не удаление декларации `/settings/services/**`.
