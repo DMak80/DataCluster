@@ -58,6 +58,20 @@ public class ContourHealthTests
         health.SeedAbsent.Should().BeFalse();
     }
 
+    [Fact]
+    public async Task ForeignSeedInOtherNetworkOrPrefixedName_DoesNotBreakSeedAbsent()
+    {
+        var docker = Healthy();
+        docker.Containers["etcd-seed-other"] =
+            new FakeStartupDocker.ContainerRecord("etcd-seed-other", "running", ["other-net"]);
+        docker.Containers["etcd-seed-foreign"] =
+            new FakeStartupDocker.ContainerRecord("etcd-seed-foreign", "exited", ["dc-net"]);
+        docker.Containers["foreign-seed-id"] =
+            new FakeStartupDocker.ContainerRecord("etcd-seed", "running", ["other-net"], Id: "foreign-seed-id");
+        var health = await Check(docker);
+        health.SeedAbsent.Should().BeTrue("чужой seed и etcd-seed-* не являются seed'ом этого контура");
+    }
+
     [Theory]
     [InlineData("running", "starting")]
     [InlineData("exited", "healthy")]

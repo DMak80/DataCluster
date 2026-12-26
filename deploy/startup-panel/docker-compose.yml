@@ -1,12 +1,15 @@
 # Панель старта DataCluster (arch/startup-panel/05-deployment.md §2).
 #
-# Сборка образа (локальный datacluster/startup-panel:dev, в registry НЕ класть):
+# Сборка образа (локальный datacluster/startup-panel:${DC_IMAGE_TAG:-dev},
+# в registry НЕ класть):
 #   DOTNET_CLI_UI_LANGUAGE=en dotnet publish src/DataCluster.StartupPanel.Api/DataCluster.StartupPanel.Api.csproj \
 #     -c Release -r linux-arm64 --self-contained -o artifacts/e2e/startup-panel
 #   docker build -f docker/startup-panel/Dockerfile \
 #     --build-arg STARTUP_PANEL_PUBLISH_DIR=artifacts/e2e/startup-panel \
-#     -t datacluster/startup-panel:dev .
-# (тот же publish+build выполняет src/tests/DataCluster.E2ePrepare)
+#     -t datacluster/startup-panel:${DC_IMAGE_TAG:-dev} .
+# (тот же publish+build выполняет src/tests/DataCluster.E2ePrepare, всегда
+# с тегом текущей git-ветки; при приёмке панели DC_IMAGE_TAG обязан равняться
+# этому тегу)
 #
 # Подъём: docker compose -f deploy/startup-panel/docker-compose.yml up -d
 # Панель: http://127.0.0.1:5080 (без логина). Сеть ДЦ панель создаёт сама —
@@ -15,7 +18,9 @@
 services:
   startup-panel:
     container_name: startup-panel
-    image: datacluster/startup-panel:dev
+    image: datacluster/startup-panel:${DC_IMAGE_TAG:-dev}
+    environment:
+      DC_IMAGE_TAG: ${DC_IMAGE_TAG:-dev}
     ports:
       - "127.0.0.1:5080:8080"
     volumes:

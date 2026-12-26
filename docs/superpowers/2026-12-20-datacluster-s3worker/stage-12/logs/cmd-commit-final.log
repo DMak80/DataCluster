@@ -1,0 +1,53 @@
+[feat-s3worker-stage-12 ccc2cd2] Этап 12: журнал гейтов и артефакты приёмки
+ 41 files changed, 1261 insertions(+), 6 deletions(-)
+ create mode 100644 docs/superpowers/2026-12-20-datacluster-s3worker/stage-12/logs/cmd-commit-final.log
+ create mode 100644 docs/superpowers/2026-12-20-datacluster-s3worker/stage-12/logs/cmd-commit-task3.log
+ create mode 100644 docs/superpowers/2026-12-20-datacluster-s3worker/stage-12/logs/gate-env-check.log
+ create mode 100644 docs/superpowers/2026-12-20-datacluster-s3worker/stage-12/logs/gate1-release-build-worktree.log
+ create mode 100644 docs/superpowers/2026-12-20-datacluster-s3worker/stage-12/logs/gate1-release-build.log
+ create mode 100644 docs/superpowers/2026-12-20-datacluster-s3worker/stage-12/logs/gate2-unit-AdminPanel.log
+ create mode 100644 docs/superpowers/2026-12-20-datacluster-s3worker/stage-12/logs/gate2-unit-EtcdNode.log
+ create mode 100644 docs/superpowers/2026-12-20-datacluster-s3worker/stage-12/logs/gate2-unit-Shared.Core.log
+ create mode 100644 docs/superpowers/2026-12-20-datacluster-s3worker/stage-12/logs/gate2-unit-Shared.Docker.log
+ create mode 100644 docs/superpowers/2026-12-20-datacluster-s3worker/stage-12/logs/gate2-unit-Shared.Etcd.log
+ create mode 100644 docs/superpowers/2026-12-20-datacluster-s3worker/stage-12/logs/gate2-unit-Shared.Metrics.log
+ create mode 100644 docs/superpowers/2026-12-20-datacluster-s3worker/stage-12/logs/gate2-unit-StartupPanel.log
+ create mode 100644 docs/superpowers/2026-12-20-datacluster-s3worker/stage-12/logs/gate2-unit-wt-AdminPanel.log
+ create mode 100644 docs/superpowers/2026-12-20-datacluster-s3worker/stage-12/logs/gate2-unit-wt-EtcdNode.log
+ create mode 100644 docs/superpowers/2026-12-20-datacluster-s3worker/stage-12/logs/gate2-unit-wt-Shared.Core.log
+ create mode 100644 docs/superpowers/2026-12-20-datacluster-s3worker/stage-12/logs/gate2-unit-wt-Shared.Docker.log
+ create mode 100644 docs/superpowers/2026-12-20-datacluster-s3worker/stage-12/logs/gate2-unit-wt-Shared.Etcd.log
+ create mode 100644 docs/superpowers/2026-12-20-datacluster-s3worker/stage-12/logs/gate2-unit-wt-Shared.Metrics.log
+ create mode 100644 docs/superpowers/2026-12-20-datacluster-s3worker/stage-12/logs/gate2-unit-wt-StartupPanel.log
+ create mode 100644 docs/superpowers/2026-12-20-datacluster-s3worker/stage-12/logs/gate3-frontend-build.log
+ create mode 100644 docs/superpowers/2026-12-20-datacluster-s3worker/stage-12/logs/gate3-frontend-test.log
+ create mode 100644 docs/superpowers/2026-12-20-datacluster-s3worker/stage-12/logs/gate3-frontend-typecheck.log
+ create mode 100644 docs/superpowers/2026-12-20-datacluster-s3worker/stage-12/logs/gate3-restore-wwwroot.log
+ create mode 100644 docs/superpowers/2026-12-20-datacluster-s3worker/stage-12/logs/gate4-diag.log
+ create mode 100644 docs/superpowers/2026-12-20-datacluster-s3worker/stage-12/logs/gate4-diag2.log
+ create mode 100644 docs/superpowers/2026-12-20-datacluster-s3worker/stage-12/logs/gate4-e2e-prepare-worktree-tmpconfig.log
+ create mode 100644 docs/superpowers/2026-12-20-datacluster-s3worker/stage-12/logs/gate4-e2e-prepare-worktree-tmpnuget.log
+ create mode 100644 docs/superpowers/2026-12-20-datacluster-s3worker/stage-12/logs/gate4-e2e-prepare-worktree.log
+ create mode 100644 docs/superpowers/2026-12-20-datacluster-s3worker/stage-12/logs/gate4-e2e-prepare.log
+ create mode 100644 docs/superpowers/2026-12-20-datacluster-s3worker/stage-12/logs/gate5-adminpanel-integration.log
+ create mode 100644 docs/superpowers/2026-12-20-datacluster-s3worker/stage-12/logs/gate6-cleanup.log
+ create mode 100644 docs/superpowers/2026-12-20-datacluster-s3worker/stage-12/logs/gate6-etcdnode-integration.log
+ create mode 100644 docs/superpowers/2026-12-20-datacluster-s3worker/stage-12/logs/gate6-summary.log
+ create mode 100644 docs/superpowers/2026-12-20-datacluster-s3worker/stage-12/logs/gate6-telemetry-check.log
+ create mode 100644 docs/superpowers/2026-12-20-datacluster-s3worker/stage-12/logs/gate7-schema-check.log
+ create mode 100644 docs/superpowers/2026-12-20-datacluster-s3worker/stage-12/logs/gate7-step1-check.log
+ create mode 100644 docs/superpowers/2026-12-20-datacluster-s3worker/stage-12/logs/gate7-step2-3-start.log
+ create mode 100644 docs/superpowers/2026-12-20-datacluster-s3worker/stage-12/logs/gate7-step4-5-api.log
+ create mode 100644 docs/superpowers/2026-12-20-datacluster-s3worker/stage-12/logs/gate7-step6-8-final.log
+ create mode 100644 docs/superpowers/2026-12-20-datacluster-s3worker/stage-12/logs/gate8-final-check.log
+EXIT=0
+=== remove review files ===
+=== final status ===
+ M docs/superpowers/2026-12-20-datacluster-s3worker/stage-12/logs/cmd-commit-final.log
+=== final HEAD ===
+ccc2cd2 Этап 12: журнал гейтов и артефакты приёмки
+fde752f Этап 12: REST API управления воркерами и сертами панели
+fd3c90c Этап 12: клиент канала 1 и выбор адреса воркера
+fb82e6a Этап 12: UI управления воркерами и сертификатами
+9348847 Этап 12: канон панели для управления воркерами и сертами
+cb9f6bd Мерж этапа 4: серверные серты воркеров

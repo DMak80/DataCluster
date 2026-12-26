@@ -15,6 +15,9 @@
   использует lease-ключи живости агентов; единственный источник — API
   EtcdNode, секция `/api/admin-panel/*`, mTLS, CN `adminpanel`
   ([../etcdnode/09-api-sections.md](../etcdnode/09-api-sections.md) §2).
+- Адреса и статус воркеров панель не читает из etcd и не добавляет
+  `/workers/coordination/**`, `/workers/counts/**` в `PanelKeyPrefixes.All`;
+  источник — канал 1 (§6).
 - Клиентский серт — из env (`ADMINPANEL_API__TLS__CLIENT_CERT`, `ADMINPANEL_API__TLS__CLIENT_KEY`;
   §2 «Читаемые ключи», строка `/workers/api_tls/clients/<name>`); доверие
   серверным сертам — `client_ca_pem` (`ADMINPANEL_API__TLS__CLIENT_CA_PEM`,
@@ -137,6 +140,9 @@ Immutable records; состав полей:
   текущего последнего списка discovery.
 - Замена снапшота в `SnapshotStore` атомарна; сбойный тик ничего не меняет,
   следующий тик и есть ретрай.
+- Канал 1 (§6) не заменяет discovery агентов: `WorkerApiGateway` по-прежнему
+  берёт URL агентов из последнего списка discovery, а не из ответа
+  `GET /api/admin-panel/workers/{type}`.
 
 ## 6. Мутации
 
@@ -146,10 +152,20 @@ Immutable records; состав полей:
 |---|---|---|
 | «Поддерживать N узлов» | UI `PUT /api/etcd/config` (путь панели не меняется; проксируется на живой агент, валидация и коды — на агенте, [../etcdnode/07-api.md](../etcdnode/07-api.md) §2) | `PUT /api/admin-panel/config` (тело и коды — [../etcdnode/07-api.md](../etcdnode/07-api.md) §2) |
 | Эффективный конфиг | UI `GET /api/workers/etcdnode/effective-config` | `GET /api/admin-panel/config` |
-| Проверка сертов | поле `certs` ответа `GET /api/workers` (отдельного эндпоинта нет) | данные — из `POST /api/admin-panel/keys` с redaction ([../etcdnode/09-api-sections.md](../etcdnode/09-api-sections.md) §5) |
+| Проверка сертов | поле `certs` ответа `GET /api/workers` (отдельного эндпоинта проверки сертов клиентов/целевых сертов по `keys` нет; проверка серверных сертов воркеров — `GET /api/workers/{type}/server-cert`) | данные — из `POST /api/admin-panel/keys` с redaction ([../etcdnode/09-api-sections.md](../etcdnode/09-api-sections.md) §5) |
 | Останов/рестарт узла | НЕТ: операция EtcdNode, панель её не вызывает ([../etcdnode/07-api.md](../etcdnode/07-api.md) §2) | — |
+| Задать число воркеров типа | `PUT /api/workers/{type}/count` | `PUT /api/admin-panel/workers/{type}/count` |
+| Адреса и статус воркеров типа | `GET /api/workers/{type}` | `GET /api/admin-panel/workers/{type}` |
+| Активные адреса воркеров типа | `GET /api/workers/{type}/active-addresses` | `GET /api/admin-panel/workers/{type}` |
+| Генерация серверных сертов воркеров | `POST /api/workers/{type}/server-cert` | `POST /api/admin-panel/workers/{type}/server-cert` |
+| Проверка серверных сертов воркеров | `GET /api/workers/{type}/server-cert` | `GET /api/admin-panel/workers/{type}/server-cert` |
 
-Выпуска, загрузки и удаления сертов в панели нет: выпуск — зона EtcdNode
+Тела запросов, ответы и коды 4 операций канала 1 — единственный источник
+[../etcdnode/07-api.md](../etcdnode/07-api.md) §2 (не дублировать); DTO панели
+и коды её эндпоинтов — [03-panels.md](03-panels.md) §1–§2.
+
+Выпуск серверных сертов воркеров по контейнерам вызывается из панели через
+канал 1; загрузка/удаление сертов в панели нет, выпуск выполняет EtcdNode
 ([../etcdnode/00-etcd-contract.md](../etcdnode/00-etcd-contract.md) §1).
 
 ## 7. Обработка сбоев
@@ -162,3 +178,7 @@ Immutable records; состав полей:
 | битый JSON | только для редактируемого секретного значения (ключа, требующего redaction), не являющегося JSON-объектом, — элемент `{"key","error"}` без `value_b64`; несекретный битый JSON приходит как есть (raw base64) и разбирается панелью как ошибка парсинга ([../etcdnode/09-api-sections.md](../etcdnode/09-api-sections.md) §5) |
 | все endpoints недоступны | прежний снапшот, `reachable=false`, алерт `etcd-unreachable` |
 | нет клиентского серта | вызовы API недоступны (mTLS); панель в режиме «нет данных» (см. [01-architecture.md](01-architecture.md) §7) |
+| невалидный ответ канала 1 | 503 панели без деталей тела; cookie-сессия сохраняется, снапшот не меняется ([01-architecture.md](01-architecture.md) §7) |
+| 404 неизвестный тип | 404 панели (тип не в реестре `etcdnode`, `s3worker`) |
+| 409 гвард кворума | 409 панели (проброс ответа канала 1) |
+| 503 etcd или не-лидер | 503 панели; cookie-сессия сохраняется, алерт `worker-api-unreachable` не меняется |

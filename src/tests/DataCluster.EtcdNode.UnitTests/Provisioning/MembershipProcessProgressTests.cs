@@ -61,7 +61,7 @@ public class MembershipProcessProgressTests
         public Task<Result<IReadOnlyList<string>>> ListNodeObjectsAsync(ushort installationId, CancellationToken ct)
             => Task.FromResult(Result<IReadOnlyList<string>>.Success((IReadOnlyList<string>)[]));
 
-        public Task<Result<IReadOnlyList<string>>> ListRunningNodeIdsAsync(CancellationToken ct)
+        public Task<Result<IReadOnlyList<string>>> ListRunningNodeIdsAsync(ushort installationId, CancellationToken ct)
             => Task.FromResult(Result<IReadOnlyList<string>>.Success((IReadOnlyList<string>)[NodeId]));
 
         public Task<Result> StopSelfAsync(string nodeName, CancellationToken ct)

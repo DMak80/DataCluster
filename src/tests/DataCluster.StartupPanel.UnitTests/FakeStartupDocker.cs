@@ -4,7 +4,7 @@
 // переводит seed в exited (порядок шагов оркестратора сохраняется).
 public sealed class FakeStartupDocker : IStartupDocker
 {
-    public const string AdminPanelImage = "datacluster/adminpanel:dev";
+    public static string AdminPanelImage => DataCluster.Shared.Core.Docker.BranchImageName.For("datacluster/adminpanel");
 
     // Валидное managed-имя etcd-node-<i>-<n> (04-placement.md §2.1) для тестовых ригов.
     public static string ManagedName(int k, string installationId = "00a3")
@@ -71,7 +71,8 @@ public sealed class FakeStartupDocker : IStartupDocker
     }
 
     public sealed record ContainerRecord(
-        string Name, string State, string[] Networks, string? HealthStatus = null, PortMap[]? Ports = null);
+        string Name, string State, string[] Networks, string? HealthStatus = null, PortMap[]? Ports = null,
+        IReadOnlyDictionary<string, string>? Labels = null, string? Id = null);
 
     public bool PingOk { get; set; } = true;
 
@@ -128,7 +129,7 @@ public sealed class FakeStartupDocker : IStartupDocker
         if (!all)
             source = source.Where(c => c.State == "running");
         IReadOnlyList<DockerContainer> list = source
-            .Select(c => new DockerContainer(c.Name, [c.Name], c.State, StartupDefaults.Image))
+            .Select(c => new DockerContainer(c.Id ?? c.Name, [c.Name], c.State, StartupDefaults.Image, c.Labels))
             .ToList();
         return Result<IReadOnlyList<DockerContainer>>.Success(list);
     }
@@ -160,7 +161,7 @@ public sealed class FakeStartupDocker : IStartupDocker
         }
 
         Created.Add((spec, name));
-        Containers[name] = new ContainerRecord(name, "created", spec.Network is null ? [] : [spec.Network]);
+        Containers[name] = new ContainerRecord(name, "created", spec.Network is null ? [] : [spec.Network], Labels: spec.Labels);
         return Result.Success();
     }
 

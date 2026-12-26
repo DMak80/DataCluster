@@ -3,6 +3,7 @@ using System.Globalization;
 using System.Security.Cryptography;
 using DataCluster.EtcdNode.Core.Etcd;
 using DataCluster.EtcdNode.Core.Membership;
+using DataCluster.Shared.Core.Docker;
 using S = DataCluster.EtcdNode.Core.Etcd.SettingsKeys;
 
 namespace DataCluster.EtcdNode.App;
@@ -89,7 +90,11 @@ public sealed class DockerOptions
 }
 
 public sealed class DockerHostOptions { public string Name { get; set; } = ""; public string Endpoint { get; set; } = ""; }
-public sealed class DockerImagesOptions { public string EtcdNode { get; set; } = "datacluster/etcdnode:dev"; }
+public sealed class DockerImagesOptions
+{
+    public string EtcdNode { get; set; } = BranchImageName.For("datacluster/etcdnode", BranchImageName.DefaultTag);
+    public string AdminPanel { get; set; } = BranchImageName.For("datacluster/adminpanel", BranchImageName.DefaultTag);
+}
 public sealed class LoopsOptions
 {
     public int ScanIntervalSec { get; set; } = 5;
@@ -193,7 +198,9 @@ public static class EtcdNodeEnv
                 Network = getenv("ETCDNODE_DOCKER__NETWORK") ?? "",
                 Images = new DockerImagesOptions
                 {
-                    EtcdNode = NonEmpty(getenv("ETCDNODE_DOCKER__IMAGES__ETCD_NODE")) ?? "datacluster/etcdnode:dev",
+                    EtcdNode = NonEmpty(getenv("ETCDNODE_DOCKER__IMAGES__ETCD_NODE"))
+                        ?? BranchImageName.For("datacluster/etcdnode", getenv),
+                    AdminPanel = BranchImageName.For("datacluster/adminpanel", getenv),
                 },
                 Tls = ReadDockerTls(getenv),
                 Ssh = ReadDockerSsh(getenv),
@@ -543,7 +550,11 @@ public static class EtcdNodeEnv
             Hosts = [.. o.Docker.Hosts],
             SwarmManager = o.Docker.SwarmManager,
             Network = o.Docker.Network,
-            Images = new DockerImagesOptions { EtcdNode = o.Docker.Images.EtcdNode },
+        Images = new DockerImagesOptions
+        {
+            EtcdNode = o.Docker.Images.EtcdNode,
+            AdminPanel = o.Docker.Images.AdminPanel,
+        },
             Tls = o.Docker.Tls is { } t ? new DataCluster.Shared.Docker.DockerTlsOptions
             {
                 CaPem = t.CaPem, CaPath = t.CaPath,
@@ -641,7 +652,7 @@ public static class EtcdNodeEnv
         if (declaredNodes > 0)
         {
             var name = "adminpanel";
-            dict[S.ServiceImage(name)] = "datacluster/adminpanel:dev";
+            dict[S.ServiceImage(name)] = o.Docker.Images.AdminPanel;
             dict[S.ServiceCount(name)] = "1";
             dict[S.ServicePortContainer(name, 0)] = "8080";
             dict[S.ServicePortHost(name, 0)] = "7080";

@@ -1,0 +1,21 @@
+[PHASE] gate6 etcdnode integration start 2026-12-26T16:36:21Z
+Test run for /Users/demakaev/ZCodeProject/DataCluster/.worktrees/feat-s3worker-stage-12/src/tests/DataCluster.EtcdNode.IntegrationTests/bin/Release/net11.0/DataCluster.EtcdNode.IntegrationTests.dll (.NETCoreApp,Version=v11.0)
+A total of 1 test files matched the specified pattern.
+[xUnit.net 00:04:30.49]     DataCluster.EtcdNode.IntegrationTests.SeedBootstrapIntegrationTests.Bootstrap_WritesMissingKeys_Idempotent_NoOverwrite [FAIL]
+  Failed DataCluster.EtcdNode.IntegrationTests.SeedBootstrapIntegrationTests.Bootstrap_WritesMissingKeys_Idempotent_NoOverwrite [145 ms]
+  Error Message:
+   System.ArgumentException : The requested notBefore value (29.08.2025 23:35:00) is earlier than issuerCertificate.NotBefore (25.12.2026 19:40:28). (Parameter 'notBefore')
+  Stack Trace:
+     at System.Security.Cryptography.X509Certificates.CertificateRequest.Create(X509Certificate2 issuerCertificate, DateTimeOffset notBefore, DateTimeOffset notAfter, ReadOnlySpan`1 serialNumber)
+   at DataCluster.EtcdNode.Core.Tls.ApiTlsCertificateFactory.Issue(ApiTlsCaMaterial ca, CertificateRequest request, RSA rsa, DateTimeOffset now) in /Users/demakaev/ZCodeProject/DataCluster/.worktrees/feat-s3worker-stage-12/src/DataCluster.EtcdNode.Core/Tls/ApiTlsCertificateFactory.cs:line 80
+   at DataCluster.EtcdNode.Core.Tls.ApiTlsCertificateFactory.IssueClient(ApiTlsCaMaterial ca, String name, DateTimeOffset now) in /Users/demakaev/ZCodeProject/DataCluster/.worktrees/feat-s3worker-stage-12/src/DataCluster.EtcdNode.Core/Tls/ApiTlsCertificateFactory.cs:line 30
+   at DataCluster.EtcdNode.Core.Provisioning.Processes.SeedBootstrapProcess.WriteMissingClientCertAsync(CancellationToken ct) in /Users/demakaev/ZCodeProject/DataCluster/.worktrees/feat-s3worker-stage-12/src/DataCluster.EtcdNode.Core/Provisioning/Processes/SeedBootstrapProcess.cs:line 145
+   at DataCluster.EtcdNode.Core.Provisioning.Processes.SeedBootstrapProcess.WriteMissingAsync(CancellationToken ct) in /Users/demakaev/ZCodeProject/DataCluster/.worktrees/feat-s3worker-stage-12/src/DataCluster.EtcdNode.Core/Provisioning/Processes/SeedBootstrapProcess.cs:line 104
+   at DataCluster.EtcdNode.IntegrationTests.SeedBootstrapIntegrationTests.Bootstrap_WritesMissingKeys_Idempotent_NoOverwrite() in /Users/demakaev/ZCodeProject/DataCluster/.worktrees/feat-s3worker-stage-12/src/tests/DataCluster.EtcdNode.IntegrationTests/SettingsFromEtcdTests.cs:line 552
+--- End of stack trace from previous location ---
+
+Failed!  - Failed:     1, Passed:   111, Skipped:     0, Total:   112, Duration: 5 m 43 s - DataCluster.EtcdNode.IntegrationTests.dll (net11.0)
+EXIT=1
+=== cleanup check ===
+etcd-node-df46-eba2a86fc64a77c0
+[PHASE] gate6 etcdnode integration end 2026-12-26T16:42:06Z

@@ -1,0 +1,22 @@
+[PHASE] gate3 frontend build start 2026-12-26T16:30:37Z
+
+> build
+> tsc --noEmit -p tsconfig.app.json && tsc --noEmit -p tsconfig.node.json && vite build
+
+vite v8.2.2 building client environment for production...
+transforming...
+✓ 966 modules transformed.
+rendering chunks...
+computing gzip size...
+../src/DataCluster.AdminPanel.Api/wwwroot/index.html                   0.40 kB │ gzip:   0.27 kB
+../src/DataCluster.AdminPanel.Api/wwwroot/assets/index-B9k8X82G.css  232.10 kB │ gzip:  33.96 kB
+../src/DataCluster.AdminPanel.Api/wwwroot/assets/index-B7o7XXKF.js   594.95 kB │ gzip: 182.93 kB
+
+✓ built in 144ms
+[plugin builtin:vite-reporter] 
+(!) Some chunks are larger than 500 kB after minification. Consider:
+- Using dynamic import() to code-split the application
+- Use build.rolldownOptions.output.codeSplitting to improve chunking: https://rolldown.rs/reference/OutputOptions.codeSplitting
+- Adjust chunk size limit for this warning via build.chunkSizeWarningLimit.
+EXIT=0
+[PHASE] gate3 frontend build end 2026-12-26T16:30:37Z

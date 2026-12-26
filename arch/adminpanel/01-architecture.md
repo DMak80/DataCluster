@@ -14,8 +14,15 @@
   парсеры → immutable `EtcdSnapshot` → атомарная замена в store.
 - Мутации → `WorkerApiGateway` → та же секция `/api/admin-panel/*` по URL из
   списка discovery; результат появляется в снапшоте на следующем тике.
+- Канал 1: Browser → SPA → REST → `WorkerCommands` → `IChannel1WorkerClient` →
+  `IWorkerApiGateway` → EtcdNode `/api/admin-panel/workers/{type}*`;
+  `WorkerAddressSelector` (только `ACTIVE` из ответа канала 1) формирует
+  список адресов для канала 2.
 - API не ходит в EtcdNode API на каждый пользовательский запрос: только
-  текущий снапшот; отказ API не роняет UI.
+  текущий снапшот; отказ API не роняет UI — кроме 5 эндпоинтов канала 1,
+  которые обращаются к EtcdNode on-demand на каждый запрос; при отказе
+  канала 1 эти эндпоинты отдают 503, cookie-сессия сохраняется, снапшот не
+  меняется.
 
 ## 2. Проекты
 
@@ -24,6 +31,7 @@
 | `src/DataCluster.AdminPanel.Api` | ASP.NET Core host: auth, REST, раздача SPA, `/api/healthz` |
 | `src/DataCluster.AdminPanel.Core` | модель снапшота, `AlertEngine`, команды/запросы |
 | `src/DataCluster.AdminPanel.Etcd` | клиент EtcdNode API (`keys`, `cluster/*`, config), discovery, `SnapshotRefresher`, `SnapshotStore`, mTLS-грань к агентам |
+| `Channel1WorkerClient`, парсер канала 1, `WorkerAddressSelector` (`src/DataCluster.AdminPanel.Etcd`) | роль: 4 операции канала 1 через `IWorkerApiGateway`, строгий разбор ответов, выбор адресов живого воркера из ответа канала 1 для канала 2 |
 | `frontend/` | React/Vite/TypeScript, Mantine, TanStack Query; бандл в `wwwroot` |
 
 Зависимости: `Api → Core/Etcd`; `Etcd → Core`,
@@ -41,6 +49,9 @@
   в снапшот не читается.
 - Поток: refresher → store → API; все отображения и алерты — производные
   от снапшота.
+- `EtcdSnapshot` не содержит адресов и статуса воркеров: источник — канал 1
+  (`GET /api/admin-panel/workers/{type}`), а не снапшот и не ключи etcd
+  ([02-etcd-contract.md](02-etcd-contract.md) §1, §6).
 
 ## 4. Авторизация
 
@@ -107,6 +118,7 @@
 | EtcdNode API недоступен | снапшот остаётся прежним, алерт `etcd-unreachable`, UI показывает бейдж stale; вход fail-closed |
 | нет клиентского серта панели | вызовы EtcdNode API (чтение и мутации) недоступны: панель показывает «нет данных», вход fail-closed |
 | нет `client_ca_pem` (env) | mTLS-вызовы недоступны, красный статус проверки сертов |
+| отказ канала 1 | 5 эндпоинтов канала 1 отдают 503, cookie-сессия сохраняется, алерт `worker-api-unreachable` не меняется, снапшот не меняется |
 | битый JSON ключа | ключ не трогается, в снапшоте `ParseError` ([02-etcd-contract.md](02-etcd-contract.md) §7) |
 
 ## 8. Конфигурация
@@ -145,4 +157,4 @@ EtcdNode.
   `DataCluster.AdminPanel.Api`, runtime-слой; образ
   `datacluster/adminpanel:dev` — локальный, в registry не кладётся.
 - Для E2E-подготовки SPA и publish выполняются на хосте, в образ кладутся
-  только артефакты.
+  только артефакты (`docker/adminpanel/Dockerfile.e2e`).

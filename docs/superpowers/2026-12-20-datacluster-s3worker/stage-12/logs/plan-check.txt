@@ -1,0 +1,4 @@
+     315 docs/superpowers/2026-12-20-datacluster-s3worker/stage-12/plan.md
+35:- [x] Самопроверка плана (покрытие спека, без TBD, консистентность типов и путей).
+313:2. **Скан на заглушки:** `TBD`, «разобраться по месту», «при необходимости», «примерно» отсутствуют; все пути и сигнатуры конкретны; типы из задач 2–4 согласованы (`WorkerAddressStatusItem`, `WorkerServerCertBatch`, `IChannel1WorkerClient`, `ActiveWorkerAddress`, `WorkerTypes`, `Channel1ResponseFormatException`).
+?? docs/superpowers/2026-12-20-datacluster-s3worker/stage-12/

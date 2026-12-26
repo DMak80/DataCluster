@@ -1,5 +1,6 @@
 using DataCluster.Shared.Core;
 using DataCluster.Shared.Docker;
+using DataCluster.Shared.Core.Docker;
 
 namespace DataCluster.StartupPanel.Core.Docker;
 
@@ -10,7 +11,7 @@ namespace DataCluster.StartupPanel.Core.Docker;
 public static class AdminPanelSpecBuilder
 {
     public const string ServiceType = "adminpanel";
-    public const string Image = "datacluster/adminpanel:dev";
+    public static string Image => BranchImageName.For("datacluster/adminpanel");
     public const int ContainerPort = 8080;
     public const int HostPort = 7080;
 

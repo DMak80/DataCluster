@@ -1,6 +1,7 @@
 using System.Text.Json.Serialization;
 using DataCluster.Shared.Core;
 using DataCluster.StartupPanel.Core.Docker;
+using DataCluster.Shared.Core.Docker;
 
 namespace DataCluster.StartupPanel.Core.Images;
 
@@ -18,10 +19,10 @@ public sealed record SystemImage(string Image, string Origin);
 /// образ adminpanel (arch/startup-panel/02-api.md §2.2).</summary>
 public static class SystemImageList
 {
-    public static readonly IReadOnlyList<SystemImage> Images =
+    public static IReadOnlyList<SystemImage> Images =>
     [
-        new("datacluster/etcdnode:dev", ImageOrigins.Local),
-        new("datacluster/adminpanel:dev", ImageOrigins.Local),
+        new(BranchImageName.For("datacluster/etcdnode"), ImageOrigins.Local),
+        new(BranchImageName.For("datacluster/adminpanel"), ImageOrigins.Local),
     ];
 }
 

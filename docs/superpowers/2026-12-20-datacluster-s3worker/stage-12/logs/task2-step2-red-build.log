@@ -1,0 +1,17 @@
+  Determining projects to restore...
+  All projects are up-to-date for restore.
+  DataCluster.Shared.Core -> /Users/demakaev/ZCodeProject/DataCluster/.worktrees/feat-s3worker-stage-12/src/DataCluster.Shared.Core/bin/Release/net11.0/DataCluster.Shared.Core.dll
+  DataCluster.Shared.Tls -> /Users/demakaev/ZCodeProject/DataCluster/.worktrees/feat-s3worker-stage-12/src/DataCluster.Shared.Tls/bin/Release/net11.0/DataCluster.Shared.Tls.dll
+  DataCluster.AdminPanel.Core -> /Users/demakaev/ZCodeProject/DataCluster/.worktrees/feat-s3worker-stage-12/src/DataCluster.AdminPanel.Core/bin/Release/net11.0/DataCluster.AdminPanel.Core.dll
+  DataCluster.AdminPanel.Etcd -> /Users/demakaev/ZCodeProject/DataCluster/.worktrees/feat-s3worker-stage-12/src/DataCluster.AdminPanel.Etcd/bin/Release/net11.0/DataCluster.AdminPanel.Etcd.dll
+  DataCluster.AdminPanel.Api -> /Users/demakaev/ZCodeProject/DataCluster/.worktrees/feat-s3worker-stage-12/src/DataCluster.AdminPanel.Api/bin/Release/net11.0/DataCluster.AdminPanel.Api.dll
+/Users/demakaev/ZCodeProject/DataCluster/.worktrees/feat-s3worker-stage-12/src/tests/DataCluster.AdminPanel.UnitTests/WorkerAddressSelectorTests.cs(9,22): error CS0246: The type or namespace name 'WorkerAddressSelector' could not be found (are you missing a using directive or an assembly reference?) [/Users/demakaev/ZCodeProject/DataCluster/.worktrees/feat-s3worker-stage-12/src/tests/DataCluster.AdminPanel.UnitTests/DataCluster.AdminPanel.UnitTests.csproj]
+
+Build FAILED.
+
+/Users/demakaev/ZCodeProject/DataCluster/.worktrees/feat-s3worker-stage-12/src/tests/DataCluster.AdminPanel.UnitTests/WorkerAddressSelectorTests.cs(9,22): error CS0246: The type or namespace name 'WorkerAddressSelector' could not be found (are you missing a using directive or an assembly reference?) [/Users/demakaev/ZCodeProject/DataCluster/.worktrees/feat-s3worker-stage-12/src/tests/DataCluster.AdminPanel.UnitTests/DataCluster.AdminPanel.UnitTests.csproj]
+    0 Warning(s)
+    1 Error(s)
+
+Time Elapsed 00:00:00.64
+EXIT=1

@@ -68,7 +68,7 @@ public sealed class EtcdSettingsEnvironment : IAsyncLifetime
     // вычисляет из hostname; TLS/CA передаются env-фоллбеком по указанию кейса.
     private IContainer BuildNode(bool clientCaInEnv)
     {
-        var builder = new ContainerBuilder("datacluster/etcdnode:dev")
+        var builder = new ContainerBuilder(BranchImageTag.Image("datacluster/etcdnode"))
             .WithNetwork(_network)
             .WithNetworkAliases(NodeName)
             .WithHostname(NodeName)
@@ -82,7 +82,7 @@ public sealed class EtcdSettingsEnvironment : IAsyncLifetime
             .WithEnvironment("ETCDNODE_DOCKER__HOSTS__0__NAME", "local")
             .WithEnvironment("ETCDNODE_DOCKER__HOSTS__0__ENDPOINT", "unix:///run/etcdnode-no-docker.sock")
             .WithEnvironment("ETCDNODE_DOCKER__NETWORK", NetworkName)
-            .WithEnvironment("ETCDNODE_DOCKER__IMAGES__ETCD_NODE", "datacluster/etcdnode:dev");
+            .WithEnvironment("ETCDNODE_DOCKER__IMAGES__ETCD_NODE", BranchImageTag.Image("datacluster/etcdnode"));
         if (clientCaInEnv)
         {
             builder = builder
@@ -216,7 +216,7 @@ public sealed class EtcdSettingsEnvironment : IAsyncLifetime
         await put($"{k}docker/hosts/0/name", "local");
         await put($"{k}docker/hosts/0/endpoint", "unix:///run/etcdnode-no-docker.sock");
         await put($"{k}docker/network", NetworkName);
-        await put($"{k}docker/image", "datacluster/etcdnode:dev");
+        await put($"{k}docker/image", BranchImageTag.Image("datacluster/etcdnode"));
         await put($"{k}etcdnode/thresholds/nodeBootSec", "60");
         await put($"{k}etcdnode/thresholds/nodeDeadSec", "300");
         await put($"{k}etcdnode/thresholds/healthIntervalSec", "15");
@@ -405,7 +405,8 @@ public sealed class EtcdSettingsEnvironment : IAsyncLifetime
 
     private static async Task EnsureImageAsync(CancellationToken ct)
     {
-        var psi = new System.Diagnostics.ProcessStartInfo("docker", "image inspect datacluster/etcdnode:dev")
+        var psi = new System.Diagnostics.ProcessStartInfo("docker",
+            $"image inspect {BranchImageTag.Image("datacluster/etcdnode")}")
         {
             RedirectStandardOutput = true,
             RedirectStandardError = true,
@@ -414,7 +415,7 @@ public sealed class EtcdSettingsEnvironment : IAsyncLifetime
         await process.WaitForExitAsync(ct);
         if (process.ExitCode != 0)
             throw new ApplicationException(
-                "datacluster/etcdnode:dev image is missing — static assets are not prepared. "
+                $"{BranchImageTag.Image("datacluster/etcdnode")} image is missing — static assets are not prepared. "
                 + "Run: DOTNET_CLI_UI_LANGUAGE=en dotnet run --project src/tests/DataCluster.E2ePrepare -c Release");
     }
 }

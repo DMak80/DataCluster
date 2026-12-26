@@ -94,7 +94,7 @@ public sealed class EtcdNodeLiveLeaderEnvironment : IAsyncLifetime
 
     private IContainer BuildNode(string name)
     {
-        return new ContainerBuilder("datacluster/etcdnode:dev")
+        return new ContainerBuilder(BranchImageTag.Image("datacluster/etcdnode"))
             .WithName(name)
             .WithNetwork(_network)
             .WithNetworkAliases(name)
@@ -118,7 +118,7 @@ public sealed class EtcdNodeLiveLeaderEnvironment : IAsyncLifetime
             .WithEnvironment("ETCDNODE_DOCKER__HOSTS__0__NAME", "local")
             .WithEnvironment("ETCDNODE_DOCKER__HOSTS__0__ENDPOINT", "unix:///var/run/docker.sock")
             .WithEnvironment("ETCDNODE_DOCKER__NETWORK", NetworkName)
-            .WithEnvironment("ETCDNODE_DOCKER__IMAGES__ETCD_NODE", "datacluster/etcdnode:dev")
+            .WithEnvironment("ETCDNODE_DOCKER__IMAGES__ETCD_NODE", BranchImageTag.Image("datacluster/etcdnode"))
             .WithEnvironment("ETCDNODE_THRESHOLDS__NODE_BOOT_SEC", "60")
             .WithEnvironment("ETCDNODE_LOOPS__SCAN_INTERVAL_SEC", "1")
             .WithEnvironment("ETCDNODE_LOOPS__KEEPALIVE_SEC", "2")
@@ -324,7 +324,7 @@ public sealed class EtcdNodeLiveLeaderEnvironment : IAsyncLifetime
         await put(DataCluster.EtcdNode.Core.Etcd.SettingsKeys.DockerHostName(0), "local");
         await put(DataCluster.EtcdNode.Core.Etcd.SettingsKeys.DockerHostEndpoint(0), "unix:///var/run/docker.sock");
         await put(DataCluster.EtcdNode.Core.Etcd.SettingsKeys.DockerNetwork, NetworkName);
-        await put(DataCluster.EtcdNode.Core.Etcd.SettingsKeys.DockerImage, "datacluster/etcdnode:dev");
+        await put(DataCluster.EtcdNode.Core.Etcd.SettingsKeys.DockerImage, BranchImageTag.Image("datacluster/etcdnode"));
         await put(DataCluster.EtcdNode.Core.Etcd.SettingsKeys.ThresholdsNodeBootSec, "60");
         await put(DataCluster.EtcdNode.Core.Etcd.SettingsKeys.ThresholdsNodeDeadSec, "300");
         await put(DataCluster.EtcdNode.Core.Etcd.SettingsKeys.ThresholdsHealthIntervalSec, "15");
@@ -474,12 +474,12 @@ public sealed class EtcdNodeLiveLeaderEnvironment : IAsyncLifetime
     {
         try
         {
-            await DockerAsync("image inspect datacluster/etcdnode:dev", okWhenMissing: false);
+            await DockerAsync($"image inspect {BranchImageTag.Image("datacluster/etcdnode")}", okWhenMissing: false);
         }
         catch (ApplicationException)
         {
             throw new ApplicationException(
-                "datacluster/etcdnode:dev image is missing — static assets are not prepared. "
+                $"{BranchImageTag.Image("datacluster/etcdnode")} image is missing — static assets are not prepared. "
                 + "Run: DOTNET_CLI_UI_LANGUAGE=en dotnet run --project src/tests/DataCluster.E2ePrepare -c Release");
         }
     }

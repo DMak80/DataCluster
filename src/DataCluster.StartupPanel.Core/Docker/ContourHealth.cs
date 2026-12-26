@@ -38,7 +38,11 @@ public static class ContourHealth
         {
             var inspect = await docker.InspectContainerAsync(node.Id, ct);
             if (!inspect.IsSuccess)
+            {
+                if (inspect.Error is DockerHttpException { StatusCode: 404 })
+                    continue;
                 throw new ApplicationException($"проверка managed-узлов: {inspect.Error!.Message}");
+            }
             if (inspect.Value.Networks?.Contains(network) == true)
                 runningNodes++;
         }
@@ -47,6 +51,21 @@ public static class ContourHealth
             ContourCleanup.SeedPrefix, all: true, ct);
         if (!seedList.IsSuccess)
             throw new ApplicationException($"проверка seed: {seedList.Error!.Message}");
+        var ownSeedAbsent = true;
+        foreach (var seed in seedList.Value)
+        {
+            if (!seed.Names.Any(name => string.Equals(name.TrimStart('/'), SeedSpecBuilder.SeedName, StringComparison.Ordinal)))
+                continue;
+            var seedInspect = await docker.InspectContainerAsync(seed.Id, ct);
+            if (!seedInspect.IsSuccess)
+            {
+                if (seedInspect.Error is DockerHttpException { StatusCode: 404 })
+                    continue;
+                throw new ApplicationException($"проверка seed: {seedInspect.Error!.Message}");
+            }
+            if (seedInspect.Value.Networks?.Contains(network) == true)
+                ownSeedAbsent = false;
+        }
 
         var panelInspect = await docker.InspectContainerAsync(
             AdminPanelSpecBuilder.Name(installationId), ct);
@@ -68,7 +87,7 @@ public static class ContourHealth
         return new ContourHealthResult(
             networkExists,
             runningNodes,
-            seedList.Value.Count == 0,
+            ownSeedAbsent,
             panelHealthy,
             panelError);
     }

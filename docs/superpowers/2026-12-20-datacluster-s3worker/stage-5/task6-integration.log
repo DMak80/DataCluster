@@ -1,0 +1,107 @@
+# Task 6 — EtcdNode: секция /api/s3worker/* (интеграционные тесты WAF+etcd и живой mTLS)
+
+Дата: 2026-12-26
+Worktree: /Users/demakaev/ZCodeProject/DataCluster/.worktrees/feat-s3worker-stage-5
+Статус: завершено — 9/9 сценариев пройдены, own-only зачистка подтверждена (см. §4)
+
+## Чек-лист
+- [x] Прочитать обязательные документы и фактический код тестов/инфраструктуры
+- [x] Записать каркас лога
+- [x] Написать 5 WAF+etcd сценариев в `src/tests/DataCluster.EtcdNode.IntegrationTests/Api/S3WorkerSettingsEndpointTests.cs`
+- [x] Написать 4 живых mTLS-сценария в `src/tests/DataCluster.EtcdNode.IntegrationTests/Api/S3WorkerSectionMtlsTests.cs`
+- [x] Зафиксировать в логе: «сценарии записаны, красная фаза и прогоны отложены до сигнала слота», список файлов и что непроверено
+- [x] (после сигнала слота) Красная фаза на базовом образе: НЕПРИМЕНИМА из-за тегов образов по ветке; красные фазы подтверждены на уровне юнитов/маршрутов (Tasks 2–5, см. §3)
+- [x] (после сигнала слота) Зелёная фаза: сборка, DataCluster.E2ePrepare из этого worktree, --no-build прогон 9 сценариев, own-only зачистка с snapshot-diff по ids/vols/nets
+- [x] (после сигнала слота) Итог в этом логе, все логи в /tmp/datacluster-stage5-checks/
+
+## Шаг 1. Каркас
+Каркас записан. Чтение обязательных материалов.
+
+## Шаг 2. Сценарии
+
+**Сценарии записаны, красная фаза и прогоны отложены до сигнала слота** (слот тяжёлых прогонов занят этапом 12; `dotnet build`, `dotnet test` и `DataCluster.E2ePrepare` НЕ запускались).
+
+Прочитаны обязательные документы: `/Users/demakaev/ZCodeProject/AGENTS.base.md`, `/Users/demakaev/ZCodeProject/TASKS.md` §5–§7, `/Users/demakaev/ZCodeProject/TESTS.md`, `AGENTS.md` worktree, `spec.md` §3.3/§5.4/§7/§8, `draft.md`, `stage-5/plan.md` (Task 6, строки 448–484; §5–§6), `arch/etcdnode/07-api.md` §2, `09-api-sections.md` §2/§6, `00-etcd-contract.md` §1–§2, `processes/k-worker-server-cert.md` §1–§3; фактический код `WorkerServerCertEndpointTests.cs`, `WorkerServerCertLiveTests.cs`, `ApiSectionsTests.cs`, `AdminPanelWorkersEndpointTests.cs`, `EtcdNodeApiFactory.cs` (`EtcdApiFixture`), `EtcdNodeServicesEnvironment.cs`, `TestPki.cs`, `ApiTlsValidator.cs`, `ApiTlsJson.cs`, `DockerEngineFactory.cs`, `IDockerEngine.cs`, `S3WorkerRoutesTests.cs`, `WorkerServerCertIssuer.cs`, `EtcdDomainKeys.cs`, `WorkerCoordinationKeys.cs`, `task2–task5` логи.
+
+Записано ровно 9 `[Fact]`-сценариев (`plan.md:465–476`), комментарии по-русски, идентификаторы по-английски, P/Invoke нет, скипов нет, без фиксированных sleep, динамические порты фикстур, GUID-изоляция всех ключей/контейнеров, полный own-only teardown в `finally` с ассертом чистоты, телеметрия контейнера ДО удаления в живых mTLS-сценариях:
+
+1. `src/tests/DataCluster.EtcdNode.IntegrationTests/Api/S3WorkerSettingsEndpointTests.cs` (5 сценариев, `[Collection(EtcdApiCollection.Name)]`):
+   - `Settings_WriteReadDelete_RoundTrip_WithOverlappingPrefixes` — батч 3 ключей, чтение по перекрывающимся префиксам (дедупликация, `Ordinal`, 4 поля), удаление по точному ключу и префиксам, повторный read пуст.
+   - `Settings_EmptyArraysAndForeignPrefixes_400_NoEtcdMutations` — пустые массивы и 6 чужих префиксов на write/read/delete → 400, засеянный ключ не изменён.
+   - `SettingsWrite_OneBadEntry_RejectsWholeBatch_400` — валидный первый + `/settings/<guid>/mode` второй → 400, ни один ключ не записан.
+   - `Heartbeat_WritesCoordinationKey_AndPanelSeesStatus` — 200 `{"accepted":true}`, 4 поля точного ключа, панель видит `<guid>` со статусом `ACTIVE` и `leader=true`.
+   - `ServerCert_SelfIssuesReadsFromEtcd_AndIdempotent` — decorate только `containers` у `WorkerServerCertIssuer`, 200 ровно 4 поля, `ca_pem == client_ca_pem`, `ApiTlsValidator.IsWorkerServer`, чтение из etcd, идемпотентность, `{}` → 400, `unknown` → 503, `CA_MISSING` → 503, восстановление главного CA и удаление точного ключа в `finally`.
+2. `src/tests/DataCluster.EtcdNode.IntegrationTests/Api/S3WorkerSectionMtlsTests.cs` (4 сценария, `[Collection(EtcdNodeServicesCollection.Name)]`, `env.ApiEndpoint` = API node1, `TestPki.IssueCertificate` из `env.ApiCaPem/ApiCaKeyPem`):
+   - `S3WorkerCert_AllFiveOperations_Authorized_200Or400` — CN `s3worker` × 5 операций (200/400), own-only чистка ключей настроек и отметки.
+   - `ForeignCn_403_NoCert_401_UnknownSection_404_AndS3WorkerCrossSection403` — 4 чужих CN → 403 на всех 5 путях; без серта → 401; `s3worker` в `/api/admin-panel/*` и `/api/etcd/*` → 403; `/api/unknown/x` и `/api/s3worker/ping` → 404.
+   - `Live_ServerCert_AttributedContainer_ReceivesOwnCert_ChainToMainCa_Idempotent` — свой GUID-контейнер из `EtcdNodeServicesEnvironment.ProbeImage` в `env.NetworkName` с тремя метками атрибуции, polling до 30 с без фиксированного sleep, 200 ровно 4 поля, `ca_pem == env.ApiCaPem`, валидация на DNS-имя своего контейнера, идемпотентность, телеметрия `logs`/`inspect` ДО удаления, own-only чистка контейнера и точного ключа.
+   - `Live_ServerCert_UnknownInstance_503_Without404Or409` — 503 без PEM/секретов, ключ не создан.
+
+### Список файлов задачи
+- Создан/ведётся: `docs/superpowers/2026-12-20-datacluster-s3worker/stage-5/task6-integration.log`
+- Создан: `src/tests/DataCluster.EtcdNode.IntegrationTests/Api/S3WorkerSettingsEndpointTests.cs`
+- Создан: `src/tests/DataCluster.EtcdNode.IntegrationTests/Api/S3WorkerSectionMtlsTests.cs`
+
+### Непроверено (отложено до сигнала слота)
+- Компиляция обоих файлов и всей сборки (`dotnet build` не запускался; `TreatWarningsAsErrors=true`).
+- Красная фаза на базовом образе (`Failed: 8, Passed: 1, Skipped: 0, Total: 9`, `Expected: OK, Actual: NotFound`).
+- Зелёная фаза: сборка, `DataCluster.E2ePrepare` из этого worktree, `--no-build` прогон 9 сценариев (`Failed: 0, Passed: 9, Skipped: 0, Total: 9`).
+- Фактическое поведение живых сценариев (CN-авторизация, выдача серта атрибутированного контейнера, redaction), телеметрия и snapshot-diff зачистки по ids/vols/nets.
+- Доступность Docker daemon, `DOCKER_HOST`, registry `192.168.0.1:5000`, `api.nuget.org` и образа `owns3:dev` в этом worktree.
+
+Вне карты §3.1–§3.2 файлов не создавалось и не менялось; `memory.md`, `review.md` не трогались; коммит не делался; budgets не менялись.
+
+### Итог (промежуточный)
+Тесты записаны, красная фаза и прогоны отложены до сигнала слота; жду сигнал слота для продолжения того же задания.
+
+---
+
+## Шаг 3. Сигнал слота получен: подготовка образов и фазы прогонов
+
+Сигнал слота получен от `stage-5-lead`; `fix-contour-isolation-2` влит, HEAD `e7c82cb`, ветка `feat-s3worker-stage-5`. Классическая красная фаза Task 6 на базовом образе `datacluster/etcdnode:dev` более не применима: образы в тестах выбираются по тегу текущей ветки (`BranchImageTag.Current` → `feat-s3worker-stage-5`), базовый тег `:dev` не используется. Подтверждение красных фаз Implementations Tasks 2–5 из `/tmp/datacluster-stage5-checks/`:
+- `t2-red-build.log` — `error CS0246`/`CS0103` на отсутствующие `S3WorkerSettingsStore`, `S3WorkerSettingsKeys`, `S3WorkerValidationException`, `S3WorkerSettingItem`, `S3WorkerReadItem`;
+- `t3-red-build.log` — `error CS0246` на `S3WorkerHeartbeatHandler`, `S3WorkerServerCertHandler`, `S3WorkerSettingsHandler` (`t3-red-test.log`: фильтр не нашёл тесты в старой сборке);
+- `t4-red-build.log` — `error CS0246` на `S3WorkerSettingsHandler`;
+- `t5-red-test.log` — `Failed: 7, Passed: 0, Skipped: 0, Total: 7` (`Expected: OK {value: 200}, but found NotFound {value: 404}` на всех 5 маршрутах до регистрации);
+- зелёные фазы Tasks 2–5: `t2-green-test.log`, `t3-green-test.log`, `t4-green-test.log`, `t5-green-test.log`, `t5-regression-test.log` (юниты EtcdNode 698/698 по подтверждению лида).
+
+### 3.1. `DataCluster.E2ePrepare` из этого worktree
+
+Снимок Docker ДО прогонов: `/tmp/datacluster-stage5-checks/t6-snap-ids-before.txt`, `t6-snap-vols-before.txt`, `t6-snap-nets-before.txt`, `t6-before.txt`.
+
+Первая попытка (`/tmp/datacluster-stage5-checks/t6-e2eprepare-attempt1.log`, `EXIT=134`) упала на `dotnet publish` с `Access to the path '/Users/demakaev/.nuget/packages/microsoft.aspnetcore.app.runtime.linux-arm64/11.0.0' is denied. Operation not permitted` (запись в домашний кэш NuGet вне рабочей области запрещена). Обход через `/tmp` без правок репозитория и без изменения версий: `NUGET_PACKAGES=/tmp/datacluster-stage3-nuget-packages` + `NUGET_HTTP_CACHE_PATH`, `NUGET_PLUGINS_CACHE_PATH`, `NUGET_SCRATCH`, `DOCKER_CONFIG` в `/tmp/datacluster-stage5-checks/`, `DOCKER_HOST=unix:///Users/demakaev/.docker/run/docker.sock` при самой команде.
+
+Повтор (`/tmp/datacluster-stage5-checks/t6-e2eprepare.log`, `EXIT=0`): `[PHASE] e2e-prepare: done in 52 s — tests can be run`; пересобраны 3 образа под тегом `feat-s3worker-stage-5` (`datacluster/etcdnode`, `datacluster/startup-panel`, `datacluster/adminpanel`), publish на хосте, в образ только артефакты; service probe `192.168.0.1:5000/quay.io/coreos/etcd:v3.5.21` уже присутствует.
+
+### 3.2. Release-сборка (отдельная команда)
+
+`/tmp/datacluster-stage5-checks/t6-green-build.log`: `EXIT=0`, `Build succeeded.`, `0 Warning(s)`, `0 Error(s)` (оба новых файла скомпилированы в `DataCluster.EtcdNode.IntegrationTests.dll`).
+
+### 3.3. `--no-build` прогон 9 сценариев
+
+- Штатный фильтр плана `--filter "FullyQualifiedName~S3Worker"` (`/tmp/datacluster-stage5-checks/t6-green-test.log`, `EXIT=0`): `Failed: 0, Passed: 12, Skipped: 0, Total: 12, Duration: 18 s`. Фильтр совпал с 9 новыми сценариями + 3 существующими тестами, в именах которых есть `S3Worker` (список — `/tmp/datacluster-stage5-checks/t6-filter-list.log`): `AdminPanelWorkersEndpointTests.AdminPanelCert_GetWorkersS3Worker_200_StatusesAndObservedLeader`, `ApiSectionsTests.S3WorkerSection_Reserved_CnAuthorized_404`, `WorkerCountEndpointTests.AdminPanelCert_PutWorkersS3WorkerCount_200_WritesCountKey_Rmw` — все 3 тоже прошли, фейлов вне области этапа нет.
+- Уточнённый фильтр ровно на два новых класса `--filter "FullyQualifiedName~S3WorkerSettingsEndpointTests|FullyQualifiedName~S3WorkerSectionMtlsTests"` (`/tmp/datacluster-stage5-checks/t6-green-test-9.log`, `EXIT=0`): **`Failed: 0, Passed: 9, Skipped: 0, Total: 9, Duration: 8 s`**.
+- Падений не было, повторных прогонов после разбора логов не потребовалось; скипов нет; бюджетов/таймаутов тесты не меняли.
+
+### 3.4. Телеметрия и полная own-only зачистка
+
+Телеметрия своего GUID-контейнера снималась в teardown ДО удаления через host `DockerEngineFactory` (`GetContainerLogsAsync` + `InspectContainerAsync`) в `/tmp/datacluster-stage5-checks/t6-mtls-<guid>.log` и `.inspect.json` (два прогона сценария 8: `t6-mtls-dfd1384f773f.*`, `t6-mtls-55c19b3fa245.*`).
+
+Снимки Docker до/после: `t6-snap-ids-before.txt`, `t6-snap-vols-before.txt`, `t6-snap-nets-before.txt` / `t6-snap-ids-after.txt`, `t6-snap-vols-after.txt`, `t6-snap-nets-after.txt`. Итоговый журнал — `/tmp/datacluster-stage5-checks/t6-cleanup.log`:
+- `DIFF_ids_EXIT=0` (новых/удалённых контейнеров нет), `DIFF_vols_EXIT=0` (новых/удалённых томов нет), `DIFF_nets_EXIT=0` (собственных тестовых сетей не осталось).
+- Глобальные внешние дельты зафиксированы отдельно и НЕ трогались: `14f698abeda2` = системная сеть `bridge`, пересозданная Docker при `E2ePrepare` (`t6-new-network-inspect.log`); `25f9c7b604fd` исчезла без событий create/destroy в окне прогона (`t6-net-events-wide.log`) — внешнее состояние Docker Desktop.
+- `docker events` за время обоих прогонов (`t6-net-events.log`) подтверждает, что все созданные фикстурами сети (`etcdm-*`, `etcdn-svc-*`, `etcdn-*`) были удалены самими сценариями/фикстурами.
+
+### 4. Итог Task 6
+
+Ровно 9 сценариев (5 WAF+etcd, 4 живых mTLS) записаны в двух файлах по `stage-5/plan.md` §3.1/465–476, собраны с `0 Warning(s)`, `0 Error(s)` и passing `9/9` (`Failed: 0, Passed: 9, Skipped: 0, Total: 9`) на свежих образах ветки `feat-s3worker-stage-5`, пересобранных `DataCluster.E2ePrepare` из этого worktree. Полная own-only зачистка подтверждена snapshot-diff (`DIFF_ids_EXIT=0`, `DIFF_vols_EXIT=0`, `DIFF_nets_EXIT=0`), телеметрия снята ДО удаления. Фейлов вне области этапа нет. `memory.md`, `review.md` не трогались; коммит не делался; budgets не менялись; P/Invoke нет; скипов нет; правок вне карты §3.1–§3.2 нет.
+
+**Непроверенное:** классическая красная фаза на базовом образе `:dev` не воспроизводилась (неприменима из-за тегов по ветке); подтверждение красных фаз выполнено на уровне юнитов/маршрутов Tasks 2–5. Полная интеграционная серия этапа 5/7 (`121` тест) и финальные гейты Task 7 выполняются отдельно.
+
+### 5. Правки по ревью Task 6 (Низкая важность, `stage-5/review.md`)
+
+Выполнены того же субагентом, косметические, без изменения поведения тестов; тяжёлые прогоны не запускались:
+1. `src/tests/DataCluster.EtcdNode.IntegrationTests/Api/S3WorkerSettingsEndpointTests.cs` — удалён мёртвый хелпер `DecodeValue` (бывшие строки 32–34).
+2. `docs/superpowers/2026-12-20-datacluster-s3worker/stage-5/task6-integration.log:5` — шапка «Статус» приведена в соответствие с итогом `:97` (убраны «подготовительная часть» и «гейт слота: тяжёлые прогоны заняты этапом 12»).
+
+Больше ничего не менялось.

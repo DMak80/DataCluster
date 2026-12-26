@@ -50,7 +50,7 @@ public class NodeSupervisorOrphanCleanupTests
             return Task.FromResult(Result<IReadOnlyList<string>>.Success(
                 objects.Where(o => o.StartsWith(prefix, StringComparison.Ordinal)).ToList()));
         }
-        public Task<Result<IReadOnlyList<string>>> ListRunningNodeIdsAsync(CancellationToken ct)
+        public Task<Result<IReadOnlyList<string>>> ListRunningNodeIdsAsync(ushort installationId, CancellationToken ct)
             => Task.FromResult(Result<IReadOnlyList<string>>.Success((IReadOnlyList<string>)[OwnLiveName]));
         public Task<Result> StopSelfAsync(string nodeName, CancellationToken ct)
             => Task.FromResult(Result.Success());

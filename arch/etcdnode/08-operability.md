@@ -119,14 +119,15 @@ DR-выгрузки слепков — ключ `/etcd/snapshots` (панель�
 `admin-keys`, `admin-cluster-members`, `admin-cluster-alarms`,
 `admin-cluster-maintenance`, `password`, `discovery-nodes`; метка `code`
 — фактический код ответа обработчика (`200`/`400`/`409`/`503`).
-Дополнительно 8 операций воркеров: `admin-put-worker-count`,
+Дополнительно 9 операций воркеров: `admin-put-worker-count`,
 `admin-get-workers`, `admin-post-worker-server-cert`,
 `admin-get-worker-server-cert`, `s3worker-settings`,
-`s3worker-settings-read`, `s3worker-heartbeat`, `s3worker-server-cert`;
+`s3worker-settings-read`, `s3worker-settings-delete`,
+`s3worker-heartbeat`, `s3worker-server-cert`;
 метка `code` — фактический код ответа ([07-api.md](07-api.md) §2). Метки
 `admin-post-worker-server-cert`, `admin-get-worker-server-cert` и
-`s3worker-server-cert` учитывают по-контейнерные операции; набор имён меток
-не меняется, отдельная метка для `settings/delete` не вводится.
+`s3worker-server-cert` учитывают по-контейнерные операции; метка
+`s3worker-settings-delete` учитывает операцию удаления настроек воркера.
 `POST /api/etcd/stop` не учитывается.
 
 ## 5. Конфигурация из etcd и fail-fast

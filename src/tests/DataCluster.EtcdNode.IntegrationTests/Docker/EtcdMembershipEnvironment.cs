@@ -187,7 +187,7 @@ public sealed class EtcdMembershipEnvironment : IAsyncLifetime
     private static async Task EnsureEtcdNodeImageAsync(CancellationToken ct)
     {
         var psi = new System.Diagnostics.ProcessStartInfo("docker",
-            "image inspect datacluster/etcdnode:dev")
+            $"image inspect {BranchImageTag.Image("datacluster/etcdnode")}")
         {
             RedirectStandardOutput = true,
             RedirectStandardError = true,
@@ -196,7 +196,7 @@ public sealed class EtcdMembershipEnvironment : IAsyncLifetime
         await process.WaitForExitAsync(ct);
         if (process.ExitCode != 0)
             throw new ApplicationException(
-                "datacluster/etcdnode:dev image is missing — static assets are not prepared. "
+                $"{BranchImageTag.Image("datacluster/etcdnode")} image is missing — static assets are not prepared. "
                 + "Run: DOTNET_CLI_UI_LANGUAGE=en dotnet run --project src/tests/DataCluster.E2ePrepare -c Release");
     }
 

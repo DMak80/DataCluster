@@ -1,0 +1,25 @@
+=== grep logFile ===
+81:            logFile: StaticProcessLogPath("etcdnode-publish"));
+91:            logFile: StaticProcessLogPath("etcdnode-image"));
+112:            logFile: StaticProcessLogPath("startup-panel-publish"));
+122:            logFile: StaticProcessLogPath("startup-panel-image"));
+139:            logFile: StaticProcessLogPath("adminpanel-npm-ci"));
+145:            logFile: StaticProcessLogPath("adminpanel-npm-build"));
+155:            logFile: StaticProcessLogPath("adminpanel-publish"));
+165:            logFile: StaticProcessLogPath("adminpanel-image"));
+179:            logFile: StaticProcessLogPath("service-probe-inspect"));
+190:            logFile: StaticProcessLogPath("service-probe-pull"));
+196:        string? logFile = null)
+200:            await RunAsync(file, args, ct, timeout, logFile: logFile);
+225:        => $"/tmp/datacluster-e2e-static-process-{ProcessLogSuffix}-{step}.log";
+269:    /// наружу ApplicationException с хвостом вывода; полный вывод — в logFile
+276:        string? logFile = null)
+301:            await WriteLogAsync(logFile, output + error);
+318:            await WriteLogAsync(logFile, killed);
+326:    private static async Task WriteLogAsync(string? logFile, string output)
+328:        if (logFile is null)
+332:            await File.AppendAllTextAsync(logFile, output);
+=== artifacts tree ===
+/Users/demakaev/ZCodeProject/DataCluster/.worktrees/feat-s3worker-stage-12/artifacts
+/Users/demakaev/ZCodeProject/DataCluster/.worktrees/feat-s3worker-stage-12/artifacts/e2e
+/Users/demakaev/ZCodeProject/DataCluster/.worktrees/feat-s3worker-stage-12/artifacts/e2e/.prepare.lock

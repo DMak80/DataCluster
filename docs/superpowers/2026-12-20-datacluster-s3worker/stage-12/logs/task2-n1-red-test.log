@@ -1,0 +1,14 @@
+Test run for /Users/demakaev/ZCodeProject/DataCluster/.worktrees/feat-s3worker-stage-12/src/tests/DataCluster.AdminPanel.UnitTests/bin/Release/net11.0/DataCluster.AdminPanel.UnitTests.dll (.NETCoreApp,Version=v11.0)
+A total of 1 test files matched the specified pattern.
+[xUnit.net 00:00:00.50]     DataCluster.AdminPanel.UnitTests.WorkerManagementParserTests.ParseServerCert_RejectsGeneratedTrueWithoutUpdatedUnix [FAIL]
+  Failed DataCluster.AdminPanel.UnitTests.WorkerManagementParserTests.ParseServerCert_RejectsGeneratedTrueWithoutUpdatedUnix [13 ms]
+  Error Message:
+   Assert.Throws() Failure: No exception was thrown
+Expected: typeof(DataCluster.AdminPanel.Etcd.Api.Channel1ResponseFormatException)
+  Stack Trace:
+     at DataCluster.AdminPanel.UnitTests.WorkerManagementParserTests.ParseServerCert_RejectsGeneratedTrueWithoutUpdatedUnix() in /Users/demakaev/ZCodeProject/DataCluster/.worktrees/feat-s3worker-stage-12/src/tests/DataCluster.AdminPanel.UnitTests/WorkerManagementParserTests.cs:line 67
+   at System.Reflection.MethodBaseInvoker.InterpretedInvoke_Method(Object obj, IntPtr* args)
+   at System.Reflection.MethodBaseInvoker.InvokeWithNoArgs(Object obj, BindingFlags invokeAttr)
+
+Failed!  - Failed:     1, Passed:   168, Skipped:     0, Total:   169, Duration: 4 s - DataCluster.AdminPanel.UnitTests.dll (net11.0)
+EXIT=1

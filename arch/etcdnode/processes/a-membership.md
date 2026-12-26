@@ -144,12 +144,14 @@ A6 состав сошёлся (тик managed.Count == config.Nodes): CleanupOr
     /etcd/nodes/<n>/{state,placed_on}, /etcd/nodes/used/<name> и
     /workers/api_tls/servers/etcdnode/<name> (имя <name> из used по <n>,
     серт вместе с ключами ноды) для <n> без члена в member list и без
-    АКТИВНЫХ/ЗАПУЩЕННЫХ docker-объектов (Plain: running-контейнеры; Swarm:
-    running-таски; stopped/exited и одни тома не защищают ключи и серт); при
-    отказе добавления tombstone REMOVING (keepTombstone:true) сохраняет
-    все три ключа и серт узла до успешного нового члена; фаза cleanup-orphans;
-    остановленные/неактивные managed-объекты и сервисы без running-таска
-    удаляются с атрибутированными томами (etcdnode=member) в B3/замене
+    АКТИВНЫХ/ЗАПУЩЕННЫХ docker-объектов СВОЕГО installation ID
+    (ListRunningNodeIdsAsync(installationId): Plain — running-контейнеры;
+    Swarm — running-таски; чужой <i> не защищает ключи и серт; stopped/exited
+    и одни тома не защищают ключи и серт); при отказе добавления tombstone
+    REMOVING (keepTombstone:true) сохраняет все три ключа и серт узла до
+    успешного нового члена; фаза cleanup-orphans; остановленные/неактивные
+    managed-объекты и сервисы без running-таска удаляются с атрибутированными
+    томами (etcdnode=member) в B3/замене
 ```
 
 Идемпотентность: каждый шаг сверяет факт (member в списке? контейнер жив?

@@ -19,7 +19,9 @@ namespace DataCluster.AdminPanel.IntegrationTests;
 /// <summary>
 /// In-process HTTPS-агент EtcdNode: проверяет клиентский серт панели по CA,
 /// отдаёт /healthz, открытый /api/discovery/nodes и защищённые /api/admin-panel/*
-/// (keys/cluster/config).
+/// (keys/cluster/config, а также 4 маршрута канала 1
+/// /api/admin-panel/workers/{type}*: PUT .../count, GET .../workers/{type},
+/// POST/GET .../server-cert).
 /// </summary>
 public sealed class FakeEtcdNodeAgent : IAsyncDisposable
 {
@@ -152,6 +154,37 @@ public sealed class FakeEtcdNodeAgent : IAsyncDisposable
             adminPanel.LastConfigBody = await reader.ReadToEndAsync();
             return Results.StatusCode(adminPanel.ConfigPutStatus);
         });
+        app.MapPut("/api/admin-panel/workers/{type}/count", async (HttpContext context, string type) =>
+        {
+            if (context.Connection.ClientCertificate is null)
+                return Results.StatusCode(StatusCodes.Status401Unauthorized);
+            adminPanel.WorkerRoutes.Add($"PUT /api/admin-panel/workers/{type}/count");
+            using var reader = new StreamReader(context.Request.Body);
+            var body = await reader.ReadToEndAsync();
+            adminPanel.WorkerCountBodies.Add(body);
+            if (adminPanel.CountPutStatus != StatusCodes.Status200OK)
+                return Results.StatusCode(adminPanel.CountPutStatus);
+            try
+            {
+                using var doc = JsonDocument.Parse(body);
+                var count = doc.RootElement.GetProperty("count").GetInt64();
+                return Results.Text($$"""{"type":"{{type}}","count":{{count}}}""",
+                    "application/json", Encoding.UTF8, StatusCodes.Status200OK);
+            }
+            catch (Exception e) when (e is JsonException or KeyNotFoundException or InvalidOperationException)
+            {
+                return Results.StatusCode(StatusCodes.Status400BadRequest);
+            }
+        });
+        app.MapGet("/api/admin-panel/workers/{type}", (HttpContext context, string type) =>
+            WorkerRoute(context, adminPanel, $"GET /api/admin-panel/workers/{type}",
+                adminPanel.WorkersJson, adminPanel.WorkersStatus));
+        app.MapPost("/api/admin-panel/workers/{type}/server-cert", (HttpContext context, string type) =>
+            WorkerRoute(context, adminPanel, $"POST /api/admin-panel/workers/{type}/server-cert",
+                adminPanel.ServerCertPostJson, adminPanel.ServerCertStatus));
+        app.MapGet("/api/admin-panel/workers/{type}/server-cert", (HttpContext context, string type) =>
+            WorkerRoute(context, adminPanel, $"GET /api/admin-panel/workers/{type}/server-cert",
+                adminPanel.ServerCertGetJson, adminPanel.ServerCertStatus));
 
         await app.StartAsync();
         var address = app.Services.GetRequiredService<IServer>()
@@ -165,6 +198,15 @@ public sealed class FakeEtcdNodeAgent : IAsyncDisposable
         if (context.Connection.ClientCertificate is null)
             return Results.StatusCode(StatusCodes.Status401Unauthorized);
         adminPanel.Routes.Add(route);
+        return Results.Text(json, "application/json", Encoding.UTF8, status);
+    }
+
+    private static IResult WorkerRoute(
+        HttpContext context, FakeAdminPanelBackend adminPanel, string route, string json, int status)
+    {
+        if (context.Connection.ClientCertificate is null)
+            return Results.StatusCode(StatusCodes.Status401Unauthorized);
+        adminPanel.WorkerRoutes.Add(route);
         return Results.Text(json, "application/json", Encoding.UTF8, status);
     }
 

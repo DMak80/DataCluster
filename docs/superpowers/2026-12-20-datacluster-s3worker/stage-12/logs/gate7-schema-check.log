@@ -1,0 +1,120 @@
+=== StartupParameters.cs ===
+using System.Text.Json.Serialization;
+
+using DataCluster.StartupPanel.Core.Docker;
+
+namespace DataCluster.StartupPanel.Core;
+
+/// <summary>Параметры старта из формы оператора (arch/startup-panel/03-startup-process.md):
+/// сеть контура, N managed-узлов (1..7), режим TLS, docker-подключение
+/// (<see cref="DockerSettings"/> — arch/startup-panel/02-api.md §2.1). Остальное —
+/// фиксированные дефолты канона (<see cref="StartupDefaults"/>) и в форму не входят.</summary>
+public sealed class StartupParameters
+{
+    /// <summary>Имя единой docker-сети контура (панель создаёт её сама).</summary>
+    public string Network { get; set; } = "datacluster-contour";
+
+    /// <summary>Число managed-узлов etcd-node-&lt;i&gt;-&lt;n&gt; (стартом контура: 1..7 —
+    /// решение по N=0 «режим наблюдения»: он стартом не является).</summary>
+    public int NodeCount { get; set; } = 3;
+
+    /// <summary>Пароль панели: только память панели; открытое значение —
+    /// settings.json ZIP; в логи и detail не пишется.</summary>
+    public string Password { get; set; } = string.Empty;
+
+    /// <summary>Пароль etcd (root) — задаёт оператор; только память панели;
+    /// открытое значение — settings.json ZIP; в логи, detail и env не пишется
+    /// (arch/startup-panel/02-api.md §2, 04-tls-zip.md §2).</summary>
+    public string EtcdPassword { get; set; } = string.Empty;
+
+    /// <summary>Режим TLS: генерация пакета панелью или импортированный ZIP.</summary>
+    [JsonConverter(typeof(JsonStringEnumConverter))]
+    public StartupTlsMode TlsMode { get; set; } = StartupTlsMode.Generate;
+
+    /// <summary>Docker-подключение панели (endpoint/TLS/SSH —
+    /// arch/startup-panel/02-api.md §2.1): им пользуются /api/check и весь прогон старта.</summary>
+    public DockerSettings Docker { get; set; } = new();
+
+    /// <summary>Валидация формы (arch/startup-panel/02-api.md §2):
+    /// имя сети непустое, N 1..7, docker-подключение. Текст ошибки — для `detail`/HTTP 400.</summary>
+    public string? Validate()
+    {
+        if (string.IsNullOrWhiteSpace(Network))
+            return "Имя сети контура не задано";
+        if (NodeCount is < 1 or > 7)
+            return "Число managed-узлов должно быть от 1 до 7";
+        return Docker.Validate();
+    }
+}
+
+/// <summary>Режим TLS пакета (arch/startup-panel/04-tls-zip.md).</summary>
+public enum StartupTlsMode
+{
+    /// <summary>Пакет генерируется панелью при старте.</summary>
+    Generate,
+
+    /// <summary>Пакет импортирован ZIP-архивом (серты уже в памяти).</summary>
+    Import,
+}
+=== 02-api.md §2 ===
+
+## 2. Endpoints
+
+| Endpoint | Метод | Назначение | Успех | Ошибки |
+|---|---|---|---|---|
+| `/api/startup` | GET | текущие параметры формы (включая `password`, `etcdPassword` — вход без эха, хранится только в памяти — и docker-подключение §2.1) плюс `tlsPresent` (есть ли TLS-пакет в памяти панели) | 200 `StartupParameters` + `tlsPresent` | — |
+| `/api/startup` | PUT | заменить параметры (валидация: сеть непустая, N 1..7, docker-подключение §2.1; пустой `password` и пустой `etcdPassword` допускаются) | 200 сохранённые | 400 |
+| `/api/state` | GET | состояние прогона + доска шагов (§3) | 200 `RunStateDto` | — |
+| `/api/start` | POST | запустить прогон старта ([03-startup-process.md](03-startup-process.md)) | 202 `RunStateDto` (прогон `Running`) | 409 — прогон уже идёт; 400 — параметры невалидны |
+| `/api/stop` | POST | self-stop контейнера панели (ответ уходит ДО останова) | 200 (останов запущен) | 409/409-текст — запуск не в контейнере: сообщение об ошибке, действий нет |
+| `/api/export` | GET | ZIP настроек + сертов ([04-tls-zip.md](04-tls-zip.md)) | 200 `application/zip` (`Content-Disposition: attachment`) | 400 — экспорт нечего выгружать |
+| `/api/import` | POST | multipart ZIP (поле `file`) | 200 — импортированные параметры и режим TLS | 400 — битый ZIP/невалидные настройки/серты |
+| `/api/images` | GET | список образов контура (`datacluster/etcdnode:dev` и `datacluster/adminpanel:dev`) | 200 `[{image, origin}]` | — |
+| `/api/check` | POST | проверка docker-соединения и образов по параметрам подключения из тела (`§2.1`): ping демона, версия/архитектура демона (`GET /version`), `ImageExistsAsync` образа списка | 200 `{docker:{ok, error?, version?, architecture?}, images:[{image, origin, present, error?}]}` | 400 — параметры подключения невалидны (endpoint/TLS) |
+
+Поле `password` (`StartupParameters`) — ввод без эха, хранится только в
+памяти панели. `PUT /api/startup` не требует непустого пароля; при старте
+нового контура пустой пароль делает шаг `tls-settings` неуспешным
+([03-startup-process.md](03-startup-process.md)); при `already-running`
+пароль не используется и не валидируется. Пароль не попадает в `detail`
+шагов и логи. Хэш создаётся в `tls-settings` по контракту
+[../etcdnode/00-etcd-contract.md](../etcdnode/00-etcd-contract.md) §7.
+Пароль etcd (`etcdPassword`) — второй обязательный для нового контура
+пароль: используется шагом `etcd-password`
+([03-startup-process.md](03-startup-process.md) §3); в `detail` шагов и
+логи не попадает; при `already-running` не используется и не валидируется.
+
+`POST /api/stop` вне контейнера панели (нет имени/hostname своего
+контейнера в окружении) — HTTP 409 с сообщением «панель запущена вне
+docker — self-stop недоступен»; действий нет.
+
+=== compose ===
+# Панель старта DataCluster (arch/startup-panel/05-deployment.md §2).
+#
+# Сборка образа (локальный datacluster/startup-panel:dev, в registry НЕ класть):
+#   DOTNET_CLI_UI_LANGUAGE=en dotnet publish src/DataCluster.StartupPanel.Api/DataCluster.StartupPanel.Api.csproj \
+#     -c Release -r linux-arm64 --self-contained -o artifacts/e2e/startup-panel
+#   docker build -f docker/startup-panel/Dockerfile \
+#     --build-arg STARTUP_PANEL_PUBLISH_DIR=artifacts/e2e/startup-panel \
+#     -t datacluster/startup-panel:dev .
+# (тот же publish+build выполняет src/tests/DataCluster.E2ePrepare)
+#
+# Подъём: docker compose -f deploy/startup-panel/docker-compose.yml up -d
+# Панель: http://127.0.0.1:5080 (без логина). Сеть ДЦ панель создаёт сама —
+# в compose её НЕТ; restart-политики НЕТ — self-stop должен удерживаться.
+
+services:
+  startup-panel:
+    container_name: startup-panel
+    image: datacluster/startup-panel:dev
+    ports:
+      - "127.0.0.1:5080:8080"
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"

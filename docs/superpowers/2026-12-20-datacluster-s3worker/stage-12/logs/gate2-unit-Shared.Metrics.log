@@ -1,0 +1,7 @@
+[PHASE] gate2 unit Shared.Metrics start 2026-12-26T16:29:11Z
+Test run for /Users/demakaev/ZCodeProject/DataCluster/src/tests/DataCluster.Shared.Metrics.UnitTests/bin/Release/net11.0/DataCluster.Shared.Metrics.UnitTests.dll (.NETCoreApp,Version=v11.0)
+A total of 1 test files matched the specified pattern.
+
+Passed!  - Failed:     0, Passed:    28, Skipped:     0, Total:    28, Duration: 192 ms - DataCluster.Shared.Metrics.UnitTests.dll (net11.0)
+EXIT=0
+[PHASE] gate2 unit Shared.Metrics end 2026-12-26T16:29:13Z

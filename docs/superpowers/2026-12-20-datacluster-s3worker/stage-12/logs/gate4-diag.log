@@ -1,0 +1,48 @@
+=== Program.cs RunAsync ===
+    /// (успех и таймаут — единый журнал). Оба потока читаются ПАРАЛЛЕЛЬНО и
+    /// БЕЗ токена бюджета: при kill пайпы закрываются, чтения завершаются
+    /// сами, накопленный вывод доступен.</summary>
+    private static async Task RunAsync(
+        string file, string[] args, CancellationToken ct, TimeSpan timeout,
+        IReadOnlyDictionary<string, string>? env = null,
+        string? logFile = null)
+    {
+        var psi = new ProcessStartInfo(file)
+        {
+            UseShellExecute = false,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+            CreateNoWindow = true,
+        };
+        foreach (var arg in args)
+            psi.ArgumentList.Add(arg);
+        if (env is not null)
+            foreach (var (key, value) in env)
+                psi.EnvironmentVariables[key] = value;
+        using var process = new Process { StartInfo = psi };
+        process.Start();
+        using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        timeoutCts.CancelAfter(timeout);
+        var outTask = process.StandardOutput.ReadToEndAsync();
+        var errTask = process.StandardError.ReadToEndAsync();
+        try
+        {
+            await process.WaitForExitAsync(timeoutCts.Token);
+            var output = await outTask;
+            var error = await errTask;
+            await WriteLogAsync(logFile, output + error);
+            if (process.ExitCode != 0)
+                throw new ApplicationException(
+                    $"{file} {string.Join(' ', args)} → {process.ExitCode}: {error.Trim()}");
+        }
+        catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+        {
+            try
+            {
+                process.Kill(entireProcessTree: true);
+            }
+            catch
+            {
+                // процесс мог уже выйти
+            }
+=== artifacts/e2e ===

@@ -140,7 +140,7 @@ public sealed class StopRepairLiveTests(EtcdNodeLiveLeaderEnvironment env)
                 $"new container {r.Name} must not publish host ports (NetworkSettings.Ports)");
             r.RestartPolicy.Should().BeOneOf(new[] { "", "no" },
                 $"new container {r.Name} must have no docker restart policy");
-            r.ForeignVolumesIntact.Should().BeTrue("foreign/unattributed volumes must not be touched");
+            r.ForeignVolumesIntact.Should().BeTrue("foreign/unattributed volumes of this installation must not be touched");
 
             // Записи состояния/реестра по прямым ключам + отсутствие tombstone/used старого.
             var stateKv = await env.GetAsync(EtcdDomainKeys.StateKey(r.NodeId));
@@ -322,8 +322,10 @@ public sealed class StopRepairLiveTests(EtcdNodeLiveLeaderEnvironment env)
            || message.Contains("No such container", StringComparison.OrdinalIgnoreCase)
            || message.Contains("No such volume", StringComparison.OrdinalIgnoreCase);
 
+    // Только тома своего installationId: чужой контур на хосте не попадает в снимок.
     private static async Task<IReadOnlyList<string>> VolumeNamesAsync(EtcdNodeLiveLeaderEnvironment env)
-        => (await env.DockerCliAsync("volume ls --format \"{{.Name}}\""))
+        => (await env.DockerCliAsync(
+            $"volume ls --filter name=etcd-node-{env.InstallationIdHex}- --format \"{{{{.Name}}}}\""))
             .Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
 
     // docker volume inspect --format "{{.CreatedAt}}" → "YYYY-MM-DD HH:mm:ss.fff +0000 UTC".

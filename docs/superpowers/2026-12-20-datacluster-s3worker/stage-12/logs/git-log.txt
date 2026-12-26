@@ -1,0 +1,95 @@
+cb9f6bd Мерж этапа 4: серверные серты воркеров
+5c8f4ba Этап 4: финальная запись журнала лида
+7d643ce Этап 4: уточнение канона двух txn-путей и перечня метрик API
+34989cf Этап 4: устойчивый discovery API-портов в живых тестах сертов
+2dbb1e0 Слияние feat-s3worker в этап 4 (канон енумов и маршруты панели)
+ee898d7 Этап 4: EtcdNode — по-контейнерные серверные серты воркеров
+0b13473 Мерж этапа 3: ветка тип+количество и выравнивание
+8b1722e Этап 3: финальный журнал гейтов
+a018286 Этап 3: приведение тестового фейка ListNodeObjectsAsync к сигнатуре после мержа
+5375d15 Merge branch 'feat-s3worker' into feat-s3worker-stage-3
+d70621f Этап 3: EtcdNode — ветка «тип + количество» и выравнивание воркеров
+e6accbd Мерж фикса: динамический порт админ-панели в тестах
+28bb396 Мерж фикса: изоляция контуров по installationId
+2424bdc Динамический host-порт управляемых сервисов: опциональный ports/<i>/host и write-once фиксация факта
+04bcb0c Изоляция контуров EtcdNode по installationId
+f02fe2d Мерж этапа 2: общая координация воркеров
+e8f91bf Спека: маршрутизацию выпуска серта к лидеру etcd выполняет агент EtcdNode, не воркер
+7231448 Этап 2: EtcdNode — общая координация воркеров
+bfd55f9 Спека: EtcdNode выпускает серверный серт воркера по запросу атомарно
+b246540 Слияние main в feat-s3worker после этапа 7
+src/DataCluster.EtcdNode.App/Api/Operations/AdminPanelWorkersHandler.cs:14:// Ответ GET /api/admin-panel/workers/{type} (07-api.md §2):
+src/DataCluster.EtcdNode.App/Api/Operations/WorkerServerCertHandler.cs:7:public sealed class WorkerServerCertUnknownTypeException(string message) : Exception(message);
+src/DataCluster.EtcdNode.App/Api/Operations/WorkerServerCertHandler.cs:8:public sealed class WorkerServerCertNotLeaderException(string message) : Exception(message);
+src/DataCluster.EtcdNode.App/Api/Operations/WorkerServerCertHandler.cs:10:public sealed record WorkerServerCertItemResponse(
+src/DataCluster.EtcdNode.App/Api/Operations/WorkerServerCertHandler.cs:16:public sealed record WorkerServerCertResponse(
+src/DataCluster.EtcdNode.App/Api/Operations/WorkerServerCertHandler.cs:19:    [property: JsonPropertyName("items")] IReadOnlyList<WorkerServerCertItemResponse> Items);
+src/DataCluster.EtcdNode.App/Api/Operations/WorkerServerCertHandler.cs:21:/// <summary>Панельные операции POST/GET .../server-cert
+src/DataCluster.EtcdNode.App/Api/Operations/WorkerServerCertHandler.cs:22:/// (arch/etcdnode/07-api.md §2, processes/k-worker-server-cert.md §1–§3):
+src/DataCluster.EtcdNode.App/Api/Operations/WorkerServerCertHandler.cs:25:public sealed class WorkerServerCertHandler(
+src/DataCluster.EtcdNode.App/Api/Operations/WorkerServerCertHandler.cs:26:    WorkerServerCertIssuer issuer,
+src/DataCluster.EtcdNode.App/Api/Operations/WorkerServerCertHandler.cs:30:    public async Task<Result<WorkerServerCertResponse>> GenerateAsync(string type, CancellationToken ct)
+src/DataCluster.EtcdNode.App/Api/Operations/WorkerServerCertHandler.cs:33:            return Result<WorkerServerCertResponse>.Failed(
+src/DataCluster.EtcdNode.App/Api/Operations/WorkerServerCertHandler.cs:34:                new WorkerServerCertUnknownTypeException($"неизвестный тип воркера: {type}"));
+src/DataCluster.EtcdNode.App/Api/Operations/WorkerServerCertHandler.cs:36:            return Result<WorkerServerCertResponse>.Failed(
+src/DataCluster.EtcdNode.App/Api/Operations/WorkerServerCertHandler.cs:37:                new WorkerServerCertNotLeaderException("генерацию выполняет только лидер под /etcd/leader"));
+src/DataCluster.EtcdNode.App/Api/Operations/WorkerServerCertHandler.cs:41:    public async Task<Result<WorkerServerCertResponse>> GetAsync(string type, CancellationToken ct)
+src/DataCluster.EtcdNode.App/Api/Operations/WorkerServerCertHandler.cs:44:            return Result<WorkerServerCertResponse>.Failed(
+src/DataCluster.EtcdNode.App/Api/Operations/WorkerServerCertHandler.cs:45:                new WorkerServerCertUnknownTypeException($"неизвестный тип воркера: {type}"));
+src/DataCluster.EtcdNode.App/Api/Operations/WorkerServerCertHandler.cs:52:    private static async Task<Result<WorkerServerCertResponse>> MapAsync(
+src/DataCluster.EtcdNode.App/Api/Operations/WorkerServerCertHandler.cs:53:        Task<Result<WorkerServerCertBatch>> pending)
+src/DataCluster.EtcdNode.App/Api/Operations/WorkerServerCertHandler.cs:57:            return Result<WorkerServerCertResponse>.Failed(batch.Error!);
+src/DataCluster.EtcdNode.App/Api/Operations/WorkerServerCertHandler.cs:59:            .Select(i => new WorkerServerCertItemResponse(i.Instance, i.Generated, i.UpdatedUnix))
+src/DataCluster.EtcdNode.App/Api/Operations/WorkerServerCertHandler.cs:61:        return Result<WorkerServerCertResponse>.Success(
+src/DataCluster.EtcdNode.App/Api/Operations/WorkerServerCertHandler.cs:62:            new WorkerServerCertResponse(batch.Value.Type, batch.Value.Generated, items));
+src/DataCluster.EtcdNode.App/Api/Operations/WorkerCountHandler.cs:11:// Тело ответа PUT /api/admin-panel/workers/{type}/count
+src/DataCluster.EtcdNode.App/Api/Operations/WorkerCountHandler.cs:13:public sealed record WorkerCountResponse(
+src/DataCluster.EtcdNode.App/Api/Operations/WorkerCountHandler.cs:18:public sealed class WorkerCountValidationException(string message) : Exception(message);
+src/DataCluster.EtcdNode.App/Api/Operations/WorkerCountHandler.cs:20:/// <summary>PUT /api/admin-panel/workers/{type}/count (arch/etcdnode/07-api.md §2,
+src/DataCluster.EtcdNode.App/Api/Operations/WorkerCountHandler.cs:27:public sealed class WorkerCountHandler(
+src/DataCluster.EtcdNode.App/Api/Operations/WorkerCountHandler.cs:31:    public async Task<Result<WorkerCountResponse>> HandleAsync(
+src/DataCluster.EtcdNode.App/Api/Operations/WorkerCountHandler.cs:35:            return Result<WorkerCountResponse>.Failed(new UnknownWorkerTypeException(type));
+src/DataCluster.EtcdNode.App/Api/Operations/WorkerCountHandler.cs:46:                return Result<WorkerCountResponse>.Failed(new WorkerCountValidationException(
+src/DataCluster.EtcdNode.App/Api/Operations/WorkerCountHandler.cs:51:            return Result<WorkerCountResponse>.Failed(new WorkerCountValidationException(e.Message));
+src/DataCluster.EtcdNode.App/Api/Operations/WorkerCountHandler.cs:60:                return Result<WorkerCountResponse>.Failed(mapped.Error switch
+src/DataCluster.EtcdNode.App/Api/Operations/WorkerCountHandler.cs:62:                    EtcdConfigValidationException e => new WorkerCountValidationException(e.Message),
+src/DataCluster.EtcdNode.App/Api/Operations/WorkerCountHandler.cs:65:            return Result<WorkerCountResponse>.Success(new WorkerCountResponse(type, count));
+src/DataCluster.EtcdNode.App/Api/Operations/WorkerCountHandler.cs:68:        var key = WorkerCountKeys.CountKey(type);
+src/DataCluster.EtcdNode.App/Api/Operations/WorkerCountHandler.cs:82:            return Result<WorkerCountResponse>.Failed(last.Error!);
+src/DataCluster.EtcdNode.App/Api/Operations/WorkerCountHandler.cs:92:            return Result<WorkerCountResponse>.Failed(leader.Error!);
+src/DataCluster.EtcdNode.App/Api/Operations/WorkerCountHandler.cs:95:            return Result<WorkerCountResponse>.Failed(written.Error!);
+src/DataCluster.EtcdNode.App/Api/Operations/WorkerCountHandler.cs:97:            ? Result<WorkerCountResponse>.Success(new WorkerCountResponse(type, count))
+src/DataCluster.EtcdNode.App/Api/Operations/WorkerCountHandler.cs:98:            : Result<WorkerCountResponse>.Failed(new ApplicationException(
+src/DataCluster.EtcdNode.App/Api/ApiModule.cs:18:// PUT /api/admin-panel/workers/{type}/count,
+src/DataCluster.EtcdNode.App/Api/ApiModule.cs:19:// GET /api/admin-panel/workers/{type},
+src/DataCluster.EtcdNode.App/Api/ApiModule.cs:20:// POST/GET /api/admin-panel/workers/{type}/server-cert.
+src/DataCluster.EtcdNode.App/Api/ApiModule.cs:25:// admin-post-worker-server-cert, admin-get-worker-server-cert, password,
+src/DataCluster.EtcdNode.App/Api/ApiModule.cs:192:        // PUT /api/admin-panel/workers/{type}/count — задать желаемое число
+src/DataCluster.EtcdNode.App/Api/ApiModule.cs:195:        endpoints.MapPut("/api/admin-panel/workers/{type}/count", async (
+src/DataCluster.EtcdNode.App/Api/ApiModule.cs:200:            var handler = context.RequestServices.GetRequiredService<WorkerCountHandler>();
+src/DataCluster.EtcdNode.App/Api/ApiModule.cs:206:                    WorkerCountValidationException => Results.Problem(
+src/DataCluster.EtcdNode.App/Api/ApiModule.cs:223:        // GET /api/admin-panel/workers/{type} — адреса, статусы и наблюдаемый
+src/DataCluster.EtcdNode.App/Api/ApiModule.cs:226:        endpoints.MapGet("/api/admin-panel/workers/{type}", async (
+src/DataCluster.EtcdNode.App/Api/ApiModule.cs:244:        // POST /api/admin-panel/workers/{type}/server-cert — идемпотентный
+src/DataCluster.EtcdNode.App/Api/ApiModule.cs:246:        // (07-api.md §2, k-worker-server-cert.md §1–§3): 200 / 404 (неизвестный
+src/DataCluster.EtcdNode.App/Api/ApiModule.cs:248:        // admin-post-worker-server-cert с фактическим кодом.
+src/DataCluster.EtcdNode.App/Api/ApiModule.cs:249:        endpoints.MapPost("/api/admin-panel/workers/{type}/server-cert", async (
+src/DataCluster.EtcdNode.App/Api/ApiModule.cs:250:            string type, [FromServices] WorkerServerCertHandler handler, CancellationToken ct) =>
+src/DataCluster.EtcdNode.App/Api/ApiModule.cs:257:                    WorkerServerCertUnknownTypeException => Results.Problem(
+src/DataCluster.EtcdNode.App/Api/ApiModule.cs:266:            metrics.Track("admin-post-worker-server-cert", GetStatusCode(response));
+src/DataCluster.EtcdNode.App/Api/ApiModule.cs:270:        // GET /api/admin-panel/workers/{type}/server-cert — проверка наличия
+src/DataCluster.EtcdNode.App/Api/ApiModule.cs:272:        // k-worker-server-cert.md §2): 200 / 404 (неизвестный тип) / 503
+src/DataCluster.EtcdNode.App/Api/ApiModule.cs:273:        // (ошибка etcd/docker); метрика admin-get-worker-server-cert с
+src/DataCluster.EtcdNode.App/Api/ApiModule.cs:275:        endpoints.MapGet("/api/admin-panel/workers/{type}/server-cert", async (
+src/DataCluster.EtcdNode.App/Api/ApiModule.cs:276:            string type, [FromServices] WorkerServerCertHandler handler, CancellationToken ct) =>
+src/DataCluster.EtcdNode.App/Api/ApiModule.cs:283:                    WorkerServerCertUnknownTypeException => Results.Problem(
+src/DataCluster.EtcdNode.App/Api/ApiModule.cs:292:            metrics.Track("admin-get-worker-server-cert", GetStatusCode(response));
+src/DataCluster.EtcdNode.App/Api/EtcdApiMetrics.cs:13:    // операция этапа 3: admin-put-worker-count (PUT /api/admin-panel/workers/{type}/count).
+src/DataCluster.EtcdNode.App/Api/EtcdApiMetrics.cs:14:    // операции этапа 4: admin-post-worker-server-cert, admin-get-worker-server-cert
+src/DataCluster.EtcdNode.App/Api/EtcdApiMetrics.cs:15:    // (POST/GET /api/admin-panel/workers/{type}/server-cert).
+src/DataCluster.EtcdNode.App/Program.cs:259:// Процесс K (arch/etcdnode/processes/k-worker-server-cert.md §1–§3):
+src/DataCluster.EtcdNode.App/Program.cs:276:builder.Services.AddSingleton(sp => new WorkerServerCertIssuer(
+src/DataCluster.EtcdNode.App/Program.cs:280:    sp.GetRequiredService<ILoggerFactory>().CreateLogger<WorkerServerCertIssuer>()));
+src/DataCluster.EtcdNode.App/Program.cs:281:builder.Services.AddSingleton(sp => new WorkerServerCertHandler(
+src/DataCluster.EtcdNode.App/Program.cs:282:    sp.GetRequiredService<WorkerServerCertIssuer>(),
+src/DataCluster.EtcdNode.App/Program.cs:334:builder.Services.AddSingleton(sp => new WorkerCountHandler(

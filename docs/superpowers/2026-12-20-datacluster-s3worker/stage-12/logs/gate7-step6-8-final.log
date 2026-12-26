@@ -1,0 +1,39 @@
+[PHASE] gate7 step6-8 start 2026-12-26T16:45:13Z
+network=datacluster-contour-2dff1b41
+=== repeat start ===
+{"run":"Running","startedAt":1798303513,"finishedAt":null,"lastError":null,"contourAlive":false,"steps":[{"id":"docker-check","title":"Проверка docker и образа","state":"Pending","detail":""},{"id":"already-running","title":"Проверка «уже запущено»","state":"Pending","detail":""},{"id":"cleanup-repeat","title":"Очистка при повторе","state":"Pending","detail":""},{"id":"network","title":"Создание сети контура","state":"Pending","detail":""},{"id":"tls-settings","title":"TLS и настройки seed","state":"Pending","detail":""},{"id":"seed-create","title":"Создание seed-контейнера","state":"Pending","detail":""},{"id":"etcd-password","title":"Передача пароля etcd","state":"Pending","detail":""},{"id":"etcd-init","title":"Инициализация etcd","state":"Pending","detail":""},{"id":"managed-nodes","title":"Доводка managed-узлов","state":"Pending","detail":""},{"id":"panel-ready","title":"Готовность adminpanel","state":"Pending","detail":""},{"id":"seed-exit","title":"Вывод seed","state":"Pending","detail":""},{"id":"seed-remove","title":"Удаление seed-контейнера","state":"Pending","detail":""},{"id":"verify","title":"Проверка контура","state":"Pending","detail":""}]}
+HTTP=202
+COMPLETED after 2 polls
+run Completed alive True
+already-running Ok Контур уже запущен — действий не требуется
+verify Pending 
+=== export ===
+
+HTTP=200
+/tmp/datacluster-s12-2dff1b41.zip: Zip archive data, at least v2.0 to extract, compression method=deflate
+=== stop ===
+{"stopping":true}
+HTTP=200
+=== telemetry before cleanup ===
+adminpanel-5de4 Up About a minute (healthy)
+etcd-node-5de4-51362e96bb6ef5ad Up About a minute
+etcd-node-5de4-1ec571c528ae80a1 Up About a minute
+etcd-node-5de4-29e2d4587e06bc14 Up About a minute
+startup-panel Up About a minute
+datacluster-contour-2dff1b41
+startup-panel_default
+=== own-only cleanup ===
+adminpanel-5de4
+etcd-node-5de4-51362e96bb6ef5ad
+etcd-node-5de4-1ec571c528ae80a1
+etcd-node-5de4-29e2d4587e06bc14
+datacluster-contour-2dff1b41
+time="2026-12-26T19:45:16+03:00" level=warning msg="jobs of project \"startup-panel\" not removed: the engine's jobs extension is enabled but not ready: write unix ->/Users/demakaev/.docker/run/docker.sock: write: broken pipe"
+ Container startup-panel Stopping 
+ Container startup-panel Stopped 
+ Container startup-panel Removing 
+ Container startup-panel Removed 
+ Network startup-panel_default Removing 
+ Network startup-panel_default Removed 
+=== remaining ===
+[PHASE] gate7 step6-8 end 2026-12-26T16:45:19Z

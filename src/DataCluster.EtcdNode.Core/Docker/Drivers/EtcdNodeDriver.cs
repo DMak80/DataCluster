@@ -65,10 +65,10 @@ public interface IEtcdNodeDriver : IContainerSelfStop
     Task<Result<IReadOnlyList<string>>> ListNodeObjectsAsync(ushort installationId, CancellationToken ct);
 
     // Идентификаторы <n> ТОЛЬКО активных/запущенных managed-объектов
-    // (Plain: running-контейнеры; Swarm: сервисы с running-таском):
+    // своего installation ID (Plain: running-контейнеры; Swarm: сервисы с running-таском):
     // защита ключей /etcd/nodes/<n>/{state,placed_on} и /etcd/nodes/used/<name>
     // при очистке (arch/etcdnode/processes/a-membership.md A6).
-    Task<Result<IReadOnlyList<string>>> ListRunningNodeIdsAsync(CancellationToken ct);
+    Task<Result<IReadOnlyList<string>>> ListRunningNodeIdsAsync(ushort installationId, CancellationToken ct);
 }
 
 // Plain-режим: контейнеры на перечисленных хостах, per-host Engine API.
@@ -284,14 +284,15 @@ public sealed class PlainEtcdNodeDriver(
         });
     }
 
-    // Только running-контейнеры с меткой etcdnode=member (all: false — stopped/
-    // exited и одни тома не защищают ключи); <n> из полного имени.
-    public async Task<Result<IReadOnlyList<string>>> ListRunningNodeIdsAsync(CancellationToken ct)
+    // Только running-контейнеры своего installation ID с меткой etcdnode=member
+    // (all: false — stopped/exited и одни тома не защищают ключи); <n> из полного имени.
+    public async Task<Result<IReadOnlyList<string>>> ListRunningNodeIdsAsync(ushort installationId, CancellationToken ct)
     {
         return await Result<IReadOnlyList<string>>.FromAsync(async () =>
         {
             var ids = new HashSet<string>(StringComparer.Ordinal);
-            const string prefix = "etcd-node-";
+            var prefix = EtcdNodeName.Prefix
+                + installationId.ToString("x4", CultureInfo.InvariantCulture) + "-";
             foreach (var engine in _engines.Values)
             {
                 var containers = await engine.ListContainersAsync(prefix, all: false, ct);
@@ -302,7 +303,8 @@ public sealed class PlainEtcdNodeDriver(
                     if (!HasMemberLabel(c.Labels)) continue;
                     foreach (var name in c.Names)
                         if (name.StartsWith(prefix, StringComparison.Ordinal)
-                            && EtcdNodeName.TryParse(name, out var parts))
+                            && EtcdNodeName.TryParse(name, out var parts)
+                            && parts.InstallationId == installationId)
                             ids.Add(parts.NodeId.ToString("x16", CultureInfo.InvariantCulture));
                 }
             }
@@ -623,11 +625,14 @@ public sealed class SwarmEtcdNodeDriver(
             names.Distinct().OrderBy(n => n, StringComparer.Ordinal).ToList());
     }
 
-    // Только сервисы с меткой etcdnode=member и хотя бы одним running-таском;
-    // <n> из имени сервиса. Сервисы без running-таска и тома не защищают ключи.
-    public async Task<Result<IReadOnlyList<string>>> ListRunningNodeIdsAsync(CancellationToken ct)
+    // Только сервисы своего installation ID с меткой etcdnode=member и хотя бы
+    // одним running-таском; <n> из имени сервиса. Чужой <i>, сервисы без
+    // running-таска и тома не защищают ключи.
+    public async Task<Result<IReadOnlyList<string>>> ListRunningNodeIdsAsync(ushort installationId, CancellationToken ct)
     {
-        var services = await _engine.ListServiceRecordsAsync("etcd-node-", ct);
+        var prefix = EtcdNodeName.Prefix
+            + installationId.ToString("x4", CultureInfo.InvariantCulture) + "-";
+        var services = await _engine.ListServiceRecordsAsync(prefix, ct);
         if (!services.IsSuccess)
             return Result<IReadOnlyList<string>>.Failed(services.Error!);
 
@@ -635,7 +640,8 @@ public sealed class SwarmEtcdNodeDriver(
         foreach (var svc in services.Value)
         {
             if (!PlainEtcdNodeDriver.HasMemberLabel(svc.Labels)) continue;
-            if (!EtcdNodeName.TryParse(svc.Name, out var parts)) continue;
+            if (!EtcdNodeName.TryParse(svc.Name, out var parts)
+                || parts.InstallationId != installationId) continue;
             var tasks = await _engine.ListTasksAsync(svc.Name, ct);
             if (!tasks.IsSuccess)
                 return Result<IReadOnlyList<string>>.Failed(tasks.Error!);
