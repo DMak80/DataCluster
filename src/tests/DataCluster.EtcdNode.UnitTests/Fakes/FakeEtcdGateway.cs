@@ -54,6 +54,11 @@ internal sealed class FakeEtcdGateway(IReadOnlyDictionary<string, string> kv) : 
     // Управляемый отказ GetAsync (юниты e-services: ошибка чтения ключа/CA).
     public Exception? GetError { get; set; }
 
+    // Управляемый отказ TxnAsync и счётчик транзакций (юниты write-once фиксации
+    // динамического host-порта: NotExists-запись и повтор после отказа etcd).
+    public Exception? TxnError { get; set; }
+    public int TxnCalls { get; private set; }
+
     // Число фактических чтений GetAsync (регрессия: не-api-client сервис
     // не читает etcd).
     public int GetCalls { get; private set; }
@@ -106,6 +111,9 @@ internal sealed class FakeEtcdGateway(IReadOnlyDictionary<string, string> kv) : 
 
     public Task<Result<TxnResult>> TxnAsync(string endpoint, TxnRequest req, CancellationToken ct)
     {
+        TxnCalls++;
+        if (TxnError is { } error)
+            return Task.FromResult(Result<TxnResult>.Failed(error));
         // Compare по словарю — как в FakeCoordinationGateway.
         var succeeded = req.Compare.All(c => c.Target switch
         {

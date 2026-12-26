@@ -1,3 +1,4 @@
+using System.Globalization;
 using DataCluster.EtcdNode.Core.Etcd;
 using DataCluster.Shared.Etcd.Client;
 using Microsoft.Extensions.Logging;
@@ -126,34 +127,75 @@ public sealed class ManagedServiceProcess(
 
         var injectedEnv = await _clientEnv.ReadAsync(declaration, ct);
         var decision = ServiceDecision.Decide(declaration, imageId.Value, actual, injectedEnv);
-        switch (decision.Action)
+        var applied = decision.Action switch
         {
-            case ServiceAction.None:
-                return true;
-            case ServiceAction.Start:
-                return await ApplyAsync(declaration, "start", ct, async _ => await docker.StartContainerAsync(runtimeName, ct));
-            case ServiceAction.CreateStart:
-                return await ApplyAsync(declaration, "create", ct, async _ =>
-                {
-                    var created = await docker.CreateContainerAsync(Spec(declaration, runtimeName, networkName, injectedEnv), runtimeName, ct);
-                    if (!created.IsSuccess)
-                        return created;
-                    return await docker.StartContainerAsync(runtimeName, ct);
-                });
-            case ServiceAction.Replace:
-                return await ApplyAsync(declaration, "replace", ct, async _ =>
-                {
-                    var removed = await docker.RemoveContainerAsync(runtimeName, force: true, ct);
-                    if (!removed.IsSuccess)
-                        return removed;
-                    var created = await docker.CreateContainerAsync(Spec(declaration, runtimeName, networkName, injectedEnv), runtimeName, ct);
-                    if (!created.IsSuccess)
-                        return created;
-                    return await docker.StartContainerAsync(runtimeName, ct);
-                });
-            default:
-                throw new InvalidOperationException($"unexpected service action {decision.Action}");
+            ServiceAction.None => true,
+            ServiceAction.Start => await ApplyAsync(declaration, "start", ct,
+                async _ => await docker.StartContainerAsync(runtimeName, ct)),
+            ServiceAction.CreateStart => await ApplyAsync(declaration, "create", ct, async _ =>
+            {
+                var created = await docker.CreateContainerAsync(Spec(declaration, runtimeName, networkName, injectedEnv), runtimeName, ct);
+                if (!created.IsSuccess)
+                    return created;
+                return await docker.StartContainerAsync(runtimeName, ct);
+            }),
+            ServiceAction.Replace => await ApplyAsync(declaration, "replace", ct, async _ =>
+            {
+                var removed = await docker.RemoveContainerAsync(runtimeName, force: true, ct);
+                if (!removed.IsSuccess)
+                    return removed;
+                var created = await docker.CreateContainerAsync(Spec(declaration, runtimeName, networkName, injectedEnv), runtimeName, ct);
+                if (!created.IsSuccess)
+                    return created;
+                return await docker.StartContainerAsync(runtimeName, ct);
+            }),
+            _ => throw new InvalidOperationException($"unexpected service action {decision.Action}"),
+        };
+        if (!applied)
+            return false;
+
+        return await CaptureDynamicHostPortAsync(declaration, runtimeName, ct);
+    }
+
+    private async Task<bool> CaptureDynamicHostPortAsync(
+        ServiceDeclaration declaration, string runtimeName, CancellationToken ct)
+    {
+        for (var i = 0; i < declaration.Ports.Count; i++)
+        {
+            if (declaration.Ports[i].Host is not null)
+                continue;
+            var inspect = await docker.InspectContainerAsync(runtimeName, ct);
+            if (!inspect.IsSuccess)
+            {
+                logger.LogWarning("service={Name} operation=host-port-inspect reason={Message}",
+                    declaration.Name, inspect.Error!.Message);
+                continue;
+            }
+            var actualPort = inspect.Value.Ports.FirstOrDefault(
+                p => p.ContainerPort == declaration.Ports[i].Container && p.HostPort is > 0 and <= 65535);
+            if (actualPort is null)
+            {
+                logger.LogWarning("service={Name} operation=host-port-inspect reason={Message}",
+                    declaration.Name, "actual host port is missing");
+                continue;
+            }
+            var values = new Dictionary<string, string>
+            {
+                [SettingsKeys.ServicePortHost(declaration.Name, i)] =
+                    actualPort.HostPort.ToString(CultureInfo.InvariantCulture),
+            };
+            var written = Result<int>.Failed(new InvalidOperationException("etcd endpoints are not set"));
+            foreach (var endpoint in endpoints)
+            {
+                written = await SettingsStore.WriteMissingAsync(etcd, endpoint, values, ct);
+                if (written.IsSuccess)
+                    break;
+            }
+            if (!written.IsSuccess)
+                logger.LogWarning("service={Name} operation=host-port-write reason={Message}",
+                    declaration.Name, written.Error!.Message);
         }
+        return true;
     }
 
     private bool ServiceFailed(string name, string operation, Exception error, bool createStartRemove)
@@ -188,7 +230,7 @@ public sealed class ManagedServiceProcess(
             env[key] = value;
         return new(
             declaration.Image,
-            [.. declaration.Ports.Select(p => new PortMap(p.Container, p.Host))],
+            [.. declaration.Ports.Select(p => new PortMap(p.Container, p.Host ?? 0))],
             runtimeName,
             Env: env,
             Network: networkName,
