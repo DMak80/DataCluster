@@ -118,7 +118,7 @@
                     <label for="password">Пароль панели</label>
                     <div class="password-field">
                         <input id="password" type="password" autocomplete="new-password" />
-                        <button type="button" class="password-toggle" data-target="password" data-label="пароль панели"
+                        <button type="button" class="password-toggle" data-target="password"
                                 aria-label="Показать пароль панели" aria-pressed="false" title="Показать пароль панели">
                             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
                                  stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
@@ -133,7 +133,7 @@
                     <label for="etcd-password">Пароль etcd</label>
                     <div class="password-field">
                         <input id="etcd-password" type="password" autocomplete="new-password" />
-                        <button type="button" class="password-toggle" data-target="etcd-password" data-label="пароль etcd"
+                        <button type="button" class="password-toggle" data-target="etcd-password"
                                 aria-label="Показать пароль etcd" aria-pressed="false" title="Показать пароль etcd">
                             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
                                  stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
@@ -546,20 +546,14 @@
         $('import').onclick = importZip;
         $('check-connection').onclick = checkConnection;
         document.querySelectorAll('.password-toggle').forEach((btn) => {
+            // При клике мышью не забирать фокус у поля; при клавиатурной активации
+            // фокус остаётся на кнопке.
+            btn.addEventListener('mousedown', (e) => e.preventDefault());
             btn.addEventListener('click', () => {
                 const input = $(btn.dataset.target);
                 const show = input.type === 'password';
-                const start = input.selectionStart;
-                const end = input.selectionEnd;
                 input.type = show ? 'text' : 'password';
-                input.focus({ preventScroll: true });
-                if (start !== null && end !== null) {
-                    try { input.setSelectionRange(start, end); } catch { /* тип не поддерживает выделение */ }
-                }
                 btn.setAttribute('aria-pressed', show ? 'true' : 'false');
-                const label = `${show ? 'Скрыть' : 'Показать'} ${btn.dataset.label}`;
-                btn.setAttribute('aria-label', label);
-                btn.title = label;
             });
         });
         $('docker-connection-type').onchange = () => {
