@@ -59,9 +59,9 @@ public interface IEtcdNodeDriver : IContainerSelfStop
     // свидетельство смерти; ошибка инспекта → Failed — надзор не решает вслепую.
     Task<Result<EtcdNodeInspection?>> InspectNodeAsync(string nodeName, CancellationToken ct);
 
-    // Имена объектов узла (etcd-node-*: контейнеры/сервисы + тома
-    // -data/-snapshots): сверка декларации + сироты.
-    Task<Result<IReadOnlyList<string>>> ListNodeObjectsAsync(CancellationToken ct);
+    // Имена объектов узла (etcd-node-<i>-*: контейнеры/сервисы + тома
+    // -data/-snapshots) своего installation ID: occupiedNames + сироты.
+    Task<Result<IReadOnlyList<string>>> ListNodeObjectsAsync(ushort installationId, CancellationToken ct);
 
     // Идентификаторы <n> ТОЛЬКО активных/запущенных managed-объектов
     // (Plain: running-контейнеры; Swarm: сервисы с running-таском):
@@ -237,12 +237,13 @@ public sealed class PlainEtcdNodeDriver(
         return Result<EtcdNodeInspection?>.Success(null);
     }
 
-    public async Task<Result<IReadOnlyList<string>>> ListNodeObjectsAsync(CancellationToken ct)
+    public async Task<Result<IReadOnlyList<string>>> ListNodeObjectsAsync(ushort installationId, CancellationToken ct)
     {
         return await Result<IReadOnlyList<string>>.FromAsync(async () =>
         {
             var names = new List<string>();
-            var prefix = "etcd-node-";
+            var prefix = EtcdNodeName.Prefix
+                + installationId.ToString("x4", CultureInfo.InvariantCulture) + "-";
             foreach (var engine in _engines.Values)
             {
                 var containers = await engine.ListContainersAsync(prefix, all: true, ct);
@@ -571,11 +572,13 @@ public sealed class SwarmEtcdNodeDriver(
             new EtcdNodeInspection(running.Host, inspect.Value.Running == true));
     }
 
-    // Объекты узлов в swarm — СЕРВИСЫ + тома данных (префикс etcd-node- +
+    // Объекты узлов в swarm — СЕРВИСЫ + тома данных (префикс etcd-node-<i>- +
     // label etcdnode=member; проверка формата — вызывающими процессами).
-    public async Task<Result<IReadOnlyList<string>>> ListNodeObjectsAsync(CancellationToken ct)
+    public async Task<Result<IReadOnlyList<string>>> ListNodeObjectsAsync(ushort installationId, CancellationToken ct)
     {
-        var services = await _engine.ListServiceRecordsAsync("etcd-node-", ct);
+        var prefix = EtcdNodeName.Prefix
+            + installationId.ToString("x4", CultureInfo.InvariantCulture) + "-";
+        var services = await _engine.ListServiceRecordsAsync(prefix, ct);
         if (!services.IsSuccess)
             return Result<IReadOnlyList<string>>.Failed(services.Error!);
 
@@ -586,7 +589,7 @@ public sealed class SwarmEtcdNodeDriver(
         // (сирота-том может остаться на любой ноде).
         foreach (var engine in _nodeEngines.Values.Append(_engine))
         {
-            var volumes = await engine.ListVolumesAsync("etcd-node-", ct);
+            var volumes = await engine.ListVolumesAsync(prefix, ct);
             if (!volumes.IsSuccess)
                 return Result<IReadOnlyList<string>>.Failed(volumes.Error!);
             names.AddRange(volumes.Value.Where(v => v.EndsWith("-data", StringComparison.Ordinal)
