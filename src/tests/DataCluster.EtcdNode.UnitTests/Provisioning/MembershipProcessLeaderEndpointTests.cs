@@ -74,7 +74,7 @@ public class MembershipProcessLeaderEndpointTests
         public List<EtcdNodeSpec> Ensured { get; } = [];
         public List<(string Name, bool RemoveVolume)> Removed { get; } = [];
         // Защита ключей только по активным/запущенным объектам (решение №5).
-        public Func<CancellationToken, Result<IReadOnlyList<string>>>? RunningNodeIdsOverride { get; set; }
+        public Func<ushort, CancellationToken, Result<IReadOnlyList<string>>>? RunningNodeIdsOverride { get; set; }
         public Func<ushort, CancellationToken, Result<IReadOnlyList<string>>>? ListNodeObjectsOverride { get; set; }
 
         public Task<Result<IReadOnlyList<string>>> GetSwarmNodesAsync(CancellationToken ct)
@@ -101,9 +101,9 @@ public class MembershipProcessLeaderEndpointTests
             => Task.FromResult(ListNodeObjectsOverride?.Invoke(installationId, ct)
                 ?? Result<IReadOnlyList<string>>.Success((IReadOnlyList<string>)[]));
 
-        public Task<Result<IReadOnlyList<string>>> ListRunningNodeIdsAsync(CancellationToken ct)
+        public Task<Result<IReadOnlyList<string>>> ListRunningNodeIdsAsync(ushort installationId, CancellationToken ct)
             => Task.FromResult(RunningNodeIdsOverride is { } running
-                ? running(ct)
+                ? running(installationId, ct)
                 : Result<IReadOnlyList<string>>.Success((IReadOnlyList<string>)[]));
 
         public Task<Result> StopSelfAsync(string nodeName, CancellationToken ct)
@@ -350,7 +350,7 @@ public class MembershipProcessLeaderEndpointTests
         // защищают ТОЛЬКО running-объекты (stopped-контейнер и тома не защищают).
         var driver = new RunningDriver
         {
-            RunningNodeIdsOverride = _ => Result<IReadOnlyList<string>>.Success((IReadOnlyList<string>)[NodeId(6)]),
+            RunningNodeIdsOverride = (_, _) => Result<IReadOnlyList<string>>.Success((IReadOnlyList<string>)[NodeId(6)]),
             ListNodeObjectsOverride = (_, _) => Result<IReadOnlyList<string>>.Success((IReadOnlyList<string>)
             [
                 Name(5), Name(5) + "-data", Name(4) + "-snapshots", Name(6),

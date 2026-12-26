@@ -65,8 +65,8 @@ internal sealed class SettingsAwareEtcdNodeDriver(
     public Task<Result<IReadOnlyList<string>>> ListNodeObjectsAsync(ushort installationId, CancellationToken ct)
         => Inner.ListNodeObjectsAsync(installationId, ct);
 
-    public Task<Result<IReadOnlyList<string>>> ListRunningNodeIdsAsync(CancellationToken ct)
-        => Inner.ListRunningNodeIdsAsync(ct);
+    public Task<Result<IReadOnlyList<string>>> ListRunningNodeIdsAsync(ushort installationId, CancellationToken ct)
+        => Inner.ListRunningNodeIdsAsync(installationId, ct);
 
     public Task<Result> StopSelfAsync(string nodeName, CancellationToken ct)
         => Inner.StopSelfAsync(nodeName, ct);

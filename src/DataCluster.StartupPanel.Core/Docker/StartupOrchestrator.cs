@@ -28,6 +28,9 @@ public sealed class StartupOrchestrator
     private string? _installationId;
     private string? _engineError;
     private IReadOnlyDictionary<string, string>? _seedEnv;
+    // Уникальная метка seed-контейнера этого прогона (own-only зачистка даже в общей сети).
+    private string _runId = "";
+    private string _lastRunId = "";
 
     public StartupOrchestrator(
         StartupParametersStore store,
@@ -67,6 +70,7 @@ public sealed class StartupOrchestrator
         _network = parameters.Network;
         _installationId = null;
         _seedEnv = null;
+        _runId = System.Guid.NewGuid().ToString("N");
         _store.ClearBootstrap();
         await using IStartupDocker? docker = TryCreateEngine(parameters);
         try
@@ -108,7 +112,7 @@ public sealed class StartupOrchestrator
                 try
                 {
                     await new ContourCleanup(docker).RunAsync(
-                        parameters.Network, CancellationToken.None, _installationId);
+                        parameters.Network, CancellationToken.None, _installationId, _runId);
                 }
                 catch (Exception cleanupError)
                 {
@@ -121,6 +125,7 @@ public sealed class StartupOrchestrator
         finally
         {
             _store.ClearBootstrap();
+            _lastRunId = _runId;
             Volatile.Write(ref _running, 0);
         }
     }
@@ -272,7 +277,7 @@ public sealed class StartupOrchestrator
         const string step = StepIds.CleanupRepeat;
         _currentStep = step;
         _state.MarkRunning(step);
-        await cleanup.RunAsync(network, CancellationToken.None, installationId);
+        await cleanup.RunAsync(network, CancellationToken.None, installationId, _lastRunId);
         _state.MarkOk(step);
     }
 
@@ -331,7 +336,13 @@ public sealed class StartupOrchestrator
 
         var env = _seedEnv
             ?? throw new ApplicationException("env seed'а отсутствует — шаг tls-settings не выполнялся");
-        var spec = SeedSpecBuilder.BuildSpec(parameters, tls, env);
+        var spec = SeedSpecBuilder.BuildSpec(parameters, tls, env) with
+        {
+            Labels = new Dictionary<string, string>(StringComparer.Ordinal)
+            {
+                [ContourCleanup.OwnSeedRunLabel] = _runId,
+            },
+        };
         var created = await docker.CreateContainerAsync(spec, SeedSpecBuilder.SeedName, CancellationToken.None);
         if (!created.IsSuccess)
             throw new ApplicationException($"создание {SeedSpecBuilder.SeedName}: {created.Error!.Message}");
@@ -486,7 +497,17 @@ public sealed class StartupOrchestrator
                 ContourCleanup.SeedPrefix, all: true, CancellationToken.None);
             if (!list.IsSuccess)
                 return false;
-            return list.Value.Any(c => string.Equals(c.State, "exited", StringComparison.OrdinalIgnoreCase));
+            foreach (var c in list.Value)
+            {
+                if (!c.Names.Any(name => string.Equals(name.TrimStart('/'), SeedSpecBuilder.SeedName, StringComparison.Ordinal)))
+                    continue;
+                if (!string.Equals(c.State, "exited", StringComparison.OrdinalIgnoreCase))
+                    continue;
+                var inspect = await docker.InspectContainerAsync(c.Id, CancellationToken.None);
+                if (inspect.IsSuccess && inspect.Value.Networks?.Contains(_network) == true)
+                    return true;
+            }
+            return false;
         }, CancellationToken.None);
         if (!exited)
             throw new ApplicationException(
@@ -577,13 +598,14 @@ public sealed class StartupOrchestrator
                 ContourCleanup.ManagedPrefix, all: false, CancellationToken.None);
             if (!list.IsSuccess)
                 return null;
+            string? foundId = null;
             foreach (var container in list.Value)
             {
                 string? id = null;
                 foreach (var name in container.Names)
-                    if (ManagedNodeName.TryInstallationId(name, out var found))
+                    if (ManagedNodeName.TryInstallationId(name, out var candidate))
                     {
-                        id = found;
+                        id = candidate;
                         break;
                     }
                 if (id is null)
@@ -591,9 +613,16 @@ public sealed class StartupOrchestrator
                 var inspect = await docker.InspectContainerAsync(container.Id, CancellationToken.None);
                 if (inspect.IsSuccess && inspect.Value.Networks?.Contains(network) == true)
                 {
-                    _installationId = id;
-                    return id;
+                    // Два разных <i> в одной сети — неоднозначность: чужое не усыновляем.
+                    if (foundId is not null && !string.Equals(foundId, id, StringComparison.Ordinal))
+                        return null;
+                    foundId = id;
                 }
+            }
+            if (foundId is not null)
+            {
+                _installationId = foundId;
+                return foundId;
             }
         }
         catch

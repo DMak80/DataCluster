@@ -441,16 +441,16 @@ public class EtcdNodeDriverContainerSpecTests
         created.SnapshotsVolumeName.Should().Be(Name1 + "-snapshots");
         engine.EnsuredVolumes.Should().Contain([Name1 + "-data", Name1 + "-snapshots"]);
 
-        // ListRunningNodeIdsAsync: только running-контейнеры с member-меткой;
-        // stopped/exited, неатрибутированные объекты и тома не попадают.
+        // ListRunningNodeIdsAsync: только running-контейнеры своего <i> с member-меткой;
+        // чужой <i>, stopped/exited, неатрибутированные объекты и тома не попадают.
         engine.Containers.Add(new DockerContainer("c-stopped", [Name2], "exited", "img:test", MemberLabels()));
         engine.Containers.Add(new DockerContainer("c-foreign", [Name2], "running", "img:test"));
         engine.Volumes.AddRange([Name2 + "-data", Name2 + "-snapshots"]);
-        var running = await driver.ListRunningNodeIdsAsync(TestContext.Current.CancellationToken);
+        var running = await driver.ListRunningNodeIdsAsync(0x00a3, TestContext.Current.CancellationToken);
         running.IsSuccess.Should().BeTrue(running.Error?.Message);
         running.Value.Should().BeEmpty("EnsureNodeAsync только создал spec — running-контейнера в engine ещё нет");
         engine.Containers.Add(new DockerContainer("c-running", [Name1], "running", "img:test", MemberLabels()));
-        var runningAfterStart = await driver.ListRunningNodeIdsAsync(TestContext.Current.CancellationToken);
+        var runningAfterStart = await driver.ListRunningNodeIdsAsync(0x00a3, TestContext.Current.CancellationToken);
         runningAfterStart.IsSuccess.Should().BeTrue(runningAfterStart.Error?.Message);
         runningAfterStart.Value.Should().NotContain("8f3c9a21b4e60d58",
             "stopped/exited-контейнер и тома не защищают ключи (ListRunningNodeIdsAsync)");
@@ -464,9 +464,43 @@ public class EtcdNodeDriverContainerSpecTests
         swarmEngine.ListTasksOverride = svc => svc == Name1
             ? [new DockerTask("t1", "node-1", "running", "node-1", null)]
             : [];
-        var swarmRunning = await Swarm(swarmEngine).ListRunningNodeIdsAsync(TestContext.Current.CancellationToken);
+        var swarmRunning = await Swarm(swarmEngine).ListRunningNodeIdsAsync(0x00a3, TestContext.Current.CancellationToken);
         swarmRunning.IsSuccess.Should().BeTrue(swarmRunning.Error?.Message);
         swarmRunning.Value.Should().Equal("7f3c9a21b4e60d58");
+    }
+
+    // A6: активные docker-объекты чужого <i> не защищают ключи своего контура.
+    [Fact]
+    public async Task PlainListRunningNodeIds_IgnoresForeignInstallationId()
+    {
+        var engine = new CapturingEngine();
+        var own = EtcdNodeName.Format(0x00a3, 0x1111111111111111UL);
+        var foreign = EtcdNodeName.Format(0x8e52, 0x2222222222222222UL);
+        engine.Containers.Add(new DockerContainer("c-own", [own], "running", "img:test", MemberLabels()));
+        engine.Containers.Add(new DockerContainer("c-foreign", [foreign], "running", "img:test", MemberLabels()));
+
+        var result = await Plain(engine).ListRunningNodeIdsAsync(0x00a3, TestContext.Current.CancellationToken);
+
+        result.IsSuccess.Should().BeTrue(result.Error?.Message);
+        result.Value.Should().Equal("1111111111111111");
+        result.Value.Should().NotContain("2222222222222222");
+    }
+
+    [Fact]
+    public async Task SwarmListRunningNodeIds_IgnoresForeignInstallationId()
+    {
+        var engine = new CapturingEngine();
+        var own = EtcdNodeName.Format(0x00a3, 0x1111111111111111UL);
+        var foreign = EtcdNodeName.Format(0x8e52, 0x2222222222222222UL);
+        engine.Services.Add(new DockerService(own, MemberLabels()));
+        engine.Services.Add(new DockerService(foreign, MemberLabels()));
+        engine.ListTasksOverride = _ => [new DockerTask("t1", "node-1", "running", "node-1", null)];
+
+        var result = await Swarm(engine).ListRunningNodeIdsAsync(0x00a3, TestContext.Current.CancellationToken);
+
+        result.IsSuccess.Should().BeTrue(result.Error?.Message);
+        result.Value.Should().Equal("1111111111111111");
+        result.Value.Should().NotContain("2222222222222222");
     }
 
     // N27: перечисление кандидатов orphan-cleanup / occupiedNames ограничено

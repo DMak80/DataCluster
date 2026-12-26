@@ -12,7 +12,7 @@ public class StartupOrchestratorTests
     };
 
     private static (FakeStartupDocker Docker, StartupOrchestrator Orchestrator, StartupRunState State)
-        Build(FakeStartupDocker? docker = null, TestTimeProvider? clock = null)
+        Build(FakeStartupDocker? docker = null, TimeProvider? clock = null)
     {
         var (d, o, s, _) = BuildWithApi(docker, clock);
         return (d, o, s);
@@ -20,7 +20,7 @@ public class StartupOrchestratorTests
 
     private static (FakeStartupDocker Docker, StartupOrchestrator Orchestrator,
         StartupRunState State, FakeBootstrapPasswordClient Api) BuildWithApi(
-        FakeStartupDocker? docker = null, TestTimeProvider? clock = null,
+        FakeStartupDocker? docker = null, TimeProvider? clock = null,
         FakeBootstrapPasswordClient? api = null)
     {
         docker ??= new FakeStartupDocker { Images = { StartupDefaults.Image, FakeStartupDocker.AdminPanelImage } };
@@ -319,6 +319,68 @@ public class StartupOrchestratorTests
     }
 
     [Fact]
+    public async Task SeedExit_ClosesOnOwnSeedInContourNetwork_IgnoringForeignSeed()
+    {
+        var docker = new FakeStartupDocker { Images = { StartupDefaults.Image, FakeStartupDocker.AdminPanelImage } };
+        // Чужой seed с точным именем в другой сети и etcd-seed-* в сети контура.
+        docker.Containers["etcd-seed-in-other-net"] =
+            new FakeStartupDocker.ContainerRecord("etcd-seed", "exited", ["other-net"]);
+        docker.Containers["etcd-seed-other"] =
+            new FakeStartupDocker.ContainerRecord("etcd-seed-other", "exited", ["dc-net"]);
+        var (_, orchestrator, state) = Build(docker);
+
+        orchestrator.TryStart(Valid()).Should().BeTrue();
+        await WaitFinishedAsync(orchestrator);
+
+        state.Snapshot().Run.Should().Be(StartupRunStatus.Completed);
+        Step(state, StepIds.SeedExit).State.Should().Be(StartupStepState.Ok);
+        Step(state, StepIds.Verify).State.Should().Be(StartupStepState.Ok);
+    }
+
+    [Fact]
+    public async Task SeedExit_ForeignExitedSeed_DoesNotCloseStep()
+    {
+        var docker = new FakeStartupDocker { Images = { StartupDefaults.Image, FakeStartupDocker.AdminPanelImage } };
+        var clock = new TestTimeProvider();
+        docker.StartHook = () =>
+        {
+            // Поднимаем managed-узлы и панель, но свой seed оставляем running.
+            for (var k = 1; k <= 3; k++)
+                docker.Containers[FakeStartupDocker.ManagedName(k)] =
+                    new FakeStartupDocker.ContainerRecord(FakeStartupDocker.ManagedName(k), "running", ["dc-net"]);
+            docker.Containers[FakeStartupDocker.AdminPanelName()] =
+                new FakeStartupDocker.ContainerRecord(
+                    FakeStartupDocker.AdminPanelName(), "running", ["dc-net"], HealthStatus: "healthy");
+            docker.Containers["foreign-seed-id"] =
+                new FakeStartupDocker.ContainerRecord("etcd-seed", "exited", ["other-net"], Id: "foreign-seed-id");
+            docker.Containers["etcd-seed-other"] =
+                new FakeStartupDocker.ContainerRecord("etcd-seed-other", "exited", ["dc-net"]);
+            // Дедлайн шага 11 без изменения бюджета: прогоняем часы тестового провайдера.
+            _ = Task.Run(async () =>
+            {
+                for (var i = 0; i < 40; i++)
+                {
+                    await Task.Delay(20);
+                    clock.Now = clock.Now.AddSeconds(10);
+                }
+            });
+            return Task.FromResult(Result.Success());
+        };
+        var api = new FakeBootstrapPasswordClient
+        {
+            Handler = (_, _) => Task.FromResult(BootstrapPasswordResult.Success()),
+        };
+        var (_, orchestrator, state, _) = BuildWithApi(docker, clock, api);
+
+        orchestrator.TryStart(Valid()).Should().BeTrue();
+        await WaitFinishedAsync(orchestrator);
+
+        state.Snapshot().Run.Should().Be(StartupRunStatus.Failed);
+        Step(state, StepIds.SeedExit).State.Should().Be(StartupStepState.Failed,
+            state.Snapshot().LastError);
+    }
+
+    [Fact]
     public async Task AlreadyRunning_SeedPresent_IsNotAlreadyRunning()
     {
         var docker = new FakeStartupDocker { Images = { StartupDefaults.Image, FakeStartupDocker.AdminPanelImage } };
@@ -435,8 +497,18 @@ public class StartupOrchestratorTests
     public async Task CleanupRepeat_RemovesLeftoversOfPreviousFailure()
     {
         var docker = new FakeStartupDocker { Images = { StartupDefaults.Image, FakeStartupDocker.AdminPanelImage } };
-        SeedWithLeftovers(docker);
+        var failOnce = true;
+        docker.StartHook = () =>
+        {
+            if (!failOnce) return Task.FromResult(Result.Success());
+            failOnce = false;
+            return Task.FromResult<Result>(Result.Failed(new ApplicationException("первый прогон упал")));
+        };
         var (_, orchestrator, state) = Build(docker);
+        orchestrator.TryStart(Valid()).Should().BeTrue();
+        await WaitFinishedAsync(orchestrator);
+        // Остатки previous failure в сети контура (в т.ч. остановленный managed-узел).
+        SeedWithLeftovers(docker);
 
         orchestrator.TryStart(Valid()).Should().BeTrue();
         await WaitFinishedAsync(orchestrator);

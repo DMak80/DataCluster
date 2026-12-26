@@ -455,9 +455,10 @@ public sealed class MembershipProcess(
         var (fresh, _) = EtcdContourMembers.Build(members.Value, used, options.InstallationId);
         var memberNodeIds = fresh.Select(m => m.NodeId).ToHashSet(StringComparer.Ordinal);
 
-        // Защищают ТОЛЬКО активные/запущенные объекты (Plain: running-контейнеры;
-        // Swarm: сервисы с running-таском); stopped/exited и одни тома — нет.
-        var running = await driver.ListRunningNodeIdsAsync(ct);
+        // Защищают ТОЛЬКО активные/запущенные объекты СВОЕГО installation ID
+        // (Plain: running-контейнеры; Swarm: сервисы с running-таском);
+        // чужой <i>, stopped/exited и одни тома — нет (A6).
+        var running = await driver.ListRunningNodeIdsAsync(options.InstallationId.Value, ct);
         if (!running.IsSuccess)
             return Result.Failed(running.Error!);
         var runningNodeIds = running.Value.ToHashSet(StringComparer.Ordinal);
