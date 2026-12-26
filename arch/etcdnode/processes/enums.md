@@ -3,9 +3,10 @@
 Уровень 4. Таблицы всех значений ограниченных наборов, которые использует
 агент EtcdNode. Формат ключей и контракт — [00-etcd-contract.md](../00-etcd-contract.md);
 процессы — [A](a-membership.md), [B](b-node-supervisor.md),
-[C](c-snapshot-export.md), [D](d-seed-lifecycle.md),
+[C](c-snapshot-export.md), [D](d-seed-lifecycle.md), [E](e-services.md),
 [G](g-etcd-auth.md), [H](h-node-stop.md), [I](i-worker-reconcile.md),
-[J](j-worker-coordination.md), [K](k-worker-server-cert.md).
+[J](j-worker-coordination.md), [K](k-worker-server-cert.md),
+[L](l-dynamic-host-port.md).
 
 ## 1. Состояние managed-узла (`/etcd/nodes/<n>/state`)
 
@@ -173,3 +174,27 @@ Docker-политика перезапуска контейнеров EtcdNode �
 | `VALID` | Серт парсится, не истёк, CN/SAN = DNS-имя этого контейнера, EKU `serverAuth`, подпись совпадает с `client_ca_pem` |
 | `INVALID` | Битый PEM, истёк, неверный EKU, чужой CA или CN/SAN не покрывают DNS-имя контейнера; требуется перевыпуск с новым `updated_unix`, при выдаче воркеру — по `TxnCompare.ModRevisionEqual(key, read.ModRevision)` и обязательной валидации прочитанного из etcd серта (без валидного серта — 503) |
 | `ISSUED` | Воркер получил `cert_pem`, `key_pem`, `ca_pem` и `updated_unix` своего контейнера по `POST /api/s3worker/server-cert` с `instance`, серт прочитан из etcd и провалидирован; состояние etcd не меняется |
+
+## 14. Состояния фиксации динамического host-порта
+
+Полная таблица всех значений состояний процесса L; все переходы, условия и
+действия — [L](l-dynamic-host-port.md) §2.
+
+| Значение | Что означает |
+|---|---|
+| `NOT_APPLICABLE` | Во всех портах декларации `Host != null`; динамический host-порт отсутствует, фиксация не требуется, действие `None` |
+| `PORT_UNAVAILABLE` | Инспект после `create`/`start` не дал публикации с `ContainerPort == p.Container` и `HostPort > 0` либо инспект отказал |
+| `PENDING_WRITE` | В декларации есть `Host is null`, свежий инспект дал фактический `HostPort` в `1..65535`; выполняется write-once запись ключа `ports/<i>/host` |
+| `CAPTURED` | `NotExists`-запись завершилась успехом (`Succeeded == true` — вписано, либо `false` — ключ уже был); ключ существует, существующее значение не перезаписано; до подхвата ключа снапшотом `/settings/**` повтор идемпотентен |
+| `ETCD_WRITE_FAILED` | Отказ etcd при `NotExists`-записи ключа `ports/<i>/host`; ошибки и наблюдаемость — [L](l-dynamic-host-port.md) §5 |
+
+## 15. Действия фиксации динамического host-порта
+
+Полная таблица всех значений действий процесса L; условия выбора и переходы —
+[L](l-dynamic-host-port.md) §2–§3.
+
+| Значение | Что означает |
+|---|---|
+| `None` | Действие не требуется: фиксация не применима (`NOT_APPLICABLE`) либо ключ уже зафиксирован (`CAPTURED`) |
+| `InspectAndWrite` | Свежий docker-инспект контейнера сервиса и write-once запись `/settings/services/<name>/ports/<i>/host` транзакцией `NotExists` (`WriteMissingAsync`) при `Host is null` и фактическом `HostPort` в `1..65535` |
+| `RetryOnNextTick` | Повтор операции фиксации на следующем тике `scanIntervalSec` при отказе инспекта, отсутствии публикации с `HostPort > 0` или отказе etcd; ошибки и наблюдаемость — [L](l-dynamic-host-port.md) §5 |

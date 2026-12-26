@@ -31,7 +31,9 @@ public class LeaderTickTests
                 {
                     serviceCalled = true;
                     return Task.FromResult(Result.Success());
-                }),
+                },
+                _ => Task.FromResult(Result.Success()),
+                _ => Task.FromResult(Result.Success())),
             NullLogger<LeaderTick>.Instance);
 
         var result = await tick.RunAsync(CancellationToken.None);
@@ -64,7 +66,9 @@ public class LeaderTickTests
                 {
                     serviceCalled = true;
                     return Task.FromResult(Result.Success());
-                }),
+                },
+                _ => Task.FromResult(Result.Success()),
+                _ => Task.FromResult(Result.Success())),
             NullLogger<LeaderTick>.Instance);
 
         var act = async () => await tick.RunAsync(CancellationToken.None);
@@ -91,7 +95,9 @@ public class LeaderTickTests
                 {
                     serviceCalled = true;
                     return Task.FromResult(Result.Success());
-                }),
+                },
+                _ => Task.FromResult(Result.Success()),
+                _ => Task.FromResult(Result.Success())),
             NullLogger<LeaderTick>.Instance);
 
         var act = async () => await tick.RunAsync(CancellationToken.None);
@@ -116,6 +122,8 @@ public class LeaderTickTests
                     passwordCalled = true;
                     return Task.FromResult(Result.Success());
                 },
+                _ => Task.FromResult(Result.Success()),
+                _ => Task.FromResult(Result.Success()),
                 _ => Task.FromResult(Result.Success()),
                 _ => Task.FromResult(Result.Success())),
             NullLogger<LeaderTick>.Instance);

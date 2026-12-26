@@ -30,12 +30,17 @@ public sealed class MembershipProcess(
 {
     private const string Op = "membership";
 
+    /// <summary>Последняя успешная структурная операция тика ("add"/"remove"/"promote")
+    /// для общего бюджета имплементера etcdnode (план stage-3 Task 5, Task 6).</summary>
+    public string? LastStructuralOp { get; private set; }
+
     /// <summary>Тик доводки (только лидер ReconcileLoop): deadFacts —
     /// наблюдения supervisor. Возвращает transient-Failed —
     /// следующий тик продолжает.</summary>
     public async Task<Result> TickAsync(
         IReadOnlyList<ManagedDeadFact> deadFacts, CancellationToken ct)
     {
+        LastStructuralOp = null;
         // Кворум-гейт цикла: без лидера состав не трогаем (наблюдение кластером).
         var status = await StatusFailoverAsync(ct);
         if (!status.IsSuccess)
@@ -135,7 +140,7 @@ public sealed class MembershipProcess(
             if (EtcdContourMembers.TryResolve(m, installationId, usedRevisions, out var resolved))
                 occupiedNames.Add(resolved.Name);
         }
-        var dockerObjects = await driver.ListNodeObjectsAsync(ct);
+        var dockerObjects = await driver.ListNodeObjectsAsync(installationId, ct);
         if (!dockerObjects.IsSuccess)
             return Result.Failed(dockerObjects.Error!);
         foreach (var o in dockerObjects.Value)
@@ -264,6 +269,7 @@ public sealed class MembershipProcess(
             return promoted; // transient: promote-ретраи тиками (PROVISIONING)
 
         await journal.WriteAsync(Op, "done", claims.InstanceId, null, ct);
+        LastStructuralOp = "add";
         return Result.Success();
     }
 
@@ -324,6 +330,7 @@ public sealed class MembershipProcess(
             if (!caughtUp.IsSuccess)
                 return Result.Failed(caughtUp.Error!);
             await journal.WriteAsync(Op, "done", claims.InstanceId, null, ct);
+            LastStructuralOp = "promote";
             return Result.Success();
         }
 
@@ -335,6 +342,7 @@ public sealed class MembershipProcess(
             EtcdDomainKeys.StateKey(member.NodeId), $"\"{ManagedNodeStates.Running}\"", ct);
         if (!put.IsSuccess)
             return Result.Failed(put.Error!); // transient: resume-ветка следующего тика допишет RUNNING
+        LastStructuralOp = "promote";
         return Result.Success();
 
         Task<Result> RollbackAsync(CancellationToken token)
@@ -397,6 +405,7 @@ public sealed class MembershipProcess(
         }
 
         await journal.WriteAsync(Op, "done", claims.InstanceId, null, ct);
+        LastStructuralOp = "remove";
         return Result.Success();
     }
 
@@ -634,5 +643,83 @@ public sealed class MembershipProcess(
 
         return Result.Failed(
             last.Error ?? new EtcdUnreachableException("etcd endpoints are not set"));
+    }
+
+    /// <summary>Ровно одно добавление managed-члена по свежим фактам для
+    /// EtcdNodeWorkerImplementer.StartOneAsync (план stage-3 Task 5):
+    /// PROVISIONING → ResumeAsync, недобор → AddAsync, иначе успех без действий.</summary>
+    public async Task<Result> AddOneAsync(CancellationToken ct)
+    {
+        LastStructuralOp = null;
+        var status = await StatusFailoverAsync(ct);
+        if (!status.IsSuccess)
+            return Result.Failed(status.Error!);
+        var members = await MemberListFailoverAsync(ct);
+        if (!members.IsSuccess)
+            return Result.Failed(members.Error!);
+        var configKv = await GetFailoverAsync(EtcdDomainKeys.ConfigKey, ct);
+        if (!configKv.IsSuccess)
+            return Result.Failed(configKv.Error!);
+        var config = configKv.Value is { } kv ? EtcdConfigJson.Parse(kv.Value) : null;
+        if (config is null)
+            return Result.Failed(new ApplicationException("/etcd/config is missing or invalid"));
+        var nodesRange = await RangeFailoverAsync(EtcdDomainKeys.NodesPrefix, ct);
+        if (!nodesRange.IsSuccess)
+            return Result.Failed(nodesRange.Error!);
+        var nodes = EtcdNodesParser.Parse(nodesRange.Value);
+        var used = EtcdNodesParser.ParseUsed(nodesRange.Value);
+        var (managed, _) = EtcdContourMembers.Build(members.Value, used, options.InstallationId);
+
+        var inProgress = managed.FirstOrDefault(m =>
+            nodes.FirstOrDefault(n => n.NodeId == m.NodeId) is { State: not null } node
+            && node.State == ManagedNodeStates.Provisioning);
+        if (inProgress is { } resuming)
+            return await ResumeAsync(resuming, ct);
+        if (managed.Count < config.Nodes)
+            return await AddAsync(members.Value, used, nodes, ct);
+        return Result.Success();
+    }
+
+    /// <summary>Ровно одно удаление managed-члена по свежим фактам для
+    /// EtcdNodeWorkerImplementer.StopOneAsync (план stage-3 Task 5): кворум-гвард
+    /// и PickRemoveCandidate, возвращает имя удалённого экземпляра либо null.</summary>
+    public async Task<Result<string?>> RemoveOneAsync(CancellationToken ct)
+    {
+        LastStructuralOp = null;
+        var status = await StatusFailoverAsync(ct);
+        if (!status.IsSuccess)
+            return Result<string?>.Failed(status.Error!);
+        var leaderId = status.Value.LeaderMemberId;
+        var members = await MemberListFailoverAsync(ct);
+        if (!members.IsSuccess)
+            return Result<string?>.Failed(members.Error!);
+        var configKv = await GetFailoverAsync(EtcdDomainKeys.ConfigKey, ct);
+        if (!configKv.IsSuccess)
+            return Result<string?>.Failed(configKv.Error!);
+        var config = configKv.Value is { } kv ? EtcdConfigJson.Parse(kv.Value) : null;
+        if (config is null)
+            return Result<string?>.Failed(new ApplicationException("/etcd/config is missing or invalid"));
+        var nodesRange = await RangeFailoverAsync(EtcdDomainKeys.NodesPrefix, ct);
+        if (!nodesRange.IsSuccess)
+            return Result<string?>.Failed(nodesRange.Error!);
+        var nodes = EtcdNodesParser.Parse(nodesRange.Value);
+        var used = EtcdNodesParser.ParseUsed(nodesRange.Value);
+        var (managed, external) = EtcdContourMembers.Build(members.Value, used, options.InstallationId);
+
+        if (managed.Count > config.Nodes)
+        {
+            var candidate = MembershipDecisions.PickRemoveCandidate(managed, leaderId);
+            if (candidate is { } over
+                && MembershipDecisions.QuorumRemoveGuard(managed.Count + external.Count - 1))
+            {
+                var removed = await RemoveAsync(over.Name, over.NodeId, over.Member.Id, "removing",
+                    removeVolume: true, keepTombstone: false, ct, used);
+                if (!removed.IsSuccess)
+                    return Result<string?>.Failed(removed.Error!);
+                return Result<string?>.Success(over.Name);
+            }
+        }
+
+        return Result<string?>.Success(null);
     }
 }

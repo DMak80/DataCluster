@@ -1,5 +1,6 @@
 using System.Globalization;
 using DataCluster.EtcdNode.Core.Membership;
+using DataCluster.EtcdNode.Core.Workers;
 using DataCluster.Shared.Docker;
 
 namespace DataCluster.EtcdNode.Core.Docker.Drivers;
@@ -59,9 +60,9 @@ public interface IEtcdNodeDriver : IContainerSelfStop
     // свидетельство смерти; ошибка инспекта → Failed — надзор не решает вслепую.
     Task<Result<EtcdNodeInspection?>> InspectNodeAsync(string nodeName, CancellationToken ct);
 
-    // Имена объектов узла (etcd-node-*: контейнеры/сервисы + тома
-    // -data/-snapshots): сверка декларации + сироты.
-    Task<Result<IReadOnlyList<string>>> ListNodeObjectsAsync(CancellationToken ct);
+    // Имена объектов узла (etcd-node-<i>-*: контейнеры/сервисы + тома
+    // -data/-snapshots) своего installation ID: occupiedNames + сироты.
+    Task<Result<IReadOnlyList<string>>> ListNodeObjectsAsync(ushort installationId, CancellationToken ct);
 
     // Идентификаторы <n> ТОЛЬКО активных/запущенных managed-объектов
     // (Plain: running-контейнеры; Swarm: сервисы с running-таском):
@@ -128,10 +129,20 @@ public sealed class PlainEtcdNodeDriver(
             if (!prepared.IsSuccess)
                 throw prepared.Error!;
 
-            var volume = await engine.EnsureVolumeAsync(volumeName, LabelKey, LabelValue, ct);
+            var nodeLabels = WorkerAttribution.LabelsFor("etcdnode", name);
+            Result volume, snapshots;
+            if (engine is DockerEngine dockerEngine)
+            {
+                volume = await dockerEngine.EnsureVolumeAsync(volumeName, nodeLabels, ct);
+                snapshots = await dockerEngine.EnsureVolumeAsync(snapshotsName, nodeLabels, ct);
+            }
+            else
+            {
+                volume = await engine.EnsureVolumeAsync(volumeName, LabelKey, LabelValue, ct);
+                snapshots = await engine.EnsureVolumeAsync(snapshotsName, LabelKey, LabelValue, ct);
+            }
             if (!volume.IsSuccess)
                 throw volume.Error!;
-            var snapshots = await engine.EnsureVolumeAsync(snapshotsName, LabelKey, LabelValue, ct);
             if (!snapshots.IsSuccess)
                 throw snapshots.Error!;
 
@@ -147,6 +158,7 @@ public sealed class PlainEtcdNodeDriver(
                 SnapshotsVolumeDest: "/snapshots",
                 Network: spec.Network,
                 RestartPolicy: "no", // Docker restart-политика не ставится (06-node-supervision.md §5)
+                Labels: nodeLabels,
                 LabelKey: LabelKey,
                 Label: LabelValue,
                 Binds: ["/var/run/docker.sock:/var/run/docker.sock"]);
@@ -237,12 +249,13 @@ public sealed class PlainEtcdNodeDriver(
         return Result<EtcdNodeInspection?>.Success(null);
     }
 
-    public async Task<Result<IReadOnlyList<string>>> ListNodeObjectsAsync(CancellationToken ct)
+    public async Task<Result<IReadOnlyList<string>>> ListNodeObjectsAsync(ushort installationId, CancellationToken ct)
     {
         return await Result<IReadOnlyList<string>>.FromAsync(async () =>
         {
             var names = new List<string>();
-            var prefix = "etcd-node-";
+            var prefix = EtcdNodeName.Prefix
+                + installationId.ToString("x4", CultureInfo.InvariantCulture) + "-";
             foreach (var engine in _engines.Values)
             {
                 var containers = await engine.ListContainersAsync(prefix, all: true, ct);
@@ -439,14 +452,24 @@ public sealed class SwarmEtcdNodeDriver(
             }
 
             // Том слепков — второй EnsureVolume (кэш агента, /snapshots).
-            var volume = await _engine.EnsureVolumeAsync(
-                dataName,
-                PlainEtcdNodeDriver.LabelKey, PlainEtcdNodeDriver.LabelValue, ct);
+            var nodeLabels = WorkerAttribution.LabelsFor("etcdnode", name);
+            Result volume, snapshotsVolume;
+            if (_engine is DockerEngine dockerEngine)
+            {
+                volume = await dockerEngine.EnsureVolumeAsync(dataName, nodeLabels, ct);
+                snapshotsVolume = await dockerEngine.EnsureVolumeAsync(snapshotsName, nodeLabels, ct);
+            }
+            else
+            {
+                volume = await _engine.EnsureVolumeAsync(
+                    dataName,
+                    PlainEtcdNodeDriver.LabelKey, PlainEtcdNodeDriver.LabelValue, ct);
+                snapshotsVolume = await _engine.EnsureVolumeAsync(
+                    snapshotsName,
+                    PlainEtcdNodeDriver.LabelKey, PlainEtcdNodeDriver.LabelValue, ct);
+            }
             if (!volume.IsSuccess)
                 throw volume.Error!;
-            var snapshotsVolume = await _engine.EnsureVolumeAsync(
-                snapshotsName,
-                PlainEtcdNodeDriver.LabelKey, PlainEtcdNodeDriver.LabelValue, ct);
             if (!snapshotsVolume.IsSuccess)
                 throw snapshotsVolume.Error!;
 
@@ -460,6 +483,7 @@ public sealed class SwarmEtcdNodeDriver(
                 VolumeDest: "/etcd-data",
                 SnapshotsVolumeName: snapshotsName,
                 SnapshotsVolumeDest: "/snapshots",
+                Labels: nodeLabels,
                 LabelKey: PlainEtcdNodeDriver.LabelKey,
                 Label: PlainEtcdNodeDriver.LabelValue);
             var serviceSpec = new ServiceSpec(name, template, target.Id);
@@ -571,11 +595,13 @@ public sealed class SwarmEtcdNodeDriver(
             new EtcdNodeInspection(running.Host, inspect.Value.Running == true));
     }
 
-    // Объекты узлов в swarm — СЕРВИСЫ + тома данных (префикс etcd-node- +
+    // Объекты узлов в swarm — СЕРВИСЫ + тома данных (префикс etcd-node-<i>- +
     // label etcdnode=member; проверка формата — вызывающими процессами).
-    public async Task<Result<IReadOnlyList<string>>> ListNodeObjectsAsync(CancellationToken ct)
+    public async Task<Result<IReadOnlyList<string>>> ListNodeObjectsAsync(ushort installationId, CancellationToken ct)
     {
-        var services = await _engine.ListServiceRecordsAsync("etcd-node-", ct);
+        var prefix = EtcdNodeName.Prefix
+            + installationId.ToString("x4", CultureInfo.InvariantCulture) + "-";
+        var services = await _engine.ListServiceRecordsAsync(prefix, ct);
         if (!services.IsSuccess)
             return Result<IReadOnlyList<string>>.Failed(services.Error!);
 
@@ -586,7 +612,7 @@ public sealed class SwarmEtcdNodeDriver(
         // (сирота-том может остаться на любой ноде).
         foreach (var engine in _nodeEngines.Values.Append(_engine))
         {
-            var volumes = await engine.ListVolumesAsync("etcd-node-", ct);
+            var volumes = await engine.ListVolumesAsync(prefix, ct);
             if (!volumes.IsSuccess)
                 return Result<IReadOnlyList<string>>.Failed(volumes.Error!);
             names.AddRange(volumes.Value.Where(v => v.EndsWith("-data", StringComparison.Ordinal)

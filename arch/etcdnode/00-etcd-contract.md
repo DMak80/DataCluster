@@ -12,7 +12,8 @@
 [processes/g-etcd-auth.md](processes/g-etcd-auth.md), [processes/h-node-stop.md](processes/h-node-stop.md),
 [processes/i-worker-reconcile.md](processes/i-worker-reconcile.md),
 [processes/j-worker-coordination.md](processes/j-worker-coordination.md),
-[processes/k-worker-server-cert.md](processes/k-worker-server-cert.md).
+[processes/k-worker-server-cert.md](processes/k-worker-server-cert.md),
+[processes/l-dynamic-host-port.md](processes/l-dynamic-host-port.md).
 
 Ключи прежних доменов и серт API прежнего воркера не читаются и не
 пишутся; миграция не выполняется.
@@ -138,7 +139,8 @@ bootstrap — `etcdnode-seed`; лидер при перевыпуске серв
 - **Удаление декларации сервиса** — не удаляет ключ клиентского серта
   `/workers/api_tls/clients/<name>`.
 - **Декларации сервисов** — пишет только seed на bootstrap; лидер их только
-  читает; правка деклараций из UI в этот контракт не входит.
+  читает; правка деклараций из UI в этот контракт не входит; единственное
+  исключение для `ports/<i>/host` — §6 настоящего документа.
 - **Креды etcd** — etcd-вызовы агентов — с кредами `root`, кроме
   maintenance status ([10-etcd-auth.md](10-etcd-auth.md) §2); пароль — только
   в памяти процесса ([10-etcd-auth.md](10-etcd-auth.md) §2).
@@ -317,7 +319,7 @@ etcd-backup кластера: признак `etcd_backup=true`, адреса и
 | `/settings/services/<name>/image` | строка, обязателен | образ контейнера |
 | `/settings/services/<name>/count` | целое, дефолт 1; сейчас допустимо только 1 | число контейнеров; runtime-имя контейнера — `<name>-<i>` ([processes/e-services.md](processes/e-services.md) §3 и §6.1 настоящего документа) |
 | `/settings/services/<name>/ports/<i>/container` | целое 1..65535 | порт в контейнере |
-| `/settings/services/<name>/ports/<i>/host` | целое 1..65535 | host-порт публикации; bind `0.0.0.0` |
+| `/settings/services/<name>/ports/<i>/host` | целое 1..65535, опционально | host-порт публикации; bind `0.0.0.0`; при отсутствии Docker выделяет динамически, лидер один раз фиксирует фактический порт — [processes/l-dynamic-host-port.md](processes/l-dynamic-host-port.md) |
 | `/settings/services/<name>/env/<KEY>` | строка; массивы — `KEY__0`, `KEY__1`, … | env контейнера |
 | `/settings/services/<name>/api-client` | `true`\|`false`, дефолт `false` | сервису нужен клиентский серт API агентов |
 
@@ -329,9 +331,13 @@ etcd-backup кластера: признак `etcd_backup=true`, адреса и
 Сеть — общая `/settings/docker/network`; тома не поддерживаются.
 
 Писатель — seed на bootstrap (txn «ключа нет», как весь `/settings/**` §5);
-существующие ключи не перезаписываются. Единственный читатель — лидер
-EtcdNode; панель etcd не читает: проверка сертов — через API/env (этап 2).
-Состояния и переходы — [processes/e-services.md](processes/e-services.md).
+существующие ключи не перезаписываются. Единственное исключение к правилу
+«писатель /settings/** — seed»: write-once запись `ports/<i>/host` лидером
+EtcdNode транзакцией `NotExists` (существующий ключ не перезаписывается;
+состояния и переходы — [processes/l-dynamic-host-port.md](processes/l-dynamic-host-port.md)).
+Единственный читатель — лидер EtcdNode; панель etcd не читает: проверка
+сертов — через API/env (этап 2). Состояния и переходы —
+[processes/e-services.md](processes/e-services.md).
 
 ### 6.1. Декларация `adminpanel` (seed)
 

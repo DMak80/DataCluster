@@ -384,7 +384,7 @@ public sealed class MembershipProcessTests(EtcdMembershipEnvironment env)
         }
 
         // 2) Контейнеры/тома узлов.
-        var objects = await rig.Driver.ListNodeObjectsAsync(ct);
+        var objects = await rig.Driver.ListNodeObjectsAsync(env.InstallationId, ct);
         if (objects.IsSuccess)
             foreach (var name in objects.Value)
             {
@@ -615,7 +615,7 @@ public sealed class MembershipProcessTests(EtcdMembershipEnvironment env)
             // (orphan-cleanup сверяется с ФАКТИЧЕСКИМ составом на момент
             // решения, а не со снимком вызывающего тика).
             cleanup.IsSuccess.Should().BeTrue(cleanup.Error?.Message);
-            var objects = await rig.Driver.ListNodeObjectsAsync(TestContext.Current.CancellationToken);
+            var objects = await rig.Driver.ListNodeObjectsAsync(env.InstallationId, TestContext.Current.CancellationToken);
             var nodeObjects = objects.Value
                 .Where(o => o.StartsWith("etcd-node-", StringComparison.Ordinal)).ToList();
             nodeObjects.Should().NotContain(o => o.StartsWith(victim.Name, StringComparison.Ordinal),
@@ -632,6 +632,73 @@ public sealed class MembershipProcessTests(EtcdMembershipEnvironment env)
             await directEngine.DeleteVolumeAsync($"{foreignName}-data", TestContext.Current.CancellationToken);
             (await directEngine.VolumeExistsAsync($"{foreignName}-data", TestContext.Current.CancellationToken))
                 .Value.Should().BeFalse("own-only foreign volume is removed after the test");
+        }
+    }
+
+    // N27: объекты чужого installationId (даже с label etcdnode=member и
+    // -data/-snapshots) не попадают в перечисление своего installationId и
+    // не сносятся orphan-cleanup; чужой контур хоста не трогается.
+    [Fact]
+    public async Task OrphanCleanup_ForeignInstallationIdObjects_AreNotListedOrRemoved()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var foreignId = env.InstallationId == 0x1234 ? (ushort)0x5678 : (ushort)0x1234;
+        var foreignName = EtcdNodeName.Format(foreignId,
+            ulong.Parse(env.RunTag + "00000000", System.Globalization.NumberStyles.HexNumber,
+                System.Globalization.CultureInfo.InvariantCulture));
+        var foreignNetwork = $"foreign-{env.RunTag}";
+        var dataVolume = $"{foreignName}-data";
+        var snapshotsVolume = $"{foreignName}-snapshots";
+        var createdNetwork = false;
+        var createdContainer = false;
+        var createdVolumes = new List<string>();
+        try
+        {
+            RunDocker($"network create {foreignNetwork}");
+            createdNetwork = true;
+            foreach (var volume in new[] { dataVolume, snapshotsVolume })
+            {
+                RunDocker($"volume create --label etcdnode=member {volume}").Trim()
+                    .Should().Be(volume);
+                createdVolumes.Add(volume);
+            }
+            RunDocker(
+                $"create --name {foreignName} --label etcdnode=member --network {foreignNetwork} --volume {dataVolume}:/data datacluster/etcdnode:dev");
+            createdContainer = true;
+
+            var rig = NewRig();
+            var objects = await rig.Driver.ListNodeObjectsAsync(env.InstallationId, ct);
+            objects.IsSuccess.Should().BeTrue(objects.Error?.Message);
+            objects.Value.Should().NotContain(foreignName);
+            objects.Value.Should().NotContain(dataVolume);
+            objects.Value.Should().NotContain(snapshotsVolume);
+
+            var cleanup = await rig.Supervisor.OrphanCleanupAsync(ct);
+            cleanup.IsSuccess.Should().BeTrue(cleanup.Error?.Message);
+            RunDocker($"ps -a --filter name=^/{foreignName}$ --format \"{{{{.Names}}}}\"").Trim()
+                .Should().Be(foreignName, "container of another installationId must survive orphan-cleanup");
+            foreach (var volume in createdVolumes)
+                RunDocker($"volume inspect {volume} --format \"{{{{.Name}}}}\"").Trim()
+                    .Should().Be(volume, "volume of another installationId must survive orphan-cleanup");
+        }
+        finally
+        {
+            if (createdContainer)
+            {
+                var labels = RunDocker(
+                    $"inspect --format \"{{{{.Config.Labels.etcdnode}}}}\" {foreignName}");
+                if (labels.Trim() == "member")
+                    RunDocker($"rm -f {foreignName}");
+            }
+            foreach (var volume in createdVolumes)
+            {
+                var labels = RunDocker(
+                    $"volume inspect {volume} --format \"{{{{.Labels.etcdnode}}}}\"");
+                if (labels.Trim() == "member")
+                    RunDocker($"volume rm {volume}");
+            }
+            if (createdNetwork)
+                RunDocker($"network rm {foreignNetwork}");
         }
     }
 
@@ -770,7 +837,7 @@ public sealed class MembershipProcessTests(EtcdMembershipEnvironment env)
             parsed.InstallationId.Should().Be(env.InstallationId);
             (await ManagedAsync(env)).Should().BeEmpty(
                 "the member is rolled back by RemoveAsync after a failed password delivery");
-            var objects = await rig.Driver.ListNodeObjectsAsync(TestContext.Current.CancellationToken);
+            var objects = await rig.Driver.ListNodeObjectsAsync(env.InstallationId, TestContext.Current.CancellationToken);
             objects.IsSuccess.Should().BeTrue(objects.Error?.Message);
             objects.Value.Should().NotContain(deliveredName,
                 "the container of the rolled-back member is removed by the gate");

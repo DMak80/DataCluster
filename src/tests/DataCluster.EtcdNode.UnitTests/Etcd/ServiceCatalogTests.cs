@@ -98,16 +98,45 @@ public class ServiceCatalogTests
     }
 
     [Fact]
-    public void PortPair_Incomplete_IsInvalid()
+    public void PortPair_ContainerOnly_IsValidWithNullHost()
     {
         var catalog = ServiceCatalogParser.Parse(Doc(
         [
-            .. ValidService("app"),
-            (SettingsKeys.ServicePortContainer("app", 1), "9090"),
+            (SettingsKeys.ServiceImage("app"), "probe:dev"),
+            (SettingsKeys.ServicePortContainer("app", 0), "8080"),
         ]));
 
-        catalog.Services.Should().BeEmpty("ports/1 has no host part");
+        catalog.Invalid.Should().BeEmpty();
+        catalog.Services.Should().ContainSingle()
+            .Which.Ports.Should().BeEquivalentTo([new ServicePort(8080, null)]);
+    }
+
+    [Fact]
+    public void PortPair_HostOnly_IsInvalid()
+    {
+        var catalog = ServiceCatalogParser.Parse(Doc(
+        [
+            (SettingsKeys.ServiceImage("app"), "probe:dev"),
+            (SettingsKeys.ServicePortHost("app", 0), "18080"),
+        ]));
+
+        catalog.Services.Should().BeEmpty("ports/0 has no container part");
         catalog.Invalid.Should().ContainSingle().Which.Reason.Should().Contain("port pair");
+    }
+
+    [Fact]
+    public void Ports_HostOutOfRangeOrNonNumeric_IsInvalid()
+    {
+        foreach (var value in new[] { "0", "65536", "bad" })
+        {
+            var catalog = ServiceCatalogParser.Parse(Doc(
+            [
+                .. ValidService("app"),
+                (SettingsKeys.ServicePortHost("app", 0), value),
+            ]));
+            catalog.Services.Should().BeEmpty($"host port '{value}' is invalid");
+            catalog.Invalid.Should().ContainSingle().Which.Reason.Should().Contain(value);
+        }
     }
 
     [Fact]

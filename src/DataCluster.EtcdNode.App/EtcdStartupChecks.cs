@@ -51,6 +51,11 @@ internal static class EtcdNodeStartupChecks
             o.Loops.ScanIntervalSec, o.Loops.KeepaliveSec,
             o.Loops.Watchdog.Multiplier, o.Loops.Watchdog.CheckIntervalSec);
 
+    // Пороги живости воркеров: 0 < activeSec < unreachableSec (Core-предикат).
+    public static bool WorkerLiveness(EtcdNodeOptions o)
+        => DataCluster.EtcdNode.Core.Etcd.SettingsValidation.WorkerLiveness(
+            o.Workers.ActiveSec, o.Workers.UnreachableSec);
+
     public static void EnsureValid(EtcdNodeOptions o) => EnsureCommon(o, includeDockerTopology: true);
 
     // Валидация env-фоллбека managed-узла при отказе чтения /settings/**
@@ -87,5 +92,7 @@ internal static class EtcdNodeStartupChecks
             $"ETCDNODE_LOOPS__SCAN_INTERVAL_SEC={o.Loops.ScanIntervalSec}, ETCDNODE_LOOPS__KEEPALIVE_SEC={o.Loops.KeepaliveSec}, ETCDNODE_LOOPS__WATCHDOG__MULTIPLIER={o.Loops.Watchdog.Multiplier}, ETCDNODE_LOOPS__WATCHDOG__CHECK_INTERVAL_SEC={o.Loops.Watchdog.CheckIntervalSec}: invalid loops");
         if (!NodeSnapshot(o)) throw new InvalidOperationException(
             $"ETCDNODE_SNAPSHOTS__INTERVAL_MIN={o.Snapshots.IntervalMin}, ETCDNODE_SNAPSHOTS__MIN_INTERVAL_SEC={o.Snapshots.MinIntervalSec}, ETCDNODE_SNAPSHOTS__RETRY_INTERVAL_SEC={o.Snapshots.RetryIntervalSec}, ETCDNODE_SNAPSHOTS__TIMEOUT_SEC={o.Snapshots.TimeoutSec}, ETCDNODE_SNAPSHOTS__RETENTION_FILES={o.Snapshots.RetentionFiles}, ETCDNODE_SNAPSHOTS__RETENTION_OBJECTS={o.Snapshots.RetentionObjects}, ETCDNODE_SNAPSHOTS__MAINTENANCE_INTERVAL_MIN={o.Snapshots.MaintenanceIntervalMin}: invalid intervals/retentions (RetentionFiles >= 3 and <= RetentionObjects, RetentionObjects >= 1)");
+        if (!WorkerLiveness(o)) throw new InvalidOperationException(
+            "ETCDNODE_WORKERS__*: invalid worker liveness thresholds (0 < activeSec < unreachableSec)");
     }
 }

@@ -15,10 +15,13 @@ namespace DataCluster.EtcdNode.App.Api;
 // POST /api/admin-panel/keys, GET /api/admin-panel/cluster/members,
 // GET /api/admin-panel/cluster/alarms,
 // GET /api/admin-panel/cluster/maintenance,
+// PUT /api/admin-panel/workers/{type}/count,
+// GET /api/admin-panel/workers/{type},
 // POST/GET /api/admin-panel/workers/{type}/server-cert.
 // Метрики etcdnode_api_operations_total — метки put-etcd-config, get-config,
 // admin-get-config, admin-put-config, admin-keys, admin-cluster-members,
-// admin-cluster-alarms, admin-cluster-maintenance,
+// admin-cluster-alarms, admin-cluster-maintenance, admin-put-worker-count,
+// admin-get-workers,
 // admin-post-worker-server-cert, admin-get-worker-server-cert, password,
 // discovery-nodes
 // (EtcdApiMetrics.Track — фактический код, успех и ошибки);
@@ -183,6 +186,58 @@ public static class ApiModule
                     statusCode: StatusCodes.Status503ServiceUnavailable,
                     title: "Etcd unavailable", detail: result.Error!.Message);
             metrics.Track("admin-cluster-maintenance", GetStatusCode(response));
+            return response;
+        });
+
+        // PUT /api/admin-panel/workers/{type}/count — задать желаемое число
+        // воркеров типа (07-api.md §2, 00-etcd-contract.md §2/§6.2): 200 /
+        // 400 / 404 / 409 / 503; метрика admin-put-worker-count.
+        endpoints.MapPut("/api/admin-panel/workers/{type}/count", async (
+            string type, HttpContext context, CancellationToken ct) =>
+        {
+            // Резолв из RequestServices: вывод метаданных всех маршрутов ApiModule
+            // на .NET 11 не требует регистрации нового обработчика в чужих хостах.
+            var handler = context.RequestServices.GetRequiredService<WorkerCountHandler>();
+            var result = await handler.HandleAsync(type, context.Request.Body, ct);
+            var response = result.IsSuccess
+                ? Results.Ok(result.Value)
+                : result.Error switch
+                {
+                    WorkerCountValidationException => Results.Problem(
+                        statusCode: StatusCodes.Status400BadRequest,
+                        title: "Validation failed", detail: result.Error.Message),
+                    UnknownWorkerTypeException => Results.Problem(
+                        statusCode: StatusCodes.Status404NotFound,
+                        title: "Unknown worker type", detail: result.Error.Message),
+                    EtcdQuorumGuardException => Results.Problem(
+                        statusCode: StatusCodes.Status409Conflict,
+                        title: "Unsafe membership", detail: result.Error.Message),
+                    _ => Results.Problem(
+                        statusCode: StatusCodes.Status503ServiceUnavailable,
+                        title: "Etcd unavailable", detail: result.Error!.Message),
+                };
+            metrics.Track("admin-put-worker-count", GetStatusCode(response));
+            return response;
+        });
+
+        // GET /api/admin-panel/workers/{type} — адреса, статусы и наблюдаемый
+        // лидер типа (07-api.md §2, 12-worker-coordination.md §2–§3, J §3):
+        // 200 / 404 (неизвестный тип) / 503 (отказ etcd); метрика admin-get-workers.
+        endpoints.MapGet("/api/admin-panel/workers/{type}", async (
+            string type, HttpContext context, CancellationToken ct) =>
+        {
+            // Резолв из RequestServices: вывод метаданных всех маршрутов ApiModule
+            // на .NET 11 не требует регистрации нового обработчика в чужих хостах.
+            var handler = context.RequestServices.GetRequiredService<AdminPanelWorkersHandler>();
+            var result = await handler.HandleAsync(type, ct);
+            var response = result.IsSuccess
+                ? Results.Ok(result.Value)
+                : result.Error is UnknownWorkerTypeException
+                    ? Results.Problem(statusCode: StatusCodes.Status404NotFound,
+                        title: "Unknown worker type", detail: result.Error.Message)
+                    : Results.Problem(statusCode: StatusCodes.Status503ServiceUnavailable,
+                        title: "Etcd unavailable", detail: result.Error!.Message);
+            metrics.Track("admin-get-workers", GetStatusCode(response));
             return response;
         });
 

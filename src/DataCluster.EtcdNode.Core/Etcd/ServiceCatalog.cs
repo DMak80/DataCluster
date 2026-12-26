@@ -4,7 +4,7 @@ namespace DataCluster.EtcdNode.Core.Etcd;
 
 /// <summary>Пара публикации порта управляемого сервиса
 /// (arch/etcdnode/processes/e-services.md §3): контейнерный и host-порты.</summary>
-public sealed record ServicePort(int Container, int Host);
+public sealed record ServicePort(int Container, int? Host);
 
 /// <summary>Валидная декларация сервиса из ветки /settings/services/**
 /// (arch/etcdnode/00-etcd-contract.md §6). Модель immutable: снапшот
@@ -136,9 +136,9 @@ public static class ServiceCatalogParser
         var parsedPorts = new List<ServicePort>();
         foreach (var (_, pair) in ports.OrderBy(p => p.Key))
         {
-            if (pair.Container is not { } container || pair.Host is not { } host)
-                return "port pair is incomplete (both container and host are required)";
-            parsedPorts.Add(new ServicePort(container, host));
+            if (pair.Container is not { } container)
+                return "port pair is incomplete (container is required)";
+            parsedPorts.Add(new ServicePort(container, pair.Host));
         }
 
         var env = new Dictionary<string, string>(StringComparer.Ordinal);
