@@ -1,0 +1,7 @@
+[PHASE] gate2 unit AdminPanel start 2026-12-26T16:30:21Z
+Test run for /Users/demakaev/ZCodeProject/DataCluster/src/tests/DataCluster.AdminPanel.UnitTests/bin/Release/net11.0/DataCluster.AdminPanel.UnitTests.dll (.NETCoreApp,Version=v11.0)
+A total of 1 test files matched the specified pattern.
+
+Passed!  - Failed:     0, Passed:   160, Skipped:     0, Total:   160, Duration: 3 s - DataCluster.AdminPanel.UnitTests.dll (net11.0)
+EXIT=0
+[PHASE] gate2 unit AdminPanel end 2026-12-26T16:30:27Z

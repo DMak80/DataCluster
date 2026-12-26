@@ -1,0 +1,47 @@
+[PHASE] gate1 release build (worktree) start 2026-12-26T16:31:21Z
+  Determining projects to restore...
+  Restored /Users/demakaev/ZCodeProject/DataCluster/.worktrees/feat-s3worker-stage-12/src/tests/DataCluster.E2ePrepare/DataCluster.E2ePrepare.csproj (in 47 ms).
+  Restored /Users/demakaev/ZCodeProject/DataCluster/.worktrees/feat-s3worker-stage-12/src/DataCluster.Shared.Metrics/DataCluster.Shared.Metrics.csproj (in 113 ms).
+  Restored /Users/demakaev/ZCodeProject/DataCluster/.worktrees/feat-s3worker-stage-12/src/DataCluster.Shared.Docker/DataCluster.Shared.Docker.csproj (in 136 ms).
+  Restored /Users/demakaev/ZCodeProject/DataCluster/.worktrees/feat-s3worker-stage-12/src/DataCluster.StartupPanel.Core/DataCluster.StartupPanel.Core.csproj (in 136 ms).
+  Restored /Users/demakaev/ZCodeProject/DataCluster/.worktrees/feat-s3worker-stage-12/src/DataCluster.StartupPanel.Api/DataCluster.StartupPanel.Api.csproj (in 136 ms).
+  Restored /Users/demakaev/ZCodeProject/DataCluster/.worktrees/feat-s3worker-stage-12/src/DataCluster.EtcdNode.Core/DataCluster.EtcdNode.Core.csproj (in 136 ms).
+  Restored /Users/demakaev/ZCodeProject/DataCluster/.worktrees/feat-s3worker-stage-12/src/DataCluster.EtcdNode.App/DataCluster.EtcdNode.App.csproj (in 136 ms).
+  Restored /Users/demakaev/ZCodeProject/DataCluster/.worktrees/feat-s3worker-stage-12/src/tests/DataCluster.Shared.Core.UnitTests/DataCluster.Shared.Core.UnitTests.csproj (in 171 ms).
+  Restored /Users/demakaev/ZCodeProject/DataCluster/.worktrees/feat-s3worker-stage-12/src/tests/DataCluster.Shared.Etcd.UnitTests/DataCluster.Shared.Etcd.UnitTests.csproj (in 149 ms).
+  Restored /Users/demakaev/ZCodeProject/DataCluster/.worktrees/feat-s3worker-stage-12/src/tests/DataCluster.Shared.Docker.UnitTests/DataCluster.Shared.Docker.UnitTests.csproj (in 149 ms).
+  Restored /Users/demakaev/ZCodeProject/DataCluster/.worktrees/feat-s3worker-stage-12/src/tests/DataCluster.StartupPanel.UnitTests/DataCluster.StartupPanel.UnitTests.csproj (in 172 ms).
+  Restored /Users/demakaev/ZCodeProject/DataCluster/.worktrees/feat-s3worker-stage-12/src/tests/DataCluster.Shared.Metrics.UnitTests/DataCluster.Shared.Metrics.UnitTests.csproj (in 172 ms).
+  Restored /Users/demakaev/ZCodeProject/DataCluster/.worktrees/feat-s3worker-stage-12/src/tests/DataCluster.EtcdNode.UnitTests/DataCluster.EtcdNode.UnitTests.csproj (in 171 ms).
+  Restored /Users/demakaev/ZCodeProject/DataCluster/.worktrees/feat-s3worker-stage-12/src/tests/DataCluster.EtcdNode.IntegrationTests/DataCluster.EtcdNode.IntegrationTests.csproj (in 172 ms).
+  8 of 22 projects are up-to-date for restore.
+  DataCluster.Shared.Core -> /Users/demakaev/ZCodeProject/DataCluster/.worktrees/feat-s3worker-stage-12/src/DataCluster.Shared.Core/bin/Release/net11.0/DataCluster.Shared.Core.dll
+  DataCluster.E2ePrepare -> /Users/demakaev/ZCodeProject/DataCluster/.worktrees/feat-s3worker-stage-12/src/tests/DataCluster.E2ePrepare/bin/Release/net11.0/DataCluster.E2ePrepare.dll
+  DataCluster.Shared.Tls -> /Users/demakaev/ZCodeProject/DataCluster/.worktrees/feat-s3worker-stage-12/src/DataCluster.Shared.Tls/bin/Release/net11.0/DataCluster.Shared.Tls.dll
+  DataCluster.Shared.Metrics -> /Users/demakaev/ZCodeProject/DataCluster/.worktrees/feat-s3worker-stage-12/src/DataCluster.Shared.Metrics/bin/Release/net11.0/DataCluster.Shared.Metrics.dll
+  DataCluster.AdminPanel.Core -> /Users/demakaev/ZCodeProject/DataCluster/.worktrees/feat-s3worker-stage-12/src/DataCluster.AdminPanel.Core/bin/Release/net11.0/DataCluster.AdminPanel.Core.dll
+  DataCluster.Shared.Etcd -> /Users/demakaev/ZCodeProject/DataCluster/.worktrees/feat-s3worker-stage-12/src/DataCluster.Shared.Etcd/bin/Release/net11.0/DataCluster.Shared.Etcd.dll
+  DataCluster.Shared.Core.UnitTests -> /Users/demakaev/ZCodeProject/DataCluster/.worktrees/feat-s3worker-stage-12/src/tests/DataCluster.Shared.Core.UnitTests/bin/Release/net11.0/DataCluster.Shared.Core.UnitTests.dll
+  DataCluster.Shared.Docker -> /Users/demakaev/ZCodeProject/DataCluster/.worktrees/feat-s3worker-stage-12/src/DataCluster.Shared.Docker/bin/Release/net11.0/DataCluster.Shared.Docker.dll
+  DataCluster.Shared.Etcd.UnitTests -> /Users/demakaev/ZCodeProject/DataCluster/.worktrees/feat-s3worker-stage-12/src/tests/DataCluster.Shared.Etcd.UnitTests/bin/Release/net11.0/DataCluster.Shared.Etcd.UnitTests.dll
+  DataCluster.Shared.Metrics.UnitTests -> /Users/demakaev/ZCodeProject/DataCluster/.worktrees/feat-s3worker-stage-12/src/tests/DataCluster.Shared.Metrics.UnitTests/bin/Release/net11.0/DataCluster.Shared.Metrics.UnitTests.dll
+  DataCluster.Shared.Docker.UnitTests -> /Users/demakaev/ZCodeProject/DataCluster/.worktrees/feat-s3worker-stage-12/src/tests/DataCluster.Shared.Docker.UnitTests/bin/Release/net11.0/DataCluster.Shared.Docker.UnitTests.dll
+  DataCluster.AdminPanel.Etcd -> /Users/demakaev/ZCodeProject/DataCluster/.worktrees/feat-s3worker-stage-12/src/DataCluster.AdminPanel.Etcd/bin/Release/net11.0/DataCluster.AdminPanel.Etcd.dll
+  DataCluster.StartupPanel.Core -> /Users/demakaev/ZCodeProject/DataCluster/.worktrees/feat-s3worker-stage-12/src/DataCluster.StartupPanel.Core/bin/Release/net11.0/DataCluster.StartupPanel.Core.dll
+  DataCluster.EtcdNode.Core -> /Users/demakaev/ZCodeProject/DataCluster/.worktrees/feat-s3worker-stage-12/src/DataCluster.EtcdNode.Core/bin/Release/net11.0/DataCluster.EtcdNode.Core.dll
+  DataCluster.AdminPanel.Api -> /Users/demakaev/ZCodeProject/DataCluster/.worktrees/feat-s3worker-stage-12/src/DataCluster.AdminPanel.Api/bin/Release/net11.0/DataCluster.AdminPanel.Api.dll
+  DataCluster.StartupPanel.Api -> /Users/demakaev/ZCodeProject/DataCluster/.worktrees/feat-s3worker-stage-12/src/DataCluster.StartupPanel.Api/bin/Release/net11.0/DataCluster.StartupPanel.Api.dll
+  DataCluster.EtcdNode.App -> /Users/demakaev/ZCodeProject/DataCluster/.worktrees/feat-s3worker-stage-12/src/DataCluster.EtcdNode.App/bin/Release/net11.0/DataCluster.EtcdNode.App.dll
+  DataCluster.AdminPanel.IntegrationTests -> /Users/demakaev/ZCodeProject/DataCluster/.worktrees/feat-s3worker-stage-12/src/tests/DataCluster.AdminPanel.IntegrationTests/bin/Release/net11.0/DataCluster.AdminPanel.IntegrationTests.dll
+  DataCluster.AdminPanel.UnitTests -> /Users/demakaev/ZCodeProject/DataCluster/.worktrees/feat-s3worker-stage-12/src/tests/DataCluster.AdminPanel.UnitTests/bin/Release/net11.0/DataCluster.AdminPanel.UnitTests.dll
+  DataCluster.StartupPanel.UnitTests -> /Users/demakaev/ZCodeProject/DataCluster/.worktrees/feat-s3worker-stage-12/src/tests/DataCluster.StartupPanel.UnitTests/bin/Release/net11.0/DataCluster.StartupPanel.UnitTests.dll
+  DataCluster.EtcdNode.IntegrationTests -> /Users/demakaev/ZCodeProject/DataCluster/.worktrees/feat-s3worker-stage-12/src/tests/DataCluster.EtcdNode.IntegrationTests/bin/Release/net11.0/DataCluster.EtcdNode.IntegrationTests.dll
+  DataCluster.EtcdNode.UnitTests -> /Users/demakaev/ZCodeProject/DataCluster/.worktrees/feat-s3worker-stage-12/src/tests/DataCluster.EtcdNode.UnitTests/bin/Release/net11.0/DataCluster.EtcdNode.UnitTests.dll
+
+Build succeeded.
+    0 Warning(s)
+    0 Error(s)
+
+Time Elapsed 00:00:09.39
+EXIT=0
+[PHASE] gate1 release build (worktree) end 2026-12-26T16:31:31Z

@@ -1,0 +1,8 @@
+[PHASE] gate5 adminpanel integration start 2026-12-26T16:35:56Z
+Test run for /Users/demakaev/ZCodeProject/DataCluster/.worktrees/feat-s3worker-stage-12/src/tests/DataCluster.AdminPanel.IntegrationTests/bin/Release/net11.0/DataCluster.AdminPanel.IntegrationTests.dll (.NETCoreApp,Version=v11.0)
+A total of 1 test files matched the specified pattern.
+
+Passed!  - Failed:     0, Passed:    16, Skipped:     0, Total:    16, Duration: 10 s - DataCluster.AdminPanel.IntegrationTests.dll (net11.0)
+EXIT=0
+=== cleanup check ===
+[PHASE] gate5 adminpanel integration end 2026-12-26T16:36:09Z

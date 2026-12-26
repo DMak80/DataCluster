@@ -1,0 +1,12 @@
+[PHASE] gate4 e2e-prepare (worktree, NUGET_PACKAGES=/tmp) start 2026-12-26T16:34:28Z
+[PHASE] e2e-prepare: building static assets (publish + docker image)…
+16:34:28 [PHASE] e2e-static: etcdnode-image datacluster/etcdnode:dev: dotnet publish EtcdNode.App self-contained linux-arm64 (host)…
+16:34:42 [PHASE] e2e-static: etcdnode-image datacluster/etcdnode:dev: publish ready in 13 s — docker build (context root)…
+Unhandled exception. System.ApplicationException: docker build -q -f /Users/demakaev/ZCodeProject/DataCluster/.worktrees/feat-s3worker-stage-12/docker/etcdnode/Dockerfile --build-arg ETCDNODE_PUBLISH_DIR=artifacts/e2e/etcdnode -t datacluster/etcdnode:dev /Users/demakaev/ZCodeProject/DataCluster/.worktrees/feat-s3worker-stage-12 → 1: ERROR: failed to build: failed to update builder last activity time: open /Users/demakaev/.docker/buildx/activity/.tmp-desktop-linux2222604947: operation not permitted
+   at Prepare.RunAsync(String file, String[] args, CancellationToken ct, TimeSpan timeout, IReadOnlyDictionary`2 env, String logFile) in /Users/demakaev/ZCodeProject/DataCluster/.worktrees/feat-s3worker-stage-12/src/tests/DataCluster.E2ePrepare/Program.cs:line 303
+   at Prepare.EnsureEtcdNodeImageAsync(String root, CancellationToken ct) in /Users/demakaev/ZCodeProject/DataCluster/.worktrees/feat-s3worker-stage-12/src/tests/DataCluster.E2ePrepare/Program.cs:line 85
+   at Program.<<Main>$>g__PrepareAsync|0_1(CancellationToken ct) in /Users/demakaev/ZCodeProject/DataCluster/.worktrees/feat-s3worker-stage-12/src/tests/DataCluster.E2ePrepare/Program.cs:line 49
+   at Program.<Main>$(String[] args) in /Users/demakaev/ZCodeProject/DataCluster/.worktrees/feat-s3worker-stage-12/src/tests/DataCluster.E2ePrepare/Program.cs:line 23
+   at Program.<Main>(String[] args)
+EXIT=134
+[PHASE] gate4 e2e-prepare (worktree, NUGET_PACKAGES=/tmp) end 2026-12-26T16:34:42Z

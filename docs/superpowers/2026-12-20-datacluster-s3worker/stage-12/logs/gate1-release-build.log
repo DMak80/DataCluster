@@ -1,0 +1,54 @@
+[PHASE] gate1 release build start 2026-12-26T16:28:43Z
+  Determining projects to restore...
+  Restored /Users/demakaev/ZCodeProject/DataCluster/src/tests/DataCluster.E2ePrepare/DataCluster.E2ePrepare.csproj (in 3 ms).
+  Restored /Users/demakaev/ZCodeProject/DataCluster/src/DataCluster.Shared.Tls/DataCluster.Shared.Tls.csproj (in 3 ms).
+  Restored /Users/demakaev/ZCodeProject/DataCluster/src/DataCluster.AdminPanel.Api/DataCluster.AdminPanel.Api.csproj (in 73 ms).
+  Restored /Users/demakaev/ZCodeProject/DataCluster/src/DataCluster.StartupPanel.Api/DataCluster.StartupPanel.Api.csproj (in 74 ms).
+  Restored /Users/demakaev/ZCodeProject/DataCluster/src/DataCluster.AdminPanel.Core/DataCluster.AdminPanel.Core.csproj (in 74 ms).
+  Restored /Users/demakaev/ZCodeProject/DataCluster/src/DataCluster.Shared.Metrics/DataCluster.Shared.Metrics.csproj (in 76 ms).
+  Restored /Users/demakaev/ZCodeProject/DataCluster/src/DataCluster.Shared.Core/DataCluster.Shared.Core.csproj (in 46 ms).
+  Restored /Users/demakaev/ZCodeProject/DataCluster/src/DataCluster.StartupPanel.Core/DataCluster.StartupPanel.Core.csproj (in 75 ms).
+  Restored /Users/demakaev/ZCodeProject/DataCluster/src/DataCluster.Shared.Docker/DataCluster.Shared.Docker.csproj (in 75 ms).
+  Restored /Users/demakaev/ZCodeProject/DataCluster/src/DataCluster.EtcdNode.Core/DataCluster.EtcdNode.Core.csproj (in 75 ms).
+  Restored /Users/demakaev/ZCodeProject/DataCluster/src/DataCluster.Shared.Etcd/DataCluster.Shared.Etcd.csproj (in 76 ms).
+  Restored /Users/demakaev/ZCodeProject/DataCluster/src/DataCluster.AdminPanel.Etcd/DataCluster.AdminPanel.Etcd.csproj (in 49 ms).
+  Restored /Users/demakaev/ZCodeProject/DataCluster/src/DataCluster.EtcdNode.App/DataCluster.EtcdNode.App.csproj (in 78 ms).
+  Restored /Users/demakaev/ZCodeProject/DataCluster/src/tests/DataCluster.Shared.Metrics.UnitTests/DataCluster.Shared.Metrics.UnitTests.csproj (in 89 ms).
+  Restored /Users/demakaev/ZCodeProject/DataCluster/src/tests/DataCluster.AdminPanel.IntegrationTests/DataCluster.AdminPanel.IntegrationTests.csproj (in 91 ms).
+  Restored /Users/demakaev/ZCodeProject/DataCluster/src/tests/DataCluster.Shared.Docker.UnitTests/DataCluster.Shared.Docker.UnitTests.csproj (in 12 ms).
+  Restored /Users/demakaev/ZCodeProject/DataCluster/src/tests/DataCluster.EtcdNode.UnitTests/DataCluster.EtcdNode.UnitTests.csproj (in 91 ms).
+  Restored /Users/demakaev/ZCodeProject/DataCluster/src/tests/DataCluster.StartupPanel.UnitTests/DataCluster.StartupPanel.UnitTests.csproj (in 91 ms).
+  Restored /Users/demakaev/ZCodeProject/DataCluster/src/tests/DataCluster.Shared.Core.UnitTests/DataCluster.Shared.Core.UnitTests.csproj (in 14 ms).
+  Restored /Users/demakaev/ZCodeProject/DataCluster/src/tests/DataCluster.Shared.Etcd.UnitTests/DataCluster.Shared.Etcd.UnitTests.csproj (in 62 ms).
+  Restored /Users/demakaev/ZCodeProject/DataCluster/src/tests/DataCluster.AdminPanel.UnitTests/DataCluster.AdminPanel.UnitTests.csproj (in 93 ms).
+  Restored /Users/demakaev/ZCodeProject/DataCluster/src/tests/DataCluster.EtcdNode.IntegrationTests/DataCluster.EtcdNode.IntegrationTests.csproj (in 94 ms).
+  DataCluster.E2ePrepare -> /Users/demakaev/ZCodeProject/DataCluster/src/tests/DataCluster.E2ePrepare/bin/Release/net11.0/DataCluster.E2ePrepare.dll
+  DataCluster.Shared.Core -> /Users/demakaev/ZCodeProject/DataCluster/src/DataCluster.Shared.Core/bin/Release/net11.0/DataCluster.Shared.Core.dll
+  DataCluster.Shared.Tls -> /Users/demakaev/ZCodeProject/DataCluster/src/DataCluster.Shared.Tls/bin/Release/net11.0/DataCluster.Shared.Tls.dll
+  DataCluster.Shared.Metrics -> /Users/demakaev/ZCodeProject/DataCluster/src/DataCluster.Shared.Metrics/bin/Release/net11.0/DataCluster.Shared.Metrics.dll
+  DataCluster.AdminPanel.Core -> /Users/demakaev/ZCodeProject/DataCluster/src/DataCluster.AdminPanel.Core/bin/Release/net11.0/DataCluster.AdminPanel.Core.dll
+  DataCluster.Shared.Etcd -> /Users/demakaev/ZCodeProject/DataCluster/src/DataCluster.Shared.Etcd/bin/Release/net11.0/DataCluster.Shared.Etcd.dll
+  DataCluster.Shared.Core.UnitTests -> /Users/demakaev/ZCodeProject/DataCluster/src/tests/DataCluster.Shared.Core.UnitTests/bin/Release/net11.0/DataCluster.Shared.Core.UnitTests.dll
+  DataCluster.Shared.Metrics.UnitTests -> /Users/demakaev/ZCodeProject/DataCluster/src/tests/DataCluster.Shared.Metrics.UnitTests/bin/Release/net11.0/DataCluster.Shared.Metrics.UnitTests.dll
+  DataCluster.AdminPanel.Etcd -> /Users/demakaev/ZCodeProject/DataCluster/src/DataCluster.AdminPanel.Etcd/bin/Release/net11.0/DataCluster.AdminPanel.Etcd.dll
+  DataCluster.Shared.Docker -> /Users/demakaev/ZCodeProject/DataCluster/src/DataCluster.Shared.Docker/bin/Release/net11.0/DataCluster.Shared.Docker.dll
+  DataCluster.AdminPanel.Api -> /Users/demakaev/ZCodeProject/DataCluster/src/DataCluster.AdminPanel.Api/bin/Release/net11.0/DataCluster.AdminPanel.Api.dll
+  DataCluster.Shared.Etcd.UnitTests -> /Users/demakaev/ZCodeProject/DataCluster/src/tests/DataCluster.Shared.Etcd.UnitTests/bin/Release/net11.0/DataCluster.Shared.Etcd.UnitTests.dll
+  DataCluster.StartupPanel.Core -> /Users/demakaev/ZCodeProject/DataCluster/src/DataCluster.StartupPanel.Core/bin/Release/net11.0/DataCluster.StartupPanel.Core.dll
+  DataCluster.EtcdNode.Core -> /Users/demakaev/ZCodeProject/DataCluster/src/DataCluster.EtcdNode.Core/bin/Release/net11.0/DataCluster.EtcdNode.Core.dll
+  DataCluster.AdminPanel.UnitTests -> /Users/demakaev/ZCodeProject/DataCluster/src/tests/DataCluster.AdminPanel.UnitTests/bin/Release/net11.0/DataCluster.AdminPanel.UnitTests.dll
+  DataCluster.StartupPanel.Api -> /Users/demakaev/ZCodeProject/DataCluster/src/DataCluster.StartupPanel.Api/bin/Release/net11.0/DataCluster.StartupPanel.Api.dll
+  DataCluster.AdminPanel.IntegrationTests -> /Users/demakaev/ZCodeProject/DataCluster/src/tests/DataCluster.AdminPanel.IntegrationTests/bin/Release/net11.0/DataCluster.AdminPanel.IntegrationTests.dll
+  DataCluster.Shared.Docker.UnitTests -> /Users/demakaev/ZCodeProject/DataCluster/src/tests/DataCluster.Shared.Docker.UnitTests/bin/Release/net11.0/DataCluster.Shared.Docker.UnitTests.dll
+  DataCluster.EtcdNode.App -> /Users/demakaev/ZCodeProject/DataCluster/src/DataCluster.EtcdNode.App/bin/Release/net11.0/DataCluster.EtcdNode.App.dll
+  DataCluster.StartupPanel.UnitTests -> /Users/demakaev/ZCodeProject/DataCluster/src/tests/DataCluster.StartupPanel.UnitTests/bin/Release/net11.0/DataCluster.StartupPanel.UnitTests.dll
+  DataCluster.EtcdNode.IntegrationTests -> /Users/demakaev/ZCodeProject/DataCluster/src/tests/DataCluster.EtcdNode.IntegrationTests/bin/Release/net11.0/DataCluster.EtcdNode.IntegrationTests.dll
+  DataCluster.EtcdNode.UnitTests -> /Users/demakaev/ZCodeProject/DataCluster/src/tests/DataCluster.EtcdNode.UnitTests/bin/Release/net11.0/DataCluster.EtcdNode.UnitTests.dll
+
+Build succeeded.
+    0 Warning(s)
+    0 Error(s)
+
+Time Elapsed 00:00:03.70
+EXIT=0
+[PHASE] gate1 release build end 2026-12-26T16:28:47Z

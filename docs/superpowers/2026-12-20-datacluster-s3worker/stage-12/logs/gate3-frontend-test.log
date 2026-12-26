@@ -1,0 +1,21 @@
+[PHASE] gate3 frontend test start 2026-12-26T16:30:35Z
+
+> test
+> vitest run
+
+
+ RUN  v3.2.7 /Users/demakaev/ZCodeProject/DataCluster/.worktrees/feat-s3worker-stage-12/frontend
+
+ ✓ src/utils/workerApplyStatus.test.ts (3 tests) 2ms
+ ✓ src/utils/etcdMembers.test.ts (2 tests) 2ms
+ ✓ src/polling/pollingOptions.test.ts (2 tests) 2ms
+ ✓ src/utils/workerManagement.test.ts (4 tests) 2ms
+ ✓ src/api/client.test.ts (2 tests) 3ms
+
+ Test Files  5 passed (5)
+      Tests  13 passed (13)
+   Start at  19:30:36
+   Duration  419ms (transform 150ms, setup 0ms, collect 211ms, tests 10ms, environment 1ms, prepare 308ms)
+
+EXIT=0
+[PHASE] gate3 frontend test end 2026-12-26T16:30:36Z

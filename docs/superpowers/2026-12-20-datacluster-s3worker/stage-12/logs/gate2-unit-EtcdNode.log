@@ -1,0 +1,7 @@
+[PHASE] gate2 unit EtcdNode start 2026-12-26T16:29:13Z
+Test run for /Users/demakaev/ZCodeProject/DataCluster/src/tests/DataCluster.EtcdNode.UnitTests/bin/Release/net11.0/DataCluster.EtcdNode.UnitTests.dll (.NETCoreApp,Version=v11.0)
+A total of 1 test files matched the specified pattern.
+
+Passed!  - Failed:     0, Passed:   552, Skipped:     0, Total:   552, Duration: 27 s - DataCluster.EtcdNode.UnitTests.dll (net11.0)
+EXIT=0
+[PHASE] gate2 unit EtcdNode end 2026-12-26T16:29:42Z

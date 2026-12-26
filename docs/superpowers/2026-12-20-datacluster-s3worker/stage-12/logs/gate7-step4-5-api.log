@@ -1,0 +1,25 @@
+[PHASE] gate7 step4-5 start 2026-12-26T16:44:58Z
+=== login ===
+
+HTTP=204
+=== PUT /api/workers/s3worker/count ===
+{"type":"s3worker","count":1}
+HTTP=200
+=== GET /api/workers/s3worker ===
+{"items":[]}
+HTTP=200
+=== GET /api/workers/s3worker/active-addresses ===
+{"type":"https://tools.ietf.org/html/rfc9110#section-15.6.4","title":"Worker API unavailable","status":503,"detail":"EtcdNode API unavailable: no active worker addresses"}
+HTTP=503
+=== POST /api/workers/s3worker/server-cert ===
+{"type":"https://tools.ietf.org/html/rfc9110#section-15.6.4","title":"Worker server certificate unavailable","status":503,"detail":"генерацию выполняет только лидер под /etcd/leader"}
+HTTP=503
+=== GET /api/workers/s3worker/server-cert ===
+{"type":"s3worker","generated":true,"items":[]}
+HTTP=200
+=== GET /api/workers/etcdnode/server-cert ===
+{"type":"etcdnode","generated":false,"items":[{"instance":"etcd-node-5de4-1ec571c528ae80a1","generated":false},{"instance":"etcd-node-5de4-29e2d4587e06bc14","generated":false},{"instance":"etcd-node-5de4-51362e96bb6ef5ad","generated":false}]}
+HTTP=200
+=== secret leak check ===
+NO_LEAK
+[PHASE] gate7 step4-5 end 2026-12-26T16:44:59Z
