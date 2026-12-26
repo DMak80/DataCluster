@@ -7,6 +7,7 @@ using DataCluster.EtcdNode.App.Loops;
 using DataCluster.EtcdNode.App.Workers;
 using DataCluster.EtcdNode.Core;
 using DataCluster.EtcdNode.Core.Api;
+using DataCluster.EtcdNode.Core.Docker;
 using DataCluster.EtcdNode.Core.Docker.Drivers;
 using DataCluster.EtcdNode.Core.Etcd;
 using DataCluster.EtcdNode.Core.Membership;
@@ -255,6 +256,32 @@ builder.Services.AddSingleton<IManagedServiceDocker>(sp =>
         },
         loggerFactory.CreateLogger<SettingsAwareServiceDocker>());
 });
+// Процесс K (arch/etcdnode/processes/k-worker-server-cert.md §1–§3):
+// перечисление атрибутированных контейнеров по docker-факту, выпуск/проверка
+// серверных сертов и панельный обработчик под /etcd/leader.
+builder.Services.AddSingleton(sp =>
+{
+    var provider = sp.GetRequiredService<EtcdNodeOptionsProvider>();
+    var loggerFactory = sp.GetRequiredService<ILoggerFactory>();
+    var docker = provider.Current.Docker;
+    var factory = new DockerEngineFactory(
+        docker.Tls, docker.Ssh,
+        loggerFactory.CreateLogger<DockerEngineFactory>(), loggerFactory);
+    var host = docker.Hosts.First();
+    return new WorkerContainerLister(
+        (DockerEngine)factory.Create(host.Endpoint, host.Name),
+        docker.Network,
+        loggerFactory.CreateLogger<WorkerContainerLister>());
+});
+builder.Services.AddSingleton(sp => new WorkerServerCertIssuer(
+    sp.GetRequiredService<IEtcdGateway>(), localEndpoints,
+    sp.GetRequiredService<WorkerContainerLister>().ListByTypeAsync,
+    sp.GetRequiredService<TimeProvider>(),
+    sp.GetRequiredService<ILoggerFactory>().CreateLogger<WorkerServerCertIssuer>()));
+builder.Services.AddSingleton(sp => new WorkerServerCertHandler(
+    sp.GetRequiredService<WorkerServerCertIssuer>(),
+    () => sp.GetRequiredService<ClaimStore>().IsLeader,
+    ["etcdnode", "s3worker"]));
 
 // f-api-tls и e-services — фазы того же лидерского тика (arch/etcdnode/08-operability.md §1).
 builder.Services.AddSingleton(sp => new ApiTlsProcess(

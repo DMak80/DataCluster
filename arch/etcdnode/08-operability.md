@@ -123,7 +123,10 @@ DR-выгрузки слепков — ключ `/etcd/snapshots` (панель�
 `admin-get-workers`, `admin-post-worker-server-cert`,
 `admin-get-worker-server-cert`, `s3worker-settings`,
 `s3worker-settings-read`, `s3worker-heartbeat`, `s3worker-server-cert`;
-метка `code` — фактический код ответа ([07-api.md](07-api.md) §2).
+метка `code` — фактический код ответа ([07-api.md](07-api.md) §2). Метки
+`admin-post-worker-server-cert`, `admin-get-worker-server-cert` и
+`s3worker-server-cert` учитывают по-контейнерные операции; набор имён меток
+не меняется, отдельная метка для `settings/delete` не вводится.
 `POST /api/etcd/stop` не учитывается.
 
 ## 5. Конфигурация из etcd и fail-fast

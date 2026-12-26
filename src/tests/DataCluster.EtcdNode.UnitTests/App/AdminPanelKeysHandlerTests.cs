@@ -260,4 +260,68 @@ public class AdminPanelKeysHandlerTests
         result.IsSuccess.Should().BeFalse();
         result.Error.Should().BeSameAs(error);
     }
+
+    [Fact]
+    public async Task Handle_RedactsAllWorkerServerCertKeys_KeepsCertAndUpdatedUnix()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var store = Store(
+            ("/workers/api_tls/servers/s3worker/inst-a",
+                "{\"cert_pem\":\"W-CERT-A\",\"key_pem\":\"W-SECRET-A\",\"updated_unix\":17,\"updated_by\":\"etcdnode\"}"),
+            ("/workers/api_tls/servers/s3worker/inst-b",
+                "{\"cert_pem\":\"W-CERT-B\",\"key_pem\":\"W-SECRET-B\",\"updated_unix\":18,\"updated_by\":\"etcdnode\"}"));
+        var handler = new AdminPanelKeysHandler(new FakeEtcdGateway(store), AdminPanelKeyPolicy.AllowAll);
+
+        var result = await handler.HandleAsync(Req("/workers/api_tls/servers/"), ct);
+
+        result.IsSuccess.Should().BeTrue(result.Error?.Message);
+        result.Value.Items.Should().HaveCount(2);
+        foreach (var (item, cert, updatedUnix) in new[]
+                 {
+                     (result.Value.Items[0], "W-CERT-A", 17L),
+                     (result.Value.Items[1], "W-CERT-B", 18L),
+                 })
+        {
+            item.Error.Should().BeNull();
+            var b64 = item.ValueB64;
+            b64.Should().NotBeNull();
+            b64.Should().NotContain("W-SECRET-A");
+            b64.Should().NotContain("W-SECRET-B");
+            var decoded = Encoding.UTF8.GetString(Convert.FromBase64String(b64!));
+            decoded.Should().NotContain("W-SECRET-A");
+            decoded.Should().NotContain("W-SECRET-B");
+            using var doc = Decode(item);
+            doc.RootElement.TryGetProperty("key_pem", out _).Should().BeFalse();
+            doc.RootElement.GetProperty("cert_pem").GetString().Should().Be(cert);
+            doc.RootElement.GetProperty("updated_unix").GetInt64().Should().Be(updatedUnix);
+            doc.RootElement.GetProperty("updated_by").GetString().Should().Be("etcdnode");
+        }
+    }
+
+    [Fact]
+    public async Task Handle_WorkerServerCertBrokenJson_ReturnsErrorItemWithoutValue()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var store = Store(
+            ("/workers/api_tls/servers/s3worker/inst-b", "\"not-json\""),
+            ("/workers/api_tls/servers/s3worker/inst-c", "[1,2]"));
+        var handler = new AdminPanelKeysHandler(new FakeEtcdGateway(store), AdminPanelKeyPolicy.AllowAll);
+
+        var result = await handler.HandleAsync(Req("/workers/api_tls/servers/"), ct);
+
+        result.IsSuccess.Should().BeTrue(result.Error?.Message);
+        result.Value.Items.Should().HaveCount(2);
+        foreach (var item in result.Value.Items)
+        {
+            item.ValueB64.Should().BeNull();
+            item.ModRevision.Should().BeNull();
+            item.Version.Should().BeNull();
+            item.Error.Should().Be("value is not a JSON object; redaction required");
+            item.Error.Should().NotContain("not-json");
+        }
+
+        var json = JsonSerializer.Serialize(result.Value);
+        json.Should().NotContain("not-json");
+        json.Should().NotContain("[1,2]");
+    }
 }

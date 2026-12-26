@@ -55,12 +55,13 @@ seed, external) на `:8080`; URL — `https://<имя узла>:8080`
 | `GET /api/admin-panel/cluster/maintenance` | статус обслуживания | 200, 503 |
 | `PUT /api/admin-panel/workers/{type}/count` | `{"count":N}` → `{"type":"<type>","count":N}` | 200, 400, 404, 409, 503 |
 | `GET /api/admin-panel/workers/{type}` | `{"items":[{"instance":"<id>","address":"<url>","status":"<status>","leader":<bool>,"last_seen_unix":<int>}]}` | 200, 404, 503 |
-| `POST /api/admin-panel/workers/{type}/server-cert` | → `{"type":"<type>","generated":<bool>,"updated_unix":<int>}` | 200, 404, 503 |
-| `GET /api/admin-panel/workers/{type}/server-cert` | → `{"type":"<type>","generated":<bool>,"updated_unix":<int>?}` | 200, 404, 503 |
+| `POST /api/admin-panel/workers/{type}/server-cert` | → `{"type":"<type>","generated":<bool>,"items":[{"instance":"<id>","generated":<bool>,"updated_unix":<int>}]}` | 200, 404, 503 |
+| `GET /api/admin-panel/workers/{type}/server-cert` | → `{"type":"<type>","generated":<bool>,"items":[{"instance":"<id>","generated":<bool>,"updated_unix":<int>?}]}` | 200, 404, 503 |
 | `POST /api/s3worker/settings` | `{"items":[{"key":"<ключ>","value_b64":"<base64>"}]}` → `{"written":<int>}` | 200, 400, 503 |
 | `POST /api/s3worker/settings/read` | `{"prefixes":["<префикс>",…]}` → `{"items":[{"key":"<ключ>","value_b64":"<base64>","mod_revision":<int>,"version":<int>}]}` | 200, 400, 503 |
+| `POST /api/s3worker/settings/delete` | `{"prefixes":["<префикс>",…]}` → `{"deleted":<int>}` | 200, 400, 503 |
 | `POST /api/s3worker/heartbeat` | `{"instance":"<id>","address":"<url>","leader_claim":<bool>,"unix":<int>}` → `{"accepted":<bool>}` | 200, 400, 503 |
-| `POST /api/s3worker/server-cert` | пустое → `{"cert_pem":"<PEM>","key_pem":"<PEM>","ca_pem":"<PEM>","updated_unix":<int>}` | 200, 404, 409, 503 |
+| `POST /api/s3worker/server-cert` | `{"instance":"<id>"}` → `{"cert_pem":"<PEM>","key_pem":"<PEM>","ca_pem":"<PEM>","updated_unix":<int>}` | 200, 400, 503 |
 
 Прежние маршруты операции рестарта и публичного чтения конфига удалены без
 замены: с валидным клиентским сертом обращения к ним получают 404 (без
@@ -186,18 +187,27 @@ managed-узлов (по одному за тик, [05-membership.md](05-members
   поле `address` отметки, `last_seen_unix` = поле `unix` отметки
   ([processes/j-worker-coordination.md](processes/j-worker-coordination.md) §3).
 - `POST /api/admin-panel/workers/{type}/server-cert`: ответ
-  `{"type":"<type>","generated":<bool>,"updated_unix":<int>}`; 404 —
-  неизвестный тип; 503 — нет `client_ca_key_pem` или ошибка etcd; повтор
-  идемпотентен (`generated=false`, если валидный серт уже есть); закрытый
-  ключ не отдаётся ([09-api-sections.md](09-api-sections.md) §5;
-  [processes/k-worker-server-cert.md](processes/k-worker-server-cert.md) §2–§3).
+  `{"type":"<type>","generated":<bool>,"items":[{"instance":"<id>","generated":<bool>,"updated_unix":<int>}]}`;
+  404 — неизвестный тип; 503 — нет `client_ca_key_pem`, нет docker-факта
+  атрибутированных контейнеров, не-лидер, ошибка etcd. Перебирает ВСЕ
+  атрибутированные контейнеры типа и идемпотентно выпускает серт только тем,
+  у кого нет `VALID` (по экземпляру `(type, instance)`, CN/SAN — DNS-имя
+  именно этого контейнера); `generated` сверху — был ли хотя бы один выпуск,
+  в `items` — был ли выпуск для этого контейнера; `items` сортируются по
+  `instance` (`Ordinal`); закрытый ключ не отдаётся
+  ([09-api-sections.md](09-api-sections.md) §5;
+  [processes/k-worker-server-cert.md](processes/k-worker-server-cert.md) §1–§3).
   Генерация выполняется только лидером под `/etcd/leader`
   ([processes/k-worker-server-cert.md](processes/k-worker-server-cert.md) §1):
   на агенте без клейма `/etcd/leader` возвращается 503 с повтором клиента.
 - `GET /api/admin-panel/workers/{type}/server-cert`: ответ
-  `{"type":"<type>","generated":<bool>,"updated_unix":<int>?}`
-  (`updated_unix` отсутствует при `generated=false`); 404 — неизвестный тип;
-  503 — etcd недоступен.
+  `{"type":"<type>","generated":<bool>,"items":[{"instance":"<id>","generated":<bool>,"updated_unix":<int>?}]}`;
+  `generated` сверху — все ли контейнеры обеспечены валидным сертом (`true`
+  при пустом `items`), `updated_unix` в элементе отсутствует при
+  `generated=false`; `items` сортируются по `instance` (`Ordinal`); 404 —
+  неизвестный тип; 503 — нет docker-факта атрибутированных контейнеров или
+  ошибка etcd; закрытый ключ не отдаётся
+  ([processes/k-worker-server-cert.md](processes/k-worker-server-cert.md) §2).
 - `POST /api/s3worker/settings`: тело
   `{"items":[{"key":"<ключ>","value_b64":"<base64>"}]}`; непустой массив,
   каждый `key` с ведущим `/` в пределах `/s3/clusters/` или `/s3worker/`,
@@ -212,6 +222,15 @@ managed-узлов (по одному за тик, [05-membership.md](05-members
   `{"items":[{"key":"<ключ>","value_b64":"<base64>","mod_revision":<int>,"version":<int>}]}`;
   порядок по ключу (`Ordinal`), пересечения не дублируются; пустой результат —
   200 `{"items":[]}`; невалидное тело/префикс — 400; ошибка etcd — 503.
+- `POST /api/s3worker/settings/delete`: тело
+  `{"prefixes":["<префикс>",…]}`; непустой массив непустых строк с ведущим
+  `/` строго в пределах доменов `/s3/clusters/` и `/s3worker/`; удаление по
+  точным префиксам (префикс, равный ключу, удаляет этот ключ); любая
+  невалидная запись (в т. ч. пустой массив, пустая/нестроковая строка,
+  префикс без ведущего `/` или вне доменов) отклоняет запрос целиком — 400;
+  ответ `{"deleted":<int>}` — число удалённых ключей; удаление выполняется
+  через gateway агента с кредами `root`
+  ([10-etcd-auth.md](10-etcd-auth.md) §2); ошибка etcd — 503.
 - `POST /api/s3worker/heartbeat`: тело
   `{"instance":"<id>","address":"<url>","leader_claim":<bool>,"unix":<int>}`;
   запись в `/workers/coordination/s3worker/heartbeats/<instance>`
@@ -220,10 +239,24 @@ managed-узлов (по одному за тик, [05-membership.md](05-members
   ответ `{"accepted":<bool>}`; 400 — невалидное тело (пустой `instance`,
   не-https-URL без хоста, не-bool `leader_claim`, `unix ≤ 0`); 503 — ошибка
   etcd.
-- `POST /api/s3worker/server-cert`: тело пустое; ответ
+- `POST /api/s3worker/server-cert`: тело `{"instance":"<id>"}`; ответ
   `{"cert_pem":"<PEM>","key_pem":"<PEM>","ca_pem":"<PEM>","updated_unix":<int>}`
-  по валидному клиентскому серту `s3worker`; до генерации панелью — 404/409,
-  воркер повторяет; 503 — ошибка etcd; полный автомат —
+  серта **своего** контейнера по валидному клиентскому серту `s3worker`
+  (`ca_pem` — публичный `client_ca_pem` ключа `/workers/api_tls/etcdnode`,
+  выдаётся для доверия по правилу
+  [00-etcd-contract.md](00-etcd-contract.md) §1). Если серта ещё нет,
+  EtcdNode выпускает его сам и атомарно записывает в etcd по ключу
+  `/workers/api_tls/servers/<type>/<instance>` с txn по отсутствию ключа
+  (`NotExists`), если существующий серт `INVALID` — перевыпускает с условной
+  заменой по `ModRevisionEqual(key, read.ModRevision)`, не перезаписывая
+  валидный параллельный выпуск; после чего отдаёт сертификат,
+  **прочитанный из etcd и провалидированный** (при невозможности получить
+  валидный серт — 503, невалидный серт не выдаётся). Запрос принимает
+  обработчик любого живого агента EtcdNode, сам адресующий мутацию
+  клиентскому URL лидера etcd по правилу «Декларация состава» настоящего §2;
+  400 — невалидное тело; 503 — недоступность/ошибка etcd (в т. ч. нет
+  `client_ca_key_pem` в etcd), воркер повторяет (коды 404 и 409 не
+  используются); полный автомат —
   [processes/k-worker-server-cert.md](processes/k-worker-server-cert.md).
 
 ## 3. Серверный серт, клиентские серты и дискавери
@@ -296,6 +329,6 @@ discovery. Конкретика клиента — его контракт (па
   (`GET /api/admin-panel/workers/{type}`).
 - **EtcdNode-сосед** — клиент секции `/api/etcd/*`: config, stop, password
    ([09-api-sections.md](09-api-sections.md) §2).
-- **S3Worker** — активный клиент секции `/api/s3worker/*`: 4 операции §2
+- **S3Worker** — активный клиент секции `/api/s3worker/*`: 5 операций §2
    ([09-api-sections.md](09-api-sections.md) §2).
 - **Приложения** в API не ходят.

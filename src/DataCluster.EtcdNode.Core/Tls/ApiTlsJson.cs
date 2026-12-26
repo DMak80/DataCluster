@@ -20,6 +20,14 @@ public sealed record ApiTlsClientMaterial(
     long UpdatedUnix,
     string UpdatedBy);
 
+/// <summary>Материал серверного серта одного контейнера воркера
+/// /workers/api_tls/servers/&lt;type&gt;/&lt;instance&gt; (без CA-полей).</summary>
+public sealed record ApiTlsWorkerServerMaterial(
+    string CertPem,
+    string KeyPem,
+    long UpdatedUnix,
+    string UpdatedBy);
+
 /// <summary>JSON-формат ключей API TLS: толерантный parse, строгие
 /// обязательные поля, опциональные CA-поля не сериализуются.</summary>
 public static class ApiTlsJson
@@ -101,6 +109,41 @@ public static class ApiTlsJson
     }
 
     public static string SerializeClient(ApiTlsClientMaterial material)
+        => $$"""{"cert_pem":{{JsonString(material.CertPem)}},"key_pem":{{JsonString(material.KeyPem)}},"updated_unix":{{material.UpdatedUnix}},"updated_by":{{JsonString(material.UpdatedBy)}}}""";
+
+    /// <summary>Толерантный parse записи /workers/api_tls/servers/&lt;type&gt;/&lt;instance&gt;
+    /// (битый/неполный JSON → null).</summary>
+    public static ApiTlsWorkerServerMaterial? ParseWorkerServer(string json)
+    {
+        try
+        {
+            using var doc = JsonDocument.Parse(json);
+            var root = doc.RootElement;
+            if (root.ValueKind != JsonValueKind.Object
+                || root.TryGetProperty("cert_pem", out var cert) != true
+                || cert.ValueKind != JsonValueKind.String
+                || root.TryGetProperty("key_pem", out var key) != true
+                || key.ValueKind != JsonValueKind.String)
+                return null;
+
+            return new ApiTlsWorkerServerMaterial(
+                cert.GetString()!,
+                key.GetString()!,
+                root.TryGetProperty("updated_unix", out var updated) && updated.ValueKind == JsonValueKind.Number
+                    && updated.TryGetInt64(out var updatedValue)
+                    ? updatedValue
+                    : 0,
+                root.TryGetProperty("updated_by", out var by) && by.ValueKind == JsonValueKind.String
+                    ? by.GetString() ?? ""
+                    : "");
+        }
+        catch (Exception e) when (e is JsonException or InvalidOperationException)
+        {
+            return null;
+        }
+    }
+
+    public static string SerializeWorkerServer(ApiTlsWorkerServerMaterial material)
         => $$"""{"cert_pem":{{JsonString(material.CertPem)}},"key_pem":{{JsonString(material.KeyPem)}},"updated_unix":{{material.UpdatedUnix}},"updated_by":{{JsonString(material.UpdatedBy)}}}""";
 
     private static string? OptionalString(JsonElement root, string name)

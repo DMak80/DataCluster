@@ -30,6 +30,17 @@ public static class ApiTlsCertificateFactory
             return Issue(ca, request, rsa, now);
     }
 
+    /// <summary>Серверный серт одного контейнера воркера: CN и SAN =
+    /// DNS-имя именно этого контейнера, EKU serverAuth
+    /// (arch/etcdnode/00-etcd-contract.md §1).</summary>
+    public static (string CertPem, string KeyPem) IssueWorkerServer(
+        ApiTlsCaMaterial ca, string dnsName, DateTimeOffset now)
+    {
+        var (request, rsa) = CreateRequest(dnsName, "1.3.6.1.5.5.7.3.1", [dnsName], []);
+        using (rsa)
+            return Issue(ca, request, rsa, now);
+    }
+
     private static (CertificateRequest Request, RSA Rsa) CreateRequest(
         string commonName,
         string ekuOid,
