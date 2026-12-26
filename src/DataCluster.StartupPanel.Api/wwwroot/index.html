@@ -33,6 +33,17 @@
         input:focus, select:focus, textarea:focus { outline: 2px solid var(--accent); border-color: var(--accent); }
         textarea { font-family: ui-monospace, "SF Mono", Menlo, monospace; font-size: 12px;
                    resize: vertical; min-height: 54px; }
+        .password-field { position: relative; }
+        .password-field input { padding-right: 38px; }
+        .password-toggle { position: absolute; top: 50%; right: 6px; transform: translateY(-50%);
+                           display: inline-flex; align-items: center; justify-content: center;
+                           width: 28px; height: 28px; padding: 0; border: 0; border-radius: 6px;
+                           background: transparent; color: var(--muted); cursor: pointer; }
+        .password-toggle:hover { background: #e8edf7; color: var(--accent-dark); }
+        .password-toggle:focus-visible { outline: 2px solid var(--accent); }
+        .password-toggle svg { width: 16px; height: 16px; }
+        .password-toggle .eye-slash { display: none; }
+        .password-toggle[aria-pressed="true"] .eye-slash { display: block; }
         .subheader { font-size: 13px; font-weight: 600; margin: 14px 0 8px; color: var(--ink); }
         .hint { color: var(--muted); font-size: 12px; margin: 10px 0 0; }
         .btn { display: inline-block; border: 0; border-radius: 8px; cursor: pointer;
@@ -105,11 +116,33 @@
                 </div>
                 <div>
                     <label for="password">Пароль панели</label>
-                    <input id="password" type="password" autocomplete="new-password" />
+                    <div class="password-field">
+                        <input id="password" type="password" autocomplete="new-password" />
+                        <button type="button" class="password-toggle" data-target="password" data-label="пароль панели"
+                                aria-label="Показать пароль панели" aria-pressed="false" title="Показать пароль панели">
+                            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
+                                 stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                                <path d="M2 12s3.5-6 10-6 10 6 10 6-3.5 6-10 6-10-6-10-6Z" />
+                                <circle cx="12" cy="12" r="3" />
+                                <line class="eye-slash" x1="3" y1="3" x2="21" y2="21" />
+                            </svg>
+                        </button>
+                    </div>
                 </div>
                 <div>
                     <label for="etcd-password">Пароль etcd</label>
-                    <input id="etcd-password" type="password" autocomplete="new-password" />
+                    <div class="password-field">
+                        <input id="etcd-password" type="password" autocomplete="new-password" />
+                        <button type="button" class="password-toggle" data-target="etcd-password" data-label="пароль etcd"
+                                aria-label="Показать пароль etcd" aria-pressed="false" title="Показать пароль etcd">
+                            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
+                                 stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                                <path d="M2 12s3.5-6 10-6 10 6 10 6-3.5 6-10 6-10-6-10-6Z" />
+                                <circle cx="12" cy="12" r="3" />
+                                <line class="eye-slash" x1="3" y1="3" x2="21" y2="21" />
+                            </svg>
+                        </button>
+                    </div>
                 </div>
                 <div>
                     <label for="tls-file">ZIP-архив настроек (для импорта)</label>
@@ -512,6 +545,23 @@
         $('export').onclick = exportZip;
         $('import').onclick = importZip;
         $('check-connection').onclick = checkConnection;
+        document.querySelectorAll('.password-toggle').forEach((btn) => {
+            btn.addEventListener('click', () => {
+                const input = $(btn.dataset.target);
+                const show = input.type === 'password';
+                const start = input.selectionStart;
+                const end = input.selectionEnd;
+                input.type = show ? 'text' : 'password';
+                input.focus({ preventScroll: true });
+                if (start !== null && end !== null) {
+                    try { input.setSelectionRange(start, end); } catch { /* тип не поддерживает выделение */ }
+                }
+                btn.setAttribute('aria-pressed', show ? 'true' : 'false');
+                const label = `${show ? 'Скрыть' : 'Показать'} ${btn.dataset.label}`;
+                btn.setAttribute('aria-label', label);
+                btn.title = label;
+            });
+        });
         $('docker-connection-type').onchange = () => {
             applyDockerFieldsVisibility();
             markDirty();
