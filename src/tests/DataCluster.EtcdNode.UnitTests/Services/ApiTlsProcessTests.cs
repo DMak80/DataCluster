@@ -5,6 +5,7 @@ using DataCluster.EtcdNode.Core.Services;
 using DataCluster.EtcdNode.Core.Tls;
 using DataCluster.EtcdNode.IntegrationTests.Api;
 using DataCluster.EtcdNode.UnitTests.Fakes;
+using DataCluster.Shared.Core;
 using DataCluster.Shared.Etcd.Client;
 using Microsoft.Extensions.Logging.Abstractions;
 
@@ -29,7 +30,7 @@ public class ApiTlsProcessTests
     private static ServiceCatalog Catalog(params ServiceDeclaration[] services)
         => new(services, []);
 
-    private static ApiTlsProcess NewProcess(FakeEtcdGateway gateway, ServiceCatalog catalog)
+    private static ApiTlsProcess NewProcess(IEtcdGateway gateway, ServiceCatalog catalog)
         => new(gateway, [Endpoint], () => catalog, new FixedTimeProvider(Now),
             NullLogger<ApiTlsProcess>.Instance);
 
@@ -303,7 +304,8 @@ public class ApiTlsProcessTests
     [Fact]
     public async Task IssueNodeServerCertAsync_Absent_IssuesValidNodeCertWithCnAndExactSan()
     {
-        var ca = TestPki.GenerateCa("api-tls-node-absent");
+        // CA на 12 лет: фабрика не ограничивает срок 3650 дней датой issuer.
+        var ca = LongLivedCa("api-tls-node-absent");
         var gateway = ServerGateway(ca);
         var nodeKey = EtcdDomainKeys.NodeServerCertKey(Name1);
         gateway.Store.Should().NotContainKey(nodeKey);
@@ -320,6 +322,10 @@ public class ApiTlsProcessTests
         using var cert = X509Certificate2.CreateFromPem(json.CertPem, json.KeyPem);
         using var caCert = X509Certificate2.CreateFromPem(ca.CaPem);
         cert.Subject.Should().Be($"CN={Name1}");
+        EkuOids(json.CertPem).Should().ContainSingle()
+            .Which.Should().Be("1.3.6.1.5.5.7.3.1");
+        new DateTimeOffset(cert.NotAfter.ToUniversalTime())
+            .Should().BeCloseTo(Now.AddDays(3650), TimeSpan.FromSeconds(1));
         ApiTlsValidator.IsServer(
             cert, caCert, NodeDns(), [System.Net.IPAddress.Parse("127.0.0.1")], Now)
             .Should().BeTrue();
@@ -434,12 +440,88 @@ public class ApiTlsProcessTests
         putFailedAbsent.Store.Should().NotContainKey(nodeKey);
     }
 
+    [Fact]
+    public async Task IssueTempNodeServerCertAsync_IssuesFiveMinuteCertWithOnlyNodeNameSan_WithoutEtcdWrites()
+    {
+        // Временный серт для env контейнера новой ноды: материал используется
+        // только для POST /api/etcd/password; в etcd ничего не записывается.
+        var ca = TestPki.GenerateCa("api-tls-temp");
+        var inner = ServerGateway(ca);
+        var gateway = new CountingEtcdGateway(inner);
+        var snapshot = new Dictionary<string, string>(inner.Store);
+        var process = NewProcess(gateway, Catalog());
+
+        var result = await process.IssueTempNodeServerCertAsync(Name1, CancellationToken.None);
+
+        result.IsSuccess.Should().BeTrue(result.Error?.Message);
+        gateway.PutCalls.Should().Be(0);
+        inner.Store.Should().BeEquivalentTo(snapshot);
+        var (certPem, keyPem) = result.Value!;
+        using var cert = X509Certificate2.CreateFromPem(certPem, keyPem);
+        using var caCert = X509Certificate2.CreateFromPem(ca.CaPem);
+        cert.Subject.Should().Be($"CN={Name1}");
+        EkuOids(certPem).Should().ContainSingle().Which.Should().Be("1.3.6.1.5.5.7.3.1");
+        DnsNames(certPem).Should().ContainSingle().Which.Should().Be(Name1);
+        IpAddresses(certPem).Should().BeEmpty();
+        new DateTimeOffset(cert.NotBefore.ToUniversalTime())
+            .Should().BeCloseTo(Now, TimeSpan.FromSeconds(1));
+        new DateTimeOffset(cert.NotAfter.ToUniversalTime())
+            .Should().BeCloseTo(Now.AddMinutes(5), TimeSpan.FromSeconds(1));
+        ApiTlsValidator.IsServer(cert, caCert, [Name1], [], Now).Should().BeTrue();
+    }
+
+    [Fact]
+    public async Task IssueTempNodeServerCertAsync_IssueFailed_NoCaKeyOrServerKey_WritesNothing()
+    {
+        var ca = TestPki.GenerateCa("api-tls-temp-failed");
+        var (certPem, keyPem) = ApiTlsCertificateFactory.IssueServer(
+            new ApiTlsCaMaterial(ca.CaPem, ca.CaKeyPem), Name1, NodeDns(),
+            [System.Net.IPAddress.Parse("127.0.0.1")], Now);
+
+        var noCa = new CountingEtcdGateway(ServerGateway(ca));
+        noCa.Inner.Store[EtcdDomainKeys.CertKey] = ServerJson((certPem, keyPem), ca.CaPem, null);
+        var noCaResult = await NewProcess(noCa, Catalog())
+            .IssueTempNodeServerCertAsync(Name1, CancellationToken.None);
+        noCaResult.IsSuccess.Should().BeFalse();
+        noCa.PutCalls.Should().Be(0);
+
+        var missing = new CountingEtcdGateway(NewGateway());
+        var missingResult = await NewProcess(missing, Catalog())
+            .IssueTempNodeServerCertAsync(Name1, CancellationToken.None);
+        missingResult.IsSuccess.Should().BeFalse();
+        missing.PutCalls.Should().Be(0);
+    }
+
+    private static (string CaPem, string CaKeyPem) LongLivedCa(string commonName)
+    {
+        using var rsa = RSA.Create(2048);
+        var request = new CertificateRequest(
+            $"CN={commonName} CA", rsa, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
+        request.CertificateExtensions.Add(
+            new X509BasicConstraintsExtension(true, false, 0, true));
+        request.CertificateExtensions.Add(
+            new X509KeyUsageExtension(X509KeyUsageFlags.KeyCertSign, true));
+        using var ca = request.CreateSelfSigned(
+            DateTimeOffset.UtcNow.AddDays(-1), DateTimeOffset.UtcNow.AddYears(12));
+        return (ca.ExportCertificatePem().ReplaceLineEndings("\n").TrimEnd() + "\n",
+            rsa.ExportPkcs8PrivateKeyPem().ReplaceLineEndings("\n").TrimEnd() + "\n");
+    }
+
     private static IReadOnlyList<string> DnsNames(string certPem)
     {
         // SYSLIB0057: загрузка из PEM выполняется управляемым DER-лоадером .NET 11.
         using var cert = LoadCertificate(certPem);
         return cert.Extensions.OfType<X509SubjectAlternativeNameExtension>()
             .SelectMany(e => e.EnumerateDnsNames())
+            .ToArray();
+    }
+
+    private static IReadOnlyList<string> EkuOids(string certPem)
+    {
+        using var cert = LoadCertificate(certPem);
+        return cert.Extensions.OfType<X509EnhancedKeyUsageExtension>()
+            .SelectMany(e => e.EnhancedKeyUsages.Cast<System.Security.Cryptography.Oid>()
+                .Select(o => o.Value!))
             .ToArray();
     }
 
@@ -502,5 +584,51 @@ public class ApiTlsProcessTests
     private sealed class FixedTimeProvider(DateTimeOffset now) : TimeProvider
     {
         public override DateTimeOffset GetUtcNow() => now;
+    }
+
+    // Счётчик записей поверх фейка: проверка «без записи в etcd» для временного серта.
+    private sealed class CountingEtcdGateway(FakeEtcdGateway inner) : IEtcdGateway
+    {
+        public FakeEtcdGateway Inner => inner;
+        public int PutCalls { get; private set; }
+
+        public Task<Result<IReadOnlyList<Kv>>> RangeAsync(string endpoint, string prefix, CancellationToken ct)
+            => inner.RangeAsync(endpoint, prefix, ct);
+        public Task<Result<Kv?>> GetAsync(string endpoint, string key, CancellationToken ct)
+            => inner.GetAsync(endpoint, key, ct);
+        public Task<Result> PutAsync(string endpoint, string key, string value, long? lease, CancellationToken ct)
+        {
+            PutCalls++;
+            return inner.PutAsync(endpoint, key, value, lease, ct);
+        }
+        public Task<Result> DeleteAsync(string endpoint, string keyOrPrefix, bool prefix, CancellationToken ct)
+            => inner.DeleteAsync(endpoint, keyOrPrefix, prefix, ct);
+        public Task<Result<TxnResult>> TxnAsync(string endpoint, TxnRequest req, CancellationToken ct)
+            => inner.TxnAsync(endpoint, req, ct);
+        public Task<Result<long>> LeaseGrantAsync(string endpoint, int ttlSec, CancellationToken ct)
+            => inner.LeaseGrantAsync(endpoint, ttlSec, ct);
+        public Task<Result> LeaseRevokeAsync(string endpoint, long lease, CancellationToken ct)
+            => inner.LeaseRevokeAsync(endpoint, lease, ct);
+        public Task<Result> LeaseKeepaliveAsync(string endpoint, long lease, CancellationToken ct)
+            => inner.LeaseKeepaliveAsync(endpoint, lease, ct);
+        public Task<Result<byte[]>> SnapshotSaveAsync(string endpoint, CancellationToken ct)
+            => inner.SnapshotSaveAsync(endpoint, ct);
+        public Task<Result<EtcdStatusPayload>> StatusAsync(string endpoint, CancellationToken ct)
+            => inner.StatusAsync(endpoint, ct);
+        public Task<Result<IReadOnlyList<EtcdMember>>> MemberListAsync(string endpoint, CancellationToken ct)
+            => inner.MemberListAsync(endpoint, ct);
+        public Task<Result<EtcdMember>> MemberAddAsync(
+            string endpoint, IReadOnlyList<string> peerUrls, bool isLearner, string? name, CancellationToken ct)
+            => inner.MemberAddAsync(endpoint, peerUrls, isLearner, name, ct);
+        public Task<Result> MemberRemoveAsync(string endpoint, ulong memberId, CancellationToken ct)
+            => inner.MemberRemoveAsync(endpoint, memberId, ct);
+        public Task<Result> MemberPromoteAsync(string endpoint, ulong memberId, CancellationToken ct)
+            => inner.MemberPromoteAsync(endpoint, memberId, ct);
+        public Task<Result<IReadOnlyList<EtcdAlarm>>> AlarmAsync(string endpoint, CancellationToken ct)
+            => inner.AlarmAsync(endpoint, ct);
+        public Task<Result> CompactAsync(string endpoint, long revision, CancellationToken ct)
+            => inner.CompactAsync(endpoint, revision, ct);
+        public Task<Result> DefragmentAsync(string endpoint, CancellationToken ct)
+            => inner.DefragmentAsync(endpoint, ct);
     }
 }

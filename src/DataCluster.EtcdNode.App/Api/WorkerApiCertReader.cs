@@ -87,15 +87,30 @@ public static class WorkerApiCertReader
         string[] endpoints, string nodeName, CancellationToken ct)
         => ReadNodeServerCertAsync(endpoints, nodeName, ct, handler: null);
 
+    // Чтение постоянного серта после получения пароля (EtcdCredentialStore из DI
+    // Program.cs): gateway с кредами шлёт Authorization (/v3/auth/authenticate →
+    // токен), без кредов при включённом auth /v3/kv/range вернул бы auth-ошибку.
+    public static Task<ManagedCertRead> ReadNodeServerCertAsync(
+        string[] endpoints, string nodeName, EtcdCredentialStore credentials, CancellationToken ct)
+    {
+        ArgumentNullException.ThrowIfNull(credentials);
+        return ReadNodeServerCertCoreAsync(endpoints, nodeName, ct, handler: null, credentials);
+    }
+
     // Перегрузка для тестируемого HttpClient (юнит-тесты формата ключа и валидации).
     internal static async Task<ManagedCertRead> ReadNodeServerCertAsync(
         string[] endpoints, string nodeName, CancellationToken ct, HttpMessageHandler? handler)
+        => await ReadNodeServerCertCoreAsync(endpoints, nodeName, ct, handler, credentials: null);
+
+    private static async Task<ManagedCertRead> ReadNodeServerCertCoreAsync(
+        string[] endpoints, string nodeName, CancellationToken ct,
+        HttpMessageHandler? handler, EtcdCredentialStore? credentials)
     {
         var nodeKey = EtcdDomainKeys.NodeServerCertKey(nodeName);
         using var http = handler is null
             ? new HttpClient { Timeout = TimeSpan.FromSeconds(3) }
             : new HttpClient(handler) { Timeout = TimeSpan.FromSeconds(3) };
-        var gateway = new EtcdGateway(http);
+        var gateway = new EtcdGateway(http, credentials);
 
         var nodeRead = await ReadFailoverAsync(gateway, endpoints, nodeKey, ct);
         if (!nodeRead.Reached)

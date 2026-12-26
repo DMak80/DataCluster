@@ -205,10 +205,10 @@ public sealed class MembershipProcess(
         if (!provisioningPut.IsSuccess)
             return Result.Failed(provisioningPut.Error!);
 
-        // Выпуск серверного серта managed-узла ДО создания контейнера
+        // Выпуск постоянного серта managed-узла ДО создания контейнера
         // (l-etcdnode-server-cert.md §3, a-membership.md A5); при ISSUE_FAILED
-        // контейнер не создаётся, повтор на следующем тике. Серверный серт не
-        // передаётся в env: агент читает его из локального etcd по ключу
+        // контейнер не создаётся, повтор на следующем тике. Постоянный серт узла
+        // НЕ передаётся в env: агент читает его из локального etcd по ключу
         // /workers/api_tls/servers/etcdnode/<name> с fail-fast без фоллбэка.
         if (apiTls is not null)
         {
@@ -216,9 +216,11 @@ public sealed class MembershipProcess(
             if (!nodeCert.IsSuccess)
                 return Result.Failed(nodeCert.Error!);
 
-            // Fail-closed чтение публичного CA из /workers/api_tls/etcdnode:
-            // без client_ca_pem managed-узел не стартует (env несёт только CA и
-            // внутренний клиентский серт, без серверного материала).
+            // Fail-closed чтение /workers/api_tls/etcdnode: без client_ca_pem
+            // managed-узел не стартует. В существующие env
+            // ETCDNODE_API_TLS_{CERT,KEY,CLIENT_CA} передаётся ТОЛЬКО временный
+            // серт на <name> (5 минут, общий корневой CA, без записи в etcd)
+            // исключительно для POST /api/etcd/password (01-agent.md §3–§4).
             var commonRead = await GetFailoverAsync(EtcdDomainKeys.CertKey, ct);
             if (!commonRead.IsSuccess)
                 return Result.Failed(commonRead.Error!);
@@ -228,8 +230,11 @@ public sealed class MembershipProcess(
             if (common is null || string.IsNullOrWhiteSpace(common.ClientCaPem))
                 return Result.Failed(new ApplicationException(
                     "client_ca_pem is missing or invalid in /workers/api_tls/etcdnode — fail-closed"));
+            var tempCert = await apiTls.IssueTempNodeServerCertAsync(nodeName, ct);
+            if (!tempCert.IsSuccess)
+                return Result.Failed(tempCert.Error!);
             options.ApiTlsMaterial = new ApiTlsMaterial(
-                null, null, common.ClientCaPem,
+                tempCert.Value.CertPem, tempCert.Value.KeyPem, common.ClientCaPem,
                 options.ApiTlsMaterial?.ClientCertPem, options.ApiTlsMaterial?.ClientKeyPem);
         }
 

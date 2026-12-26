@@ -30,6 +30,18 @@ seed, external) на `:8080`; URL — `https://<имя узла>:8080`
 (`https://<name>:8080`, `https://etcd-seed:8080`, стенд —
 `https://etcd1:8080` и т. д.).
 
+Для managed-узла до переключения на постоянный серт из локального etcd
+мTLS-грань работает на временном серте из env
+([00-etcd-contract.md](00-etcd-contract.md) §1): на нём принимаются клиентские
+сертификаты с тем же корневым CA, но из запросов, доступных по клиентскому
+сертификату, работает ИСКЛЮЧИТЕЛЬНО `POST /api/etcd/password`; остальные
+запросы по клиентскому сертификату отвергаются с HTTP 403
+([10-etcd-auth.md](10-etcd-auth.md) §5, [01-agent.md](01-agent.md) §4).
+Ограничение временного серта не распространяется
+на открытые грани без клиентского серта (`GET /healthz`, `GET /metrics`,
+`GET /api/discovery/nodes`): `/healthz` — проверка готовности узла принимать
+запросы с новым сертом ([01-agent.md](01-agent.md) §4).
+
 ## 2. Эндпоинты
 
 Общие коды: 401/403 применяются до обработчика для всех закрытых строк
@@ -245,15 +257,22 @@ managed-узлов (по одному за тик, [05-membership.md](05-members
 
 ## 3. Серверный серт, клиентские серты и дискавери
 
-**Серверный серт API** — выбор источника при старте агента по роли
+**Серверный серт API** — выбор источника по роли
 ([processes/enums.md](processes/enums.md) §5,
 [processes/l-etcdnode-server-cert.md](processes/l-etcdnode-server-cert.md) §3,
 [01-agent.md](01-agent.md) §4):
 
-| Роль | Источник серверного серта при старте |
+| Роль | Источник серверного серта |
 |---|---|
-| `managed` | `/workers/api_tls/servers/etcdnode/<ETCDNODE_NODE_NAME>` из локального etcd; при отсутствии, непарсируемости или невалидности ключа — **fail-fast старта агента без фоллбэка на общий серт `/workers/api_tls/etcdnode` и без env-фоллбэка**: API `:8080` не поднимается, узел считается недоступным и подлежит штатной полной замене ([processes/l-etcdnode-server-cert.md](processes/l-etcdnode-server-cert.md) §3) |
+| `managed` | постоянный серт — только `/workers/api_tls/servers/etcdnode/<ETCDNODE_NODE_NAME>` из локального etcd, без фоллбэка на общий серт `/workers/api_tls/etcdnode` и без env-фоллбэка ([00-etcd-contract.md](00-etcd-contract.md) §1, [processes/l-etcdnode-server-cert.md](processes/l-etcdnode-server-cert.md) §3); до переключения на него — временный серт из env (§1) |
 | `seed` / `external` | `/workers/api_tls/etcdnode` (как сейчас) |
+
+Серверный серт выбирается на каждом новом соединении: после чтения постоянного
+серта managed-узла из локального etcd он подставляется для новых соединений
+вместо временного env-серта, без перезапуска сервера и агента; env-серт
+забывается. Пока подставляется временный env-серт, действует 403-гейт §1;
+после подстановки постоянного серта гейт снимается и все запросы обслуживаются
+постоянным сертом ([01-agent.md](01-agent.md) §4).
 
 Общий `client_ca_pem` ключа `/workers/api_tls/etcdnode` остаётся источником
 доверия клиентов для всех ролей; env-секреты
@@ -265,8 +284,9 @@ managed-узлов (по одному за тик, [05-membership.md](05-members
 только лидер EtcdNode под `/etcd/leader`
 ([processes/l-etcdnode-server-cert.md](processes/l-etcdnode-server-cert.md) §1).
 Серт — материал входящей грани: исходящие коммуникации агента (etcd, docker,
-S3) его не используют. Отпечаток поднимаемого на Kestrel серта публикуется в
-`/etcd/api/<id>` → `GET /api/discovery/nodes` как сейчас (раздел «Дискавери»).
+S3) его не используют. Отпечаток постоянного серта публикуется в
+`/etcd/api/<id>` → `GET /api/discovery/nodes` только после переключения на него
+([01-agent.md](01-agent.md) §4; раздел «Дискавери»).
 Применение нового серверного серта — `POST /api/etcd/stop` и дальнейшая
 Полная замена: managed — полная замена контейнера/томов/члена по
 [06-node-supervision.md](06-node-supervision.md) §5 и
@@ -290,7 +310,9 @@ S3) его не используют. Отпечаток поднимаемог�
 [09-api-sections.md](09-api-sections.md) §1): агрегирует lease-ключи
 `/etcd/api/<id>` (TTL 15 с;
 [00-etcd-contract.md](00-etcd-contract.md) §1; каждый агент ставит свой ключ
-при старте; `<id>` — имя узла (`<name>`, `etcd-seed`, `etcd1/2/3`)) и
+при старте, для managed — только после чтения постоянного серта и переключения
+на него ([01-agent.md](01-agent.md) §4); `<id>` — имя узла (`<name>`,
+`etcd-seed`, `etcd1/2/3`)) и
 отдаёт массив
 `[{"url":"https://etcd-node-00a3-7f3c9a21b4e60d58:8080","instance":"etcd-node-00a3-7f3c9a21b4e60d58","since_unix":0,"cert_thumbprint":"…"}]`;
 URL — из `EtcdNode:Api:AdvertiseUrl` (env `ETCDNODE_API_ADVERTISE_URL`,

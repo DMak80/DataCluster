@@ -1,4 +1,6 @@
 using System.Globalization;
+using System.Security.Cryptography;
+using System.Security.Cryptography.X509Certificates;
 using DataCluster.EtcdNode.Core.Docker.Drivers;
 using DataCluster.EtcdNode.Core.Etcd;
 using DataCluster.EtcdNode.Core.Membership;
@@ -130,6 +132,7 @@ public class MembershipProcessLeaderEndpointTests
         public List<EtcdMember> Members { get; } = [];
         public ulong? LeaderId { get; set; }
         public List<string> Operations { get; } = [];
+        public List<string> StatusEndpoints { get; } = [];
         public bool FailCertPut { get; set; }
         public List<(string Endpoint, IReadOnlyList<string> PeerUrls, bool IsLearner, string? Name)> MemberAddCalls { get; } = [];
         public List<(string Endpoint, ulong MemberId)> MemberPromoteCalls { get; } = [];
@@ -218,6 +221,7 @@ public class MembershipProcessLeaderEndpointTests
 
         public Task<Result<EtcdStatusPayload>> StatusAsync(string endpoint, CancellationToken ct)
         {
+            StatusEndpoints.Add(endpoint);
             if (StatusOverride is { } overrideStatus)
                 return Task.FromResult(overrideStatus(endpoint));
             // Health-проба созданного узла в EtcdNodeProvisioner — узел «поднят».
@@ -831,9 +835,48 @@ public class MembershipProcessLeaderEndpointTests
         gateway.Operations.IndexOf($"{nodeCertKey} put").Should().BeGreaterThanOrEqualTo(0);
         gateway.Operations.IndexOf("EnsureNodeAsync").Should().BeGreaterThanOrEqualTo(0);
         var spec = driver.Ensured.Should().ContainSingle().Subject;
-        spec.Env.Should().NotContainKey("ETCDNODE_API_TLS_CERT");
-        spec.Env.Should().NotContainKey("ETCDNODE_API_TLS_KEY");
+        var envCertPem = spec.Env.Should().ContainKey("ETCDNODE_API_TLS_CERT").WhoseValue;
+        var envKeyPem = spec.Env.Should().ContainKey("ETCDNODE_API_TLS_KEY").WhoseValue;
+        spec.Env["ETCDNODE_API_TLS_CLIENT_CA"].Should().Be(ca.CaPem,
+            "общий корневой CA из /workers/api_tls/etcdnode");
+        spec.Env.Should().NotContainKey("ETCDNODE_API_TLS_CLIENT_CA_KEY",
+            "закрытый ключ общего CA в env не передаётся");
+        spec.Env["ETCDNODE_API_TLS_CLIENT_CERT"].Should().Be("client-cert");
+        spec.Env["ETCDNODE_API_TLS_CLIENT_KEY"].Should().Be("client-key");
         var validNodeCert = gateway.Store[nodeCertKey];
+        var nodeCertMaterial = ApiTlsJson.ParseClient(validNodeCert)!;
+        // Через env передаётся ТОЛЬКО временный серт на <expected name> для
+        // POST /api/etcd/password; постоянный серт узла и общий серверный серт
+        // в env не попадают (00-etcd-contract.md §1, l-etcdnode-server-cert.md §3).
+        envCertPem.Should().NotBe(nodeCertMaterial.CertPem);
+        envKeyPem.Should().NotBe(nodeCertMaterial.KeyPem);
+        envCertPem.Should().NotBe(commonCert);
+        envKeyPem.Should().NotBe(commonKey);
+        using var tempCert = X509Certificate2.CreateFromPem(envCertPem, envKeyPem);
+        using var caCert = X509Certificate2.CreateFromPem(ca.CaPem);
+        tempCert.HasPrivateKey.Should().BeTrue();
+        tempCert.Subject.Should().Be($"CN={addedName}", "CN = <expected name>");
+        tempCert.Extensions.OfType<X509EnhancedKeyUsageExtension>().Single()
+            .EnhancedKeyUsages.Cast<Oid>().Select(o => o.Value)
+            .Should().ContainSingle().Which.Should().Be("1.3.6.1.5.5.7.3.1", "EKU serverAuth");
+        var san = tempCert.Extensions.OfType<X509SubjectAlternativeNameExtension>().Single();
+        san.EnumerateDnsNames().Should().ContainSingle().Which.Should().Be(addedName,
+            "SAN только <name>");
+        san.EnumerateIPAddresses().Should().BeEmpty();
+        var notBefore = new DateTimeOffset(tempCert.NotBefore.ToUniversalTime());
+        var notAfter = new DateTimeOffset(tempCert.NotAfter.ToUniversalTime());
+        (notAfter - notBefore).Should().Be(TimeSpan.FromMinutes(5), "срок действия 5 минут");
+        ApiTlsValidator.IsServer(tempCert, caCert, [addedName], [], DateTimeOffset.UtcNow)
+            .Should().BeTrue("подпись общим корневым CA из /workers/api_tls/etcdnode");
+        gateway.Store.Keys.Where(k => k.StartsWith(NodeCertPrefix, StringComparison.Ordinal))
+            .Should().ContainSingle().Which.Should().Be(nodeCertKey,
+                "временный серт в etcd не записывается");
+        gateway.Store.Values.Should().NotContain(envCertPem, "временный серт в etcd не записывается");
+        gateway.Operations.Where(op => op.StartsWith(NodeCertPrefix, StringComparison.Ordinal))
+            .Should().ContainSingle().Which.Should().Be($"{nodeCertKey} put");
+        gateway.StatusEndpoints.Should().NotContain(
+            e => e.Contains("/healthz", StringComparison.Ordinal),
+            "до promote и чтения постоянного серта /healthz не требуется");
 
         // Повторный тик после успешной записи не переписывает валидный ключ.
         var repeat = await membership.TickAsync([], ct);
@@ -856,6 +899,8 @@ public class MembershipProcessLeaderEndpointTests
         failedDriver.Ensured.Should().BeEmpty();
         failedGateway.Operations.Should().NotContain("EnsureNodeAsync");
         var failedName = failedGateway.MemberAddCalls.Should().ContainSingle().Subject.Name!;
+        failedGateway.Operations.Should().Contain($"{NodeCertPrefix}{failedName} put",
+            "ISSUE_FAILED — отказ записи ключа серта узла");
         failedGateway.Store.Should().NotContainKey(NodeCertPrefix + failedName);
     }
 
@@ -881,6 +926,9 @@ public class MembershipProcessLeaderEndpointTests
         gateway.Store.Should().NotContainKey(EtcdDomainKeys.PlacedOnKey(NodeId(1)));
         gateway.Store.Should().NotContainKey(EtcdDomainKeys.UsedNameKey(Name(1)));
         gateway.Store.Should().NotContainKey(nodeCertKey);
+        gateway.StatusEndpoints.Should().NotContain(
+            e => e.Contains("/healthz", StringComparison.Ordinal),
+            "RemoveAsync не требует /healthz 200 до promote");
     }
 
     [Fact]
@@ -904,6 +952,9 @@ public class MembershipProcessLeaderEndpointTests
         gateway.Store.Should().ContainKey(EtcdDomainKeys.UsedNameKey(Name(1)));
         gateway.Store.Should().ContainKey(nodeCertKey,
             "tombstone REMOVING сохраняет серт узла вместе с ключами ноды (keepTombstone:true)");
+        gateway.StatusEndpoints.Should().NotContain(
+            e => e.Contains("/healthz", StringComparison.Ordinal),
+            "RemoveAsync не требует /healthz 200 до promote");
     }
 
     [Fact]

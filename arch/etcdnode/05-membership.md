@@ -40,30 +40,42 @@ NotExists-записью пишутся `/etcd/nodes/<n>/state="NOT_INITIALIZED"
 `<n>`, `Kv.ModRevision` = `CreatedRevision`; контракт ключей —
 [00-etcd-contract.md](00-etcd-contract.md) §1) → `member add` НОВОГО узла как
 **learner** с новым member-ID и полем `name` (`POST /v3/cluster/member/add`,
-peer-urls `http://<name>:2380` — по имени узла) → перевыпуск серверного серта
-API с покрытием `<name>` до создания контейнера
-([processes/f-api-tls.md](processes/f-api-tls.md) §3) → создание НОВОГО
+peer-urls `http://<name>:2380` — по имени узла) → выпуск ключа
+`/workers/api_tls/servers/etcdnode/<name>` и временного серта на `<name>`
+([00-etcd-contract.md](00-etcd-contract.md) §1) до создания контейнера
+([processes/a-membership.md](processes/a-membership.md) A5,
+[processes/l-etcdnode-server-cert.md](processes/l-etcdnode-server-cert.md) §3) →
+создание НОВОГО
 контейнера/сервиса и НОВЫХ data/snapshots-томов `<name>-data`/`-snapshots` в
 единой сети контура установки на размещении ([04-placement.md](04-placement.md) §4),
 без host-публикаций.
-Контейнер получает env из [01-agent.md](01-agent.md) §3, включая TLS-материал и
-внутренний клиентский серт; после подъёма API лидер выдаёт пароль
-`POST /api/etcd/password` ([10-etcd-auth.md](10-etcd-auth.md) §3) →
-health-ожидание (бюджет `NodeBootSec`) и подтверждение доставки пароля
-(HTTP 200; переходы — [g-etcd-auth.md](processes/g-etcd-auth.md) §3) →
-**catch-up**: тиковые попытки `member promote` (etcd сам отвергает промоут
-отстающего learner'а — отказ transient, ретрай тиком) → `state=RUNNING` —
-voting-член; после успешного нового члена `CleanupOrphanKeysAsync` сносит
-старый tombstone (§5).
+Контейнер получает env из [01-agent.md](01-agent.md) §3, включая временный серт
+для `POST /api/etcd/password` и внутренний клиентский серт; после подъёма API
+лидер выдаёт пароль `POST /api/etcd/password` по временному серту из env
+([10-etcd-auth.md](10-etcd-auth.md) §3, переходы —
+[processes/g-etcd-auth.md](processes/g-etcd-auth.md) §3) и ждёт подтверждения
+доставки (HTTP 200) → **catch-up**: тиковые попытки `member promote` (etcd сам
+отвергает промоут отстающего learner'а — отказ transient, ретрай тиком) →
+после promote агент ждёт полной готовности локального etcd, читает постоянный
+серт `/workers/api_tls/servers/etcdnode/<name>` из локального etcd,
+переключается на него для всех запросов и забывает env-серт; лидер ждёт
+health-пробу (бюджет `NodeBootSec`) → `state=RUNNING` — voting-член; после
+успешного нового члена `CleanupOrphanKeysAsync` сносит старый tombstone (§5).
 
-**До promote managed-член — learner:** etcd v3.5.21 отвергает его клиентские
-KV-RPC (range/запись) с HTTP 503 `etcdserver: rpc not supported for learner`
-— это не auth-ошибка. До promote агент стартует на env-фоллбеке (ответ
-learner 503 на стартовое чтение `/settings/**` и серта API не роняет агент;
-проба auth остаётся в `AUTH_PROBE` —
-[processes/g-etcd-auth.md](processes/g-etcd-auth.md) §2), а проверка кредов
-агентом (`ETCD_AUTHENTICATED`) и запись `/etcd/instances/<id>` происходят
-только после promote (voter).
+**До promote managed-член — learner:** его запросы по клиентскому сертификату
+отвергаются, пока он не станет членом группы ([01-agent.md](01-agent.md) §4);
+на временном серте из env из запросов по клиентскому сертификату доступен
+ИСКЛЮЧИТЕЛЬНО `POST /api/etcd/password` ([07-api.md](07-api.md) §1).
+До чтения постоянного серта из etcd агент не работает и никак не декларируется
+(`/etcd/api/<id>`, `/etcd/instances/<id>`), статус ноды не поднимается выше
+`PROVISIONING`; ограничение временного серта не распространяется на открытые
+грани без клиентского серта (`GET /healthz`, `GET /metrics`,
+`GET /api/discovery/nodes`), `/healthz` — проверка готовности узла принимать
+запросы с новым сертом ([07-api.md](07-api.md) §1); проверка кредов агентом
+(`ETCD_AUTHENTICATED`) и запись `/etcd/instances/<id>` происходят только после
+promote и переключения на постоянный серт
+([processes/g-etcd-auth.md](processes/g-etcd-auth.md) §2–§3,
+[processes/enums.md](processes/enums.md) §1).
 
 **Learner не голосует** — кворум не меняется ни на одном шаге. **Отказы:**
 
@@ -189,7 +201,8 @@ managed-контейнер без docker-политики перезапуска
   повторного promote (etcd 3.5 отвергает promote voting-члена перманентно —
   сверка по факту ДО вызова). Новому контейнеру пароль выдаётся заново
   ([10-etcd-auth.md](10-etcd-auth.md) §3); `RUNNING` — voting-член
-  (креды агент подтверждает и `/etcd/instances/<id>` пишет после promote, §2).
+  (креды агент подтверждает и `/etcd/instances/<id>` пишет после promote и
+  переключения на постоянный серт, §2).
 - **Транспорт member-API** — `Shared.Etcd` `EtcdGateway` (HTTP JSON
   `/v3/cluster/member/*`; списка endpoints в конфиге агента нет):
    - **мутирующие member-RPC** — `MemberAddAsync` (isLearner, поле `name` = `<name>`),

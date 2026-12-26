@@ -1,4 +1,5 @@
 using System.Security.Cryptography;
+using System.Security.Cryptography.X509Certificates;
 using DataCluster.EtcdNode.App;
 using DataCluster.EtcdNode.App.Api;
 using DataCluster.EtcdNode.App.Api.Operations;
@@ -20,16 +21,20 @@ using DataCluster.Shared.Etcd.Client;
 using DataCluster.Shared.Etcd.Coordination;
 using DataCluster.Shared.Metrics;
 using DataCluster.Shared.Metrics.Worker;
+using Microsoft.Extensions.Hosting;
 
 // Единый агент EtcdNode (arch/etcdnode/01-agent.md): один процесс на каждом
 // контейнере etcdNode (managed/seed/external): mTLS API :8080, ClaimStore /etcd
 // на localhost:2379, KeepaliveLoop + ReconcileLoop + SnapshotLoop под одним
 // лидер-клеймом /etcd/leader.
 // Порядок старта (arch/etcdnode/01-agent.md §4): локальный etcd → API на
-// серте узла /workers/api_tls/servers/etcdnode/<ETCDNODE_NODE_NAME> из
-// локального etcd (managed, arch/etcdnode/07-api.md §3; без фоллбэка на
-// общий/env-серт) либо на env-серте (seed/external) → проба auth →
-// (seed) пароль/бутстрап; (managed/external) пароль от лидера →
+// временном env-серте (managed: только POST /api/etcd/password, 403-гейт,
+// arch/etcdnode/07-api.md §1, §3) либо на серте узла
+// /workers/api_tls/servers/etcdnode/<ETCDNODE_NODE_NAME> из локального etcd /
+// общего ключа (seed/external) → проба auth → (seed) пароль/бутстрап;
+// (managed/external) пароль от лидера → (managed) promote, ожидание полной
+// готовности локального etcd, аутентифицированное чтение постоянного серта
+// узла, подстановка для новых соединений и забывание env-серта →
 // перечитывание /settings/** аутентифицированным gateway → циклы.
 // Для managed/external начальные опции — env-фоллбек: auth-ошибка чтения
 // /settings/** без кредов не роняет агент (пароль приходит в API после старта).
@@ -105,23 +110,42 @@ builder.Services.AddSingleton(sp => new DataCluster.EtcdNode.Core.EtcdS3NodeBrea
 // на процесс). До auth стор пуст → gateway работает как прежде (без токена).
 builder.Services.AddHttpClient("etcd", c => c.Timeout = TimeSpan.FromSeconds(7.5))
     .ConfigurePrimaryHttpMessageHandler(EtcdConnectCallback.CreateHandler);
-builder.Services.AddSingleton(new EtcdCredentialStore());
+var credentials = new EtcdCredentialStore();
+builder.Services.AddSingleton(credentials);
 builder.Services.AddSingleton<IEtcdGateway>(sp =>
     new EtcdGateway(
         sp.GetRequiredService<IHttpClientFactory>().CreateClient("etcd"),
         sp.GetRequiredService<EtcdCredentialStore>()));
 
 // Серверный серт API: источник по роли (arch/etcdnode/07-api.md §3); читается ДО Kestrel.
-// Managed — ключ узла без фоллбэка; seed/external — общий ключ /workers/api_tls/etcdnode > env.
+// Managed — временный env-серт с 403-гейтом только для POST /api/etcd/password;
+// постоянный серт узла читается из локального etcd ПОСЛЕ пароля, promote и
+// полной готовности etcd (авторизованно, тем же EtcdCredentialStore), без
+// фоллбэка на общий серт /workers/api_tls/etcdnode.
+// seed/external — общий ключ /workers/api_tls/etcdnode > env (без изменений).
 ManagedCertRead? managedCert = options.Api.Tls.AllowInsecureHttp
     ? null
     : options.Role == EtcdNodeRole.Managed
-        ? await WorkerApiCertReader.ReadNodeServerCertAsync(localEndpoints, options.NodeName, CancellationToken.None)
+        ? null
         : await WorkerApiCertReader.ReadAsync(localEndpoints, "etcdnode", CancellationToken.None);
 var apiTls = TlsEndpoints.ConfigureMtls(builder, options.Api.Tls, port: 8080, managedCert, role: options.Role);
-var apiCertThumbprint = apiTls.ServerCert is { } appliedCert
-    ? Convert.ToHexString(SHA256.HashData(appliedCert.RawData)).ToLowerInvariant()
+static string? CertThumbprint(X509Certificate2? cert)
+    => cert is null ? null : Convert.ToHexString(SHA256.HashData(cert.RawData)).ToLowerInvariant();
+
+// Для managed отпечаток в ClaimStore → /etcd/api/<id> берётся из
+// apiTls.ActiveServerCert ПОСЛЕ подстановки постоянного серта; до этого
+// ClaimStore и циклы не создаются (доступность ноды не декларируется).
+var managedCertReady = options.Role == EtcdNodeRole.Managed
+    && !options.Api.Tls.AllowInsecureHttp
+    && apiTls.TempCertGateActive
+    ? new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
     : null;
+var apiCertThumbprint = managedCertReady is null ? CertThumbprint(apiTls.ServerCert) : (string?)null;
+string? WaitManagedThumbprint()
+{
+    managedCertReady!.Task.GetAwaiter().GetResult();
+    return CertThumbprint(apiTls.ActiveServerCert);
+}
 
 // --- Задача 6: auth-контур старта (g §1) ---
 // Гейт «auth завершён»: циклы/поллер ждут его перед первым тиком; /healthz открыт.
@@ -190,7 +214,8 @@ builder.Services.AddSingleton(sp => new PasswordHandler(
 // /etcd/instances/<id>, /etcd/api/<id>.
 builder.Services.AddSingleton(sp => new ClaimStore(
     "/etcd", localEndpoints, sp.GetRequiredService<IEtcdGateway>(),
-    sp.GetRequiredService<TimeProvider>(), options.Api.AdvertiseUrl, apiCertThumbprint,
+    sp.GetRequiredService<TimeProvider>(), options.Api.AdvertiseUrl,
+    managedCertReady is null ? apiCertThumbprint : WaitManagedThumbprint(),
     instanceId: options.NodeName));
 // Гейт лидерства (08-operability.md §1): etcdNode-лидер только на ноде, где
 // локальный etcd — лидер etcd-кластера (клейм /etcd/leader).
@@ -354,10 +379,20 @@ builder.Services.AddHealthChecks()
     .AddCheck<HealthCheckAbstract<KeepaliveLoop>>("keepalive-loop")
     .AddCheck<HealthCheckAbstract<ReconcileLoop>>("reconcile-loop");
 builder.Services.AddSingleton<KeepaliveLoop>();
-builder.Services.AddHostedService(sp => sp.GetRequiredService<KeepaliveLoop>());
 builder.Services.AddSingleton<ReconcileLoop>();
-builder.Services.AddHostedService(sp => sp.GetRequiredService<ReconcileLoop>());
-builder.Services.AddHostedService<SnapshotLoop>();
+builder.Services.AddSingleton<SnapshotLoop>();
+if (managedCertReady is null)
+{
+    builder.Services.AddHostedService(sp => sp.GetRequiredService<KeepaliveLoop>());
+    builder.Services.AddHostedService(sp => sp.GetRequiredService<ReconcileLoop>());
+    builder.Services.AddHostedService<SnapshotLoop>();
+}
+else
+{
+    builder.Services.AddHostedService(sp => new DeferredHostedService(managedCertReady.Task, sp.GetRequiredService<KeepaliveLoop>));
+    builder.Services.AddHostedService(sp => new DeferredHostedService(managedCertReady.Task, sp.GetRequiredService<ReconcileLoop>));
+    builder.Services.AddHostedService(sp => new DeferredHostedService(managedCertReady.Task, sp.GetRequiredService<SnapshotLoop>));
+}
 builder.Services.AddSingleton<EtcdNodeLoopsVitality>();
 builder.Services.AddSingleton<ILoopsVitality>(sp => sp.GetRequiredService<EtcdNodeLoopsVitality>());
 // Поллер /settings/** (arch/etcdnode/01-agent.md §3): live-применение
@@ -424,6 +459,45 @@ _ = Task.Run(async () =>
     try
     {
         await app.Services.GetRequiredService<EtcdAuthProcess>().RunAsync(authCt);
+
+        // Managed: пароль подтверждён и promote прошёл (EtcdAuthProcess завершился
+        // в ETCD_AUTHENTICATED — локальный etcd отвечает по KV с кредами). Ждём
+        // полной готовности локального etcd и аутентифицированно читаем постоянный
+        // серт /workers/api_tls/servers/etcdnode/<options.NodeName>; подстановка
+        // для новых соединений снимает 403-гейт и забывает env-серт.
+        if (managedCertReady is not null)
+        {
+            var activated = false;
+            while (!authCt.IsCancellationRequested)
+            {
+                var cert = await WorkerApiCertReader.ReadNodeServerCertAsync(
+                    localEndpoints, options.NodeName, credentials, authCt);
+                if (cert.Status == ManagedCertStatus.Found)
+                {
+                    apiTls.ActivateNodeCertificate(cert);
+                    app.Logger.LogInformation(
+                        "EtcdNode:Api:Tls: API server certificate — source {Source}", apiTls.ActiveCertSource);
+                    managedCertReady.TrySetResult();
+                    activated = true;
+                    break;
+                }
+
+                if (cert.Status is ManagedCertStatus.Missing or ManagedCertStatus.Broken)
+                {
+                    app.Logger.LogError(
+                        "EtcdNode:Api:Tls: managed node server cert fail-fast without fallback: "
+                        + "status {Status}, key {Key}, error {Error}", cert.Status, cert.Key, cert.Error);
+                    app.Lifetime.StopApplication();
+                    return;
+                }
+
+                // Unreachable: локальный etcd ещё не полностью готов после promote — ждём.
+                await Task.Delay(1000, authCt);
+            }
+
+            if (!activated)
+                return; // остановка хоста до подстановки серта — гейт не открываем
+        }
     }
     catch (OperationCanceledException)
     {
@@ -459,3 +533,21 @@ _ = Task.Run(async () =>
 await app.WaitForShutdownAsync();
 
 public partial class Program;
+
+// Отложенный старт циклов managed-узла: до подстановки постоянного серта
+// ClaimStore не резолвится, /etcd/api/<id>, /etcd/instances/<id> и статус
+// RUNNING не декларируются.
+internal sealed class DeferredHostedService(Task ready, Func<IHostedService> factory) : IHostedService
+{
+    private IHostedService? _inner;
+
+    public async Task StartAsync(CancellationToken ct)
+    {
+        await ready.WaitAsync(ct);
+        _inner = factory();
+        await _inner.StartAsync(ct);
+    }
+
+    public Task StopAsync(CancellationToken ct)
+        => _inner?.StopAsync(ct) ?? Task.CompletedTask;
+}

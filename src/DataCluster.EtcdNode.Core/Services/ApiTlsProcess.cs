@@ -1,3 +1,4 @@
+using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
 using DataCluster.EtcdNode.Core.Etcd;
 using DataCluster.EtcdNode.Core.Tls;
@@ -148,6 +149,71 @@ public sealed class ApiTlsProcess(
         logger.LogWarning("выпуск серта узла невозможен: {Reason}", error.Message);
         return Result<ApiTlsClientMaterial>.Failed(error);
     }
+
+    /// <summary>Выпуск временного серверного серта managed-узла для env
+    /// (arch/etcdnode/00-etcd-contract.md §1): CN &lt;name&gt;, EKU serverAuth,
+    /// SAN только &lt;name&gt;, срок 5 минут, подпись общим корневым CA из
+    /// /workers/api_tls/etcdnode. Без записи в etcd; материал предназначен
+    /// исключительно для POST /api/etcd/password.</summary>
+    public async Task<Result<(string CertPem, string KeyPem)>> IssueTempNodeServerCertAsync(
+        string nodeName, CancellationToken ct)
+    {
+        var serverMaterial = await ReadServerMaterialAsync(ct);
+        ct.ThrowIfCancellationRequested();
+        if (!serverMaterial.IsSuccess)
+            return TempCertIssueFailed(serverMaterial.Error!);
+        if (serverMaterial.Value is not { } material)
+            return TempCertIssueFailed(new ApplicationException("server API TLS key is missing"));
+        if (string.IsNullOrWhiteSpace(material.ClientCaPem)
+            || string.IsNullOrWhiteSpace(material.ClientCaKeyPem))
+            return TempCertIssueFailed(
+                new ApplicationException("client_ca_pem/client_ca_key_pem are not set"));
+
+        try
+        {
+            return Result<(string CertPem, string KeyPem)>.Success(
+                IssueTempServerCert(material.ClientCaPem!, material.ClientCaKeyPem!, nodeName,
+                    time.GetUtcNow()));
+        }
+        catch (Exception e)
+        {
+            return TempCertIssueFailed(e);
+        }
+    }
+
+    private Result<(string CertPem, string KeyPem)> TempCertIssueFailed(Exception error)
+    {
+        // Лог без значений секретов: только причина отказа выпуска.
+        logger.LogWarning("выпуск серта узла невозможен: {Reason}", error.Message);
+        return Result<(string CertPem, string KeyPem)>.Failed(error);
+    }
+
+    private static (string CertPem, string KeyPem) IssueTempServerCert(
+        string caPem, string caKeyPem, string nodeName, DateTimeOffset now)
+    {
+        using var issuer = X509Certificate2.CreateFromPem(caPem, caKeyPem);
+        using var rsa = RSA.Create(2048);
+        var request = new CertificateRequest(
+            $"CN={nodeName}", rsa, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
+        request.CertificateExtensions.Add(
+            new X509BasicConstraintsExtension(false, false, 0, true));
+        request.CertificateExtensions.Add(
+            new X509KeyUsageExtension(
+                X509KeyUsageFlags.DigitalSignature | X509KeyUsageFlags.KeyEncipherment, true));
+        request.CertificateExtensions.Add(
+            new X509EnhancedKeyUsageExtension([new Oid("1.3.6.1.5.5.7.3.1")], true));
+        var san = new SubjectAlternativeNameBuilder();
+        san.AddDnsName(nodeName);
+        request.CertificateExtensions.Add(san.Build());
+        // Время действия ровно 5 минут (решение пользователя по временному серту).
+        using var cert = request.Create(
+            issuer, now, now.AddMinutes(5), Guid.NewGuid().ToByteArray());
+        return (NormalizePem(cert.ExportCertificatePem()),
+            NormalizePem(rsa.ExportPkcs8PrivateKeyPem()));
+    }
+
+    private static string NormalizePem(string pem)
+        => pem.ReplaceLineEndings("\n").TrimEnd() + "\n";
 
     private static bool IsValidNodeServerCert(
         ApiTlsClientMaterial material, X509Certificate2 ca, string nodeName, DateTimeOffset now)
