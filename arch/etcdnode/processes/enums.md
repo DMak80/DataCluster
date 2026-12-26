@@ -119,7 +119,7 @@ Docker-политика перезапуска контейнеров EtcdNode �
 | Значение | Что означает | Спецификация имплементера |
 |---|---|---|
 | `etcdnode` | Узел etcd-контура (контейнер `etcdNode` образа `datacluster/etcdnode:dev`: etcd + агент EtcdNode под supervisord); желаемое число хранится в `/etcd/config` (отображение `/workers/counts/etcdnode` → `/etcd/config`, отдельный ключ не пишется); managed-узлы создаются/заменяются полной заменой члена, Docker-политика перезапуска не ставится; координационные отметки формирует лидер EtcdNode из `/etcd/instances/<id>` и `/etcd/api/<id>` | [../11-workers.md](../11-workers.md) §4 |
-| `s3worker` | Воркер переносимого домена s3-clusters (контейнер `s3worker-<n>` образа `datacluster/s3worker:dev`): Docker-доступ через `docker.sock`, единая сеть контура, API `:8080` без host-публикации, клиентский серт из env, серверный серт по `POST /api/s3worker/server-cert`, спец-пара `S3W_ETCD_BACKUP_*`; желаемое число — `/workers/counts/s3worker`; отметки пишет сам воркер через `POST /api/s3worker/heartbeat` | [../11-workers.md](../11-workers.md) §5 |
+| `s3worker` | Воркер переносимого домена s3-clusters (контейнер `s3worker-<n>` образа `datacluster/s3worker` с тегом `DC_IMAGE_TAG`, дефолт `:dev` при отсутствии env, `arch/etcdnode/processes/m-branch-image-tag.md` §1 именем файла в тексте без ссылки): Docker-доступ через `docker.sock`, единая сеть контура, API `:8080` без host-публикации, клиентский серт из env, серверный серт по `POST /api/s3worker/server-cert`, спец-пара `S3W_ETCD_BACKUP_*`; желаемое число — `/workers/counts/s3worker`; отметки пишет сам воркер через `POST /api/s3worker/heartbeat` | [../11-workers.md](../11-workers.md) §5 |
 
 ## 10. Статус воркера (`GET /api/admin-panel/workers/{type}`)
 

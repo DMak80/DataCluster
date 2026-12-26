@@ -80,11 +80,13 @@
 
 ## 5. Имплементер `s3worker`
 
-- Имя контейнера `s3worker-<n>`, где `<n>` — 16 строчных hex; `<n>`
-  генерируется заново при каждом создании и не совпадает с именами
-  существующих docker-контейнеров; при совпадении генерация повторяется.
-  Образ `datacluster/s3worker` с тегом ветки `DC_IMAGE_TAG` по
-  [processes/m-branch-image-tag.md](processes/m-branch-image-tag.md); сеть
+- Имя контейнера `s3worker-<n>`, где `<n>` — 16 строчных hex, случайный на
+  каждое создание; `<n>` генерируется заново при каждом создании и не
+  совпадает с именами существующих docker-контейнеров; при совпадении
+  генерация повторяется. Образ `datacluster/s3worker` с тегом `DC_IMAGE_TAG`
+  (дефолт `:dev` при отсутствии env,
+  `arch/etcdnode/processes/m-branch-image-tag.md` §1, именем файла в тексте
+  без ссылки); сеть
   `/settings/docker/network`; API `:8080` внутри сети без host-публикации.
 - hostname и network-alias контейнера — `s3worker-<n>` (DNS-имя в сети
   `/settings/docker/network`, SAN серверного серта по

@@ -8,7 +8,7 @@ using DataCluster.Shared.Core.Docker;
 /// Хост-часть механизма тега локальных образов по ветке
 /// (arch/etcdnode/processes/m-branch-image-tag.md): вывод ветки из worktree
 /// (в т.ч. через .git-файл gitdir:), имя образа с тегом ветки, отпечаток
-/// входов каждого из трёх образов и чтение Label dc.image.inputs.
+/// входов каждого из четырёх образов и чтение Label dc.image.inputs.
 /// Файл подключается в E2ePrepare и оба интеграционных тест-проекта.
 /// </summary>
 public static class BranchImageTag
@@ -51,6 +51,10 @@ public static class BranchImageTag
                 ],
                 ["docker/adminpanel/Dockerfile.e2e", "src/DataCluster.AdminPanel.Api/DataCluster.AdminPanel.Api.csproj"],
                 "docker/adminpanel/Dockerfile.e2e"),
+            ["s3worker"] = (
+                ["src/DataCluster.S3Worker.App", "src/DataCluster.S3Worker.Core", "docker/s3worker"],
+                ["src/DataCluster.S3Worker.App/DataCluster.S3Worker.App.csproj"],
+                "docker/s3worker/Dockerfile"),
         };
 
     /// <summary>Корень worktree, найденный по docker/etcdnode/Dockerfile.</summary>

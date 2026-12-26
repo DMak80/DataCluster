@@ -29,7 +29,8 @@ F0 гейт периодичности: checked_unix ключей connectivity �
    SyncIntervalSec И заявки /s3worker/probes/<C> (внеплановый зонд) нет —
    no-op (journal не пишется); чтение — через /api/s3worker/settings/read.
    Иначе → F1.
-F1 journal(op=sync-probe, phase=started) под клэймом <C> (lease TTL 15 с;
+F1 journal(op=sync-probe, phase=started) под клэймом <C> (обычный ключ,
+   TTL 15 с по since_unix через канал 3, [J](j-worker-leader-election.md);
    [08-operability.md](../08-operability.md) §1); адреса — DNS-имена из
    /s3worker/portalloc/<C> ("<I>":{"dns":"s3w-<C>-<I>","s3":9000}) в единой
    сети /settings/docker/network, контейнерный S3-порт 9000; работают только
