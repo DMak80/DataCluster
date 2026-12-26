@@ -36,4 +36,9 @@ public sealed class WorkerCoordinationStore(IEtcdGateway gateway)
             heartbeat.ToJson(),
             lease: null,
             ct);
+
+    /// <summary>Удаление отметки только остановленного экземпляра воркера
+    /// (arch/etcdnode/11-workers.md §2, processes/i-worker-reconcile.md §2).</summary>
+    public Task<Result> DeleteHeartbeatAsync(string type, string instance, string endpoint, CancellationToken ct)
+        => gateway.DeleteAsync(endpoint, WorkerCoordinationKeys.Heartbeat(type, instance), prefix: false, ct);
 }

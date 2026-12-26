@@ -48,6 +48,7 @@ public class LeaderTickCoordinationTests
                     order.Add("services");
                     return Task.FromResult(Result.Success());
                 },
+                _ => Task.FromResult(Result.Success()),
                 _ =>
                 {
                     order.Add("coordination");
@@ -81,6 +82,7 @@ public class LeaderTickCoordinationTests
                     cts.Cancel();
                     return Task.FromResult(Result.Success());
                 },
+                _ => Task.FromResult(Result.Success()),
                 _ =>
                 {
                     coordinationCalled = true;
