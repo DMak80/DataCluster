@@ -204,3 +204,21 @@
 - Гейт G1b на merge-базе `2db6c78` (последовательно, `/tmp/datacluster-stage1-final/G1b-build.log`): `Build succeeded`, `0 Warning(s)`, `0 Error(s)`, `BUILD_EXIT=0`, `git diff --check` EXIT=0.
 - **ОСТАНОВЛЕНО по приказу пользователя (передано лидом задачи 2026-12-26):** работы немедленно прекращены, активных субагентов нет; правок, коммитов, сборок и прогонов больше не выполнять.
 - Непроверено: G2 (7 юнит-серий `--no-build`), G3 (`DataCluster.E2ePrepare` с новым `E2ePrepareLock` / `[PHASE]`), G4 (интеграционные серии AdminPanel и EtcdNode, включая 22 и 25), зачистка/телеметрия G5–G6, G7 и ревью этапа до «принимается».
+
+## 10. Возобновление: подмерж `f9f0ed7`, гейты и принятие этапа
+
+- Решение пользователя: «нужно снова влить к себе ветку feat-s3worker там есть критические обновления и потом это все в начатые задачи и потом продолжить задачи». Merge `f9f0ed7` в `2d7c2d1`: разрешены 2 конфликта (`a-membership.md` A6 — удаление серта с ключами ноды + изоляция по `ListRunningNodeIdsAsync(installationId)`; `wwwroot/index.html` — артефакт `/assets/index-B7o7XXKF.js`), проверены 5 автосливов, коммит **`70b0541`** (`/tmp/s1-lead-new-merge2-commit.log`, `/tmp/s1-lead-new-merge2-resolution.md`).
+- Критические обновления `feat-s3worker` донесены до задач: тег локальных образов по ветке (`processes/m-branch-image-tag.md`, `BranchImageTag`, `E2ePrepare` с `E2ePrepareLock`, `REUSE`/`TAG-FROM-BASE`/`REBUILD` и отпечатком входов), изоляция по installationId, секция `/api/s3worker/*`, AdminPanel управление воркерами. Тяжёлые прогоны выполнялись строго последовательно, один в момент времени.
+- Устранены 3 последовательно найденные по телеметрии причины фейлов живых тестов (коммит **`4cfd8b6`**):
+  1. eager-резолв `KeepaliveLoop`/`ClaimStore` в `DeferredHostedService` блокировал `app.StartAsync()`;
+  2. `app.StartAsync()` ждал `DeferredHostedService.StartAsync` (`managedCertReady`) до бинда Kestrel → `DeferredHostedService` сделан неблокирующим, `Task.Run` запущен до `app.StartAsync()`;
+  3. `ClaimStore` фабрика вызывала `WaitManagedThumbprint()`, чем блокировала `/healthz` на временном env-серте → добавлен `ClaimStore.SetCertThumbprint`, вызываемый после `ActivateNodeCertificate` (до отклика циклов).
+- Тесты приведены к буквальным решениям: `PerNodeCertLiveTests` (ATOMARный снимок PROVISIONING/RUNNING, fail-fast вместо работы на временном серте, безусловное восстановление удалённого ключа в `finally`), `MembershipProcessLeaderEndpointTests` (адаптация `RunningNodeIdsOverride` к 2-аргументной сигнатуре и контракт временного env-серта).
+- Итоговые гейты на `590f872` и свежих образах с тегом `feat-per-node-etcdnode-certs-stage-1` (все логи `/tmp/datacluster-stage1-final2/`):
+  - G1b: Release `Build succeeded`, `0 Warning(s)`, `0 Error(s)`, `git diff --check` EXIT=0.
+  - G2: 7 юнит-серий `1413 Passed / 0 Failed / 0 Skipped`, frontend `npm run test` EXIT=0.
+  - G3: `DataCluster.E2ePrepare` EXIT=0 с `[PHASE]`-таймингом и отпечатками входов; при изменении кода — REBUILD etcdnode, прочие образы REUSE. Обход прав NuGet/Docker только через `/tmp` (`NUGET_PACKAGES`, `NUGET_HTTP_CACHE_PATH`, `DOCKER_CONFIG`), файлы репозитория не менялись.
+  - G4: AdminPanel.IntegrationTests `16/0/0`; EtcdNode.IntegrationTests `126 Passed / 1 Failed / 0 Skipped` (127), `PerNodeCertLiveTests` `3/0/0`. Единственный фейл — Known out-of-scope `SeedBootstrapIntegrationTests.Bootstrap_WritesMissingKeys_Idempotent_NoOverwrite` (захардкоженный `notBefore=29.08.2025` раньше `NotBefore` свежего CA), для отдельной задачи.
+  - G5–G7: own-only зачистка контейнеров/сетей/томов чистая, телеметрия `/tmp/datacluster-pernode-cert-*`, `/tmp/datacluster-etcdl-it-*` снята до удаления; без `[Skip]`/`[Ignore]`, P/Invoke, правок бюджетов и `Directory.Packages.props`; `wwwroot/index.html` не входит в дифф.
+- Ревью этапа (`s1-stage-review` → `s1-stage-review2`, отчёт `stage-1/review.md`, НЕ коммитить): N8–N17 закрыты, финальный вердикт **«принимается»** — Критично 0 / Высокая 0 / Средняя 0 / Низкая 0 / NIT 0; исправления закоммичены (`7b02420`, `590f872`).
+- Состояние: `feat-per-node-etcdnode-certs-stage-1`, HEAD `590f872`, рабочее дерево чистое кроме `?? stage-1/review.md` (не коммитить); `main` не трогался, push/мерж в `feat-per-node-etcdnode-certs` не выполнялись.
