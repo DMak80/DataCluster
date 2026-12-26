@@ -14,7 +14,7 @@ using Xunit;
 namespace DataCluster.EtcdNode.IntegrationTests;
 
 // Окружение EtcdNode-интеграций (arch/etcdnode/01-agent.md): контур ИЗ ОБРАЗА
-// datacluster/etcdnode:dev — ТРИ узла (etcd + supervisord + живой агент) в
+// datacluster/etcdnode с тегом ветки — ТРИ узла (etcd + supervisord + живой агент) в
 // testcontainers-сети etcdn-<guid>-net, общий initial-cluster, host-порт
 // клиентской грани — только node1, динамический (AGENTS.md). Три узла —
 // канонический managed-контур: кворум 2 переживает остановку одного члена
@@ -112,7 +112,7 @@ public sealed class EtcdNodeEnvironment : IAsyncLifetime
     // когда лидер node1 остановлен).
     private IContainer BuildNode(string name)
     {
-        return new ContainerBuilder("datacluster/etcdnode:dev")
+        return new ContainerBuilder(BranchImageTag.Image("datacluster/etcdnode"))
             .WithNetwork(_network)
             .WithNetworkAliases(name)
             .WithEnvironment("ETCD_ARGS",
@@ -139,7 +139,7 @@ public sealed class EtcdNodeEnvironment : IAsyncLifetime
             // (вызовы к несуществующему сокету → Failed, удалений чужих объектов нет).
             .WithEnvironment("ETCDNODE_DOCKER__HOSTS__0__ENDPOINT", "unix:///run/etcdnode-no-docker.sock")
             .WithEnvironment("ETCDNODE_DOCKER__NETWORK", NetworkName)
-            .WithEnvironment("ETCDNODE_DOCKER__IMAGES__ETCD_NODE", "datacluster/etcdnode:dev")
+            .WithEnvironment("ETCDNODE_DOCKER__IMAGES__ETCD_NODE", BranchImageTag.Image("datacluster/etcdnode"))
             .WithEnvironment("ETCDNODE_THRESHOLDS__NODE_BOOT_SEC", "60")
             .WithEnvironment("ETCDNODE_LOOPS__SCAN_INTERVAL_SEC", "1")
             .WithEnvironment("ETCDNODE_LOOPS__KEEPALIVE_SEC", "2")
@@ -503,12 +503,12 @@ public sealed class EtcdNodeEnvironment : IAsyncLifetime
     {
         try
         {
-            await DockerAsync("image inspect datacluster/etcdnode:dev", okWhenMissing: false);
+            await DockerAsync($"image inspect {BranchImageTag.Image("datacluster/etcdnode")}", okWhenMissing: false);
         }
         catch (ApplicationException)
         {
             throw new ApplicationException(
-                "datacluster/etcdnode:dev image is missing — static assets are not prepared. "
+                $"{BranchImageTag.Image("datacluster/etcdnode")} image is missing — static assets are not prepared. "
                 + "Run: DOTNET_CLI_UI_LANGUAGE=en dotnet run --project src/tests/DataCluster.E2ePrepare -c Release");
         }
     }

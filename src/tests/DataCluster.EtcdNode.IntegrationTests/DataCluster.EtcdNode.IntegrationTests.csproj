@@ -28,6 +28,10 @@
     </ItemGroup>
 
     <ItemGroup>
+        <Compile Include="..\BranchImageTag.cs" Link="BranchImageTag.cs"/>
+    </ItemGroup>
+
+    <ItemGroup>
         <Using Include="DataCluster.Shared.Core"/>
         <Using Include="DataCluster.Shared.Etcd.Client"/>
     </ItemGroup>

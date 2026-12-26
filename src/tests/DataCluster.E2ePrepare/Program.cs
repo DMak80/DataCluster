@@ -1,12 +1,13 @@
 using System.Diagnostics;
 using System.Text;
 
-// Фаза подготовки docker-статики интеграционных тестов etcdNode — ОТДЕЛЬНЫЙ
-// запуск ДО тестов, одним процессом: publish DataCluster.EtcdNode.App
-// (self-contained, RID хоста) в artifacts/e2e/etcdnode и docker build образа
-// datacluster/etcdnode:dev (в образ — только publish-вывод). Тестовые процессы
-// статику не строят — параллельные dotnet publish в общий каталог ломают друг
-// друга; запись взаимоисключается локом подготовки artifacts/e2e/.prepare.lock
+// Фаза подготовки docker-статики интеграционных тестов — ОТДЕЛЬНЫЙ запуск
+// ДО тестов: тег формируется из текущей git-ветки (в т.ч. worktree с
+// .git-файлом gitdir:), по каждому из трёх локальных образов принимается
+// решение REUSE / TAG-FROM-BASE / REBUILD по отпечатку входов
+// (arch/etcdnode/processes/m-branch-image-tag.md). Publish выполняется на
+// хосте, в образ — только publish-вывод; запись в publish-каталог этого
+// worktree взаимоисключается локом artifacts/e2e/.prepare.lock
 // (НЕ глобальный лок запуска серий — тестируемые процессы лок не берут).
 //
 // Запуск: dotnet run --project src/tests/DataCluster.E2ePrepare -c Release
@@ -46,9 +47,12 @@ static async Task PrepareAsync(CancellationToken ct)
                 + $"{(int)E2ePrepareLock.TotalBudget.TotalMinutes} min (holder: {holder})", e);
         }
 
-        await Prepare.EnsureEtcdNodeImageAsync(root, ct);
-        await Prepare.EnsureStartupPanelImageAsync(root, ct);
-        await Prepare.EnsureAdminPanelImageAsync(root, ct);
+        var tag = BranchImageTag.Current;
+        var baseTag = BranchImageTag.BaseTag(root);
+        Prepare.StaticPhase($"branch tag {tag} (base {baseTag ?? "none"}) — preparing 3 local images");
+        await Prepare.EnsureEtcdNodeImageAsync(root, tag, baseTag, ct);
+        await Prepare.EnsureStartupPanelImageAsync(root, tag, baseTag, ct);
+        await Prepare.EnsureAdminPanelImageAsync(root, tag, baseTag, ct);
         await Prepare.EnsureServiceProbeImageAsync(ct);
     }
     finally
@@ -59,8 +63,46 @@ static async Task PrepareAsync(CancellationToken ct)
 
 internal static class Prepare
 {
-    public static async Task EnsureEtcdNodeImageAsync(string root, CancellationToken ct)
+    // Решение по одному образу: REUSE (отпечаток совпал) либо TAG-FROM-BASE
+    // (тега ветки нет, у базовой ветки образ с тем же отпечатком). Иначе
+    // вызывающая фаза делает полную пересборку под тем же тегом ветки.
+    private static async Task<bool> TryReuseOrTagFromBaseAsync(
+        string service, string repository, string tag, string? baseTag,
+        string fingerprint, CancellationToken ct)
     {
+        var image = $"{repository}:{tag}";
+        var existing = BranchImageTag.ReadInputsLabel(image);
+        if (existing == fingerprint)
+        {
+            StaticPhase($"{service}-image {image}: REUSE fingerprint={fingerprint}");
+            return true;
+        }
+        if (existing is null && baseTag is not null && baseTag != tag)
+        {
+            var baseImage = $"{repository}:{baseTag}";
+            if (BranchImageTag.ReadInputsLabel(baseImage) == fingerprint)
+            {
+                StaticPhase($"{service}-image {image}: TAG-FROM-BASE {baseImage} fingerprint={fingerprint}");
+                await RunAsync("docker", ["tag", baseImage, image], ct,
+                    timeout: TimeSpan.FromSeconds(30),
+                    logFile: StaticProcessLogPath($"{service}-tag-from-base"));
+                return true;
+            }
+        }
+        return false;
+    }
+
+    public static async Task EnsureEtcdNodeImageAsync(
+        string root, string tag, string? baseTag, CancellationToken ct)
+    {
+        const string service = "etcdnode";
+        const string repository = "datacluster/etcdnode";
+        var image = $"{repository}:{tag}";
+        var fingerprint = BranchImageTag.InputsFingerprint(root, service);
+        if (fingerprint is not null
+            && await TryReuseOrTagFromBaseAsync(service, repository, tag, baseTag, fingerprint, ct))
+            return;
+
         // RID хоста: self-contained publish агента (в образ — только
         // publish-вывод, канон «сборка на хосте, в контейнер — артефакты»).
         var rid = System.Runtime.InteropServices.RuntimeInformation.ProcessArchitecture
@@ -68,7 +110,7 @@ internal static class Prepare
         var publishDir = Path.Combine(root, "artifacts", "e2e", "etcdnode");
 
         var sw = Stopwatch.StartNew();
-        StaticPhase($"etcdnode-image datacluster/etcdnode:dev: dotnet publish EtcdNode.App self-contained {rid} (host)…");
+        StaticPhase($"{service}-image {image}: REBUILD fingerprint={fingerprint ?? "unknown"}: dotnet publish EtcdNode.App self-contained {rid} (host)…");
         // NoMsBuildReuseEnv: build-server/ноды переживают сборку и держат
         // stdout-пайп после завершения publish — без реюза процесс умирает
         // вместе с пайпом; зависание = fail-fast за бюджет.
@@ -79,30 +121,36 @@ internal static class Prepare
             "--nologo", "/nodeReuse:false",
         ], ct, timeout: TimeSpan.FromMinutes(10), env: NoMsBuildReuseEnv,
             logFile: StaticProcessLogPath("etcdnode-publish"));
-        StaticPhase($"etcdnode-image datacluster/etcdnode:dev: publish ready in {sw.Elapsed.TotalSeconds:F0} s — docker build (context root)…");
+        StaticPhase($"{service}-image {image}: publish ready in {sw.Elapsed.TotalSeconds:F0} s — docker build (context root)…");
 
         sw.Restart();
-        await RunAsync("docker",
-        [
-            "build", "-q", "-f", $"{root}/docker/etcdnode/Dockerfile",
-            "--build-arg", "ETCDNODE_PUBLISH_DIR=artifacts/e2e/etcdnode",
-            "-t", "datacluster/etcdnode:dev", root,
-        ], ct, timeout: TimeSpan.FromMinutes(10),
+        await RunAsync("docker", BuildArgs(root, "docker/etcdnode/Dockerfile",
+            "ETCDNODE_PUBLISH_DIR=artifacts/e2e/etcdnode", image, fingerprint),
+            ct, timeout: TimeSpan.FromMinutes(10),
             logFile: StaticProcessLogPath("etcdnode-image"));
-        StaticPhase($"etcdnode-image datacluster/etcdnode:dev: ready in {sw.Elapsed.TotalSeconds:F0} s");
+        StaticPhase($"{service}-image {image}: REBUILD ready in {sw.Elapsed.TotalSeconds:F0} s fingerprint={fingerprint ?? "unknown"}");
     }
 
     // Панель старта (arch/startup-panel/05-deployment.md §3): self-contained
-    // publish Api (RID хоста, как etcdnode) + docker build
-    // datacluster/startup-panel:dev — порядок прогона: etcdnode → panel.
-    public static async Task EnsureStartupPanelImageAsync(string root, CancellationToken ct)
+    // publish Api (RID хоста, как etcdnode) + docker build — порядок прогона:
+    // etcdnode → panel.
+    public static async Task EnsureStartupPanelImageAsync(
+        string root, string tag, string? baseTag, CancellationToken ct)
     {
+        const string service = "startup-panel";
+        const string repository = "datacluster/startup-panel";
+        var image = $"{repository}:{tag}";
+        var fingerprint = BranchImageTag.InputsFingerprint(root, service);
+        if (fingerprint is not null
+            && await TryReuseOrTagFromBaseAsync(service, repository, tag, baseTag, fingerprint, ct))
+            return;
+
         var rid = System.Runtime.InteropServices.RuntimeInformation.ProcessArchitecture
             == System.Runtime.InteropServices.Architecture.Arm64 ? "linux-arm64" : "linux-x64";
         var publishDir = Path.Combine(root, "artifacts", "e2e", "startup-panel");
 
         var sw = Stopwatch.StartNew();
-        StaticPhase($"panel-image datacluster/startup-panel:dev: dotnet publish StartupPanel.Api self-contained {rid} (host)…");
+        StaticPhase($"{service}-image {image}: REBUILD fingerprint={fingerprint ?? "unknown"}: dotnet publish StartupPanel.Api self-contained {rid} (host)…");
         await RunAsync("dotnet",
         [
             "publish", $"{root}/src/DataCluster.StartupPanel.Api/DataCluster.StartupPanel.Api.csproj",
@@ -110,40 +158,46 @@ internal static class Prepare
             "--nologo", "/nodeReuse:false",
         ], ct, timeout: TimeSpan.FromMinutes(10), env: NoMsBuildReuseEnv,
             logFile: StaticProcessLogPath("startup-panel-publish"));
-        StaticPhase($"panel-image datacluster/startup-panel:dev: publish ready in {sw.Elapsed.TotalSeconds:F0} s — docker build (context root)…");
+        StaticPhase($"{service}-image {image}: publish ready in {sw.Elapsed.TotalSeconds:F0} s — docker build (context root)…");
 
         sw.Restart();
-        await RunAsync("docker",
-        [
-            "build", "-q", "-f", $"{root}/docker/startup-panel/Dockerfile",
-            "--build-arg", "STARTUP_PANEL_PUBLISH_DIR=artifacts/e2e/startup-panel",
-            "-t", "datacluster/startup-panel:dev", root,
-        ], ct, timeout: TimeSpan.FromMinutes(10),
+        await RunAsync("docker", BuildArgs(root, "docker/startup-panel/Dockerfile",
+            "STARTUP_PANEL_PUBLISH_DIR=artifacts/e2e/startup-panel", image, fingerprint),
+            ct, timeout: TimeSpan.FromMinutes(10),
             logFile: StaticProcessLogPath("startup-panel-image"));
-        StaticPhase($"panel-image datacluster/startup-panel:dev: ready in {sw.Elapsed.TotalSeconds:F0} s");
+        StaticPhase($"{service}-image {image}: REBUILD ready in {sw.Elapsed.TotalSeconds:F0} s fingerprint={fingerprint ?? "unknown"}");
     }
 
     // AdminPanel (arch/adminpanel/01-architecture.md §9): SPA и publish
     // выполняются НА ХОСТЕ, в образ — только артефакты.
-    public static async Task EnsureAdminPanelImageAsync(string root, CancellationToken ct)
+    public static async Task EnsureAdminPanelImageAsync(
+        string root, string tag, string? baseTag, CancellationToken ct)
     {
+        const string service = "adminpanel";
+        const string repository = "datacluster/adminpanel";
+        var image = $"{repository}:{tag}";
+        var fingerprint = BranchImageTag.InputsFingerprint(root, service);
+        if (fingerprint is not null
+            && await TryReuseOrTagFromBaseAsync(service, repository, tag, baseTag, fingerprint, ct))
+            return;
+
         var rid = System.Runtime.InteropServices.RuntimeInformation.ProcessArchitecture
             == System.Runtime.InteropServices.Architecture.Arm64 ? "linux-arm64" : "linux-x64";
         var publishDir = Path.Combine(root, "artifacts", "e2e", "adminpanel");
         var frontend = $"{root}/frontend";
 
         var sw = Stopwatch.StartNew();
-        StaticPhase("adminpanel-image datacluster/adminpanel:dev: npm ci (host)…");
+        StaticPhase($"{service}-image {image}: REBUILD fingerprint={fingerprint ?? "unknown"}: npm ci (host)…");
         await RunAsync("npm", ["--prefix", frontend, "ci"], ct,
             timeout: TimeSpan.FromMinutes(10),
             logFile: StaticProcessLogPath("adminpanel-npm-ci"));
-        StaticPhase($"adminpanel-image datacluster/adminpanel:dev: npm ci ready in {sw.Elapsed.TotalSeconds:F0} s — npm run build (host)…");
+        StaticPhase($"{service}-image {image}: npm ci ready in {sw.Elapsed.TotalSeconds:F0} s — npm run build (host)…");
 
         sw.Restart();
         await RunAsync("npm", ["--prefix", frontend, "run", "build"], ct,
             timeout: TimeSpan.FromMinutes(10),
             logFile: StaticProcessLogPath("adminpanel-npm-build"));
-        StaticPhase($"adminpanel-image datacluster/adminpanel:dev: SPA build ready in {sw.Elapsed.TotalSeconds:F0} s — dotnet publish (host)…");
+        StaticPhase($"{service}-image {image}: SPA build ready in {sw.Elapsed.TotalSeconds:F0} s — dotnet publish (host)…");
 
         sw.Restart();
         await RunAsync("dotnet",
@@ -153,17 +207,32 @@ internal static class Prepare
             "--nologo", "/nodeReuse:false",
         ], ct, timeout: TimeSpan.FromMinutes(10), env: NoMsBuildReuseEnv,
             logFile: StaticProcessLogPath("adminpanel-publish"));
-        StaticPhase($"adminpanel-image datacluster/adminpanel:dev: publish ready in {sw.Elapsed.TotalSeconds:F0} s — docker build (context root)…");
+        StaticPhase($"{service}-image {image}: publish ready in {sw.Elapsed.TotalSeconds:F0} s — docker build (context root)…");
 
         sw.Restart();
-        await RunAsync("docker",
-        [
-            "build", "-q", "-f", $"{root}/docker/adminpanel/Dockerfile.e2e",
-            "--build-arg", "ADMINPANEL_PUBLISH_DIR=artifacts/e2e/adminpanel",
-            "-t", "datacluster/adminpanel:dev", root,
-        ], ct, timeout: TimeSpan.FromMinutes(10),
+        await RunAsync("docker", BuildArgs(root, "docker/adminpanel/Dockerfile.e2e",
+            "ADMINPANEL_PUBLISH_DIR=artifacts/e2e/adminpanel", image, fingerprint),
+            ct, timeout: TimeSpan.FromMinutes(10),
             logFile: StaticProcessLogPath("adminpanel-image"));
-        StaticPhase($"adminpanel-image datacluster/adminpanel:dev: ready in {sw.Elapsed.TotalSeconds:F0} s");
+        StaticPhase($"{service}-image {image}: REBUILD ready in {sw.Elapsed.TotalSeconds:F0} s fingerprint={fingerprint ?? "unknown"}");
+    }
+
+    private static string[] BuildArgs(
+        string root, string dockerfile, string buildArg, string image, string? fingerprint)
+    {
+        var args = new List<string>
+        {
+            "build", "-q", "-f", $"{root}/{dockerfile}", "--build-arg", buildArg,
+        };
+        if (fingerprint is not null)
+        {
+            args.Add("--label");
+            args.Add($"{BranchImageTag.InputsLabel}={fingerprint}");
+        }
+        args.Add("-t");
+        args.Add(image);
+        args.Add(root);
+        return args.ToArray();
     }
 
     // Long-running probe-образ сервисных интеграций: локальный registry,
@@ -207,13 +276,7 @@ internal static class Prepare
     }
 
     public static string FindRoot(string start)
-    {
-        var dir = new DirectoryInfo(start);
-        while (dir is not null && !File.Exists(Path.Combine(dir.FullName, "docker", "etcdnode", "Dockerfile")))
-            dir = dir.Parent;
-        return dir?.FullName
-            ?? throw new ApplicationException("the repository root (docker/etcdnode/Dockerfile) was not found");
-    }
+        => BranchImageTag.FindRoot(start);
 
     // ===== Per-process журналы статических фаз =====
 
@@ -227,31 +290,15 @@ internal static class Prepare
     private static string ComputeProcessLogSuffix()
     {
         string root;
-        try { root = FindRoot(AppContext.BaseDirectory); }
+        try { root = BranchImageTag.FindRoot(AppContext.BaseDirectory); }
         catch { root = AppContext.BaseDirectory; }
-        var branch = BranchFor(root);
+        var branch = BranchImageTag.BranchFor(root);
         if (branch.Length == 0)
             branch = "fallback";
         return $"{branch}-{Environment.ProcessId}";
     }
 
-    private static string BranchFor(string root)
-    {
-        try
-        {
-            var head = File.ReadAllText(Path.Combine(root, ".git", "HEAD")).Trim();
-            const string prefix = "ref: refs/heads/";
-            return head.StartsWith(prefix, StringComparison.Ordinal)
-                ? head[prefix.Length..]
-                : head.Length == 40 ? head[..12] : "";
-        }
-        catch
-        {
-            return "";
-        }
-    }
-
-    private static void StaticPhase(string message)
+    public static void StaticPhase(string message)
         => Console.WriteLine($"{DateTime.UtcNow:HH:mm:ss} [PHASE] e2e-static: {message}");
 
     // NoMsBuildReuseEnv: долгоживущие MSBuild/Roslyn build-server'ы переживают

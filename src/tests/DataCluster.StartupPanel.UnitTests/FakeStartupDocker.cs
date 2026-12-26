@@ -4,7 +4,7 @@
 // переводит seed в exited (порядок шагов оркестратора сохраняется).
 public sealed class FakeStartupDocker : IStartupDocker
 {
-    public const string AdminPanelImage = "datacluster/adminpanel:dev";
+    public static string AdminPanelImage => DataCluster.Shared.Core.Docker.BranchImageName.For("datacluster/adminpanel");
 
     // Валидное managed-имя etcd-node-<i>-<n> (04-placement.md §2.1) для тестовых ригов.
     public static string ManagedName(int k, string installationId = "00a3")

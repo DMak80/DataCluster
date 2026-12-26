@@ -105,6 +105,7 @@ public static class SeedSpecBuilder
             ["ETCDNODE_DOCKER__MODE"] = "Plain",
             ["ETCDNODE_DOCKER__NETWORK"] = parameters.Network,
             ["ETCDNODE_DOCKER__IMAGES__ETCD_NODE"] = StartupDefaults.Image,
+            ["DC_IMAGE_TAG"] = StartupDefaults.ImageTag,
             ["ETCDNODE_DOCKER__HOSTS__0__NAME"] = StartupDefaults.PlainHostName,
             ["ETCDNODE_DOCKER__HOSTS__0__ENDPOINT"] = StartupDefaults.PlainHostEndpoint,
 

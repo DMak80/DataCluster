@@ -10,7 +10,8 @@ using DotNet.Testcontainers.Networks;
 namespace DataCluster.EtcdNode.IntegrationTests.Bootstrap;
 
 // Живой seed-контур для бутстрапа пароля по временному CA (этап 13, часть 2,
-// задача 1): единственный контейнер datacluster/etcdnode:dev с ETCDNODE_ROLE=seed,
+// задача 1): единственный контейнер datacluster/etcdnode с тегом ветки
+// (BranchImageTag.Image) и ETCDNODE_ROLE=seed,
 // ETCDNODE_NODES=0, без docker.sock. Auth включается САМИМ seed после
 // POST /api/etcd/password от клиента CN seed по временному CA; харнесс auth
 // не включает и ключи не сидит. Все имена уникальны (RunTag), порты динамические,
@@ -141,7 +142,7 @@ public sealed class BootstrapSeedEnvironment : IAsyncLifetime
         }
     }
 
-    private IContainer BuildContainer() => new ContainerBuilder("datacluster/etcdnode:dev")
+    private IContainer BuildContainer() => new ContainerBuilder(BranchImageTag.Image("datacluster/etcdnode"))
         .WithName(ContainerName)
         .WithCleanUp(false)
         .WithNetwork(_network)
@@ -181,7 +182,7 @@ public sealed class BootstrapSeedEnvironment : IAsyncLifetime
         .WithEnvironment("ETCDNODE_DOCKER__HOSTS__0__NAME", "local")
         .WithEnvironment("ETCDNODE_DOCKER__HOSTS__0__ENDPOINT", "unix:///run/etcdnode-no-docker.sock")
         .WithEnvironment("ETCDNODE_DOCKER__NETWORK", NetworkName)
-        .WithEnvironment("ETCDNODE_DOCKER__IMAGES__ETCD_NODE", "datacluster/etcdnode:dev")
+        .WithEnvironment("ETCDNODE_DOCKER__IMAGES__ETCD_NODE", BranchImageTag.Image("datacluster/etcdnode"))
         .WithEnvironment("ETCDNODE_API_TLS_CERT", ServerCertPem)
         .WithEnvironment("ETCDNODE_API_TLS_KEY", ServerKeyPem)
         .WithEnvironment("ETCDNODE_API_TLS_CLIENT_CA", ApiCaPem)
@@ -341,7 +342,7 @@ public sealed class BootstrapSeedEnvironment : IAsyncLifetime
 
     // Fail-fast проверка образа (вывод не сохраняется и секретов не содержит).
     private static Task<string> EnsureEtcdNodeImageAsync(CancellationToken ct)
-        => DockerRunAsync(["image", "inspect", "--format", "{{.Id}}", "datacluster/etcdnode:dev"],
+        => DockerRunAsync(["image", "inspect", "--format", "{{.Id}}", BranchImageTag.Image("datacluster/etcdnode")],
             okWhenMissing: false, ct: ct, withRecipe: true);
 
     private static async Task<string> DockerRunAsync(
@@ -365,7 +366,7 @@ public sealed class BootstrapSeedEnvironment : IAsyncLifetime
         var stderr = await stderrTask;
         if (withRecipe)
             throw new ApplicationException(
-                "datacluster/etcdnode:dev image is missing — static assets are not prepared. "
+                $"{BranchImageTag.Image("datacluster/etcdnode")} image is missing — static assets are not prepared. "
                 + "Run: DOTNET_CLI_UI_LANGUAGE=en dotnet run --project src/tests/DataCluster.E2ePrepare -c Release");
         throw new ApplicationException($"docker {string.Join(' ', args)} exited {process.ExitCode}: {stderr}");
     }

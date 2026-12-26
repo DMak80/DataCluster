@@ -157,4 +157,4 @@ EtcdNode.
   `DataCluster.AdminPanel.Api`, runtime-слой; образ
   `datacluster/adminpanel:dev` — локальный, в registry не кладётся.
 - Для E2E-подготовки SPA и publish выполняются на хосте, в образ кладутся
-  только артефакты.
+  только артефакты (`docker/adminpanel/Dockerfile.e2e`).

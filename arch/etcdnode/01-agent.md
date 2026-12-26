@@ -10,7 +10,8 @@ supervisord, роли узла, env-конфигурация, API и адрес�
 [processes/d-seed-lifecycle.md](processes/d-seed-lifecycle.md), [processes/e-services.md](processes/e-services.md), [processes/f-api-tls.md](processes/f-api-tls.md),
 [processes/i-worker-reconcile.md](processes/i-worker-reconcile.md),
 [processes/j-worker-coordination.md](processes/j-worker-coordination.md),
-[processes/k-worker-server-cert.md](processes/k-worker-server-cert.md).
+[processes/k-worker-server-cert.md](processes/k-worker-server-cert.md),
+[processes/m-branch-image-tag.md](processes/m-branch-image-tag.md).
 
 ## 1. Единый контейнер и образ
 
@@ -21,6 +22,9 @@ supervisord, роли узла, env-конфигурация, API и адрес�
   + self-contained publish агента `EtcdNode.App` (канон поставки: publish НА
   ХОСТЕ, в контейнер — ТОЛЬКО артефакты) + `supervisord`.
   В registry локальный образ НЕ кладётся.
+  `:dev` — канонический дефолт; при работе харнесса из ветки образ получает
+  стабильный тег ветки —
+  [processes/m-branch-image-tag.md](processes/m-branch-image-tag.md).
 - **Один и тот же образ/агент несёт каждый узел контура etcd**: managed-узлы
    `<name>` (формат — [04-placement.md](04-placement.md) §2.1), seed `etcd-seed`, внешние узлы стенда `etcd1/2/3`. Голый
   etcd-образ в контуре не поднимается; отдельного контейнера/сервиса/образа
