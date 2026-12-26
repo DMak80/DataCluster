@@ -1,0 +1,7 @@
+[PHASE] gate2 unit Shared.Docker start 2026-12-26T16:31:51Z
+Test run for /Users/demakaev/ZCodeProject/DataCluster/.worktrees/feat-s3worker-stage-12/src/tests/DataCluster.Shared.Docker.UnitTests/bin/Release/net11.0/DataCluster.Shared.Docker.UnitTests.dll (.NETCoreApp,Version=v11.0)
+A total of 1 test files matched the specified pattern.
+
+Passed!  - Failed:     0, Passed:    92, Skipped:     0, Total:    92, Duration: 2 s - DataCluster.Shared.Docker.UnitTests.dll (net11.0)
+EXIT=0
+[PHASE] gate2 unit Shared.Docker end 2026-12-26T16:31:55Z

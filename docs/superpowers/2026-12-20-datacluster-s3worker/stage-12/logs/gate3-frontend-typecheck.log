@@ -1,0 +1,7 @@
+[PHASE] gate3 frontend typecheck start 2026-12-26T16:30:36Z
+
+> typecheck
+> tsc --noEmit -p tsconfig.app.json && tsc --noEmit -p tsconfig.node.json
+
+EXIT=0
+[PHASE] gate3 frontend typecheck end 2026-12-26T16:30:37Z

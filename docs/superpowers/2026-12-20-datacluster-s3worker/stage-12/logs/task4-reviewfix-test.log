@@ -1,0 +1,19 @@
+
+> test
+> vitest run
+
+
+ RUN  v3.2.7 /Users/demakaev/ZCodeProject/DataCluster/.worktrees/feat-s3worker-stage-12/frontend
+
+ ✓ src/polling/pollingOptions.test.ts (2 tests) 2ms
+ ✓ src/utils/etcdMembers.test.ts (2 tests) 2ms
+ ✓ src/utils/workerApplyStatus.test.ts (3 tests) 2ms
+ ✓ src/api/client.test.ts (2 tests) 2ms
+ ✓ src/utils/workerManagement.test.ts (4 tests) 3ms
+
+ Test Files  5 passed (5)
+      Tests  13 passed (13)
+   Start at  19:11:55
+   Duration  410ms (transform 113ms, setup 0ms, collect 160ms, tests 11ms, environment 1ms, prepare 312ms)
+
+EXIT=0

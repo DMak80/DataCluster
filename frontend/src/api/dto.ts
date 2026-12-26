@@ -131,3 +131,44 @@ export interface AlertDto {
   remedy: string | null;
   remedyText: string | null;
 }
+
+// Управление воркерами и факты серверных сертов (arch/adminpanel/03-panels.md §2).
+export type WorkerType = 'etcdnode' | 's3worker';
+
+export interface WorkerCountResponseDto {
+  type: WorkerType;
+  count: number;
+}
+
+export interface WorkerAddressStatusItemDto {
+  instance: string;
+  address: string;
+  status: 'ACTIVE' | 'STALE' | 'UNREACHABLE';
+  leader: boolean;
+  last_seen_unix: number;
+}
+
+export interface WorkerAddressesResponseDto {
+  items: WorkerAddressStatusItemDto[];
+}
+
+export interface WorkerServerCertItemDto {
+  instance: string;
+  generated: boolean;
+  updated_unix?: number;
+}
+
+export interface WorkerServerCertResponseDto {
+  type: WorkerType;
+  generated: boolean;
+  items: WorkerServerCertItemDto[];
+}
+
+export interface ActiveWorkerAddressItemDto {
+  instance: string;
+  address: string;
+}
+
+export interface ActiveWorkerAddressesResponseDto {
+  items: ActiveWorkerAddressItemDto[];
+}

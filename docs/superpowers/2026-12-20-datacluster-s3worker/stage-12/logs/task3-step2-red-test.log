@@ -1,0 +1,69 @@
+Test run for /Users/demakaev/ZCodeProject/DataCluster/.worktrees/feat-s3worker-stage-12/src/tests/DataCluster.AdminPanel.IntegrationTests/bin/Release/net11.0/DataCluster.AdminPanel.IntegrationTests.dll (.NETCoreApp,Version=v11.0)
+A total of 1 test files matched the specified pattern.
+[xUnit.net 00:00:02.44]     DataCluster.AdminPanel.IntegrationTests.WorkerManagementIntegrationTests.ServerCertEndpoints_ExposeGenerationFactsOnly_AndEmptyItemsGeneratedTrue [FAIL]
+[xUnit.net 00:00:02.83]     DataCluster.AdminPanel.IntegrationTests.WorkerManagementIntegrationTests.GetWorkersAndActiveAddresses_ComeFromChannel1Only [FAIL]
+[xUnit.net 00:00:03.26]     DataCluster.AdminPanel.IntegrationTests.WorkerManagementIntegrationTests.Channel1Unavailable_Returns503_WithoutDroppingCookieSession [FAIL]
+  Failed DataCluster.AdminPanel.IntegrationTests.WorkerManagementIntegrationTests.ServerCertEndpoints_ExposeGenerationFactsOnly_AndEmptyItemsGeneratedTrue [585 ms]
+  Error Message:
+   Expected the enum to be HttpStatusCode.OK {value: 200}, but found HttpStatusCode.NotFound {value: 404}.
+  Stack Trace:
+     at FluentAssertions.Execution.LateBoundTestFramework.Throw(String message)
+   at FluentAssertions.Execution.TestFrameworkProvider.Throw(String message)
+   at FluentAssertions.Execution.DefaultAssertionStrategy.HandleFailure(String message)
+   at FluentAssertions.Execution.AssertionScope.FailWith(Func`1 failReasonFunc)
+   at FluentAssertions.Execution.AssertionScope.FailWith(Func`1 failReasonFunc)
+   at FluentAssertions.Execution.AssertionScope.FailWith(String message, Object[] args)
+   at FluentAssertions.Primitives.EnumAssertions`2.Be(TEnum expected, String because, Object[] becauseArgs)
+   at DataCluster.AdminPanel.IntegrationTests.WorkerManagementIntegrationTests.ServerCertEndpoints_ExposeGenerationFactsOnly_AndEmptyItemsGeneratedTrue() in /Users/demakaev/ZCodeProject/DataCluster/.worktrees/feat-s3worker-stage-12/src/tests/DataCluster.AdminPanel.IntegrationTests/WorkerManagementIntegrationTests.cs:line 138
+   at DataCluster.AdminPanel.IntegrationTests.WorkerManagementIntegrationTests.ServerCertEndpoints_ExposeGenerationFactsOnly_AndEmptyItemsGeneratedTrue() in /Users/demakaev/ZCodeProject/DataCluster/.worktrees/feat-s3worker-stage-12/src/tests/DataCluster.AdminPanel.IntegrationTests/WorkerManagementIntegrationTests.cs:line 172
+   at DataCluster.AdminPanel.IntegrationTests.WorkerManagementIntegrationTests.ServerCertEndpoints_ExposeGenerationFactsOnly_AndEmptyItemsGeneratedTrue() in /Users/demakaev/ZCodeProject/DataCluster/.worktrees/feat-s3worker-stage-12/src/tests/DataCluster.AdminPanel.IntegrationTests/WorkerManagementIntegrationTests.cs:line 172
+--- End of stack trace from previous location ---
+  Failed DataCluster.AdminPanel.IntegrationTests.WorkerManagementIntegrationTests.GetWorkersAndActiveAddresses_ComeFromChannel1Only [380 ms]
+  Error Message:
+   Expected the enum to be HttpStatusCode.OK {value: 200}, but found HttpStatusCode.NotFound {value: 404}.
+  Stack Trace:
+     at FluentAssertions.Execution.LateBoundTestFramework.Throw(String message)
+   at FluentAssertions.Execution.TestFrameworkProvider.Throw(String message)
+   at FluentAssertions.Execution.DefaultAssertionStrategy.HandleFailure(String message)
+   at FluentAssertions.Execution.AssertionScope.FailWith(Func`1 failReasonFunc)
+   at FluentAssertions.Execution.AssertionScope.FailWith(Func`1 failReasonFunc)
+   at FluentAssertions.Execution.AssertionScope.FailWith(String message, Object[] args)
+   at FluentAssertions.Primitives.EnumAssertions`2.Be(TEnum expected, String because, Object[] becauseArgs)
+   at DataCluster.AdminPanel.IntegrationTests.WorkerManagementIntegrationTests.GetWorkersAndActiveAddresses_ComeFromChannel1Only() in /Users/demakaev/ZCodeProject/DataCluster/.worktrees/feat-s3worker-stage-12/src/tests/DataCluster.AdminPanel.IntegrationTests/WorkerManagementIntegrationTests.cs:line 90
+   at DataCluster.AdminPanel.IntegrationTests.WorkerManagementIntegrationTests.GetWorkersAndActiveAddresses_ComeFromChannel1Only() in /Users/demakaev/ZCodeProject/DataCluster/.worktrees/feat-s3worker-stage-12/src/tests/DataCluster.AdminPanel.IntegrationTests/WorkerManagementIntegrationTests.cs:line 111
+   at DataCluster.AdminPanel.IntegrationTests.WorkerManagementIntegrationTests.GetWorkersAndActiveAddresses_ComeFromChannel1Only() in /Users/demakaev/ZCodeProject/DataCluster/.worktrees/feat-s3worker-stage-12/src/tests/DataCluster.AdminPanel.IntegrationTests/WorkerManagementIntegrationTests.cs:line 111
+--- End of stack trace from previous location ---
+  Failed DataCluster.AdminPanel.IntegrationTests.WorkerManagementIntegrationTests.Channel1Unavailable_Returns503_WithoutDroppingCookieSession [431 ms]
+  Error Message:
+   Expected (client.PutAsJsonAsync("/api/workers/s3worker/count", new { count = 1 }, ct)).StatusCode to be HttpStatusCode.ServiceUnavailable {value: 503}, but found HttpStatusCode.NotFound {value: 404}.
+  Stack Trace:
+     at FluentAssertions.Execution.LateBoundTestFramework.Throw(String message)
+   at FluentAssertions.Execution.TestFrameworkProvider.Throw(String message)
+   at FluentAssertions.Execution.DefaultAssertionStrategy.HandleFailure(String message)
+   at FluentAssertions.Execution.AssertionScope.FailWith(Func`1 failReasonFunc)
+   at FluentAssertions.Execution.AssertionScope.FailWith(Func`1 failReasonFunc)
+   at FluentAssertions.Execution.AssertionScope.FailWith(String message, Object[] args)
+   at FluentAssertions.Primitives.EnumAssertions`2.Be(TEnum expected, String because, Object[] becauseArgs)
+   at DataCluster.AdminPanel.IntegrationTests.WorkerManagementIntegrationTests.Channel1Unavailable_Returns503_WithoutDroppingCookieSession() in /Users/demakaev/ZCodeProject/DataCluster/.worktrees/feat-s3worker-stage-12/src/tests/DataCluster.AdminPanel.IntegrationTests/WorkerManagementIntegrationTests.cs:line 202
+   at DataCluster.AdminPanel.IntegrationTests.WorkerManagementIntegrationTests.Channel1Unavailable_Returns503_WithoutDroppingCookieSession() in /Users/demakaev/ZCodeProject/DataCluster/.worktrees/feat-s3worker-stage-12/src/tests/DataCluster.AdminPanel.IntegrationTests/WorkerManagementIntegrationTests.cs:line 210
+   at DataCluster.AdminPanel.IntegrationTests.WorkerManagementIntegrationTests.Channel1Unavailable_Returns503_WithoutDroppingCookieSession() in /Users/demakaev/ZCodeProject/DataCluster/.worktrees/feat-s3worker-stage-12/src/tests/DataCluster.AdminPanel.IntegrationTests/WorkerManagementIntegrationTests.cs:line 210
+--- End of stack trace from previous location ---
+[xUnit.net 00:00:03.62]     DataCluster.AdminPanel.IntegrationTests.WorkerManagementIntegrationTests.PutWorkerCount_ProxiesToChannel1_AndPreservesAgentStatusCodes [FAIL]
+  Failed DataCluster.AdminPanel.IntegrationTests.WorkerManagementIntegrationTests.PutWorkerCount_ProxiesToChannel1_AndPreservesAgentStatusCodes [360 ms]
+  Error Message:
+   Expected the enum to be HttpStatusCode.OK {value: 200}, but found HttpStatusCode.NotFound {value: 404}.
+  Stack Trace:
+     at FluentAssertions.Execution.LateBoundTestFramework.Throw(String message)
+   at FluentAssertions.Execution.TestFrameworkProvider.Throw(String message)
+   at FluentAssertions.Execution.DefaultAssertionStrategy.HandleFailure(String message)
+   at FluentAssertions.Execution.AssertionScope.FailWith(Func`1 failReasonFunc)
+   at FluentAssertions.Execution.AssertionScope.FailWith(Func`1 failReasonFunc)
+   at FluentAssertions.Execution.AssertionScope.FailWith(String message, Object[] args)
+   at FluentAssertions.Primitives.EnumAssertions`2.Be(TEnum expected, String because, Object[] becauseArgs)
+   at DataCluster.AdminPanel.IntegrationTests.WorkerManagementIntegrationTests.PutWorkerCount_ProxiesToChannel1_AndPreservesAgentStatusCodes() in /Users/demakaev/ZCodeProject/DataCluster/.worktrees/feat-s3worker-stage-12/src/tests/DataCluster.AdminPanel.IntegrationTests/WorkerManagementIntegrationTests.cs:line 33
+   at DataCluster.AdminPanel.IntegrationTests.WorkerManagementIntegrationTests.PutWorkerCount_ProxiesToChannel1_AndPreservesAgentStatusCodes() in /Users/demakaev/ZCodeProject/DataCluster/.worktrees/feat-s3worker-stage-12/src/tests/DataCluster.AdminPanel.IntegrationTests/WorkerManagementIntegrationTests.cs:line 54
+   at DataCluster.AdminPanel.IntegrationTests.WorkerManagementIntegrationTests.PutWorkerCount_ProxiesToChannel1_AndPreservesAgentStatusCodes() in /Users/demakaev/ZCodeProject/DataCluster/.worktrees/feat-s3worker-stage-12/src/tests/DataCluster.AdminPanel.IntegrationTests/WorkerManagementIntegrationTests.cs:line 54
+--- End of stack trace from previous location ---
+
+Failed!  - Failed:     4, Passed:     0, Skipped:     0, Total:     4, Duration: 1 s - DataCluster.AdminPanel.IntegrationTests.dll (net11.0)
+EXIT=1

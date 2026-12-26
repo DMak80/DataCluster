@@ -1,0 +1,26 @@
+[feat-s3worker-stage-12 fde752f] Этап 12: REST API управления воркерами и сертами панели
+ 26 files changed, 913 insertions(+), 4 deletions(-)
+ create mode 100644 docs/superpowers/2026-12-20-datacluster-s3worker/stage-12/logs/cmd-commit-task2.log
+ create mode 100644 docs/superpowers/2026-12-20-datacluster-s3worker/stage-12/logs/task3-baseline-build.log
+ create mode 100644 docs/superpowers/2026-12-20-datacluster-s3worker/stage-12/logs/task3-baseline-test.log
+ create mode 100644 docs/superpowers/2026-12-20-datacluster-s3worker/stage-12/logs/task3-n1-green-build.log
+ create mode 100644 docs/superpowers/2026-12-20-datacluster-s3worker/stage-12/logs/task3-n1-green-full-test.log
+ create mode 100644 docs/superpowers/2026-12-20-datacluster-s3worker/stage-12/logs/task3-n1-red-build.log
+ create mode 100644 docs/superpowers/2026-12-20-datacluster-s3worker/stage-12/logs/task3-n1-red-test.log
+ create mode 100644 docs/superpowers/2026-12-20-datacluster-s3worker/stage-12/logs/task3-step2-red-build.log
+ create mode 100644 docs/superpowers/2026-12-20-datacluster-s3worker/stage-12/logs/task3-step2-red-build2.log
+ create mode 100644 docs/superpowers/2026-12-20-datacluster-s3worker/stage-12/logs/task3-step2-red-test.log
+ create mode 100644 docs/superpowers/2026-12-20-datacluster-s3worker/stage-12/logs/task3-step4-green-build.log
+ create mode 100644 docs/superpowers/2026-12-20-datacluster-s3worker/stage-12/logs/task3-step4-green-build2.log
+ create mode 100644 docs/superpowers/2026-12-20-datacluster-s3worker/stage-12/logs/task3-step4-green-build3.log
+ create mode 100644 docs/superpowers/2026-12-20-datacluster-s3worker/stage-12/logs/task3-step4-green-build4.log
+ create mode 100644 docs/superpowers/2026-12-20-datacluster-s3worker/stage-12/logs/task3-step4-green-full-test.log
+ create mode 100644 docs/superpowers/2026-12-20-datacluster-s3worker/stage-12/logs/task3-step4-green-test.log
+ create mode 100644 docs/superpowers/2026-12-20-datacluster-s3worker/stage-12/logs/task3-step4-green-test2.log
+ create mode 100644 docs/superpowers/2026-12-20-datacluster-s3worker/stage-12/task-3-log.md
+ create mode 100644 src/DataCluster.AdminPanel.Api/Operations/WorkerManagementDtos.cs
+ create mode 100644 src/tests/DataCluster.AdminPanel.IntegrationTests/WorkerManagementIntegrationTests.cs
+EXIT=0
+?? docs/superpowers/2026-12-20-datacluster-s3worker/stage-12/logs/cmd-commit-task3.log
+?? docs/superpowers/2026-12-20-datacluster-s3worker/stage-12/review-task2.md
+?? docs/superpowers/2026-12-20-datacluster-s3worker/stage-12/review.md

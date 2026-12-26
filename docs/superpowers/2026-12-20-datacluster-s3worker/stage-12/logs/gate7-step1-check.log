@@ -1,0 +1,12 @@
+[PHASE] gate7 step1 compose up + check start 2026-12-26T16:43:18Z
+ Network startup-panel_default Creating 
+ Network startup-panel_default Created 
+ Container startup-panel Creating 
+ Container startup-panel Created 
+ Container startup-panel Starting 
+ Container startup-panel Started 
+COMPOSE_EXIT=0
+{"docker":{"ok":true,"version":"29.10.2","architecture":"arm64"},"images":[{"image":"datacluster/etcdnode:dev","origin":"local","present":true},{"image":"datacluster/adminpanel:dev","origin":"local","present":true}]}
+HTTP=200
+CHECK_EXIT=0
+[PHASE] gate7 step1 end 2026-12-26T16:43:21Z

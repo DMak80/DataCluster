@@ -1,0 +1,22 @@
+[feat-s3worker-stage-12 9348847] Этап 12: канон панели для управления воркерами и сертами
+ 21 files changed, 8041 insertions(+), 12 deletions(-)
+ create mode 100644 arch/adminpanel/processes/m-worker-address-failover.md
+ create mode 100644 arch/adminpanel/processes/n-worker-server-cert-ui.md
+ create mode 100644 docs/superpowers/2026-12-20-datacluster-s3worker/stage-12/lead-log.md
+ create mode 100644 docs/superpowers/2026-12-20-datacluster-s3worker/stage-12/logs/arch-list.txt
+ create mode 100644 docs/superpowers/2026-12-20-datacluster-s3worker/stage-12/logs/cmd-commit-task1.log
+ create mode 100644 docs/superpowers/2026-12-20-datacluster-s3worker/stage-12/logs/cmd-worktree-add.log
+ create mode 100644 docs/superpowers/2026-12-20-datacluster-s3worker/stage-12/logs/git-log.txt
+ create mode 100644 docs/superpowers/2026-12-20-datacluster-s3worker/stage-12/logs/plan-accepted-check.log
+ create mode 100644 docs/superpowers/2026-12-20-datacluster-s3worker/stage-12/logs/plan-check.txt
+ create mode 100644 docs/superpowers/2026-12-20-datacluster-s3worker/stage-12/logs/plan-fix-check.txt
+ create mode 100644 docs/superpowers/2026-12-20-datacluster-s3worker/stage-12/logs/reading-1.log
+ create mode 100644 docs/superpowers/2026-12-20-datacluster-s3worker/stage-12/logs/reading-canon-full.log
+ create mode 100644 docs/superpowers/2026-12-20-datacluster-s3worker/stage-12/logs/reading-canon.log
+ create mode 100644 docs/superpowers/2026-12-20-datacluster-s3worker/stage-12/logs/task1-status.log
+ create mode 100644 docs/superpowers/2026-12-20-datacluster-s3worker/stage-12/logs/tree.txt
+ create mode 100644 docs/superpowers/2026-12-20-datacluster-s3worker/stage-12/plan.md
+ create mode 100644 docs/superpowers/2026-12-20-datacluster-s3worker/stage-12/task-1-log.md
+EXIT=0
+ M docs/superpowers/2026-12-20-datacluster-s3worker/stage-12/logs/cmd-commit-task1.log
+?? docs/superpowers/2026-12-20-datacluster-s3worker/stage-12/review.md

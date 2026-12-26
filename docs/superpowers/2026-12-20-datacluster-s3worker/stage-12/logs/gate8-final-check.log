@@ -1,0 +1,135 @@
+=== criterion 10 ===
+0 matches
+=== git status ===
+ M docs/superpowers/2026-12-20-datacluster-s3worker/stage-12/lead-log.md
+ M src/DataCluster.AdminPanel.Api/wwwroot/index.html
+?? docs/superpowers/2026-12-20-datacluster-s3worker/stage-12/logs/cmd-commit-task3.log
+?? docs/superpowers/2026-12-20-datacluster-s3worker/stage-12/logs/gate-env-check.log
+?? docs/superpowers/2026-12-20-datacluster-s3worker/stage-12/logs/gate1-release-build-worktree.log
+?? docs/superpowers/2026-12-20-datacluster-s3worker/stage-12/logs/gate1-release-build.log
+?? docs/superpowers/2026-12-20-datacluster-s3worker/stage-12/logs/gate2-unit-AdminPanel.log
+?? docs/superpowers/2026-12-20-datacluster-s3worker/stage-12/logs/gate2-unit-EtcdNode.log
+?? docs/superpowers/2026-12-20-datacluster-s3worker/stage-12/logs/gate2-unit-Shared.Core.log
+?? docs/superpowers/2026-12-20-datacluster-s3worker/stage-12/logs/gate2-unit-Shared.Docker.log
+?? docs/superpowers/2026-12-20-datacluster-s3worker/stage-12/logs/gate2-unit-Shared.Etcd.log
+?? docs/superpowers/2026-12-20-datacluster-s3worker/stage-12/logs/gate2-unit-Shared.Metrics.log
+?? docs/superpowers/2026-12-20-datacluster-s3worker/stage-12/logs/gate2-unit-StartupPanel.log
+?? docs/superpowers/2026-12-20-datacluster-s3worker/stage-12/logs/gate2-unit-wt-AdminPanel.log
+?? docs/superpowers/2026-12-20-datacluster-s3worker/stage-12/logs/gate2-unit-wt-EtcdNode.log
+?? docs/superpowers/2026-12-20-datacluster-s3worker/stage-12/logs/gate2-unit-wt-Shared.Core.log
+?? docs/superpowers/2026-12-20-datacluster-s3worker/stage-12/logs/gate2-unit-wt-Shared.Docker.log
+?? docs/superpowers/2026-12-20-datacluster-s3worker/stage-12/logs/gate2-unit-wt-Shared.Etcd.log
+?? docs/superpowers/2026-12-20-datacluster-s3worker/stage-12/logs/gate2-unit-wt-Shared.Metrics.log
+?? docs/superpowers/2026-12-20-datacluster-s3worker/stage-12/logs/gate2-unit-wt-StartupPanel.log
+?? docs/superpowers/2026-12-20-datacluster-s3worker/stage-12/logs/gate3-frontend-build.log
+?? docs/superpowers/2026-12-20-datacluster-s3worker/stage-12/logs/gate3-frontend-test.log
+?? docs/superpowers/2026-12-20-datacluster-s3worker/stage-12/logs/gate3-frontend-typecheck.log
+?? docs/superpowers/2026-12-20-datacluster-s3worker/stage-12/logs/gate3-restore-wwwroot.log
+?? docs/superpowers/2026-12-20-datacluster-s3worker/stage-12/logs/gate4-diag.log
+?? docs/superpowers/2026-12-20-datacluster-s3worker/stage-12/logs/gate4-diag2.log
+?? docs/superpowers/2026-12-20-datacluster-s3worker/stage-12/logs/gate4-e2e-prepare-worktree-tmpconfig.log
+?? docs/superpowers/2026-12-20-datacluster-s3worker/stage-12/logs/gate4-e2e-prepare-worktree-tmpnuget.log
+?? docs/superpowers/2026-12-20-datacluster-s3worker/stage-12/logs/gate4-e2e-prepare-worktree.log
+?? docs/superpowers/2026-12-20-datacluster-s3worker/stage-12/logs/gate4-e2e-prepare.log
+?? docs/superpowers/2026-12-20-datacluster-s3worker/stage-12/logs/gate5-adminpanel-integration.log
+?? docs/superpowers/2026-12-20-datacluster-s3worker/stage-12/logs/gate6-cleanup.log
+?? docs/superpowers/2026-12-20-datacluster-s3worker/stage-12/logs/gate6-etcdnode-integration.log
+?? docs/superpowers/2026-12-20-datacluster-s3worker/stage-12/logs/gate6-summary.log
+?? docs/superpowers/2026-12-20-datacluster-s3worker/stage-12/logs/gate6-telemetry-check.log
+?? docs/superpowers/2026-12-20-datacluster-s3worker/stage-12/logs/gate7-schema-check.log
+?? docs/superpowers/2026-12-20-datacluster-s3worker/stage-12/logs/gate7-step1-check.log
+?? docs/superpowers/2026-12-20-datacluster-s3worker/stage-12/logs/gate7-step2-3-start.log
+?? docs/superpowers/2026-12-20-datacluster-s3worker/stage-12/logs/gate7-step4-5-api.log
+?? docs/superpowers/2026-12-20-datacluster-s3worker/stage-12/logs/gate7-step6-8-final.log
+?? docs/superpowers/2026-12-20-datacluster-s3worker/stage-12/logs/gate8-final-check.log
+?? docs/superpowers/2026-12-20-datacluster-s3worker/stage-12/review-task2.md
+?? docs/superpowers/2026-12-20-datacluster-s3worker/stage-12/review.md
+=== git log ===
+fde752f Этап 12: REST API управления воркерами и сертами панели
+fd3c90c Этап 12: клиент канала 1 и выбор адреса воркера
+fb82e6a Этап 12: UI управления воркерами и сертификатами
+9348847 Этап 12: канон панели для управления воркерами и сертами
+cb9f6bd Мерж этапа 4: серверные серты воркеров
+5c8f4ba Этап 4: финальная запись журнала лида
+=== git diff stat vs feat-s3worker ===
+ arch/adminpanel/01-architecture.md                 |   14 +-
+ arch/adminpanel/02-etcd-contract.md                |   26 +-
+ arch/adminpanel/03-panels.md                       |   40 +-
+ arch/adminpanel/README.md                          |   11 +-
+ .../processes/m-worker-address-failover.md         |   56 +
+ .../processes/n-worker-server-cert-ui.md           |   49 +
+ .../stage-12/lead-log.md                           |   61 +
+ .../stage-12/logs/arch-list.txt                    |   31 +
+ .../stage-12/logs/cmd-commit-task1.log             |   22 +
+ .../stage-12/logs/cmd-commit-task2.log             |   26 +
+ .../stage-12/logs/cmd-commit-task4.log             |   84 +
+ .../stage-12/logs/cmd-worktree-add.log             |    3 +
+ .../stage-12/logs/git-log.txt                      |   95 +
+ .../stage-12/logs/plan-accepted-check.log          |   20 +
+ .../stage-12/logs/plan-check.txt                   |    4 +
+ .../stage-12/logs/plan-fix-check.txt               |   22 +
+ .../stage-12/logs/reading-1.log                    | 1961 ++++++++
+ .../stage-12/logs/reading-canon-full.log           | 4747 ++++++++++++++++++++
+ .../stage-12/logs/reading-canon.log                |  106 +
+ .../stage-12/logs/task1-status.log                 |   67 +
+ .../logs/task2-baseline-build-nuget-tmp.log        |   20 +
+ .../stage-12/logs/task2-baseline-build.log         |   25 +
+ .../stage-12/logs/task2-baseline-test.log          |    5 +
+ .../stage-12/logs/task2-n1-green-build.log         |   15 +
+ .../stage-12/logs/task2-n1-green-test.log          |    5 +
+ .../stage-12/logs/task2-n1-red-build.log           |   15 +
+ .../stage-12/logs/task2-n1-red-test.log            |   14 +
+ .../stage-12/logs/task2-step2-red-build.log        |   17 +
+ .../stage-12/logs/task2-step4-green-build.log      |   15 +
+ .../stage-12/logs/task2-step4-green-build2.log     |   15 +
+ .../stage-12/logs/task2-step4-green-test.log       |   30 +
+ .../stage-12/logs/task2-step4-green-test2.log      |    5 +
+ .../stage-12/logs/task3-baseline-build.log         |   18 +
+ .../stage-12/logs/task3-baseline-test.log          |    5 +
+ .../stage-12/logs/task3-n1-green-build.log         |   16 +
+ .../stage-12/logs/task3-n1-green-full-test.log     |    5 +
+ .../stage-12/logs/task3-n1-red-build.log           |   16 +
+ .../stage-12/logs/task3-n1-red-test.log            |   21 +
+ .../stage-12/logs/task3-step2-red-build.log        |   22 +
+ .../stage-12/logs/task3-step2-red-build2.log       |   16 +
+ .../stage-12/logs/task3-step2-red-test.log         |   69 +
+ .../stage-12/logs/task3-step4-green-build.log      |   17 +
+ .../stage-12/logs/task3-step4-green-build2.log     |   18 +
+ .../stage-12/logs/task3-step4-green-build3.log     |   16 +
+ .../stage-12/logs/task3-step4-green-build4.log     |   16 +
+ .../stage-12/logs/task3-step4-green-full-test.log  |    5 +
+ .../stage-12/logs/task3-step4-green-test.log       |   37 +
+ .../stage-12/logs/task3-step4-green-test2.log      |    5 +
+ .../stage-12/logs/task4-npm-ci.log                 |   18 +
+ .../stage-12/logs/task4-reviewfix-build.log        |   20 +
+ .../stage-12/logs/task4-reviewfix-test.log         |   19 +
+ .../stage-12/logs/task4-reviewfix-typecheck.log    |    5 +
+ .../stage-12/logs/task4-step2-red-test.log         |   36 +
+ .../stage-12/logs/task4-step4-build.log            |   20 +
+ .../stage-12/logs/task4-step4-test.log             |   19 +
+ .../stage-12/logs/task4-step4-typecheck.log        |    5 +
+ .../stage-12/logs/tree.txt                         |  383 ++
+ .../stage-12/plan.md                               |  321 ++
+ .../stage-12/task-1-log.md                         |   48 +
+ .../stage-12/task-2-log.md                         |   66 +
+ .../stage-12/task-3-log.md                         |   84 +
+ .../stage-12/task-4-log.md                         |   73 +
+ frontend/src/api/dto.ts                            |   41 +
+ frontend/src/api/queries.ts                        |   41 +-
+ frontend/src/pages/WorkersPage.tsx                 |  178 +-
+ frontend/src/utils/workerManagement.test.ts        |   44 +
+ frontend/src/utils/workerManagement.ts             |   17 +
+ .../Operations/OperationsModule.cs                 |   89 +
+ .../Operations/WorkerCommands.cs                   |   77 +-
+ .../Operations/WorkerManagementDtos.cs             |   42 +
+ src/DataCluster.AdminPanel.Api/Program.cs          |    3 +
+ .../WorkerManagementModels.cs                      |   35 +
+ .../Api/Channel1WorkerModels.cs                    |   78 +
+ .../Api/Channel1WorkerParser.cs                    |  146 +
+ .../Workers/WorkerAddressSelector.cs               |   26 +
+ .../FakeAdminPanelBackend.cs                       |   10 +
+ .../FakeEtcdNodeAgent.cs                           |   44 +-
+ .../WorkerManagementIntegrationTests.cs            |  235 +
+ .../WorkerAddressSelectorTests.cs                  |   56 +
+ .../WorkerManagementParserTests.cs                 |   82 +
+ 80 files changed, 10271 insertions(+), 18 deletions(-)

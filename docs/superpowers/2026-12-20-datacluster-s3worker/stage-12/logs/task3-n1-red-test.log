@@ -1,0 +1,21 @@
+Test run for /Users/demakaev/ZCodeProject/DataCluster/.worktrees/feat-s3worker-stage-12/src/tests/DataCluster.AdminPanel.IntegrationTests/bin/Release/net11.0/DataCluster.AdminPanel.IntegrationTests.dll (.NETCoreApp,Version=v11.0)
+A total of 1 test files matched the specified pattern.
+[xUnit.net 00:00:03.54]     DataCluster.AdminPanel.IntegrationTests.WorkerManagementIntegrationTests.GetWorkersAndActiveAddresses_ComeFromChannel1Only [FAIL]
+  Failed DataCluster.AdminPanel.IntegrationTests.WorkerManagementIntegrationTests.GetWorkersAndActiveAddresses_ComeFromChannel1Only [444 ms]
+  Error Message:
+   Expected (client.GetAsync("/api/workers/s3worker/active-addresses", ct)).StatusCode to be HttpStatusCode.ServiceUnavailable {value: 503}, but found HttpStatusCode.OK {value: 200}.
+  Stack Trace:
+     at FluentAssertions.Execution.LateBoundTestFramework.Throw(String message)
+   at FluentAssertions.Execution.TestFrameworkProvider.Throw(String message)
+   at FluentAssertions.Execution.DefaultAssertionStrategy.HandleFailure(String message)
+   at FluentAssertions.Execution.AssertionScope.FailWith(Func`1 failReasonFunc)
+   at FluentAssertions.Execution.AssertionScope.FailWith(Func`1 failReasonFunc)
+   at FluentAssertions.Execution.AssertionScope.FailWith(String message, Object[] args)
+   at FluentAssertions.Primitives.EnumAssertions`2.Be(TEnum expected, String because, Object[] becauseArgs)
+   at DataCluster.AdminPanel.IntegrationTests.WorkerManagementIntegrationTests.GetWorkersAndActiveAddresses_ComeFromChannel1Only() in /Users/demakaev/ZCodeProject/DataCluster/.worktrees/feat-s3worker-stage-12/src/tests/DataCluster.AdminPanel.IntegrationTests/WorkerManagementIntegrationTests.cs:line 114
+   at DataCluster.AdminPanel.IntegrationTests.WorkerManagementIntegrationTests.GetWorkersAndActiveAddresses_ComeFromChannel1Only() in /Users/demakaev/ZCodeProject/DataCluster/.worktrees/feat-s3worker-stage-12/src/tests/DataCluster.AdminPanel.IntegrationTests/WorkerManagementIntegrationTests.cs:line 126
+   at DataCluster.AdminPanel.IntegrationTests.WorkerManagementIntegrationTests.GetWorkersAndActiveAddresses_ComeFromChannel1Only() in /Users/demakaev/ZCodeProject/DataCluster/.worktrees/feat-s3worker-stage-12/src/tests/DataCluster.AdminPanel.IntegrationTests/WorkerManagementIntegrationTests.cs:line 126
+--- End of stack trace from previous location ---
+
+Failed!  - Failed:     1, Passed:     3, Skipped:     0, Total:     4, Duration: 1 s - DataCluster.AdminPanel.IntegrationTests.dll (net11.0)
+EXIT=1

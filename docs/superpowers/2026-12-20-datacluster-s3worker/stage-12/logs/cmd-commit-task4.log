@@ -1,0 +1,84 @@
+=== status before ===
+ M docs/superpowers/2026-12-20-datacluster-s3worker/stage-12/lead-log.md
+ M docs/superpowers/2026-12-20-datacluster-s3worker/stage-12/logs/cmd-commit-task1.log
+ M frontend/src/api/dto.ts
+ M frontend/src/api/queries.ts
+ M frontend/src/pages/WorkersPage.tsx
+?? docs/superpowers/2026-12-20-datacluster-s3worker/stage-12/logs/cmd-commit-task4.log
+?? docs/superpowers/2026-12-20-datacluster-s3worker/stage-12/logs/task2-baseline-build-nuget-tmp.log
+?? docs/superpowers/2026-12-20-datacluster-s3worker/stage-12/logs/task2-baseline-build.log
+?? docs/superpowers/2026-12-20-datacluster-s3worker/stage-12/logs/task2-baseline-test.log
+?? docs/superpowers/2026-12-20-datacluster-s3worker/stage-12/logs/task2-n1-green-build.log
+?? docs/superpowers/2026-12-20-datacluster-s3worker/stage-12/logs/task2-n1-green-test.log
+?? docs/superpowers/2026-12-20-datacluster-s3worker/stage-12/logs/task2-n1-red-build.log
+?? docs/superpowers/2026-12-20-datacluster-s3worker/stage-12/logs/task2-n1-red-test.log
+?? docs/superpowers/2026-12-20-datacluster-s3worker/stage-12/logs/task2-step2-red-build.log
+?? docs/superpowers/2026-12-20-datacluster-s3worker/stage-12/logs/task2-step4-green-build.log
+?? docs/superpowers/2026-12-20-datacluster-s3worker/stage-12/logs/task2-step4-green-build2.log
+?? docs/superpowers/2026-12-20-datacluster-s3worker/stage-12/logs/task2-step4-green-test.log
+?? docs/superpowers/2026-12-20-datacluster-s3worker/stage-12/logs/task2-step4-green-test2.log
+?? docs/superpowers/2026-12-20-datacluster-s3worker/stage-12/logs/task4-npm-ci.log
+?? docs/superpowers/2026-12-20-datacluster-s3worker/stage-12/logs/task4-reviewfix-build.log
+?? docs/superpowers/2026-12-20-datacluster-s3worker/stage-12/logs/task4-reviewfix-test.log
+?? docs/superpowers/2026-12-20-datacluster-s3worker/stage-12/logs/task4-reviewfix-typecheck.log
+?? docs/superpowers/2026-12-20-datacluster-s3worker/stage-12/logs/task4-step2-red-test.log
+?? docs/superpowers/2026-12-20-datacluster-s3worker/stage-12/logs/task4-step4-build.log
+?? docs/superpowers/2026-12-20-datacluster-s3worker/stage-12/logs/task4-step4-test.log
+?? docs/superpowers/2026-12-20-datacluster-s3worker/stage-12/logs/task4-step4-typecheck.log
+?? docs/superpowers/2026-12-20-datacluster-s3worker/stage-12/review-task2.md
+?? docs/superpowers/2026-12-20-datacluster-s3worker/stage-12/review.md
+?? docs/superpowers/2026-12-20-datacluster-s3worker/stage-12/task-2-log.md
+?? docs/superpowers/2026-12-20-datacluster-s3worker/stage-12/task-4-log.md
+?? frontend/src/utils/workerManagement.test.ts
+?? frontend/src/utils/workerManagement.ts
+?? src/DataCluster.AdminPanel.Core/WorkerManagementModels.cs
+?? src/DataCluster.AdminPanel.Etcd/Api/Channel1WorkerModels.cs
+?? src/DataCluster.AdminPanel.Etcd/Api/Channel1WorkerParser.cs
+?? src/DataCluster.AdminPanel.Etcd/Workers/WorkerAddressSelector.cs
+?? src/tests/DataCluster.AdminPanel.UnitTests/WorkerAddressSelectorTests.cs
+?? src/tests/DataCluster.AdminPanel.UnitTests/WorkerManagementParserTests.cs
+=== diff stat ===
+ .../stage-12/lead-log.md                           |  12 +-
+ .../stage-12/logs/cmd-commit-task1.log             |  22 +++
+ frontend/src/api/dto.ts                            |  41 +++++
+ frontend/src/api/queries.ts                        |  41 ++++-
+ frontend/src/pages/WorkersPage.tsx                 | 178 ++++++++++++++++++++-
+ 5 files changed, 288 insertions(+), 6 deletions(-)
+[feat-s3worker-stage-12 fb82e6a] Этап 12: UI управления воркерами и сертификатами
+ 15 files changed, 542 insertions(+), 6 deletions(-)
+ create mode 100644 docs/superpowers/2026-12-20-datacluster-s3worker/stage-12/logs/task4-npm-ci.log
+ create mode 100644 docs/superpowers/2026-12-20-datacluster-s3worker/stage-12/logs/task4-reviewfix-build.log
+ create mode 100644 docs/superpowers/2026-12-20-datacluster-s3worker/stage-12/logs/task4-reviewfix-test.log
+ create mode 100644 docs/superpowers/2026-12-20-datacluster-s3worker/stage-12/logs/task4-reviewfix-typecheck.log
+ create mode 100644 docs/superpowers/2026-12-20-datacluster-s3worker/stage-12/logs/task4-step2-red-test.log
+ create mode 100644 docs/superpowers/2026-12-20-datacluster-s3worker/stage-12/logs/task4-step4-build.log
+ create mode 100644 docs/superpowers/2026-12-20-datacluster-s3worker/stage-12/logs/task4-step4-test.log
+ create mode 100644 docs/superpowers/2026-12-20-datacluster-s3worker/stage-12/logs/task4-step4-typecheck.log
+ create mode 100644 docs/superpowers/2026-12-20-datacluster-s3worker/stage-12/task-4-log.md
+ create mode 100644 frontend/src/utils/workerManagement.test.ts
+ create mode 100644 frontend/src/utils/workerManagement.ts
+EXIT=0
+=== status after ===
+ M docs/superpowers/2026-12-20-datacluster-s3worker/stage-12/logs/cmd-commit-task1.log
+?? docs/superpowers/2026-12-20-datacluster-s3worker/stage-12/logs/cmd-commit-task4.log
+?? docs/superpowers/2026-12-20-datacluster-s3worker/stage-12/logs/task2-baseline-build-nuget-tmp.log
+?? docs/superpowers/2026-12-20-datacluster-s3worker/stage-12/logs/task2-baseline-build.log
+?? docs/superpowers/2026-12-20-datacluster-s3worker/stage-12/logs/task2-baseline-test.log
+?? docs/superpowers/2026-12-20-datacluster-s3worker/stage-12/logs/task2-n1-green-build.log
+?? docs/superpowers/2026-12-20-datacluster-s3worker/stage-12/logs/task2-n1-green-test.log
+?? docs/superpowers/2026-12-20-datacluster-s3worker/stage-12/logs/task2-n1-red-build.log
+?? docs/superpowers/2026-12-20-datacluster-s3worker/stage-12/logs/task2-n1-red-test.log
+?? docs/superpowers/2026-12-20-datacluster-s3worker/stage-12/logs/task2-step2-red-build.log
+?? docs/superpowers/2026-12-20-datacluster-s3worker/stage-12/logs/task2-step4-green-build.log
+?? docs/superpowers/2026-12-20-datacluster-s3worker/stage-12/logs/task2-step4-green-build2.log
+?? docs/superpowers/2026-12-20-datacluster-s3worker/stage-12/logs/task2-step4-green-test.log
+?? docs/superpowers/2026-12-20-datacluster-s3worker/stage-12/logs/task2-step4-green-test2.log
+?? docs/superpowers/2026-12-20-datacluster-s3worker/stage-12/review-task2.md
+?? docs/superpowers/2026-12-20-datacluster-s3worker/stage-12/review.md
+?? docs/superpowers/2026-12-20-datacluster-s3worker/stage-12/task-2-log.md
+?? src/DataCluster.AdminPanel.Core/WorkerManagementModels.cs
+?? src/DataCluster.AdminPanel.Etcd/Api/Channel1WorkerModels.cs
+?? src/DataCluster.AdminPanel.Etcd/Api/Channel1WorkerParser.cs
+?? src/DataCluster.AdminPanel.Etcd/Workers/WorkerAddressSelector.cs
+?? src/tests/DataCluster.AdminPanel.UnitTests/WorkerAddressSelectorTests.cs
+?? src/tests/DataCluster.AdminPanel.UnitTests/WorkerManagementParserTests.cs

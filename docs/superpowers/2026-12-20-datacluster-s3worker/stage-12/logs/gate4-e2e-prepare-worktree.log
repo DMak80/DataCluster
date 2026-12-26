@@ -1,0 +1,11 @@
+[PHASE] gate4 e2e-prepare (worktree) start 2026-12-26T16:33:38Z
+[PHASE] e2e-prepare: building static assets (publish + docker image)…
+16:33:38 [PHASE] e2e-static: etcdnode-image datacluster/etcdnode:dev: dotnet publish EtcdNode.App self-contained linux-arm64 (host)…
+Unhandled exception. System.ApplicationException: dotnet publish /Users/demakaev/ZCodeProject/DataCluster/.worktrees/feat-s3worker-stage-12/src/DataCluster.EtcdNode.App/DataCluster.EtcdNode.App.csproj -c Release -r linux-arm64 --self-contained -o /Users/demakaev/ZCodeProject/DataCluster/.worktrees/feat-s3worker-stage-12/artifacts/e2e/etcdnode --nologo /nodeReuse:false → 1: 
+   at Prepare.RunAsync(String file, String[] args, CancellationToken ct, TimeSpan timeout, IReadOnlyDictionary`2 env, String logFile) in /Users/demakaev/ZCodeProject/DataCluster/.worktrees/feat-s3worker-stage-12/src/tests/DataCluster.E2ePrepare/Program.cs:line 303
+   at Prepare.EnsureEtcdNodeImageAsync(String root, CancellationToken ct) in /Users/demakaev/ZCodeProject/DataCluster/.worktrees/feat-s3worker-stage-12/src/tests/DataCluster.E2ePrepare/Program.cs:line 75
+   at Program.<<Main>$>g__PrepareAsync|0_1(CancellationToken ct) in /Users/demakaev/ZCodeProject/DataCluster/.worktrees/feat-s3worker-stage-12/src/tests/DataCluster.E2ePrepare/Program.cs:line 49
+   at Program.<Main>$(String[] args) in /Users/demakaev/ZCodeProject/DataCluster/.worktrees/feat-s3worker-stage-12/src/tests/DataCluster.E2ePrepare/Program.cs:line 23
+   at Program.<Main>(String[] args)
+EXIT=134
+[PHASE] gate4 e2e-prepare (worktree) end 2026-12-26T16:33:40Z
