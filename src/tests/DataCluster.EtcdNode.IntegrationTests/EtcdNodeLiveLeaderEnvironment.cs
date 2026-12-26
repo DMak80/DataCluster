@@ -18,8 +18,8 @@ namespace DataCluster.EtcdNode.IntegrationTests;
 // на прогон именами node1-{RunTag}.. (совпадают с ETCDNODE_NODE_NAME и network
 // alias). Используется SingleLeaderTests: живой лидер исполняет и доводку
 // состава (создаёт managed-контейнеры etcd-node-<i>-<n>), и DR-слепки.
-// Production orphan-cleanup глобален по канону (N27), поэтому до старта —
-// fail-fast проверка отсутствия чужих etcd-node-* контейнеров/томов на хосте.
+// Production orphan-cleanup различает установки по <i> (N27), поэтому до старта —
+// fail-fast проверка отсутствия объектов СВОЕЙ установки etcd-node-<i>-* на хосте.
 // Аутентификация (задача 9, паттерн п.1; ответ 8.1): после готовности контура
 // харнесс в роли seed (10-etcd-auth.md §3) включает auth (учётка root ДО auth,
 // 10 §6, решение 8.4) и раздаёт пароль агентам узлов через хост-порт их API
@@ -209,17 +209,20 @@ public sealed class EtcdNodeLiveLeaderEnvironment : IAsyncLifetime
     public async ValueTask InitializeAsync()
     {
         var ct = TestContext.Current.CancellationToken;
-        // Fail-fast precondition (N27): production orphan-cleanup глобален;
-        // тест не запускается поверх чужих etcd-node-* и сам их не удаляет.
-        var foreignContainers = (await DockerAsync(
-            "ps -a --filter name=etcd-node- --format \"{{.Names}}\"", okWhenMissing: false)).Trim();
-        var foreignVolumes = (await DockerAsync(
-            "volume ls --filter name=etcd-node- --format \"{{.Name}}\"", okWhenMissing: false)).Trim();
-        if (foreignContainers.Length > 0 || foreignVolumes.Length > 0)
+        // Fail-fast precondition (N27): ищем только объекты СВОЕЙ установки
+        // (etcd-node-<i>-*, где <i> идёт сразу после имени etcd-node);
+        // чужие installationId не блокируют старт и не удаляются.
+        var ownContainers = (await DockerAsync(
+            $"ps -a --filter name=etcd-node-{InstallationIdHex}- --format \"{{{{.Names}}}}\"",
+            okWhenMissing: false)).Trim();
+        var ownVolumes = (await DockerAsync(
+            $"volume ls --filter name=etcd-node-{InstallationIdHex}- --format \"{{{{.Name}}}}\"",
+            okWhenMissing: false)).Trim();
+        if (ownContainers.Length > 0 || ownVolumes.Length > 0)
             throw new InvalidOperationException(
-                "foreign etcd-node-* objects exist on the docker host — stop the foreign contour or clean it manually "
-                + $"before running live-leader tests; containers=[{foreignContainers.Replace('\n', ',')}] "
-                + $"volumes=[{foreignVolumes.Replace('\n', ',')}]");
+                $"etcd-node-{InstallationIdHex}-* objects of this installation exist on the docker host — clean them manually "
+                + $"before running live-leader tests; containers=[{ownContainers.Replace('\n', ',')}] "
+                + $"volumes=[{ownVolumes.Replace('\n', ',')}]");
 
         await EnsureEtcdNodeImageAsync(ct);
         (ApiCaPem, ApiCaKeyPem) = Api.TestPki.GenerateCa("etcdnode-live-api");

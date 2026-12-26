@@ -13,6 +13,12 @@ public class ServiceDecisionTests
             new Dictionary<string, string> { ["FLAG"] = "on" },
             false);
 
+    private static readonly ServiceDeclaration DynamicDeclaration =
+        new("app", "probe:dev", 1,
+            [new ServicePort(8080, null)],
+            new Dictionary<string, string> { ["FLAG"] = "on" },
+            false);
+
     private static DockerContainerInspect Running(
         string imageId = "sha256:image-id",
         PortMap[]? ports = null,
@@ -168,5 +174,57 @@ public class ServiceDecisionTests
             new Dictionary<string, string> { ["APP_API__TLS__CLIENT_CERT"] = "injected" });
         decision.Action.Should().Be(ServiceAction.None);
         decision.State.Should().Be("RUNNING");
+    }
+
+    [Fact]
+    public void DynamicHostPort_EphemeralPublication_IsRunning()
+    {
+        var decision = ServiceDecision.Decide(
+            DynamicDeclaration, "sha256:image-id", Running(ports: [new PortMap(8080, 49153)]));
+        decision.Action.Should().Be(ServiceAction.None);
+        decision.State.Should().Be("RUNNING");
+        decision.Reason.Should().BeNull();
+    }
+
+    [Fact]
+    public void DynamicHostPort_MissingPublication_IsDrifted()
+    {
+        var decision = ServiceDecision.Decide(
+            DynamicDeclaration, "sha256:image-id", Running(ports: []));
+        decision.Action.Should().Be(ServiceAction.Replace);
+        decision.State.Should().Be("DRIFTED");
+        decision.Reason.Should().Contain("ports");
+    }
+
+    [Fact]
+    public void DynamicHostPort_ZeroHostPort_IsDrifted()
+    {
+        var decision = ServiceDecision.Decide(
+            DynamicDeclaration, "sha256:image-id", Running(ports: [new PortMap(8080, 0)]));
+        decision.Action.Should().Be(ServiceAction.Replace);
+        decision.State.Should().Be("DRIFTED");
+        decision.Reason.Should().Contain("ports");
+    }
+
+    [Fact]
+    public void DynamicHostPort_ExtraPublication_IsDrifted()
+    {
+        var decision = ServiceDecision.Decide(
+            DynamicDeclaration, "sha256:image-id",
+            Running(ports: [new PortMap(8080, 49153), new PortMap(9090, 19090)]));
+        decision.Action.Should().Be(ServiceAction.Replace);
+        decision.State.Should().Be("DRIFTED");
+        decision.Reason.Should().Contain("ports");
+    }
+
+    [Fact]
+    public void DynamicHostPort_DuplicatePublication_IsDrifted()
+    {
+        var decision = ServiceDecision.Decide(
+            Declaration, "sha256:image-id",
+            Running(ports: [new PortMap(8080, 18080), new PortMap(8080, 18080)]));
+        decision.Action.Should().Be(ServiceAction.Replace);
+        decision.State.Should().Be("DRIFTED");
+        decision.Reason.Should().Contain("ports");
     }
 }

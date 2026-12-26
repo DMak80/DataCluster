@@ -75,7 +75,7 @@ public class MembershipProcessLeaderEndpointTests
         public List<(string Name, bool RemoveVolume)> Removed { get; } = [];
         // Защита ключей только по активным/запущенным объектам (решение №5).
         public Func<CancellationToken, Result<IReadOnlyList<string>>>? RunningNodeIdsOverride { get; set; }
-        public Func<CancellationToken, Result<IReadOnlyList<string>>>? ListNodeObjectsOverride { get; set; }
+        public Func<ushort, CancellationToken, Result<IReadOnlyList<string>>>? ListNodeObjectsOverride { get; set; }
 
         public Task<Result<IReadOnlyList<string>>> GetSwarmNodesAsync(CancellationToken ct)
             => Task.FromResult(Result<IReadOnlyList<string>>.Success((IReadOnlyList<string>)["local"]));
@@ -97,8 +97,8 @@ public class MembershipProcessLeaderEndpointTests
                 ? inspect(nodeName)
                 : Result<EtcdNodeInspection?>.Success(new EtcdNodeInspection("local", Running: true)));
 
-        public Task<Result<IReadOnlyList<string>>> ListNodeObjectsAsync(CancellationToken ct)
-            => Task.FromResult(ListNodeObjectsOverride?.Invoke(ct)
+        public Task<Result<IReadOnlyList<string>>> ListNodeObjectsAsync(ushort installationId, CancellationToken ct)
+            => Task.FromResult(ListNodeObjectsOverride?.Invoke(installationId, ct)
                 ?? Result<IReadOnlyList<string>>.Success((IReadOnlyList<string>)[]));
 
         public Task<Result<IReadOnlyList<string>>> ListRunningNodeIdsAsync(CancellationToken ct)
@@ -351,7 +351,7 @@ public class MembershipProcessLeaderEndpointTests
         var driver = new RunningDriver
         {
             RunningNodeIdsOverride = _ => Result<IReadOnlyList<string>>.Success((IReadOnlyList<string>)[NodeId(6)]),
-            ListNodeObjectsOverride = _ => Result<IReadOnlyList<string>>.Success((IReadOnlyList<string>)
+            ListNodeObjectsOverride = (_, _) => Result<IReadOnlyList<string>>.Success((IReadOnlyList<string>)
             [
                 Name(5), Name(5) + "-data", Name(4) + "-snapshots", Name(6),
             ]),

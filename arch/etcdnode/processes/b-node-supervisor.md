@@ -46,10 +46,13 @@ B2 передача в membership: supervisor только наблюдает п
     контейнера/атрибутированных томов → новый learner с новым member-ID,
     новым случайным <n>/<name> → новый контейнер/новые тома → promote) — по контракту
     [05-membership.md](../05-membership.md) §2/§4 и [A](a-membership.md)
-B3 orphan-cleanup: полные имена docker-объектов с префиксом etcd-node-
-    (label `etcdnode=member`) разбираются через формат <name> и <i> ==
-    эффективный installation ID → <n> ([04-placement.md](../04-placement.md)
-    §2.1); объект считается сиротой ТОЛЬКО если его <n>/полное имя отсутствует
+B3 orphan-cleanup: перечисление драйвером ListNodeObjectsAsync(installationId)
+    отбирает контейнеры/сервисы с префиксом etcd-node-<i>- (label
+    `etcdnode=member`) и тома -data/-snapshots с тем же префиксом, где <i> ==
+    эффективный installation ID ([04-placement.md](../04-placement.md) §2.1,
+    [06-node-supervision.md](../06-node-supervision.md) §3); объекты с другим
+    <i> в список не попадают; из имён извлекается <n>; объект считается
+    сиротой ТОЛЬКО если его <n>/полное имя отсутствует
     в свежем member list (ManagedMember.Name, перечитанном на момент решения):
     остановленные/неактивные managed-контейнеры и сервисы без running-таска,
     а также осиротевшие тома с меткой etcdnode=member удаляются по полному

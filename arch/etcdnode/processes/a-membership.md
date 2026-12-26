@@ -84,7 +84,9 @@ A5 недобор (managed < N): добавление —
     фаза add-learner:
       <name> = EtcdNodeName.Generate(installationId, occupiedNames) из
       текущих ключей etcd (/etcd/nodes/used/, /etcd/nodes/<n>/{state,placed_on}),
-      свежего member list, docker-объектов и имён этого тика (до 16 попыток,
+      свежего member list, docker-объектов своего installation ID
+      ([06-node-supervision.md](../06-node-supervision.md) §3,
+      [B](b-node-supervisor.md) B3) и имён этого тика (до 16 попыток,
       при совпадении <n> генерируется заново); <n> из частей имени
       ([04-placement.md](../04-placement.md) §2.1);
       placement (Plain — единственный хост; Swarm — анти-аффинити/least-loaded);
