@@ -104,5 +104,6 @@
 - Серверный серт в env НЕ инжектируется — доставка исключительно по
   `POST /api/s3worker/server-cert` с указанием своего `instance`
   ([processes/k-worker-server-cert.md](processes/k-worker-server-cert.md) §1–§3).
-- Политика перезапуска контейнера не ставится: дрифт и подъём обеспечивает
-  процесс I ([processes/i-worker-reconcile.md](processes/i-worker-reconcile.md)).
+- Политика перезапуска контейнера — `"no"` (автоматический рестарт отключён;
+  дрифт и подъём обеспечивает процесс I
+  ([processes/i-worker-reconcile.md](processes/i-worker-reconcile.md))).

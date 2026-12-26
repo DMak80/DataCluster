@@ -16,6 +16,7 @@ using DataCluster.EtcdNode.Core.Provisioning.Processes;
 using DataCluster.EtcdNode.Core.Services;
 using DataCluster.EtcdNode.Core.Tls;
 using DataCluster.EtcdNode.Core.Workers;
+using DataCluster.Shared.Core.Docker;
 using DataCluster.Shared.Core.Hosting;
 using DataCluster.Shared.Core.HealthChecks;
 using DataCluster.Shared.Etcd.Client;
@@ -323,7 +324,7 @@ builder.Services.AddSingleton(sp => new EtcdNodeWorkerImplementer(
     sp.GetRequiredService<TimeProvider>(),
     sp.GetRequiredService<ILoggerFactory>().CreateLogger<EtcdNodeWorkerImplementer>()));
 // Процесс I (arch/etcdnode/processes/i-worker-reconcile.md §1–§3): один DockerEngine
-// на все три интерфейса инспекции и имплементер s3worker с образом из DC_IMAGE_TAG.
+// на все три интерфейса инспекции и имплементер s3worker с тегом по M §1.
 builder.Services.AddSingleton(sp =>
 {
     var provider = sp.GetRequiredService<EtcdNodeOptionsProvider>();
@@ -347,7 +348,7 @@ builder.Services.AddSingleton(sp => new S3WorkerImplementer(
         sp.GetRequiredService<EtcdNodeOptionsProvider>().Current.Workers.UnreachableSec),
     sp.GetRequiredService<TimeProvider>(),
     sp.GetRequiredService<ILoggerFactory>().CreateLogger<S3WorkerImplementer>(),
-    image: S3WorkerSpecBuilder.ResolveImage(Environment.GetEnvironmentVariable("DC_IMAGE_TAG") ?? string.Empty)));
+    image: S3WorkerSpecBuilder.ResolveImage(BranchImageName.Tag)));
 builder.Services.AddSingleton<IReadOnlyDictionary<string, IWorkerImplementer>>(sp =>
     new Dictionary<string, IWorkerImplementer>(StringComparer.Ordinal)
     {

@@ -4,7 +4,6 @@ using DataCluster.EtcdNode.Core.Tls;
 using DataCluster.EtcdNode.Core.Workers;
 using DataCluster.EtcdNode.UnitTests.Fakes;
 using DataCluster.Shared.Docker;
-using DataCluster.Shared.Etcd.Client;
 
 namespace DataCluster.EtcdNode.UnitTests.Workers;
 
@@ -247,6 +246,55 @@ public class S3WorkerImplementerTests
         docker.StopCalls.Should().ContainSingle();
     }
 
+    // Канон 11-workers.md §5: network-alias контейнера обязан совпадать с именем.
+    [Fact]
+    public async Task CompareDesiredWithFact_AliasDrift_ReturnsStartOne()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var gateway = new FakeEtcdGateway(new Dictionary<string, string>
+        {
+            [WorkerCountKeys.CountKey("s3worker")] = "1",
+        });
+        SeedSpecMaterial(gateway);
+        var docker = new FakeS3WorkerDockerEngine();
+        docker.Containers.Add(Container(OldName, WorkerAttribution.LabelsFor("s3worker", OldName)));
+        docker.Inspects["id-" + OldName] = Inspect(OldName) with { Aliases = ["wrong-alias"] };
+        docker.Images[Image] = ImageId;
+        var impl = NewImplementer(gateway, docker, new WorkerReconcileBudget());
+
+        var decision = await impl.CompareDesiredWithFactAsync(ct);
+
+        decision.IsSuccess.Should().BeTrue(decision.Error?.Message);
+        decision.Value.Should().Be(new WorkerReconcileDecision(1, 1, WorkerReconcileState.StartOne));
+    }
+
+    // N4: при actual == desired и отсутствии дрифта StartOneAsync не создаёт лишний контейнер.
+    [Fact]
+    public async Task StartOneAsync_DriftResolvedBetweenDecisionAndAction_NoExtraCreate()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var gateway = new FakeEtcdGateway(new Dictionary<string, string>
+        {
+            [WorkerCountKeys.CountKey("s3worker")] = "1",
+        });
+        SeedSpecMaterial(gateway);
+        var docker = new FakeS3WorkerDockerEngine();
+        docker.Containers.Add(Container(OldName, WorkerAttribution.LabelsFor("s3worker", OldName)));
+        docker.Inspects["id-" + OldName] = Inspect(OldName);
+        docker.Images[Image] = ImageId;
+        var budget = new WorkerReconcileBudget();
+        var impl = NewImplementer(gateway, docker, budget);
+
+        var result = await impl.StartOneAsync(ct);
+
+        result.IsSuccess.Should().BeTrue(result.Error?.Message);
+        docker.CreateCalls.Should().BeEmpty();
+        docker.StartCalls.Should().BeEmpty();
+        docker.StopCalls.Should().BeEmpty();
+        docker.RemoveCalls.Should().BeEmpty();
+        budget.IsConsumed("s3worker").Should().BeTrue();
+    }
+
     [Fact]
     public async Task CompareDesiredWithFact_EtcdReadFailure_ReturnsDesiredUnknown_NoCreate()
     {
@@ -425,6 +473,33 @@ public class S3WorkerImplementerTests
         docker.StopCalls.Should().ContainSingle().Which.Name.Should().Be(OldName);
         docker.RemoveCalls.Should().ContainSingle().Which.Name.Should().Be(OldName);
         gateway.Store.Should().NotContainKey(WorkerCoordinationKeys.Heartbeat("s3worker", OldName));
+    }
+
+    // Внешнее удаление контейнера: StopOneAsync удаляет одну осиротевшую отметку
+    // по свежему docker-факту, в рамках единственного списания бюджета на тик.
+    [Fact]
+    public async Task StopOneAsync_NoAttributedContainer_DeletesOneOrphanHeartbeat()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var gateway = new FakeEtcdGateway(new Dictionary<string, string>());
+        SeedHeartbeat(gateway, OldName, 999, false);
+        SeedHeartbeat(gateway, SecondName, 999, false);
+        var docker = new FakeS3WorkerDockerEngine();
+        var budget = new WorkerReconcileBudget();
+        var impl = NewImplementer(gateway, docker, budget);
+
+        var first = await impl.StopOneAsync(ct);
+
+        first.IsSuccess.Should().BeTrue(first.Error?.Message);
+        docker.StopCalls.Should().BeEmpty();
+        docker.RemoveCalls.Should().BeEmpty();
+        gateway.Store.Should().NotContainKey(WorkerCoordinationKeys.Heartbeat("s3worker", OldName));
+        gateway.Store.Should().ContainKey(WorkerCoordinationKeys.Heartbeat("s3worker", SecondName));
+        budget.IsConsumed("s3worker").Should().BeTrue();
+
+        var second = await NewImplementer(gateway, docker, new WorkerReconcileBudget()).StopOneAsync(ct);
+        second.IsSuccess.Should().BeTrue(second.Error?.Message);
+        gateway.Store.Should().NotContainKey(WorkerCoordinationKeys.Heartbeat("s3worker", SecondName));
     }
 
     [Fact]

@@ -1,7 +1,5 @@
 using System.Diagnostics;
 using System.Net;
-using System.Net.Security;
-using System.Security.Authentication;
 using System.Security.Cryptography.X509Certificates;
 using System.Text;
 using System.Text.Json;
@@ -55,54 +53,66 @@ public sealed class S3WorkerImplementerLiveTests(EtcdNodeServicesEnvironment env
             $"docker {args} exited {process.ExitCode}: {await stderrTask}");
     }
 
-    /// <summary>Приостановка/возобновление программ [program:etcdnode] на всех трёх
-    /// узлах фикстуры (паттерн EtcdNodeServicesEnvironment.cs:454): [program:etcd]
-    /// остаётся живым, etcd доступен, а лидерский цикл I не конкурирует с тестом.</summary>
-    private async Task SuspendFixtureAgentsAsync(bool suspend, CancellationToken ct)
-    {
-        var action = suspend ? "stop" : "start";
-        var benign = suspend ? "not running" : "already started";
-        var touched = new List<int>();
-        try
-        {
-        for (var i = 1; i <= 3; i++)
-        {
-            var output = await ShellAsync(
-                $"exec {env.NodeName(i)} supervisorctl {action} etcdnode", ct: ct);
-            if (suspend)
-                touched.Add(i);
-            if (output.Contains("ERROR", StringComparison.Ordinal)
-                && !output.Contains(benign, StringComparison.Ordinal))
-                throw new ApplicationException(
-                    $"supervisorctl {action} etcdnode on {env.NodeName(i)}: {output.Trim()}");
-        }
-        }
-        catch when (suspend)
-        {
-            // Частичный отказ приостановки: откатываем уже остановленные узлы,
-            // чтобы не оставить коллекцию без лидера/API до выброса исключения.
-            foreach (var i in touched)
-            {
-                try
-                {
-                    await ShellAsync(
-                        $"exec {env.NodeName(i)} supervisorctl start etcdnode",
-                        okWhenMissing: true, ct: CancellationToken.None);
-                }
-                catch
-                {
-                    // best-effort откат: исходная ошибка не маскируется
-                }
-            }
-
-            throw;
-        }
-    }
-
     private async Task PutAsync(string key, string value, CancellationToken ct)
     {
         var put = await env.Gateway.PutAsync(env.Endpoint, key, value, null, ct);
         put.IsSuccess.Should().BeTrue(put.Error?.Message);
+    }
+
+    /// <summary>Пауза/возобновление ТОЛЬКО процесса агента [program:etcdnode] через
+    /// SIGSTOP/SIGCONT (без перезапуска): in-memory EtcdCredentialStore и etcd
+    /// остаются живыми, лидерский цикл I не конкурирует со сценарием. При частичном
+    /// отказе паузы уже остановленные узлы возобновляются до выброса (N8).</summary>
+    private async Task PauseFixtureAgentsAsync(bool pause, CancellationToken ct)
+    {
+        var signal = pause ? "STOP" : "CONT";
+        var touched = new List<(int Index, string Pid)>();
+        var errors = new List<Exception>();
+        for (var i = 1; i <= 3; i++)
+        {
+            try
+            {
+                var pid = (await ShellAsync(
+                    $"exec {env.NodeName(i)} supervisorctl pid etcdnode", ct: ct)).Trim();
+                if (pid.Length == 0 || !pid.All(char.IsAsciiDigit))
+                    throw new ApplicationException(
+                        $"supervisorctl pid etcdnode on {env.NodeName(i)} returned '{pid}'");
+                await ShellAsync($"exec {env.NodeName(i)} kill -{signal} {pid}", ct: ct);
+                touched.Add((i, pid));
+            }
+            catch (Exception e) when (!ct.IsCancellationRequested)
+            {
+                errors.Add(e);
+                if (pause)
+                    break; // дальнейшая пауза не нужна, переходим к откату
+            }
+        }
+
+        // Частичный отказ паузы: откатываем ВСЕ уже остановленные узлы,
+        // продолжая при отказе конкретного docker exec.
+        if (pause && errors.Count > 0)
+        {
+            foreach (var (i, pid) in touched)
+            {
+                try
+                {
+                    await ShellAsync(
+                        $"exec {env.NodeName(i)} kill -CONT {pid}",
+                        okWhenMissing: true, ct: CancellationToken.None);
+                }
+                catch (Exception rollbackError)
+                {
+                    errors.Add(rollbackError);
+                }
+            }
+        }
+
+        // Возобновление (pause=false) обходит все три узла best-effort, собирая
+        // ошибки каждого docker exec; исходный сбой не маскируется.
+        if (errors.Count == 1)
+            throw errors[0];
+        if (errors.Count > 1)
+            throw new AggregateException(errors);
     }
 
     private S3WorkerImplementer NewImplementer(
@@ -120,7 +130,7 @@ public sealed class S3WorkerImplementerLiveTests(EtcdNodeServicesEnvironment env
     /// лидером на следующем тике scanIntervalSec=1).</summary>
     private async Task<OwnScope> BeginScenarioAsync(
         DockerEngine docker, string guid, CancellationToken ct,
-        bool suspendFixtureAgents = true)
+        bool pauseFixtureAgents = true)
     {
         var accessKey = "it-ak-" + guid;
         var secretKey = "it-sk-" + guid;
@@ -135,19 +145,14 @@ public sealed class S3WorkerImplementerLiveTests(EtcdNodeServicesEnvironment env
             new ApiTlsClientMaterial(certPem, keyPem, 42, "it"));
 
         var scope = new OwnScope(this, env, docker, guid, originalClientJson,
-            accessKey, secretKey, certPem, keyPem, suspendFixtureAgents);
+            accessKey, secretKey, certPem, keyPem, pauseFixtureAgents);
         scope.TrackExactKey(CountKey);
         scope.TrackExactKey(SettingsKeys.S3WorkerEtcdBackupAccessKey);
         scope.TrackExactKey(SettingsKeys.S3WorkerEtcdBackupSecretKey);
         try
         {
-            // Единственным актором s3worker на время сценария является тест: лидерский
-            // цикл агентов фикстуры (scanIntervalSec=1) приостановлен. Возобновление —
-            // в OwnScope.CleanupAsync до снятия телеметрии. Сценарий 5 (read-only API
-            // /api/admin-panel/keys) оставляет агентов работать: endpoint требует
-            // живого лидера, а мутаций s3worker в нём нет.
-            if (suspendFixtureAgents)
-                await SuspendFixtureAgentsAsync(suspend: true, ct);
+            if (pauseFixtureAgents)
+                await PauseFixtureAgentsAsync(pause: true, ct);
 
             await PutAsync(SettingsKeys.S3WorkerEtcdBackupAccessKey, accessKey, ct);
             await PutAsync(SettingsKeys.S3WorkerEtcdBackupSecretKey, secretKey, ct);
@@ -223,8 +228,16 @@ public sealed class S3WorkerImplementerLiveTests(EtcdNodeServicesEnvironment env
 
         var labels = config.GetProperty("Labels").EnumerateObject()
             .ToDictionary(p => p.Name, p => p.Value.GetString() ?? "");
-        labels.Should().HaveCount(3, "exactly three attribution labels");
-        WorkerAttribution.IsAttributed(labels, WorkerType, containerName)
+        // docker inspect объединяет метки образа (dc.image.inputs, org.opencontainers.*)
+        // с метками контейнера: проверяем ровно три канонические метки атрибуции.
+        var attribution = labels
+            .Where(p => p.Key.StartsWith("datacluster.", StringComparison.Ordinal))
+            .ToDictionary(p => p.Key, p => p.Value, StringComparer.Ordinal);
+        attribution.Should().HaveCount(3, "exactly three attribution labels");
+        attribution[WorkerAttribution.ManagedKey].Should().Be("true");
+        attribution[WorkerAttribution.TypeKey].Should().Be(WorkerType);
+        attribution[WorkerAttribution.InstanceKey].Should().Be(containerName);
+        WorkerAttribution.IsAttributed(attribution, WorkerType, containerName)
             .Should().BeTrue("labels must be canonical attribution labels");
 
         hostConfig.GetProperty("Binds").EnumerateArray()
@@ -618,13 +631,14 @@ public sealed class S3WorkerImplementerLiveTests(EtcdNodeServicesEnvironment env
         var guid = Guid.NewGuid().ToString("N")[..8];
         await using var factory = new DockerEngineFactory();
         await using var docker = (DockerEngine)factory.Create("unix:///var/run/docker.sock");
-        // Живой mTLS-эндпоинт /api/admin-panel/keys обслуживается агентом-лидером,
-        // поэтому циклы агентов не приостанавливаются; docker-мутаций s3worker здесь нет.
-        var scope = await BeginScenarioAsync(docker, guid, ct, suspendFixtureAgents: false);
+        // Живой лидер /etcd/leader нужен для /api/admin-panel/keys, поэтому
+        // агентов не приостанавливаем; docker-мутаций s3worker здесь нет.
+        var scope = await BeginScenarioAsync(docker, guid, ct, pauseFixtureAgents: false);
         try
         {
             var (adminCertPem, adminKeyPem) =
-                Api.TestPki.IssueCertificate(env.ApiCaPem, env.ApiCaKeyPem, "adminpanel");
+                ApiTlsCertificateFactory.IssueClient(
+                    new ApiTlsCaMaterial(env.ApiCaPem, env.ApiCaKeyPem), "adminpanel", DateTimeOffset.UtcNow);
             var body = JsonSerializer.Serialize(
                 new { prefixes = new[] { SettingsKeys.S3WorkerEtcdBackupPrefix } });
             var responseBody = await PostAdminPanelKeysAsync(adminCertPem, adminKeyPem, body, ct);
@@ -696,7 +710,8 @@ public sealed class S3WorkerImplementerLiveTests(EtcdNodeServicesEnvironment env
             duplicateCreate.IsSuccess.Should().BeTrue(duplicateCreate.Error?.Message);
             (await AttributedNamesAsync(docker, ct)).Should().HaveCount(1);
 
-            // Внешнее удаление + StopOneAsync: 404 идемпотентен, отметка удаляется.
+            // Внешнее удаление + StopOneAsync: 404 идемпотентен, осиротевшая
+            // отметка удаляется имплементером по свежему docker-факту.
             var instance = labels[WorkerAttribution.InstanceKey];
             var store = new WorkerCoordinationStore(env.Gateway);
             var now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
@@ -709,6 +724,8 @@ public sealed class S3WorkerImplementerLiveTests(EtcdNodeServicesEnvironment env
 
             var removed = await docker.RemoveContainerAsync(first, force: true, ct);
             removed.IsSuccess.Should().BeTrue(removed.Error?.Message);
+            var removedAgain = await docker.RemoveContainerAsync(first, force: true, ct);
+            removedAgain.IsSuccess.Should().BeTrue(removedAgain.Error?.Message);
             scope.ForgetContainer(first);
 
             var staleStop = await NewImplementer(docker).StopOneAsync(ct);
@@ -747,7 +764,7 @@ public sealed class S3WorkerImplementerLiveTests(EtcdNodeServicesEnvironment env
         private readonly string _secretKey;
         private readonly string _certPem;
         private readonly string _keyPem;
-        private readonly bool _suspendFixtureAgents;
+        private readonly bool _pauseFixtureAgents;
         private readonly HashSet<string> _containers = new(StringComparer.Ordinal);
         private readonly HashSet<string> _volumes = new(StringComparer.Ordinal);
         private readonly HashSet<string> _heartbeatKeys = new(StringComparer.Ordinal);
@@ -763,7 +780,7 @@ public sealed class S3WorkerImplementerLiveTests(EtcdNodeServicesEnvironment env
             string secretKey,
             string certPem,
             string keyPem,
-            bool suspendFixtureAgents)
+            bool pauseFixtureAgents)
         {
             _owner = owner;
             _env = env;
@@ -774,7 +791,7 @@ public sealed class S3WorkerImplementerLiveTests(EtcdNodeServicesEnvironment env
             _secretKey = secretKey;
             _certPem = certPem;
             _keyPem = keyPem;
-            _suspendFixtureAgents = suspendFixtureAgents;
+            _pauseFixtureAgents = pauseFixtureAgents;
         }
 
         public string Guid { get; }
@@ -800,13 +817,13 @@ public sealed class S3WorkerImplementerLiveTests(EtcdNodeServicesEnvironment env
         {
             Exception? failure = null;
             var telemetryDir = Path.Combine(TelemetryRoot, Guid);
-            // Снимаем count и возобновляем агентов ДО телеметрии: при возобновлении
-            // лидер видит DESIRED_UNKNOWN и не создаёт/не удаляет s3worker во время чистки.
-            if (_suspendFixtureAgents)
+            // Снимаем count ДО телеметрии: лидер видит DESIRED_UNKNOWN и не
+            // создаёт/не удаляет s3worker во время чистки.
+            try { await DeleteExactAsync(CountKey, CancellationToken.None); }
+            catch (Exception e) { failure ??= e; }
+            if (_pauseFixtureAgents)
             {
-                try { await DeleteExactAsync(CountKey, CancellationToken.None); }
-                catch (Exception e) { failure ??= e; }
-                try { await _owner.SuspendFixtureAgentsAsync(false, CancellationToken.None); }
+                try { await _owner.PauseFixtureAgentsAsync(false, CancellationToken.None); }
                 catch (Exception e) { failure ??= e; }
             }
 

@@ -149,6 +149,7 @@ public sealed class S3WorkerImplementer : WorkerImplementerBase
         {
             var imageIdRead = await _imageInspector.GetImageIdAsync(_image, ct);
             var imageId = imageIdRead.IsSuccess ? imageIdRead.Value : null;
+            var replaced = false;
             foreach (var candidate in attributed)
             {
                 var drift = await HasSpecDriftAsync(candidate, material.Network, material.Env, imageId, ct);
@@ -158,11 +159,17 @@ public sealed class S3WorkerImplementer : WorkerImplementerBase
                     continue;
                 // Замена по дрифту в рамках уже списанного действия: внутренний
                 // StopAttributedCoreAsync НЕ списывает бюджет повторно.
-                var replaced = await StopAttributedCoreAsync(candidate, ct);
-                if (!replaced.IsSuccess)
-                    return replaced;
+                var stopped = await StopAttributedCoreAsync(candidate, ct);
+                if (!stopped.IsSuccess)
+                    return stopped;
+                replaced = true;
                 break;
             }
+
+            // Дрифт устранён между решением и действием (или материала не хватало
+            // при IN_SYNC): лишний контейнер создавать нельзя (I §2/§3).
+            if (!replaced)
+                return Result.Success();
         }
 
         try
@@ -211,9 +218,32 @@ public sealed class S3WorkerImplementer : WorkerImplementerBase
             .Where(c => WorkerAttribution.IsAttributed(c.Labels, Type))
             .OrderBy(ContainerName, StringComparer.Ordinal)
             .FirstOrDefault();
-        return target is null
-            ? Result.Success()
-            : await StopAttributedCoreAsync(target, ct);
+        if (target is null)
+            return await DeleteOrphanHeartbeatAsync(ct);
+
+        return await StopAttributedCoreAsync(target, ct);
+    }
+
+    /// <summary>При внешнем удалении контейнера путь StopAttributedCoreAsync не
+    /// вызывается: удаляем одну осиротевшую отметку по свежему docker-факту
+    /// (I §2/§4, 11-workers.md §2), не затрагивая отметки живых экземпляров.</summary>
+    private async Task<Result> DeleteOrphanHeartbeatAsync(CancellationToken ct)
+    {
+        var heartbeats = await _store.ReadHeartbeatsAsync(Type, _endpoints[0], ct);
+        if (!heartbeats.IsSuccess)
+            return Result.Failed(heartbeats.Error!);
+
+        var orphan = heartbeats.Value.Keys
+            .OrderBy(k => k, StringComparer.Ordinal)
+            .FirstOrDefault();
+        if (orphan is null)
+            return Result.Success();
+
+        var dropped = await _store.DeleteHeartbeatAsync(Type, orphan, _endpoints[0], ct);
+        if (dropped.IsSuccess)
+            _logger.LogInformation("worker reconcile stop: type={Type}, name={Name}, reason={Reason}",
+                Type, orphan, "orphan heartbeat");
+        return dropped;
     }
 
     /// <summary>Останов, удаление и атрибутированная чистка одного контейнера без
@@ -294,6 +324,8 @@ public sealed class S3WorkerImplementer : WorkerImplementerBase
         }
 
         if (!string.Equals(value.Hostname, ContainerName(container), StringComparison.Ordinal))
+            return true;
+        if (!value.Aliases.Contains(ContainerName(container), StringComparer.Ordinal))
             return true;
         if (value.Networks is null || !value.Networks.Contains(network, StringComparer.Ordinal))
             return true;
