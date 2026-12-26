@@ -35,4 +35,9 @@ public static class SettingsValidation
         var slowest = TimeSpan.FromSeconds(Math.Max(1, Math.Max(scanIntervalSec, keepaliveSec)));
         return slowest < threshold;
     }
+
+    // Пороги живости воркеров (arch/etcdnode/00-etcd-contract.md §5,
+    // 08-operability.md §5, processes/enums.md §10).
+    public static bool WorkerLiveness(int activeSec, int unreachableSec)
+        => activeSec > 0 && activeSec < unreachableSec;
 }

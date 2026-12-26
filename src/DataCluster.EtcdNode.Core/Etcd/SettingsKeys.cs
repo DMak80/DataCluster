@@ -55,6 +55,11 @@ public static class SettingsKeys
     /// ETCDNODE_S3_CA_PEM (arch/etcdnode/00-etcd-contract.md §5).</summary>
     public const string S3CaPem = Prefix + "etcdnode/s3/caPem";
 
+    // Пороги живости воркеров (arch/etcdnode/00-etcd-contract.md §5,
+    // processes/enums.md §10): 0 < activeSec < unreachableSec.
+    public const string WorkersActiveSec = Prefix + "etcdnode/workers/activeSec";
+    public const string WorkersUnreachableSec = Prefix + "etcdnode/workers/unreachableSec";
+
     // Декларации управляемых сервисов (arch/etcdnode/00-etcd-contract.md §6):
     // только имена ключей; правила парсинга — ServiceCatalogParser.
     public static string ServiceImage(string name) => $"{ServicesPrefix}{name}/image";

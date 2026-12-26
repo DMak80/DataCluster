@@ -13,6 +13,7 @@ using DataCluster.EtcdNode.Core.Provisioning;
 using DataCluster.EtcdNode.Core.Provisioning.Processes;
 using DataCluster.EtcdNode.Core.Services;
 using DataCluster.EtcdNode.Core.Tls;
+using DataCluster.EtcdNode.Core.Workers;
 using DataCluster.Shared.Core.Hosting;
 using DataCluster.Shared.Core.HealthChecks;
 using DataCluster.Shared.Etcd.Client;
@@ -270,6 +271,18 @@ builder.Services.AddSingleton(sp => new ManagedServiceProcess(
     localEndpoints,
     sp.GetRequiredService<ILoggerFactory>().CreateLogger<ManagedServiceProcess>(),
     () => sp.GetRequiredService<EtcdNodeOptionsProvider>().Current.InstallationId));
+// Процесс J и чтение отметок панели (arch/etcdnode/processes/j-worker-coordination.md §1):
+// синглтоны на процесс агента, один стор на запись и выдачу без кэша.
+builder.Services.AddSingleton<WorkerCoordinationStore>();
+builder.Services.AddSingleton(sp => new WorkerCoordinationProcess(
+    sp.GetRequiredService<IEtcdGateway>(),
+    sp.GetRequiredService<WorkerCoordinationStore>(),
+    sp.GetRequiredService<TimeProvider>(),
+    sp.GetRequiredService<ILoggerFactory>().CreateLogger<WorkerCoordinationProcess>()));
+builder.Services.AddSingleton(sp => new AdminPanelWorkersHandler(
+    sp.GetRequiredService<WorkerCoordinationStore>(),
+    sp.GetRequiredService<EtcdNodeOptionsProvider>(),
+    sp.GetRequiredService<TimeProvider>()));
 builder.Services.AddSingleton<IContainerSelfStop>(sp => sp.GetRequiredService<IEtcdNodeDriver>());
 builder.Services.AddSingleton(sp => new NodeStopProcess(
     sp.GetRequiredService<IContainerSelfStop>(),
