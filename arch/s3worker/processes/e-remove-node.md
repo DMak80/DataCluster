@@ -70,7 +70,7 @@ E6 завершающее окно: RMW endpoints (строка "<dns-имя>:90
    составу из portalloc) + актуализация config.nodes до фактического состава
    через /api/s3worker/settings (сверка mod_revision; актуален — no-op;
    проигрыш RMW → повтор тика); снапшот P12 «после»; journal done; клэйм
-   снимается явно (не ждём TTL)
+   снимается явно через POST /api/s3worker/settings/delete (не ждём TTL)
 ```
 
 ## Итоговые переходы, идемпотентность и последствия
@@ -78,7 +78,8 @@ E6 завершающее окно: RMW endpoints (строка "<dns-имя>:90
 Итоговый переход: `RUNNING`/`UNREACHABLE`/`PROVISIONING`/`NOT_INITIALIZED` →
 `TO_REMOVE` → `REMOVING` → физическое удаление ключей `nodes/<I>/…`
 ([enums.md](enums.md) §1). `TO_REMOVE` one-way, не отменяется; отказ на любом
-шаге — ретрай тиком по journal-фазе при живом клэйме `<C>` (lease TTL 15 с),
+шаге — ретрай тиком по journal-фазе при живом клэйме `<C>` (обычный ключ,
+TTL 15 с по since_unix через канал 3, [J](j-worker-leader-election.md)),
 критические шаги — после живой сверки клэйма. Повтор идемпотентен: 404 при
 сносе уже удалённого docker-объекта = ок, повторный `settings/delete` удаляет
 0 ключей (`{"deleted":0}`). Журнал `op=remove-node` несёт фазы `started`,

@@ -13,7 +13,8 @@ keys). Родитель — [безопасность](../04-security.md) §4; �
 `{"requested_unix":T,"requested_by":"<id>"}` — `arch/s3-clusters/08-coordination.md`
 §1, именем файла в тексте без ссылки) подаётся через прикладную операцию
 `POST /api/s3/clusters/{c}/rotations` (`arch/s3worker/07-api.md` §1, именем файла
-в тексте без ссылки); исполняется держателем клэйма `<C>` (lease TTL 15 с).
+в тексте без ссылки); исполняется держателем клэйма `<C>` (обычный ключ,
+TTL 15 с по `since_unix` через канал 3, [J](j-worker-leader-election.md)).
 **Эксклюзивная ветка тика** (`arch/s3worker/08-operability.md` §1, именем файла
 в тексте без ссылки): надзор [C](c-node-supervisor.md), добавление [D](d-add-node.md),
 вывод [E](e-remove-node.md) и доводка [G](g-mesh-governance.md) в этом тике не

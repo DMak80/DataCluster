@@ -1,0 +1,6 @@
+<Project Sdk="Microsoft.NET.Sdk">
+    <ItemGroup>
+        <ProjectReference Include="..\DataCluster.Shared.Core\DataCluster.Shared.Core.csproj" />
+        <ProjectReference Include="..\DataCluster.Shared.Tls\DataCluster.Shared.Tls.csproj" />
+    </ItemGroup>
+</Project>

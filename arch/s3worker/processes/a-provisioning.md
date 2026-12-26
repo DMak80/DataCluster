@@ -5,7 +5,8 @@ Active-кластера. Родитель — [жизненный цикл кл�
 модель размещения — [размещение](../01-placement.md) §3–§4; секреты и PKI —
 [безопасность](../04-security.md) §1–§3; доводка mesh —
 [доводка mesh](../05-mesh-governance.md) и [G](g-mesh-governance.md);
-все состояния и переходы — [enums.md](enums.md).
+все состояния и переходы — [enums.md](enums.md);
+механизм клэймов на обычных ключах — [J](j-worker-leader-election.md).
 
 Транспорт домена — только секция `/api/s3worker/*` EtcdNode по mTLS с
 клиентским сертом CN `s3worker` (полный набор из пяти операций:
@@ -23,7 +24,8 @@ etcd-клиента у воркера нет: EtcdNode проверяет тол
 ## Фазы P0–P5 и переходы
 
 ```text
-P0 клэйм <C> (lease TTL 15 с) + journal(op=provision, phase=started) через
+P0 клэйм <C> на обычном ключе (TTL 15 с по since_unix через канал 3,
+   [J](j-worker-leader-election.md)) + journal(op=provision, phase=started) через
    /api/s3worker/settings + снапшот P12 «до» (чтение префиксов
    /s3/clusters/<C>/ и /s3worker/*/<C> через /api/s3worker/settings/read);
    перечитка config через /api/s3worker/settings/read: TO_REMOVE посреди
@@ -77,7 +79,8 @@ P5 put endpoints (строка "<dns-имя>:9000,<dns-имя>:9000,…"; 0 ин
    ключ НЕ пишется: endpoints существует ⟺ ≥1 инстанс) + config:
    запись канонического JSON без поля state через /api/s3worker/settings
    (сверка mod_revision прочитанного значения; проигрыш RMW → повтор тика);
-   снапшот P12 «после»; journal done; клэйм снимается явно (не ждём TTL)
+   снапшот P12 «после»; journal done; клэйм снимается явно через
+   POST /api/s3worker/settings/delete (не ждём TTL)
 ```
 
 ## Идемпотентность, отказы и диагностика
@@ -86,15 +89,17 @@ P5 put endpoints (строка "<dns-имя>:9000,<dns-имя>:9000,…"; 0 ин
   существует? запись portalloc уже закреплена? `state` уже снят?);
   journal-before-manipulations: запись фазы и смена `state` до docker-мутации.
 - Отказ между фазами — повтор тика по journal-фазе; все координационные значения,
-  клэймы (lease TTL 15 с), журнал и portalloc хранятся в etcd, поэтому
-  takeover после смены держателя клэйма продолжает с записанной фазы без
+  клэймы на обычных ключах (TTL 15 с по since_unix через канал 3,
+  [J](j-worker-leader-election.md)), журнал и portalloc хранятся в etcd, поэтому
+  takeover после истечения TTL продолжает с записанной фазы без
   двойного контроллера.
 - Waiting-фазы (`waiting-portalloc-lock`, `waiting-nodes`, `waiting-mesh`)
   помечают InProgress и не затирают маркер начатой мутации; отказы
   (`rejected`, `invalid-secrets`, `ensure-secrets`, `aborted-state-changed`)
   несут `last_error` без значений секретов.
 - Клэйм `<C>` жив на всём протяжении мутации, критические шаги — после живой
-  сверки клэйма; потеря lease прерывает исполняющийся тик.
+  сверки клэйма; потеря владения (истечение TTL по since_unix) прерывает
+  исполняющийся тик ([J](j-worker-leader-election.md)).
 - Переход в Active-ветку после `done` — [C](c-node-supervisor.md);
   последующее добавление инстанса — [D](d-add-node.md); ротация кредов —
   [H](h-credentials-rotator.md); полный демонтаж — [B](b-deprovisioning.md).

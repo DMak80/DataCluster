@@ -1,0 +1,71 @@
+# Task 4 — клиент канала 3, лидерство, пульс, hosted-сервис, health, метрики
+
+Рабочий контур: `/Users/demakaev/ZCodeProject/DataCluster/.worktrees/feat-s3worker-stage-8` (ветка `feat-s3worker-stage-8`).
+Полный вывод команд: `/tmp/datacluster-stage8-checks/`.
+
+## Чек-лист
+
+- [x] Обязательное прочтение: AGENTS.base.md, TASKS.md, TESTS.md, AGENTS.md worktree, spec.md, plan.md (§3.1, §4 Task 4, §5, §6), канон arch/
+- [x] Инвентаризация существующего кода (EtcdChannel3Client, S3WorkerEnv, Program, WorkerStartup, Result, Shared.Metrics) и тестов Tasks 2–3
+- [x] Красная фаза: 14 новых юнитов → CS0103 на SettingsClient, LeaderElection, HeartbeatLoop
+- [x] Минимальная реализация: SettingsClient, LeaderElection, HeartbeatLoop, WorkerLoopsHostedService, HealthState, WorkerMetrics
+- [x] Зелёная фаза: 28 тестов (14 Tasks 2–3 + 14 новых)
+- [x] Сборка solution и тесты отдельными командами, тесты `--no-build`
+- [x] Дополнительные проверки: `git diff --check`, запреты (Shared.Etcd/IEtcdGateway//v3/kv/), файлы ревью не создавать
+
+## Результаты по шагам
+
+### Прочтение и инвентаризация
+
+Прочитаны обязательные документы и существующий код Tasks 2–3: `S3WorkerEnv.cs`, `EtcdChannel3Client.cs`, `Program.cs`, `WorkerStartup.cs`, `AdminPanelCnMiddleware.cs`, `DataCluster.Shared.Core/Result.cs`, `src/DataCluster.Shared.Metrics/**`, `S3WorkerSettingsHandler.cs`, `S3WorkerHeartbeatHandler.cs`, `S3WorkerSettingsKeys.cs`, `EtcdNode.App/HealthState.cs`, `EtcdNode.App/Api/EtcdApiMetrics.cs`; канон `j-worker-leader-election.md`, `arch/s3-clusters/08-coordination.md`, `arch/etcdnode/12-worker-coordination.md`, `arch/etcdnode/07-api.md` §2, `arch/s3worker/07-api.md` §2, `arch/s3worker/08-operability.md`. Базовое состояние Tasks 2–3: 14 тестов (`Passed: 14`, `t3-fix-test.log`).
+
+### Красная фаза (Шаг 1)
+
+Созданы 3 файла тестов (5 `SettingsClientTests` + 4 `HeartbeatLoopTests` + 5 `LeaderElectionTests` = 14 `[Fact]`), `HttpMessageHandler`-фейки без сети, фиксированный `TimeProvider`.
+
+Команда (фон, task_id `bash-7de0f6138b9f4f34`, env-префикс с обходом NuGet через `/tmp/datacluster-stage8-checks/`):
+`DOTNET_CLI_UI_LANGUAGE=en NUGET_HTTP_CACHE_PATH=/tmp/datacluster-stage8-checks/nuget-http-cache NUGET_PLUGINS_CACHE_PATH=/tmp/datacluster-stage8-checks/nuget-plugins-cache NUGET_SCRATCH=/tmp/datacluster-stage8-checks/nuget-scratch dotnet build src/tests/DataCluster.S3Worker.UnitTests -c Release --nologo > /tmp/datacluster-stage8-checks/t4-red-build.log 2>&1; echo EXIT=$? >> /tmp/datacluster-stage8-checks/t4-red-build.log`
+
+Результат: `EXIT=1`, `0 Warning(s), 39 Error(s)`, **все 39 — `error CS0103`**: `SettingsClient` (18), `LeaderElection` (44 упоминания в строках), `HeartbeatLoop` (16); `/tmp/datacluster-stage8-checks/t4-red-counts.log`. Тесты не запускаются до зелёной сборки. Красная фаза подтверждена. (Первичная попытка `bash-699af805af154caf` дала 6 `CS0246` на `LeaderClaim` до привязки тел методов; тесты переписаны без явного имени этого типа, чтобы красная фаза дала ожидаемые `CS0103`.)
+
+### Минимальная реализация (Шаг 2)
+
+Созданы 6 файлов кода + 3 файла тестов (итого 9 файлов Task 4, §3.1 плана), `Program.cs` дополнен аддитивно:
+- `src/DataCluster.S3Worker.Core/SettingsClient.cs`: `SettingsItem`, `SettingsReadItem`, `IsDomainKey`/`IsDomainPrefix` (домены `/s3/clusters/`, `/s3worker/`, корень домена запрещён только для ключа записи), `WriteBatchAsync` (`{"items":[{"key","value_b64"}]}` → `{"written":int}`), `ReadAsync` (`{"prefixes":[...]}` → `{"items":[...]}`), `DeleteAsync` (`{"prefixes":[...]}` → `{"deleted":int}`); валидация всех ключей/префиксов до HTTP; 400/503/невалидный JSON → `Result.Failed` без тела ответа в ошибке; семантика значений не интерпретируется.
+- `src/DataCluster.S3Worker.Core/LeaderElection.cs`: `LeaderClaim`, `LeaderDecision` (`Unavailable`, `Acquired`, `Renewed`, `Holding`, `Lost`), `/s3worker/leader`, TTL 15 с по `since_unix` (`IsExpired` строго `now - since_unix > 15`), `ShouldClaim`, `TieBreakCompare` по `(since_unix, instance)` `Ordinal`, `EvaluateAsync` с повторной сверкой перед записью и подтверждением владения после записи; без lease и без `/etcd/leader`.
+- `src/DataCluster.S3Worker.App/HeartbeatLoop.cs`: `HeartbeatPayload`, `Build(instance, address, leaderClaim, TimeProvider)` (непустой `instance`, абсолютный `https`-URL с хостом, `unix > 0`, иначе `Result.Failed(new ArgumentException(...))`), `SendAsync` → `POST /api/s3worker/heartbeat`, `{"accepted":true}`, 400/503/невалидный JSON/`accepted:false` → `Result.Failed`.
+- `src/DataCluster.S3Worker.App/WorkerLoopsHostedService.cs`: `BackgroundService`, `PeriodicTimer(5 c, TimeProvider)`, discovery EtcdNode → `LeaderElection.EvaluateAsync` → `HeartbeatLoop.SendAsync` с `leader_claim = decision is Acquired or Renewed or Holding`; `CancellationToken` доходит до HTTP; обновляет `HealthState` и `WorkerMetrics`.
+- `src/DataCluster.S3Worker.App/HealthState.cs`: `/healthz` JSON `{"status":"OK"|"Degraded","sections":{"api-s3worker","mtls","leader","loops-alive"}}`; исключение пробы → `Degraded` (не 500).
+- `src/DataCluster.S3Worker.App/WorkerMetrics.cs`: `s3worker_up`, `s3worker_api_operations_total`, `s3worker_leader_transitions_total` в Prometheus-тексте `/metrics`, без секретов.
+- `src/DataCluster.S3Worker.App/Program.cs`: DI `S3WorkerOptions`, `channel3` (`HttpClient`), `HealthState`, `WorkerMetrics`, `TimeProvider.System`, `AddHostedService<WorkerLoopsHostedService>()`, открытые `/healthz` (JSON-снимок) и `/metrics` (текст счётчиков).
+
+### Зелёная фаза и проверки (Шаг 3)
+
+Сборка и тесты — ОТДЕЛЬНЫМИ командами, env-префикс при команде (обход NuGet через `/tmp/datacluster-stage8-checks/`, файлы репозитория не менялись):
+- `/tmp/datacluster-stage8-checks/t4-build.log` (фон, `bash-6db36228cce44ccf`): `EXIT=0`, `Build succeeded.`, `0 Warning(s), 0 Error(s)` (solution `src/DataCluster.slnx`).
+- `/tmp/datacluster-stage8-checks/t4-test.log` (фон, `bash-6f213c3aa2ac4ffa`): `EXIT=0`, `Passed! - Failed: 0, Passed: 28, Skipped: 0, Total: 28` (14 из Tasks 2–3 + 14 новых: 5 `SettingsClientTests`, 4 `HeartbeatLoopTests`, 5 `LeaderElectionTests`).
+- `/tmp/datacluster-stage8-checks/t4-checks.log` (фон, `bash-883d745af319457b`):
+  - `grep -n 'PutAsync\|TxnAsync\|IEtcdGateway\|Shared.Etcd\|/v3/kv/\|/etcd/leader' src/DataCluster.S3Worker.Core/*.cs src/DataCluster.S3Worker.App/*.cs` → пусто (`FORBIDDEN_EXIT=1`);
+  - буквальный grep плана с `GetAsync` → одна строка `EtcdChannel3Client.cs:52` (`GET /api/discovery/nodes`, разрешённая операция Task 3 по `arch/etcdnode/07-api.md` §1–§2; `DIRECT_EXIT=0`);
+  - `git diff --check` → пусто (`DIFF_CHECK_EXIT=0`);
+  - `git status --porcelain` → только файлы Tasks 1–4 + `stage-8/`; файлы ревью не создавались.
+
+При отладке тестов (`t4-test.log` первого прогона, 2 фейла `LeaderElectionTests`) причина была в тестовом фейке `LeaderStoreHandler`: пустой ответ отдавал `"[]"` вместо `{"items":[]}`, а при записи сравнивал `since_unix` вместо безусловной записи настроек; исправлены только тесты, продакшн-код не менялся. Диагностический тест удалён.
+
+## Правки по ревью Task 4 (N1–N4)
+
+- **N1 [Средняя]** `WorkerMetrics.cs`: `ApiOperation(bool ok)` учитывает исход и ведёт раздельные серии `s3worker_api_operations_total{result="ok"}` / `{result="error"}` (счётчики `ApiOperationsOkTotal`/`ApiOperationsErrorTotal`), `Render()` отдаёт обе серии; вызовы `WorkerLoopsHostedService` передают фактический исход discovery/evaluate/heartbeat.
+- **N2 [Низкая]** `LeaderElection.cs`: начальное чтение стало состоянием `CLAIM_READ` (`LeaderReadState` с `Claim`, `ModRevision`, `Version`); перед записью выполняется повторная сверка с явным сравнением двух прочитанных состояний — при изменении ключа запись не выполняется (`Lost`).
+- **N3 [Низкая]** `LeaderElection.cs`: `TieBreakCompare` применён в `ShouldClaim(instance, current, nowUnix, candidateSinceUnix)` (по `(since_unix, instance)` `Ordinal` при равенстве `since_unix`) и вызывается из `EvaluateAsync`; добавлены проверки в `ShouldClaim_AllowsAbsentExpiredAndSelf_WithOrdinalTieBreak` и `EvaluateAsync_LosesToFreshOtherClaimWithoutWriting` без изменения счётчика 14 тестов Task 4.
+- **N4 [NIT]** `Program.cs`: уточнён комментарий обработчика `/healthz` (непредвиденная ошибка снимка, а не сетевая проба) и текст детали `"snapshot failed"`.
+
+Зелёная фаза после правок (сборка и тесты ОТДЕЛЬНЫМИ командами, env-префикс с обходом NuGet через `/tmp/datacluster-stage8-checks/`):
+- `/tmp/datacluster-stage8-checks/t4-fix-build.log` (фон, `bash-b271ecb08bfc45e3`): `EXIT=0`, `Build succeeded.`, `0 Warning(s), 0 Error(s)` (solution).
+- `/tmp/datacluster-stage8-checks/t4-fix-test.log` (фон, `bash-6295829575ab417e`): `EXIT=0`, `Passed! - Failed: 0, Passed: 28, Skipped: 0, Total: 28` (14 Tasks 2–3 + 14 Task 4, счётчик сохранён).
+- `/tmp/datacluster-stage8-checks/t4-fix-checks.log` (фон, `bash-5ddefcf80bec40a1`): `git diff --check` → пусто (`DIFF_CHECK_EXIT=0`); `PutAsync|TxnAsync|IEtcdGateway|Shared.Etcd|/v3/kv/|/etcd/leader` → пусто (`FORBIDDEN_EXIT=1`); файлы ревью (`review.md`) не трогались.
+
+## Не проверено / осталось
+
+- Интеграционные сценарии в docker (живой mTLS-старт, 401/403/200, round-trip настроек и heartbeat, `/healthz` и `/metrics` на работающем контейнере) — Task 5; в этой задаче НЕ запускались.
+- Тяжёлые прогоны (`DataCluster.E2ePrepare`, 8 юнит-серий, 3 интеграционные серии, финальные гейты) — Task 6; в этой задаче НЕ запускались.
+- Прикладные операции S3-домена (этапы 9–11) не реализовывались.

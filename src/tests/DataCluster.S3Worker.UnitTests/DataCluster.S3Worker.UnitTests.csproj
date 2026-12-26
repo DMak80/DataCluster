@@ -1,0 +1,31 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+    <ItemGroup>
+        <Using Include="Xunit"/>
+        <Using Include="FluentAssertions"/>
+    </ItemGroup>
+
+    <ItemGroup>
+        <Compile Include="..\BranchImageTag.cs" Link="BranchImageTag.cs" />
+        <Compile Include="..\DataCluster.EtcdNode.IntegrationTests\Api\TestPki.cs" Link="Api\TestPki.cs" />
+        <PackageReference Include="coverlet.collector">
+            <PrivateAssets>all</PrivateAssets>
+            <IncludeAssets>runtime; build; native; contentfiles; analyzers; buildtransitive</IncludeAssets>
+        </PackageReference>
+        <PackageReference Include="FluentAssertions"/>
+        <PackageReference Include="Microsoft.NET.Test.Sdk"/>
+        <PackageReference Include="xunit.runner.visualstudio">
+            <PrivateAssets>all</PrivateAssets>
+            <IncludeAssets>runtime; build; native; contentfiles; analyzers; buildtransitive</IncludeAssets>
+        </PackageReference>
+        <PackageReference Include="xunit.v3"/>
+    </ItemGroup>
+
+    <ItemGroup>
+        <ProjectReference Include="..\..\DataCluster.S3Worker.Core\DataCluster.S3Worker.Core.csproj" />
+        <ProjectReference Include="..\..\DataCluster.S3Worker.App\DataCluster.S3Worker.App.csproj" />
+        <ProjectReference Include="..\..\DataCluster.Shared.Core\DataCluster.Shared.Core.csproj" />
+        <ProjectReference Include="..\..\DataCluster.Shared.Tls\DataCluster.Shared.Tls.csproj" />
+    </ItemGroup>
+
+</Project>
