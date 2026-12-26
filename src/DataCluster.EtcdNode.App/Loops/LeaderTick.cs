@@ -1,5 +1,6 @@
 using DataCluster.EtcdNode.Core.Etcd;
 using DataCluster.EtcdNode.Core.Membership;
+using DataCluster.EtcdNode.Core.Workers;
 using DataCluster.Shared.Core;
 using DataCluster.Shared.Etcd.Client;
 using Microsoft.Extensions.Logging;
@@ -25,6 +26,7 @@ internal sealed record LeaderTickPhases(
     Func<LeaderFacts, CancellationToken, Task<Result>> Password,
     Func<CancellationToken, Task<Result>> ApiTls,
     Func<CancellationToken, Task<Result>> Services,
+    Func<CancellationToken, Task<Result>> Workers,
     Func<CancellationToken, Task<Result>> Coordination);
 
 /// <summary>Исполнение лидерского тика под единым клеймом. ApiTls, Services и
@@ -32,11 +34,14 @@ internal sealed record LeaderTickPhases(
 /// работает один и тот же cancellation-гейт: упакованная в Result потеря
 /// отмены прерывает цепочку. Обычные отказы накапливаются; ApiTls/Services/
 /// Coordination вызываются даже после отказа наблюдения/membership.</summary>
-internal sealed class LeaderTick(LeaderTickPhases phases, ILogger<LeaderTick> logger)
+internal sealed class LeaderTick(LeaderTickPhases phases, ILogger<LeaderTick> logger,
+    WorkerReconcileBudget? budget = null,
+    Func<string?>? structuralOpProbe = null)
 {
     public async Task<Result> RunAsync(CancellationToken ct)
     {
         var errors = new List<Exception>();
+        budget?.Reset();
         Result<LeaderFacts>? facts = null;
 
         ThrowIfCancellation(ct);
@@ -59,6 +64,7 @@ internal sealed class LeaderTick(LeaderTickPhases phases, ILogger<LeaderTick> lo
                 "membership",
                 ct => phases.Membership(availableFacts.Value, ct),
                 ct, errors);
+            if (structuralOpProbe?.Invoke() is { } consumedType) budget?.TryConsume(consumedType);
             ThrowIfCancellation(ct);
             await RunPhaseAsync("supervisor", phases.Supervisor, ct, errors, availableFacts.Value);
             ThrowIfCancellation(ct);
@@ -75,6 +81,8 @@ internal sealed class LeaderTick(LeaderTickPhases phases, ILogger<LeaderTick> lo
         await RunPhaseAsync("api-tls", phases.ApiTls, ct, errors);
         ThrowIfCancellation(ct);
         await RunPhaseAsync("services", phases.Services, ct, errors);
+        ThrowIfCancellation(ct);
+        await RunPhaseAsync("workers", phases.Workers, ct, errors);
         ThrowIfCancellation(ct);
         await RunPhaseAsync("coordination", phases.Coordination, ct, errors);
         ThrowIfCancellation(ct);

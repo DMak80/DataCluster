@@ -184,6 +184,37 @@ public static class ApiModule
             return response;
         });
 
+        // PUT /api/admin-panel/workers/{type}/count — задать желаемое число
+        // воркеров типа (07-api.md §2, 00-etcd-contract.md §2/§6.2): 200 /
+        // 400 / 404 / 409 / 503; метрика admin-put-worker-count.
+        endpoints.MapPut("/api/admin-panel/workers/{type}/count", async (
+            string type, HttpContext context, CancellationToken ct) =>
+        {
+            // Резолв из RequestServices: вывод метаданных всех маршрутов ApiModule
+            // на .NET 11 не требует регистрации нового обработчика в чужих хостах.
+            var handler = context.RequestServices.GetRequiredService<WorkerCountHandler>();
+            var result = await handler.HandleAsync(type, context.Request.Body, ct);
+            var response = result.IsSuccess
+                ? Results.Ok(result.Value)
+                : result.Error switch
+                {
+                    WorkerCountValidationException => Results.Problem(
+                        statusCode: StatusCodes.Status400BadRequest,
+                        title: "Validation failed", detail: result.Error.Message),
+                    UnknownWorkerTypeException => Results.Problem(
+                        statusCode: StatusCodes.Status404NotFound,
+                        title: "Unknown worker type", detail: result.Error.Message),
+                    EtcdQuorumGuardException => Results.Problem(
+                        statusCode: StatusCodes.Status409Conflict,
+                        title: "Unsafe membership", detail: result.Error.Message),
+                    _ => Results.Problem(
+                        statusCode: StatusCodes.Status503ServiceUnavailable,
+                        title: "Etcd unavailable", detail: result.Error!.Message),
+                };
+            metrics.Track("admin-put-worker-count", GetStatusCode(response));
+            return response;
+        });
+
         // GET /api/admin-panel/workers/{type} — адреса, статусы и наблюдаемый
         // лидер типа (07-api.md §2, 12-worker-coordination.md §2–§3, J §3):
         // 200 / 404 (неизвестный тип) / 503 (отказ etcd); метрика admin-get-workers.

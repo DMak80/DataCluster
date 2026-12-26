@@ -408,6 +408,25 @@ public sealed class DockerEngine(HttpClient httpClient, string? hostAlias) : IDo
             }
         });
 
+    // POST /volumes/create с полным набором меток атрибуции
+    // (arch/etcdnode/11-workers.md §3); 409 «already exists» = успех (идемпотентность).
+    public async Task<Result> EnsureVolumeAsync(
+        string name, IReadOnlyDictionary<string, string> labels, CancellationToken ct)
+        => await Result.FromAsync(async () =>
+        {
+            try
+            {
+                var payload = new Dictionary<string, object?> { ["Name"] = name };
+                if (labels.Count > 0)
+                    payload["Labels"] = new Dictionary<string, string>(labels);
+                await SendAsync(HttpMethod.Post, "/volumes/create", payload, ct);
+            }
+            catch (DockerHttpException e) when (e.StatusCode == 409)
+            {
+                // volume с таким именем уже есть — идемпотентность
+            }
+        });
+
     // GET /volumes → имена по префиксу (локальная фильтрация StartsWith —
     // docker-фильтр name подстрочный; образец ListServicesAsync).
     public async Task<Result<IReadOnlyList<string>>> ListVolumesAsync(string namePrefix, CancellationToken ct)
@@ -1126,8 +1145,16 @@ public sealed class DockerEngine(HttpClient httpClient, string? hostAlias) : IDo
         }
         // label-пара (канон-суперсет): ключ — домен (datacluster/
         // kafkaworker/valkeyworker); неполная пара не пишется вовсе.
+        // Словарь spec.Labels дополняет legacy-пару (три канонические метки
+        // атрибуции; arch/etcdnode/11-workers.md §3).
+        var labels = new Dictionary<string, string>(StringComparer.Ordinal);
         if (spec.LabelKey is { Length: > 0 } labelKey && spec.Label is { Length: > 0 } label)
-            body["Labels"] = new Dictionary<string, string> { [labelKey] = label };
+            labels[labelKey] = label;
+        if (spec.Labels is { Count: > 0 } specLabels)
+            foreach (var (key, value) in specLabels)
+                labels[key] = value;
+        if (labels.Count > 0)
+            body["Labels"] = labels;
         return body;
     }
 
@@ -1172,9 +1199,17 @@ public sealed class DockerEngine(HttpClient httpClient, string? hostAlias) : IDo
             }).ToArray();
         }
 
-        // label-пара — та же семантика, что в BuildContainerBody.
+        // label-пара + словарь spec.Template.Labels — та же семантика,
+        // что в BuildContainerBody (три канонические метки атрибуции;
+        // arch/etcdnode/11-workers.md §3).
+        var containerLabels = new Dictionary<string, string>(StringComparer.Ordinal);
         if (spec.Template.LabelKey is { Length: > 0 } labelKey && spec.Template.Label is { Length: > 0 } label)
-            container["Labels"] = new Dictionary<string, string> { [labelKey] = label };
+            containerLabels[labelKey] = label;
+        if (spec.Template.Labels is { Count: > 0 } specLabels)
+            foreach (var (key, value) in specLabels)
+                containerLabels[key] = value;
+        if (containerLabels.Count > 0)
+            container["Labels"] = containerLabels;
 
         // N37: ExtraHosts шаблона переносятся в TaskTemplate.ContainerSpec.Hosts.
         if (spec.Template.ExtraHosts is { Count: > 0 } extraHosts)
@@ -1219,9 +1254,12 @@ public sealed class DockerEngine(HttpClient httpClient, string? hostAlias) : IDo
         // Top-level Labels сервиса: перечисление объектов кластера —
         // по префиксу + label; ListServiceRecordsAsync читает Spec.Labels —
         // сервисный уровень; ContainerSpec.Labels остаются для контейнеров тасков).
-        var serviceLabels = new Dictionary<string, string>();
+        var serviceLabels = new Dictionary<string, string>(StringComparer.Ordinal);
         if (spec.Template.LabelKey is { Length: > 0 } svcLabelKey && spec.Template.Label is { Length: > 0 } svcLabel)
             serviceLabels[svcLabelKey] = svcLabel;
+        if (spec.Template.Labels is { Count: > 0 } svcSpecLabels)
+            foreach (var (key, value) in svcSpecLabels)
+                serviceLabels[key] = value;
 
         return new Dictionary<string, object?>
         {

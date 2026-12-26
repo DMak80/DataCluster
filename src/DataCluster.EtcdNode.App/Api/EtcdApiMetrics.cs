@@ -10,6 +10,7 @@ public sealed class EtcdApiMetrics(Meter meter, string name = "etcdnode_api_oper
     private readonly Counter<long> _counter = meter.CreateCounter<long>(name);
 
     // operation ∈ put-etcd-config | get-config | admin-get-config | admin-put-config | admin-keys | admin-cluster-members | admin-cluster-alarms | admin-cluster-maintenance | admin-get-workers | password | discovery-nodes.
+    // операция этапа 3: admin-put-worker-count (PUT /api/admin-panel/workers/{type}/count).
     public void Track(string operation, int statusCode)
         => _counter.Add(1, new KeyValuePair<string, object?>("operation", operation),
             new KeyValuePair<string, object?>("code", statusCode.ToString(System.Globalization.CultureInfo.InvariantCulture)));

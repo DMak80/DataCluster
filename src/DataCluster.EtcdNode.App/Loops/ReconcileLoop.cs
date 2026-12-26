@@ -4,6 +4,7 @@ using DataCluster.EtcdNode.Core.Etcd;
 using DataCluster.EtcdNode.Core.Provisioning;
 using DataCluster.EtcdNode.Core.Provisioning.Processes;
 using DataCluster.EtcdNode.Core.Services;
+using DataCluster.EtcdNode.Core.Workers;
 using DataCluster.Shared.Core.HealthChecks;
 using DataCluster.Shared.Etcd.Client;
 
@@ -25,6 +26,8 @@ internal sealed class ReconcileLoop(
     ApiTlsProcess apiTls,
     ManagedServiceProcess services,
     WorkerCoordinationProcess coordination,
+    WorkerReconcileBudget budget,
+    WorkerReconcileProcess workers,
     DataCluster.Shared.Core.Hosting.ILoopProgress progress,
     ILoggerFactory loggerFactory,
     ILogger<ReconcileLoop> logger,
@@ -167,8 +170,11 @@ internal sealed class ReconcileLoop(
                     return tls.IsSuccess ? Result.Success() : Result.Failed(tls.Error!);
                 },
                 services.TickAsync,
+                workers.TickAsync,
                 coordination.TickAsync),
-            loggerFactory.CreateLogger<LeaderTick>());
+            loggerFactory.CreateLogger<LeaderTick>(),
+            budget: budget,
+            structuralOpProbe: () => membership.LastStructuralOp is not null ? "etcdnode" : null);
 
         return await tick.RunAsync(ct);
 

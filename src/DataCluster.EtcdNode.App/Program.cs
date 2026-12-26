@@ -4,6 +4,7 @@ using DataCluster.EtcdNode.App.Api;
 using DataCluster.EtcdNode.App.Api.Operations;
 using DataCluster.EtcdNode.App.HealthChecks;
 using DataCluster.EtcdNode.App.Loops;
+using DataCluster.EtcdNode.App.Workers;
 using DataCluster.EtcdNode.Core;
 using DataCluster.EtcdNode.Core.Api;
 using DataCluster.EtcdNode.Core.Docker.Drivers;
@@ -282,6 +283,30 @@ builder.Services.AddSingleton(sp => new WorkerCoordinationProcess(
 builder.Services.AddSingleton(sp => new AdminPanelWorkersHandler(
     sp.GetRequiredService<WorkerCoordinationStore>(),
     sp.GetRequiredService<EtcdNodeOptionsProvider>(),
+    sp.GetRequiredService<TimeProvider>()));
+builder.Services.AddSingleton<WorkerReconcileBudget>();
+builder.Services.AddSingleton(sp => new EtcdNodeWorkerImplementer(
+    sp.GetRequiredService<IEtcdGateway>(), localEndpoints,
+    sp.GetRequiredService<IManagedServiceDocker>(),
+    sp.GetRequiredService<MembershipProcess>(),
+    sp.GetRequiredService<WorkerReconcileBudget>(),
+    sp.GetRequiredService<WorkerCoordinationStore>(),
+    () => (sp.GetRequiredService<EtcdNodeOptionsProvider>().Current.Workers.ActiveSec,
+        sp.GetRequiredService<EtcdNodeOptionsProvider>().Current.Workers.UnreachableSec),
+    sp.GetRequiredService<TimeProvider>(),
+    sp.GetRequiredService<ILoggerFactory>().CreateLogger<EtcdNodeWorkerImplementer>()));
+builder.Services.AddSingleton<IReadOnlyDictionary<string, IWorkerImplementer>>(sp =>
+    new Dictionary<string, IWorkerImplementer>(StringComparer.Ordinal)
+    {
+        ["etcdnode"] = sp.GetRequiredService<EtcdNodeWorkerImplementer>()
+    });
+builder.Services.AddSingleton(sp => new WorkerReconcileProcess(
+    sp.GetRequiredService<IReadOnlyDictionary<string, IWorkerImplementer>>(),
+    sp.GetRequiredService<WorkerReconcileBudget>(),
+    sp.GetRequiredService<ILoggerFactory>().CreateLogger<WorkerReconcileProcess>()));
+builder.Services.AddSingleton(sp => new WorkerCountHandler(
+    sp.GetRequiredService<IEtcdGateway>(), localEndpoints,
+    sp.GetRequiredService<PutEtcdConfigHandler>(),
     sp.GetRequiredService<TimeProvider>()));
 builder.Services.AddSingleton<IContainerSelfStop>(sp => sp.GetRequiredService<IEtcdNodeDriver>());
 builder.Services.AddSingleton(sp => new NodeStopProcess(
