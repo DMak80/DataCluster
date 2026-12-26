@@ -460,3 +460,93 @@ TOTAL_STATUS_LINES= 27
 STATUS_GATE=OK
 EXIT=0
 ```
+
+## 10. Исправление дефекта discovery API-портов (финальный гейт Task 7)
+
+**Причина:** полная интеграционная серия на свежем образе из ветки `feat-s3worker-stage-4` дала `Failed: 2, Passed: 110, Skipped: 0`; оба фейла — в `WorkerServerCertLiveTests.PostPanelServerCertAsync` (`Expected ports to contain 3 item(s), but found 2`): хард-ассерт `ports.Should().HaveCount(3)` на однократный docker inspect по `env.ObjectPrefix` не устойчив, когда published host-порт 8080 у третьего узла ещё не появился.
+
+**Правка (только `PostPanelServerCertAsync` + локальные хелперы в `WorkerServerCertLiveTests.cs`):** убран хард-ассерт на 3 порта; в рамках существующего бюджета ретрая ≤30 с без фиксированного sleep каждый проход перечитывает docker-факт (`DiscoverApiPortsAsync`) и собирает фактически опубликованные host-порты для `ContainerPort == 8080`; требуется лишь непустой набор портов, затем POST ретраится по всем найденным портам до 200; 503 на не-лидере — штатный ответ, иные статусы и transitive сетевые ошибки не рвут цикл, а добавляются в журнал попыток; при исчерпании бюджета — informative failure с последними портами/статусами/телами через `SafeDetail` (PEM/закрытые ключи маскируются). Budgets, dynamic ports, own-only чистка и телеметрия сохранены; скипов нет.
+
+**Проверка:** `dotnet build src/DataCluster.slnx -c Release` → `Предупреждений: 0, Ошибок: 0`, `EXIT=0` (`t6-discovery-build.log`); `dotnet test ... --no-build --filter "FullyQualifiedName~WorkerServerCertEndpointTests|FullyQualifiedName~WorkerServerCertLiveTests"` → `Passed: 6, Failed: 0, Skipped: 0, Total: 6`, `EXIT=0` (`t6-discovery-test.log`, 8 с); `git diff --check` чист, `STATUS_GATE=OK` (полный `git status --porcelain`: только `WorkerServerCertLiveTests.cs` и `t6-integration.md` относительно текущего HEAD; `t6-discovery-gates.log`); own docker objects `0`, телеметрия своих GUID-контейнеров снята (`t6-daa00d7fb34c.*`, `t6-1d1d164f4562.*`), PEM в логах нет. Прочие файлы Task 6 не менялись.
+
+### Логи проверки discovery-исправления
+
+### `t6-discovery-build.log`
+
+```text
+  Определение проектов для восстановления...
+  Восстановлен /Users/demakaev/ZCodeProject/DataCluster/.worktrees/feat-s3worker-stage-4/src/DataCluster.Shared.Tls/DataCluster.Shared.Tls.csproj (за 4 мс).
+  Восстановлен /Users/demakaev/ZCodeProject/DataCluster/.worktrees/feat-s3worker-stage-4/src/DataCluster.AdminPanel.Api/DataCluster.AdminPanel.Api.csproj (за 21 мс).
+  Восстановлен /Users/demakaev/ZCodeProject/DataCluster/.worktrees/feat-s3worker-stage-4/src/DataCluster.StartupPanel.Api/DataCluster.StartupPanel.Api.csproj (за 22 мс).
+  Восстановлен /Users/demakaev/ZCodeProject/DataCluster/.worktrees/feat-s3worker-stage-4/src/DataCluster.AdminPanel.Core/DataCluster.AdminPanel.Core.csproj (за 9 мс).
+  Восстановлен /Users/demakaev/ZCodeProject/DataCluster/.worktrees/feat-s3worker-stage-4/src/DataCluster.Shared.Core/DataCluster.Shared.Core.csproj (за 24 мс).
+  Восстановлен /Users/demakaev/ZCodeProject/DataCluster/.worktrees/feat-s3worker-stage-4/src/DataCluster.Shared.Docker/DataCluster.Shared.Docker.csproj (за 24 мс).
+  Восстановлен /Users/demakaev/ZCodeProject/DataCluster/.worktrees/feat-s3worker-stage-4/src/DataCluster.Shared.Etcd/DataCluster.Shared.Etcd.csproj (за 30 мс).
+  Восстановлен /Users/demakaev/ZCodeProject/DataCluster/.worktrees/feat-s3worker-stage-4/src/DataCluster.StartupPanel.Core/DataCluster.StartupPanel.Core.csproj (за 23 мс).
+  Восстановлен /Users/demakaev/ZCodeProject/DataCluster/.worktrees/feat-s3worker-stage-4/src/DataCluster.Shared.Metrics/DataCluster.Shared.Metrics.csproj (за 18 мс).
+  Восстановлен /Users/demakaev/ZCodeProject/DataCluster/.worktrees/feat-s3worker-stage-4/src/DataCluster.AdminPanel.Etcd/DataCluster.AdminPanel.Etcd.csproj (за 30 мс).
+  Восстановлен /Users/demakaev/ZCodeProject/DataCluster/.worktrees/feat-s3worker-stage-4/src/DataCluster.EtcdNode.Core/DataCluster.EtcdNode.Core.csproj (за 30 мс).
+  Восстановлен /Users/demakaev/ZCodeProject/DataCluster/.worktrees/feat-s3worker-stage-4/src/DataCluster.EtcdNode.App/DataCluster.EtcdNode.App.csproj (за 32 мс).
+  Проектов обновлено для восстановления: 10 из 22.
+  DataCluster.E2ePrepare -> /Users/demakaev/ZCodeProject/DataCluster/.worktrees/feat-s3worker-stage-4/src/tests/DataCluster.E2ePrepare/bin/Release/net11.0/DataCluster.E2ePrepare.dll
+  DataCluster.Shared.Tls -> /Users/demakaev/ZCodeProject/DataCluster/.worktrees/feat-s3worker-stage-4/src/DataCluster.Shared.Tls/bin/Release/net11.0/DataCluster.Shared.Tls.dll
+  DataCluster.Shared.Metrics -> /Users/demakaev/ZCodeProject/DataCluster/.worktrees/feat-s3worker-stage-4/src/DataCluster.Shared.Metrics/bin/Release/net11.0/DataCluster.Shared.Metrics.dll
+  DataCluster.Shared.Core -> /Users/demakaev/ZCodeProject/DataCluster/.worktrees/feat-s3worker-stage-4/src/DataCluster.Shared.Core/bin/Release/net11.0/DataCluster.Shared.Core.dll
+  DataCluster.Shared.Core.UnitTests -> /Users/demakaev/ZCodeProject/DataCluster/.worktrees/feat-s3worker-stage-4/src/tests/DataCluster.Shared.Core.UnitTests/bin/Release/net11.0/DataCluster.Shared.Core.UnitTests.dll
+  DataCluster.AdminPanel.Core -> /Users/demakaev/ZCodeProject/DataCluster/.worktrees/feat-s3worker-stage-4/src/DataCluster.AdminPanel.Core/bin/Release/net11.0/DataCluster.AdminPanel.Core.dll
+  DataCluster.Shared.Docker -> /Users/demakaev/ZCodeProject/DataCluster/.worktrees/feat-s3worker-stage-4/src/DataCluster.Shared.Docker/bin/Release/net11.0/DataCluster.Shared.Docker.dll
+  DataCluster.Shared.Etcd -> /Users/demakaev/ZCodeProject/DataCluster/.worktrees/feat-s3worker-stage-4/src/DataCluster.Shared.Etcd/bin/Release/net11.0/DataCluster.Shared.Etcd.dll
+  DataCluster.Shared.Metrics.UnitTests -> /Users/demakaev/ZCodeProject/DataCluster/.worktrees/feat-s3worker-stage-4/src/tests/DataCluster.Shared.Metrics.UnitTests/bin/Release/net11.0/DataCluster.Shared.Metrics.UnitTests.dll
+  DataCluster.AdminPanel.Etcd -> /Users/demakaev/ZCodeProject/DataCluster/.worktrees/feat-s3worker-stage-4/src/DataCluster.AdminPanel.Etcd/bin/Release/net11.0/DataCluster.AdminPanel.Etcd.dll
+  DataCluster.Shared.Docker.UnitTests -> /Users/demakaev/ZCodeProject/DataCluster/.worktrees/feat-s3worker-stage-4/src/tests/DataCluster.Shared.Docker.UnitTests/bin/Release/net11.0/DataCluster.Shared.Docker.UnitTests.dll
+  DataCluster.StartupPanel.Core -> /Users/demakaev/ZCodeProject/DataCluster/.worktrees/feat-s3worker-stage-4/src/DataCluster.StartupPanel.Core/bin/Release/net11.0/DataCluster.StartupPanel.Core.dll
+  DataCluster.Shared.Etcd.UnitTests -> /Users/demakaev/ZCodeProject/DataCluster/.worktrees/feat-s3worker-stage-4/src/tests/DataCluster.Shared.Etcd.UnitTests/bin/Release/net11.0/DataCluster.Shared.Etcd.UnitTests.dll
+  DataCluster.EtcdNode.Core -> /Users/demakaev/ZCodeProject/DataCluster/.worktrees/feat-s3worker-stage-4/src/DataCluster.EtcdNode.Core/bin/Release/net11.0/DataCluster.EtcdNode.Core.dll
+  DataCluster.AdminPanel.Api -> /Users/demakaev/ZCodeProject/DataCluster/.worktrees/feat-s3worker-stage-4/src/DataCluster.AdminPanel.Api/bin/Release/net11.0/DataCluster.AdminPanel.Api.dll
+  DataCluster.AdminPanel.IntegrationTests -> /Users/demakaev/ZCodeProject/DataCluster/.worktrees/feat-s3worker-stage-4/src/tests/DataCluster.AdminPanel.IntegrationTests/bin/Release/net11.0/DataCluster.AdminPanel.IntegrationTests.dll
+  DataCluster.AdminPanel.UnitTests -> /Users/demakaev/ZCodeProject/DataCluster/.worktrees/feat-s3worker-stage-4/src/tests/DataCluster.AdminPanel.UnitTests/bin/Release/net11.0/DataCluster.AdminPanel.UnitTests.dll
+  DataCluster.EtcdNode.App -> /Users/demakaev/ZCodeProject/DataCluster/.worktrees/feat-s3worker-stage-4/src/DataCluster.EtcdNode.App/bin/Release/net11.0/DataCluster.EtcdNode.App.dll
+  DataCluster.StartupPanel.Api -> /Users/demakaev/ZCodeProject/DataCluster/.worktrees/feat-s3worker-stage-4/src/DataCluster.StartupPanel.Api/bin/Release/net11.0/DataCluster.StartupPanel.Api.dll
+  DataCluster.EtcdNode.UnitTests -> /Users/demakaev/ZCodeProject/DataCluster/.worktrees/feat-s3worker-stage-4/src/tests/DataCluster.EtcdNode.UnitTests/bin/Release/net11.0/DataCluster.EtcdNode.UnitTests.dll
+  DataCluster.StartupPanel.UnitTests -> /Users/demakaev/ZCodeProject/DataCluster/.worktrees/feat-s3worker-stage-4/src/tests/DataCluster.StartupPanel.UnitTests/bin/Release/net11.0/DataCluster.StartupPanel.UnitTests.dll
+  DataCluster.EtcdNode.IntegrationTests -> /Users/demakaev/ZCodeProject/DataCluster/.worktrees/feat-s3worker-stage-4/src/tests/DataCluster.EtcdNode.IntegrationTests/bin/Release/net11.0/DataCluster.EtcdNode.IntegrationTests.dll
+
+Сборка успешно завершена.
+    Предупреждений: 0
+    Ошибок: 0
+
+Прошло времени 00:00:03.90
+EXIT=0
+```
+
+### `t6-discovery-test.log`
+
+```text
+Тестовый запуск для /Users/demakaev/ZCodeProject/DataCluster/.worktrees/feat-s3worker-stage-4/src/tests/DataCluster.EtcdNode.IntegrationTests/bin/Release/net11.0/DataCluster.EtcdNode.IntegrationTests.dll (.NETCoreApp,Version=v11.0)
+A total of 1 test files matched the specified pattern.
+
+Passed!  - Failed:     0, Passed:     6, Skipped:     0, Total:     6, Duration: 8 s - DataCluster.EtcdNode.IntegrationTests.dll (net11.0)
+EXIT=0
+```
+
+### `t6-discovery-gates.log`
+
+```text
+=== git diff --check ===
+GIT_DIFF_CHECK_EXIT=0
+=== skip check ===
+EMPTY
+=== P/Invoke check ===
+EMPTY
+=== PEM in t6 logs ===
+EMPTY
+=== own docker objects ===
+containers=       0 volumes=       0 networks=       0 stray_s3worker=       0
+=== full status gate ===
+=== full git status --porcelain ===
+ M docs/superpowers/2026-12-20-datacluster-s3worker/stage-4/t6-integration.md
+ M src/tests/DataCluster.EtcdNode.IntegrationTests/Services/WorkerServerCertLiveTests.cs
+TOTAL_STATUS_LINES= 2
+STATUS_GATE=OK
+EXIT=0
+```

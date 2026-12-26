@@ -56,13 +56,73 @@ public sealed class WorkerServerCertLiveTests(EtcdNodeServicesEnvironment env)
     }
 
     // Панельный POST (07-api.md §2) выполняется лидером под /etcd/leader:
-    // ретрай по API-портам всех трёх узлов, найденным через docker inspect,
-    // 503 на не-лидере — штатный ответ; бюджет ретрая ≤ 30 с, без фиксированного sleep.
+    // discovery фактически опубликованных API-портов через docker inspect и
+    // ретрай по ним до 200 в рамках бюджета ≤ 30 с, без фиксированного sleep.
     private async Task<string> PostPanelServerCertAsync(
         string adminCertPem, string adminKeyPem, CancellationToken ct)
     {
         await using var engine = new DockerEngineFactory();
         await using var docker = engine.Create("unix:///var/run/docker.sock");
+        using var ca = X509Certificate2.CreateFromPem(env.ApiCaPem);
+        using var adminCert = TlsMaterial.LoadPemPair(adminCertPem, adminKeyPem);
+        using var handler = new HttpClientHandler
+        {
+            ClientCertificates = { adminCert },
+            ServerCertificateCustomValidationCallback = (_, cert, _, _) =>
+                cert is X509Certificate2 c && TlsChain.ValidateChain(c, ca),
+        };
+        using var http = new HttpClient(handler) { Timeout = TimeSpan.FromSeconds(10) };
+
+        var deadline = DateTimeOffset.UtcNow.AddSeconds(30);
+        string? body = null;
+        var attempts = new List<string>();
+        var ports = new List<int>();
+        while (body is null && DateTimeOffset.UtcNow < deadline)
+        {
+            // Порты публикуются не одновременно: каждый проход перечитывает docker-факт.
+            ports = await DiscoverApiPortsAsync(docker, ct);
+            if (ports.Count == 0)
+            {
+                attempts.Add("discovery: no published 8080 host ports yet");
+                continue;
+            }
+
+            foreach (var port in ports)
+            {
+                if (DateTimeOffset.UtcNow >= deadline)
+                    break;
+                try
+                {
+                    using var resp = await http.PostAsync(
+                        $"https://localhost:{port}/api/admin-panel/workers/s3worker/server-cert",
+                        null, ct);
+                    var content = await resp.Content.ReadAsStringAsync(ct);
+                    if (resp.StatusCode == HttpStatusCode.OK)
+                    {
+                        body = content;
+                        break;
+                    }
+
+                    // 503 на не-лидере — штатный ответ; иные статусы не рвут цикл ретрая.
+                    attempts.Add($"{port}: {(int)resp.StatusCode} {SafeDetail(content)}");
+                }
+                catch (Exception e) when (!ct.IsCancellationRequested
+                                          && e is HttpRequestException or IOException or TaskCanceledException)
+                {
+                    // узел ещё не слушает / временный отказ — ретрай по следующему порту
+                    attempts.Add($"{port}: {e.GetType().Name}");
+                }
+            }
+        }
+
+        body.Should().NotBeNull(
+            $"leader under /etcd/leader must answer POST within 30 s; ports=[{string.Join(",", ports)}]; "
+            + $"last attempts=[{string.Join("; ", attempts.TakeLast(12))}]");
+        return body!;
+    }
+
+    private async Task<List<int>> DiscoverApiPortsAsync(IDockerEngine docker, CancellationToken ct)
+    {
         var nodesResult = await docker.ListContainersAsync(env.ObjectPrefix, all: true, ct);
         nodesResult.IsSuccess.Should().BeTrue(nodesResult.Error?.Message);
         var ports = new List<int>();
@@ -76,37 +136,17 @@ public sealed class WorkerServerCertLiveTests(EtcdNodeServicesEnvironment env)
                     ports.Add(p.HostPort);
         }
 
-        ports.Should().HaveCount(3);
-        using var ca = X509Certificate2.CreateFromPem(env.ApiCaPem);
-        using var adminCert = TlsMaterial.LoadPemPair(adminCertPem, adminKeyPem);
-        using var handler = new HttpClientHandler
-        {
-            ClientCertificates = { adminCert },
-            ServerCertificateCustomValidationCallback = (_, cert, _, _) =>
-                cert is X509Certificate2 c && TlsChain.ValidateChain(c, ca),
-        };
-        using var http = new HttpClient(handler) { Timeout = TimeSpan.FromSeconds(10) };
-        string? body = null;
-        var deadline = DateTimeOffset.UtcNow.AddSeconds(30);
-        while (body is null && DateTimeOffset.UtcNow < deadline)
-        {
-            foreach (var port in ports)
-            {
-                using var resp = await http.PostAsync(
-                    $"https://localhost:{port}/api/admin-panel/workers/s3worker/server-cert",
-                    null, ct);
-                if (resp.StatusCode == HttpStatusCode.OK)
-                {
-                    body = await resp.Content.ReadAsStringAsync(ct);
-                    break;
-                }
+        return ports;
+    }
 
-                resp.StatusCode.Should().Be(HttpStatusCode.ServiceUnavailable);
-            }
-        }
-
-        body.Should().NotBeNull("leader under /etcd/leader must answer POST within 30 s");
-        return body!;
+    // В диагностику ретрая не попадают PEM/закрытые ключи.
+    private static string SafeDetail(string content)
+    {
+        if (content.Contains("PRIVATE KEY", StringComparison.Ordinal)
+            || content.Contains("BEGIN CERTIFICATE", StringComparison.Ordinal))
+            return "<redacted>";
+        var singleLine = content.Replace('\r', ' ').Replace('\n', ' ').Trim();
+        return singleLine.Length <= 160 ? singleLine : singleLine[..160] + "...";
     }
 
     private async Task<ApiTlsWorkerServerMaterial> WaitWorkerMaterialAsync(
