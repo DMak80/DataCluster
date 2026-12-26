@@ -320,7 +320,7 @@ internal sealed class SingleActionEtcdNodeDriver : IEtcdNodeDriver
     public Task<Result<EtcdNodeInspection?>> InspectNodeAsync(string nodeName, CancellationToken ct)
         => Task.FromResult(Result<EtcdNodeInspection?>.Success(new EtcdNodeInspection("local", Running: true)));
 
-    public Task<Result<IReadOnlyList<string>>> ListNodeObjectsAsync(CancellationToken ct)
+    public Task<Result<IReadOnlyList<string>>> ListNodeObjectsAsync(ushort installationId, CancellationToken ct)
         => Task.FromResult(Result<IReadOnlyList<string>>.Success((IReadOnlyList<string>)[]));
 
     public Task<Result<IReadOnlyList<string>>> ListRunningNodeIdsAsync(CancellationToken ct)
