@@ -78,7 +78,9 @@ seed не выводится.
 - **Декларация входных точек `adminpanel`** пишется при выполнении условия
   вывода до `TRANSFERRING_LEADER`/`REMOVING_SELF` (§2,
   [00-etcd-contract.md](../00-etcd-contract.md) §6.1); `e-services` применяет
-  изменение env по правилу `DRIFTED` ([e-services.md](e-services.md) §4–§5).
+  env первым созданием контейнера после появления ключей (`ABSENT` →
+  `CreateStart`, [e-services.md](e-services.md) §3–§4), а последующее
+  изменение — по правилу `DRIFTED` ([e-services.md](e-services.md) §4–§5).
 - `member remove` идемпотентен: член уже выведен (нет в member list) —
   немедленный переход к останову (`STOPPING`).
 - Неудача move-leader etcd не выводит seed: состояние остаётся

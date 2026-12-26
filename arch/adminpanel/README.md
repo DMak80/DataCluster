@@ -12,9 +12,12 @@ auth, HTTPS, mTLS), [02-etcd-contract.md](02-etcd-contract.md) (ключи,
 **AdminPanel** — панель администрирования etcd-контура установки: не читает
 etcd напрямую: данные — через API EtcdNode (ключи, кластерные метаданные,
 discovery), декларация состава — через `PUT /api/admin-panel/config`;
-останов узла — операция EtcdNode. Контейнер `adminpanel` — управляемый
+останов узла — операция EtcdNode. Контейнер `adminpanel-<i>` — управляемый
 сервис EtcdNode по декларации
 `/settings/services/adminpanel`, а не отдельный compose-стек.
+Runtime-имя контейнера, hostname и network-alias — `adminpanel-<i>`
+(тип сервиса `adminpanel`, `<i>` — идентификатор установки; канон
+[../etcdnode/README.md](../etcdnode/README.md)).
 
 ## 2. Состав
 

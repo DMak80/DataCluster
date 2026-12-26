@@ -16,7 +16,7 @@ endpoints — [02-api.md](02-api.md); модуль — [01-module.md](01-module.
 |---|---|---|---|
 | `Idle` | старт панели; после зачистки упавшего/завершённого прогона при новом `POST /api/start` | кнопка «Старт» активна, шаги `Pending` | `POST /api/start` → `Running` |
 | `Running` | прогон принят оркестратором (параметры валидны, второго прогона нет) | шаги обновляются online, «Старт» неактивен (409) | все 13 шагов `Ok` → `Completed`; ошибка шага → `Failed` |
-| `Completed` | шаг `verify` закрыт: сеть есть, ровно N работающих `etcd-node-*`, seed отсутствует, `adminpanel` Running и docker-health `healthy` | все шаги зелёные; сообщение шага `already-running` — «—» | новый `POST /api/start` → `Running` (шаг `already-running` сообщит «уже запущено») |
+| `Completed` | шаг `verify` закрыт: сеть есть, ровно N работающих `etcd-node-*`, seed отсутствует, `adminpanel-<i>` Running и docker-health `healthy` | все шаги зелёные; сообщение шага `already-running` — «—»; ссылка входа в админ-панель `https://127.0.0.1:7080` при `contourAlive=true` ([02-api.md](02-api.md) §3, §4) | новый `POST /api/start` → `Running` (шаг `already-running` сообщит «уже запущено») |
 | `Failed` | любой шаг вернул ошибку (docker-факт недостижим в свой дедлайн или операция failed) | шаг `Failed` с текстом ошибки в `detail`, остальные — как есть | обычная штатная зачистка (§4); исключение — неудача ремонта панели в шаге `already-running`: зачистки нет |
 
 ## 2. Состояния шага (`steps[*].state`)
@@ -41,10 +41,10 @@ endpoints — [02-api.md](02-api.md); модуль — [01-module.md](01-module.
 | 7 | `etcd-password` | вызов `POST /api/etcd/password` к API seed по `https://host.docker.internal:<host-port>/api/etcd/password` через хост-шлюз ([05-deployment.md](05-deployment.md) §2) с бутстрап-клиентским сертом CN `seed`, подписанным временным CA (клиентская сторона mTLS; правила приёма — [../etcdnode/09-api-sections.md](../etcdnode/09-api-sections.md) §4); серверный серт seed проверяется бутстрап-клиентом по CA контура из install-пакета (не по временному CA, системное доверие не используется), имя — `host.docker.internal`; тело и коды — [../etcdnode/07-api.md](../etcdnode/07-api.md) §2; повторный вызов при том же прогоне не требуется: 200 идемпотентен ([../etcdnode/10-etcd-auth.md](../etcdnode/10-etcd-auth.md) §5); дедлайн `nodeBootSec`, опрос `scanIntervalSec`: 200 → `Ok`; 400/409 и любой иной не-200 HTTP-ответ → `Failed` сразу; сетевые/TLS-ошибки без HTTP-ответа и отсутствие фактической loopback-привязки порта в inspect — повтор до дедлайна, исчерпание → `Failed`; `detail` БЕЗ пароля и PEM | HTTP 200 на вызов |
 | 8 | `etcd-init` | ожидание: bootstrap seed'а дошёл до доводки состава | появился первый РАБОТАЮЩИЙ managed-контейнер `etcd-node-*` (bootstrap-запись сделана, лидер доводит состав); дедлайн `nodeBootSec`, опрос `scanIntervalSec` |
 | 9 | `managed-nodes` | ожидание | все N контейнеров с префиксом `etcd-node-` Running (формат managed-имени — [../etcdnode/04-placement.md](../etcdnode/04-placement.md) §2.1); дедлайн `nodeBootSec`, опрос `scanIntervalSec` |
-| 10 | `panel-ready` | ожидание управляемой панели | контейнер `adminpanel` Running И docker-health `healthy`; дедлайн `nodeBootSec`, опрос `scanIntervalSec` |
+| 10 | `panel-ready` | ожидание управляемой панели | контейнер `adminpanel-<i>` Running И docker-health `healthy`; дедлайн `nodeBootSec`, опрос `scanIntervalSec` |
 | 11 | `seed-exit` | ожидание штатного self-stop seed'а (самовывод seed'а — «вывод и удаление seed» в родительском [README.md](README.md) §1); после остановки контейнера docker порт бутстрап-публикации не транслирует — публикация снимается вместе с остановкой (§3, абзац о публикации) | контейнер `etcd-seed` Exited; дедлайн `nodeBootSec`, опрос `scanIntervalSec` |
 | 12 | `seed-remove` | удаление остановленного контейнера `etcd-seed` и его временных томов | контейнера нет (404 = успех), тома seed'а удалены |
-| 13 | `verify` | финальная проверка | сеть существует, ровно N работающих `etcd-node-*`, `etcd-seed` отсутствует, `adminpanel` Running и docker-health `healthy` |
+| 13 | `verify` | финальная проверка (с ожиданием docker-факта в дедлайне `nodeBootSec`, опрос `scanIntervalSec`: пересоздание `adminpanel-<i>` после `panel-ready` исключено гейтом готовности декларации в e-services, но ожидание сохраняет устойчивость к временному `health: starting`) | сеть существует, ровно N работающих `etcd-node-*`, `etcd-seed` отсутствует, `adminpanel-<i>` Running и docker-health `healthy`; дедлайн `nodeBootSec`, опрос `scanIntervalSec` |
 
 Публикация API seed на host loopback вводится при создании контейнера
 (`seed-create`) и активна на время всего сид-процесса — бутстрап auth и
@@ -93,7 +93,7 @@ CA и держит её в памяти до своей остановки. Пр
 - (а) предикат истинен → `Ok` с `detail` «Контур уже запущен», прогон сразу
   `Completed`, шаги 3–13 не исполняются;
 - (б) managed-узлы работают, но панели нет, она не Running или docker-health
-  не `healthy` → ремонт: ensure контейнера `adminpanel` канонической спекой
+  не `healthy` → ремонт: ensure контейнера `adminpanel-<i>` канонической спекой
   сервиса ([../etcdnode/00-etcd-contract.md](../etcdnode/00-etcd-contract.md)
   §6.1; есть — `start`, нет — `create`, 409 имени = успех; конкуренция с
   лидером EtcdNode безопасна), затем ожидание docker-health `healthy` в
@@ -117,7 +117,7 @@ CA и держит её в памяти до своей остановки. Пр
 прогоном, КРОМЕ неудачи ремонта панели в шаге `already-running` — в этом
 случае зачистки нет, потому что живой контур не уничтожается:
 
-1. контейнеры `etcd-seed`, `etcd-node-*` и `adminpanel` (remove force;
+1. контейнеры `etcd-seed`, `etcd-node-*` и `adminpanel-<i>` (remove force;
    404 = успех);
 2. тома managed-узлов по префиксу `etcd-node-*` с содержимым `-data`/
    `-snapshots` и временные тома seed'а (404 = успех);
@@ -128,7 +128,7 @@ CA и держит её в памяти до своей остановки. Пр
 упавшего шага). Повторный «Старт» возможен: шаг `cleanup-repeat` идемпотентно
 удаляет остатки, если что-то уцелело. Панель трогает только свои точные
 префиксы (`etcd-seed`, `etcd-node-*`, тома managed-узлов по префиксу
-`etcd-node-*` с `-data`/`-snapshots`, тома seed'а, `adminpanel`, сеть из формы)
+`etcd-node-*` с `-data`/`-snapshots`, тома seed'а, `adminpanel-<i>`, сеть из формы)
 — чужие объекты docker не затрагиваются; формат managed-имени —
 [../etcdnode/04-placement.md](../etcdnode/04-placement.md) §2.1.
 
@@ -148,3 +148,33 @@ CA и держит её в памяти до своей остановки. Пр
   нет.
 - Compose панели — БЕЗ `restart`-политики ([05-deployment.md](05-deployment.md)):
   иначе self-stop бессмыслен.
+
+## 6. Живой статус контура и ссылка входа
+
+При завершении прогона (`Completed`, включая ветвь «уже запущено») панель
+фиксирует идентификатор установки `<i>` из имени работающего managed-узла
+`etcd-node-<i>-<n>` (грамматика `^etcd-node-([0-9a-f]{4})-([0-9a-f]{16})$` —
+[../etcdnode/04-placement.md](../etcdnode/04-placement.md) §2.1), а также
+сеть и параметры docker-подключения этого прогона. `<i>` генерируется seed'ом
+один раз на кластер; для любого другого контура он иной, поэтому совпадение
+идентификатора во **втором** сегменте имени однозначно атрибутирует узел этому
+контуру.
+
+`GET /api/state` при каждом запросе проверяет живой docker-факт по зафиксированным
+сети и подключению: листинг РАБОТАЮЩИХ контейнеров с префиксом
+`etcd-node-<i>-`, точное совпадение имени с грамматикой и принадлежность
+контейнера сети контура. Наличие такого контейнера даёт `contourAlive=true`;
+иначе (в т.ч. контур остановлен извне или docker недоступен) `contourAlive=false`.
+`run` остаётся `Completed` — это история последнего прогона, а не текущее
+состояние контура.
+
+UI непрерывно поллит `GET /api/state` (каждые 2 с) и показывает сообщение
+«Контур запущен» и ссылку `https://127.0.0.1:7080` только при
+`run=Completed && contourAlive=true`. Как только контейнер с идентификатором
+`<i>` исчезает, ссылка скрывается и показывается «Контур не запущен» —
+без перезагрузки страницы и перезапуска панели.
+
+Идентификатор `<i>` в имени `adminpanel-<i>` берётся из тех же работающих
+managed-узлов `etcd-node-<i>-<n>` (§6) и совпадает с идентификатором, который
+EtcdNode подставляет при создании сервисов
+(канон EtcdNode — [../etcdnode/04-placement.md](../etcdnode/04-placement.md) §2.1).

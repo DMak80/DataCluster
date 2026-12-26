@@ -24,12 +24,19 @@ public sealed class ManagedServiceProcess(
     Func<string> dockerMode,
     IEtcdGateway etcd,
     string[] endpoints,
-    ILogger<ManagedServiceProcess> logger)
+    ILogger<ManagedServiceProcess> logger,
+    Func<ushort?> installationId)
 {
     private readonly ServiceClientEnvReader _clientEnv = new(etcd, endpoints, logger);
 
     public async Task<Result> TickAsync(CancellationToken ct)
     {
+        if (installationId() is not { } installation)
+        {
+            logger.LogWarning("e-services failed: installationId is not configured");
+            return Result.Failed(new InvalidOperationException("installationId is not configured"));
+        }
+
         var mode = dockerMode();
         if (!string.Equals(mode, "Plain", StringComparison.Ordinal))
         {
@@ -51,7 +58,8 @@ public sealed class ManagedServiceProcess(
         {
             try
             {
-                failed |= !await ProcessServiceAsync(declaration, networkName, ct);
+                var runtimeName = ContourServiceName.For(declaration.Name, installation);
+                failed |= !await ProcessServiceAsync(declaration, runtimeName, networkName, ct);
             }
             catch (OperationCanceledException)
             {
@@ -69,9 +77,21 @@ public sealed class ManagedServiceProcess(
     }
 
     private async Task<bool> ProcessServiceAsync(
-        ServiceDeclaration declaration, string networkName, CancellationToken ct)
+        ServiceDeclaration declaration, string runtimeName, string networkName, CancellationToken ct)
     {
-        var inspect = await docker.InspectContainerAsync(declaration.Name, ct);
+        // Seed объявляет базовые ключи adminpanel на bootstrap, но эндпоинты
+        // API становятся известны только после доводки состава (00-etcd-contract.md §6.1).
+        // До этого контейнер не создаётся — иначе он сразу пересоздался бы по дрифту env.
+        if (string.Equals(declaration.Name, ServiceClientEnv.AdminPanelName, StringComparison.Ordinal)
+            && !declaration.Env.Keys.Any(k =>
+                k.StartsWith("ADMINPANEL_API__ENDPOINTS__", StringComparison.Ordinal)))
+        {
+            logger.LogInformation(
+                "service={Name} state=WAITING_CONFIG reason=endpoints-not-declared", declaration.Name);
+            return true;
+        }
+
+        var inspect = await docker.InspectContainerAsync(runtimeName, ct);
         DockerContainerInspect? actual;
         if (!inspect.IsSuccess)
         {
@@ -111,25 +131,25 @@ public sealed class ManagedServiceProcess(
             case ServiceAction.None:
                 return true;
             case ServiceAction.Start:
-                return await ApplyAsync(declaration, "start", ct, async _ => await docker.StartContainerAsync(declaration.Name, ct));
+                return await ApplyAsync(declaration, "start", ct, async _ => await docker.StartContainerAsync(runtimeName, ct));
             case ServiceAction.CreateStart:
                 return await ApplyAsync(declaration, "create", ct, async _ =>
                 {
-                    var created = await docker.CreateContainerAsync(Spec(declaration, networkName, injectedEnv), declaration.Name, ct);
+                    var created = await docker.CreateContainerAsync(Spec(declaration, runtimeName, networkName, injectedEnv), runtimeName, ct);
                     if (!created.IsSuccess)
                         return created;
-                    return await docker.StartContainerAsync(declaration.Name, ct);
+                    return await docker.StartContainerAsync(runtimeName, ct);
                 });
             case ServiceAction.Replace:
                 return await ApplyAsync(declaration, "replace", ct, async _ =>
                 {
-                    var removed = await docker.RemoveContainerAsync(declaration.Name, force: true, ct);
+                    var removed = await docker.RemoveContainerAsync(runtimeName, force: true, ct);
                     if (!removed.IsSuccess)
                         return removed;
-                    var created = await docker.CreateContainerAsync(Spec(declaration, networkName, injectedEnv), declaration.Name, ct);
+                    var created = await docker.CreateContainerAsync(Spec(declaration, runtimeName, networkName, injectedEnv), runtimeName, ct);
                     if (!created.IsSuccess)
                         return created;
-                    return await docker.StartContainerAsync(declaration.Name, ct);
+                    return await docker.StartContainerAsync(runtimeName, ct);
                 });
             default:
                 throw new InvalidOperationException($"unexpected service action {decision.Action}");
@@ -159,6 +179,7 @@ public sealed class ManagedServiceProcess(
 
     private static ContainerSpec Spec(
         ServiceDeclaration declaration,
+        string runtimeName,
         string networkName,
         IReadOnlyDictionary<string, string> injectedEnv)
     {
@@ -168,10 +189,10 @@ public sealed class ManagedServiceProcess(
         return new(
             declaration.Image,
             [.. declaration.Ports.Select(p => new PortMap(p.Container, p.Host))],
-            declaration.Name,
+            runtimeName,
             Env: env,
             Network: networkName,
-            NetworkAliases: [declaration.Name],
+            NetworkAliases: [runtimeName],
             RestartPolicy: "unless-stopped");
     }
 }

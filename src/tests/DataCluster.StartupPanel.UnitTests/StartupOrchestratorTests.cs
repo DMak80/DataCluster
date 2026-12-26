@@ -283,9 +283,9 @@ public class StartupOrchestratorTests
         for (var k = 1; k <= 3; k++)
             docker.Containers[FakeStartupDocker.ManagedName(k)] =
                 new FakeStartupDocker.ContainerRecord(FakeStartupDocker.ManagedName(k), "running", ["dc-net"]);
-        docker.Containers[FakeStartupDocker.AdminPanelName] =
+        docker.Containers[FakeStartupDocker.AdminPanelName()] =
             new FakeStartupDocker.ContainerRecord(
-                FakeStartupDocker.AdminPanelName, "running", ["dc-net"], HealthStatus: "healthy");
+                FakeStartupDocker.AdminPanelName(), "running", ["dc-net"], HealthStatus: "healthy");
         var (_, orchestrator, state) = Build(docker);
 
         orchestrator.TryStart(Valid()).Should().BeTrue();
@@ -305,9 +305,9 @@ public class StartupOrchestratorTests
         docker.Networks.Add("dc-net");
         docker.Containers[FakeStartupDocker.ManagedName(1)] =
             new FakeStartupDocker.ContainerRecord(FakeStartupDocker.ManagedName(1), "running", ["dc-net"]);
-        docker.Containers[FakeStartupDocker.AdminPanelName] =
+        docker.Containers[FakeStartupDocker.AdminPanelName()] =
             new FakeStartupDocker.ContainerRecord(
-                FakeStartupDocker.AdminPanelName, "running", ["dc-net"], HealthStatus: "healthy");
+                FakeStartupDocker.AdminPanelName(), "running", ["dc-net"], HealthStatus: "healthy");
         var (_, orchestrator, state) = Build(docker);
 
         orchestrator.TryStart(Valid()).Should().BeTrue();
@@ -328,9 +328,9 @@ public class StartupOrchestratorTests
                 new FakeStartupDocker.ContainerRecord(FakeStartupDocker.ManagedName(k), "running", ["dc-net"]);
         docker.Containers["etcd-seed"] =
             new FakeStartupDocker.ContainerRecord("etcd-seed", "exited", ["dc-net"]);
-        docker.Containers[FakeStartupDocker.AdminPanelName] =
+        docker.Containers[FakeStartupDocker.AdminPanelName()] =
             new FakeStartupDocker.ContainerRecord(
-                FakeStartupDocker.AdminPanelName, "running", ["dc-net"], HealthStatus: "healthy");
+                FakeStartupDocker.AdminPanelName(), "running", ["dc-net"], HealthStatus: "healthy");
         var (_, orchestrator, state) = Build(docker);
 
         orchestrator.TryStart(Valid()).Should().BeTrue();

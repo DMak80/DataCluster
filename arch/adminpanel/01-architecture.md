@@ -72,6 +72,9 @@
   выполняется EtcdNode по декларации сервиса
   ([../etcdnode/00-etcd-contract.md](../etcdnode/00-etcd-contract.md) §6.1).
   HTTP-режима нет.
+- Имя контейнера, hostname и network-alias — `adminpanel-<i>` (тип сервиса
+  `adminpanel`, `<i>` — идентификатор установки,
+  [../etcdnode/00-etcd-contract.md](../etcdnode/00-etcd-contract.md) §6.1).
 - В образе — docker HEALTHCHECK `curl -fk
   https://127.0.0.1:8080/api/healthz`; `/api/healthz` открыт без cookie и
   mTLS и является docker-фактом готовности для старт-панели.

@@ -7,7 +7,7 @@
   `PUT /api/etcd/config {"nodes":N}`, надзор, DR-слепки в S3, mTLS API);
 - **StartupPanel** — веб-панель старта контура на чистом docker-хосте;
 - **AdminPanel** — панель администрирования etcd-контура (управляемый
-  сервис EtcdNode).
+  сервис EtcdNode, контейнер `adminpanel-<идентификатор установки>`).
 
 Архитектура — [arch/README.md](arch/README.md); канон компонентов —
 [arch/etcdnode/README.md](arch/etcdnode/README.md),
@@ -79,7 +79,7 @@ cp deploy/etcd/etcd.env.example deploy/etcd/etcd.env
 # 4. Подъём
 cd deploy/etcd && docker compose -p datacluster-<guid> --env-file etcd.env up -d
 #   наружу портов нет: seed, managed-узлы и API работают только по DNS-именам
-#   (etcd-seed, etcd-node-<k>) внутри единой docker-сети контура
+#   (etcd-seed, etcd-node-<i>-<n>) внутри единой docker-сети контура
 
 # 5. Доводка состава: PUT /api/etcd/config {"nodes":N} по mTLS (клиентский
 #    серт seed, https://etcd-seed:8080); seed выводится автоматически после
@@ -90,13 +90,13 @@ cd deploy/etcd && docker compose -p datacluster-<guid> --env-file etcd.env up -d
 # (--cacert/--cert/--key с клиентским сертом)
 ```
 
-Гашение: удалить managed-контейнеры `etcd-node-<k>` и их тома,
+Гашение: удалить managed-контейнеры `etcd-node-<i>-<n>` и их тома,
 `docker compose down`, сеть контура, каталог `DATA_DIR`, `etcd.env`.
 
 ## Панель старта
 
 Веб-панель стартует контур установки целиком (сеть, TLS, seed, managed-узлы,
-вывод/удаление seed, админ-панель) и проверяет результат по 12 шагам;
+вывод/удаление seed, админ-панель) и проверяет результат по 13 шагам;
 механика старта —
 [arch/startup-panel/03-startup-process.md](arch/startup-panel/03-startup-process.md),
 эндпоинты — [arch/startup-panel/02-api.md](arch/startup-panel/02-api.md).
@@ -112,11 +112,11 @@ docker compose -f deploy/startup-panel/docker-compose.yml up -d
 # 3. Параметры (сеть, N=3, режим TLS, пароль панели, docker unix/tcp/ssh) и старт
 curl -X PUT -H 'Content-Type: application/json' \
   -d '{"network":"datacluster-contour-<guid>","nodeCount":3,"tlsMode":"Generate",
-       "password":"<пароль>",
+       "password":"<пароль>","etcdPassword":"<пароль etcd>",
        "docker":{"connectionType":"Unix","endpoint":"unix:///var/run/docker.sock"}}' \
   http://127.0.0.1:5080/api/startup
 curl -X POST http://127.0.0.1:5080/api/start
-# поллинг состояния прогона и статусов 12 шагов
+# поллинг состояния прогона и статусов 13 шагов
 curl http://127.0.0.1:5080/api/state
 ```
 
@@ -135,7 +135,7 @@ curl http://127.0.0.1:5080/api/state
 
 ## Админ-панель
 
-Контейнер `adminpanel` управляется EtcdNode по декларации
+Контейнер `adminpanel-<идентификатор установки>` управляется EtcdNode по декларации
 `/settings/services/adminpanel`; отдельного compose нет. Доступ —
 `https://<docker-host>:7080` (серт самоподписанный: `curl -k` либо
 предупреждение браузера), вход — пароль, заданный в форме старта. Страницы:
@@ -155,20 +155,17 @@ curl http://127.0.0.1:5080/api/state
 
 Старт и приёмка выполняются на выделенном docker-хосте: перед стартом
 убедиться, что на нём нет чужих контуров `etcd-node-*`/`etcd-seed*`,
-контейнеров `adminpanel` и `startup-panel` — штатная зачистка панели удаляет
+контейнеров `adminpanel-<i>` и `startup-panel` — штатная зачистка панели удаляет
 ВСЕ объекты по префиксам `etcd-node-`/`etcd-seed`. `POST /api/stop`
 останавливает ТОЛЬКО панель; `docker compose … down` убирает панель и её
 сеть; контур удаляется отдельной own-only зачисткой:
 
 ```bash
-# N — фактическое число managed-узлов контура (форма старта допускает 1..7).
-N=3
-nodes=(); volumes=()
-for i in $(seq 1 "$N"); do
-  nodes+=("etcd-node-$i")
-  volumes+=("etcd-node-$i-data" "etcd-node-$i-snapshots")
-done
-docker rm -f adminpanel "${nodes[@]}"
-docker volume rm "${volumes[@]}"
+# Имена: managed-узлы etcd-node-<i>-<n>, админ-панель adminpanel-<i>
+docker rm -f $(docker ps -aq --filter 'name=^/etcd-node-') \
+  $(docker ps -aq --filter 'name=^/adminpanel-') \
+  $(docker ps -aq --filter 'name=^/etcd-seed')
+docker volume rm $(docker volume ls -q --filter 'name=^etcd-node-.*-(data|snapshots)$') \
+  $(docker volume ls -q --filter 'name=^etcd-seed')
 docker network rm datacluster-contour-<guid>
 ```

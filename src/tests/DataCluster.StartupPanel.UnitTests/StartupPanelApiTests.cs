@@ -3,6 +3,7 @@ using System.Net;
 using System.Net.Http.Json;
 using System.Text.Json;
 using Microsoft.AspNetCore.Mvc.Testing;
+using Microsoft.Extensions.DependencyInjection;
 
 // HTTP-контракт StartupPanel: etcdPassword проходит PUT/GET и ZIP export
 // (arch/startup-panel/02-api.md §2, 04-tls-zip.md §2).
@@ -53,5 +54,45 @@ public class StartupPanelApiTests : IClassFixture<WebApplicationFactory<Program>
         using var zip = new ZipArchive(new MemoryStream(bytes), ZipArchiveMode.Read);
         using var reader = new StreamReader(zip.GetEntry("settings.json")!.Open());
         (await reader.ReadToEndAsync(ct)).Should().Contain("\"etcdPassword\":\"etcd-secret\"");
+    }
+
+    [Fact]
+    public async Task GetStartup_IncludesTlsPresent()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        using var client = _factory.CreateClient();
+        var get = await client.GetFromJsonAsync<JsonElement>("/api/startup", ct);
+        get.GetProperty("tlsPresent").GetBoolean().Should().BeFalse();
+    }
+
+    [Fact]
+    public async Task GetState_Idle_ReturnsContourAliveFalse()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        using var client = _factory.CreateClient();
+        var state = await client.GetFromJsonAsync<JsonElement>("/api/state", ct);
+        state.GetProperty("run").GetString().Should().Be("Idle");
+        state.GetProperty("contourAlive").GetBoolean().Should().BeFalse();
+    }
+
+    [Fact]
+    public async Task GetState_CompletedWithoutMatchingNode_ReturnsContourAliveFalse()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var runState = _factory.Services.GetRequiredService<StartupRunState>();
+        runState.BeginRun();
+        runState.SetIdentity(new ContourIdentity("dead", "dc-absent-net", new DockerSettings()));
+        runState.CompleteAlreadyRunning("уже запущено");
+        try
+        {
+            using var client = _factory.CreateClient();
+            var state = await client.GetFromJsonAsync<JsonElement>("/api/state", ct);
+            state.GetProperty("run").GetString().Should().Be("Completed");
+            state.GetProperty("contourAlive").GetBoolean().Should().BeFalse();
+        }
+        finally
+        {
+            runState.ResetToIdle();
+        }
     }
 }
