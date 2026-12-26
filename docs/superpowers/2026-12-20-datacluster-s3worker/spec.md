@@ -125,7 +125,7 @@ s3-clusters из pg с S3-разделом админ-панели и общим
 | `PUT /api/admin-panel/workers/{type}/count` | `{"count":N}` | `{"type":"<type>","count":N}` | задать желаемое число воркеров типа; `N` — целое ≥ 0; неизвестный тип — 404; невалидное тело — 400 |
 | `GET /api/admin-panel/workers/{type}` | — | `{"items":[{"instance":"<id>","address":"<url>","status":"<status>","leader":<bool>,"last_seen_unix":<int>}]}` | вернуть текущие адреса и статус поднятых воркеров типа; сортировка по `instance` (`Ordinal`); пустой список — 200 `{"items":[]}` |
 | `POST /api/admin-panel/workers/{type}/server-cert` | — | `{"type":"<type>","generated":<bool>,"items":[{"instance":"<id>","generated":<bool>,"updated_unix":<int>}]}` | сгенерировать дочерний серверный серт отдельно для каждого атрибутированного контейнера типа, у которого нет валидного серта (CN/SAN — сетевое имя именно этого контейнера); `generated` сверху — был ли хотя бы один выпуск; повтор идемпотентен |
-| `GET /api/admin-panel/workers/{type}/server-cert` | — | `{"type":"<type>","generated":<bool>,"items":[{"instance":"<id>","generated":<bool>,"updated_unix":<int>?}]}` | проверить наличие валидного серта у каждого контейнера типа; `generated` сверху — все ли контейнеры обеспечены сертами |
+| `GET /api/admin-panel/workers/{type}/server-cert` | — | `{"type":"<type>","generated":<bool>,"items":[{"instance":"<id>","generated":<bool>,"updated_unix":<int>?}]}` | проверить наличие валидного серта у каждого контейнера типа; `generated` сверху — все ли контейнеры обеспечены сертами (`true` при пустом `items`, `false` означает необходимость генерации) |
 
 Закрытый ключ и материал серта в ответах панели не отдаются (правила
 redaction расширяются на ключи серверных сертов воркеров). Операция записи
