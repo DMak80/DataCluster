@@ -331,6 +331,12 @@ builder.Services.AddSingleton(sp => new WorkerReconcileProcess(
     sp.GetRequiredService<IReadOnlyDictionary<string, IWorkerImplementer>>(),
     sp.GetRequiredService<WorkerReconcileBudget>(),
     sp.GetRequiredService<ILoggerFactory>().CreateLogger<WorkerReconcileProcess>()));
+builder.Services.AddSingleton<S3WorkerSettingsStore>();
+builder.Services.AddSingleton<S3WorkerSettingsHandler>();
+builder.Services.AddSingleton<S3WorkerHeartbeatHandler>(sp => new S3WorkerHeartbeatHandler(
+    sp.GetRequiredService<WorkerCoordinationStore>(), sp.GetRequiredService<TimeProvider>()));
+builder.Services.AddSingleton<S3WorkerServerCertHandler>(sp => new S3WorkerServerCertHandler(
+    sp.GetRequiredService<WorkerServerCertIssuer>()));
 builder.Services.AddSingleton(sp => new WorkerCountHandler(
     sp.GetRequiredService<IEtcdGateway>(), localEndpoints,
     sp.GetRequiredService<PutEtcdConfigHandler>(),

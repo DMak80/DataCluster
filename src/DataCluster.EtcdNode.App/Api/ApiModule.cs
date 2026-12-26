@@ -4,6 +4,7 @@ using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.Routing;
 using Microsoft.Extensions.DependencyInjection;
 using DataCluster.EtcdNode.App.Api.Operations;
+using DataCluster.EtcdNode.Core.Workers;
 using DataCluster.EtcdNode.Core.Provisioning.Processes;
 
 namespace DataCluster.EtcdNode.App.Api;
@@ -18,12 +19,14 @@ namespace DataCluster.EtcdNode.App.Api;
 // PUT /api/admin-panel/workers/{type}/count,
 // GET /api/admin-panel/workers/{type},
 // POST/GET /api/admin-panel/workers/{type}/server-cert.
+// Секция /api/s3worker/*: POST settings, settings/read, settings/delete, heartbeat, server-cert.
 // Метрики etcdnode_api_operations_total — метки put-etcd-config, get-config,
 // admin-get-config, admin-put-config, admin-keys, admin-cluster-members,
 // admin-cluster-alarms, admin-cluster-maintenance, admin-put-worker-count,
 // admin-get-workers,
 // admin-post-worker-server-cert, admin-get-worker-server-cert, password,
 // discovery-nodes
+// s3worker-settings, s3worker-settings-read, s3worker-settings-delete, s3worker-heartbeat, s3worker-server-cert
 // (EtcdApiMetrics.Track — фактический код, успех и ошибки);
 // POST /api/etcd/stop счётчик не инкрементирует (self-stop — вне диагностики
 // операций API).
@@ -290,6 +293,103 @@ public static class ApiModule
                         detail: result.Error!.Message),
                 };
             metrics.Track("admin-get-worker-server-cert", GetStatusCode(response));
+            return response;
+        });
+
+        // POST /api/s3worker/settings — атомарная батч-запись настроек
+        // (07-api.md §2, 09-api-sections.md §2): 200 / 400 / 503;
+        // метрика s3worker-settings с фактическим кодом.
+        endpoints.MapPost("/api/s3worker/settings", async (
+            HttpContext context, CancellationToken ct) =>
+        {
+            // Резолв из RequestServices: вывод метаданных всех маршрутов ApiModule
+            // на .NET 11 не требует регистрации нового обработчика в чужих хостах.
+            var handler = context.RequestServices.GetRequiredService<S3WorkerSettingsHandler>();
+            var result = await handler.WriteAsync(context.Request.Body, ct);
+            var response = result.IsSuccess
+                ? Results.Ok(result.Value)
+                : result.Error is S3WorkerValidationException
+                    ? Results.Problem(statusCode: StatusCodes.Status400BadRequest,
+                        title: "Validation failed", detail: result.Error.Message)
+                    : Results.Problem(statusCode: StatusCodes.Status503ServiceUnavailable,
+                        title: "Etcd unavailable", detail: result.Error!.Message);
+            metrics.Track("s3worker-settings", GetStatusCode(response));
+            return response;
+        });
+
+        // POST /api/s3worker/settings/read — чтение настроек по точным префиксам
+        // (07-api.md §2, 09-api-sections.md §2): 200 / 400 / 503;
+        // метрика s3worker-settings-read с фактическим кодом.
+        endpoints.MapPost("/api/s3worker/settings/read", async (
+            HttpContext context, CancellationToken ct) =>
+        {
+            var handler = context.RequestServices.GetRequiredService<S3WorkerSettingsHandler>();
+            var result = await handler.ReadAsync(context.Request.Body, ct);
+            var response = result.IsSuccess
+                ? Results.Ok(result.Value)
+                : result.Error is S3WorkerValidationException
+                    ? Results.Problem(statusCode: StatusCodes.Status400BadRequest,
+                        title: "Validation failed", detail: result.Error.Message)
+                    : Results.Problem(statusCode: StatusCodes.Status503ServiceUnavailable,
+                        title: "Etcd unavailable", detail: result.Error!.Message);
+            metrics.Track("s3worker-settings-read", GetStatusCode(response));
+            return response;
+        });
+
+        // POST /api/s3worker/settings/delete — удаление настроек по точным префиксам
+        // (07-api.md §2, 09-api-sections.md §2): 200 / 400 / 503;
+        // метрика s3worker-settings-delete с фактическим кодом.
+        endpoints.MapPost("/api/s3worker/settings/delete", async (
+            HttpContext context, CancellationToken ct) =>
+        {
+            var handler = context.RequestServices.GetRequiredService<S3WorkerSettingsHandler>();
+            var result = await handler.DeleteAsync(context.Request.Body, ct);
+            var response = result.IsSuccess
+                ? Results.Ok(result.Value)
+                : result.Error is S3WorkerValidationException
+                    ? Results.Problem(statusCode: StatusCodes.Status400BadRequest,
+                        title: "Validation failed", detail: result.Error.Message)
+                    : Results.Problem(statusCode: StatusCodes.Status503ServiceUnavailable,
+                        title: "Etcd unavailable", detail: result.Error!.Message);
+            metrics.Track("s3worker-settings-delete", GetStatusCode(response));
+            return response;
+        });
+
+        // POST /api/s3worker/heartbeat — координационная отметка воркера
+        // (07-api.md §2, 09-api-sections.md §2, J §1–§2): 200 / 400 / 503;
+        // метрика s3worker-heartbeat с фактическим кодом.
+        endpoints.MapPost("/api/s3worker/heartbeat", async (
+            HttpContext context, CancellationToken ct) =>
+        {
+            var handler = context.RequestServices.GetRequiredService<S3WorkerHeartbeatHandler>();
+            var result = await handler.HandleAsync(context.Request.Body, ct);
+            var response = result.IsSuccess
+                ? Results.Ok(result.Value)
+                : result.Error is S3WorkerValidationException
+                    ? Results.Problem(statusCode: StatusCodes.Status400BadRequest,
+                        title: "Validation failed", detail: result.Error.Message)
+                    : Results.Problem(statusCode: StatusCodes.Status503ServiceUnavailable,
+                        title: "Etcd unavailable", detail: result.Error!.Message);
+            metrics.Track("s3worker-heartbeat", GetStatusCode(response));
+            return response;
+        });
+
+        // POST /api/s3worker/server-cert — серверный серт своего контейнера
+        // (07-api.md §2, 09-api-sections.md §2, K §1–§3): 200 / 400 / 503;
+        // метрика s3worker-server-cert с фактическим кодом.
+        endpoints.MapPost("/api/s3worker/server-cert", async (
+            HttpContext context, CancellationToken ct) =>
+        {
+            var handler = context.RequestServices.GetRequiredService<S3WorkerServerCertHandler>();
+            var result = await handler.HandleAsync(context.Request.Body, ct);
+            var response = result.IsSuccess
+                ? Results.Ok(result.Value)
+                : result.Error is S3WorkerValidationException
+                    ? Results.Problem(statusCode: StatusCodes.Status400BadRequest,
+                        title: "Validation failed", detail: result.Error.Message)
+                    : Results.Problem(statusCode: StatusCodes.Status503ServiceUnavailable,
+                        title: "Worker server certificate unavailable", detail: result.Error!.Message);
+            metrics.Track("s3worker-server-cert", GetStatusCode(response));
             return response;
         });
 

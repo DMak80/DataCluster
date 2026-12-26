@@ -1,0 +1,156 @@
+# Task 3 — EtcdNode: секция /api/s3worker/* (App: обработчики heartbeat и server-cert)
+
+Дата: 2026-12-26
+Worktree: `.worktrees/feat-s3worker-stage-5`
+Гейт слота: тяжёлые прогоны (`dotnet build` / `dotnet test`) ЗАПРЕЩЕНЫ до явного сигнала лида.
+
+## Чек-лист TDD-шагов
+
+- [x] Прочитать обязательные документы и фактический код
+- [x] Записать каркас лога
+- [x] RED: написать ровно 8 тестов (4 heartbeat + 4 server-cert), без реализации обработчиков
+- [x] Зафиксировать «тесты записаны, красная фаза отложена до сигнала слота»
+- [x] По сигналу слота: RED build (`/tmp/datacluster-stage5-checks/t3-red-build.log`)
+- [x] По сигналу слота: GREEN — минимальная реализация двух обработчиков
+- [x] По сигналу слота: зелёная сборка и прогон 8 тестов, полный лог в файл
+- [x] Итог в этот файл
+
+## Результаты по шагам
+
+### 1. Обязательные документы и код
+
+Прочитаны: `AGENTS.base.md`, `TASKS.md` §5–§7, `TESTS.md`, worktree `AGENTS.md`,
+`spec.md` §3.3/§5.4/§7/§8, `draft.md`, `stage-5/plan.md` §3.1–§3.2 и Task 3
+(строки 266–331), канон `arch/etcdnode/00-etcd-contract.md` §1–§2,
+`07-api.md` §2, `processes/j-worker-coordination.md` §1–§2,
+`processes/k-worker-server-cert.md` §1–§3, `processes/enums.md` §12–§13,
+фактический код `WorkerCoordinationStore.cs`, `WorkerHeartbeat.cs`,
+`WorkerServerCertIssuer.cs` (в т. ч. `IssueForWorkerAsync`),
+`WorkerServerCertIssuerTests.cs:425–431`, `FakeEtcdGateway.cs`, `TestPki.cs`,
+`EtcdLeaderEndpoint.cs`, `FakeTimeProvider.cs`, `CapturingLogger.cs`.
+
+Ключевые факты для тестов:
+- `EtcdDomainKeys.LocalEndpoint == "http://localhost:2379"`;
+- `WorkerCoordinationKeys.Heartbeat("s3worker", instance)` =
+  `/workers/coordination/s3worker/heartbeats/<instance>`;
+- `WorkerCoordinationStore.WriteHeartbeatAsync` делает `PutAsync` с `lease: null`;
+- `EtcdLeaderEndpoint.ResolveAsync` требует `StatusPayload.LeaderMemberId` и
+  запись в `fake.Members` с совпадающим `Id` и непустым `ClientUrls[0]`;
+- `IssueForWorkerAsync` требует главный CA в `/workers/api_tls/etcdnode`
+  (`client_ca_pem` + `client_ca_key_pem`) и контейнер в подменённом `containers`;
+- `S3WorkerValidationException` придёт из Task 2
+  (`DataCluster.EtcdNode.Core.Workers`), повторно не создаётся.
+
+### 2. Каркас лога
+
+Записан первым действием.
+
+### 3. RED: тесты
+
+Записаны ровно 8 тестов (4 + 4) строго по `plan.md:308–318`:
+
+1. `src/tests/DataCluster.EtcdNode.UnitTests/App/S3WorkerHeartbeatHandlerTests.cs` (4):
+   - `Handle_ValidBody_WritesPlainHeartbeatWithUpdatedUnix_AndReturnsAccepted`
+   - `Handle_InvalidBody_Returns400_WithoutEtcdCalls`
+   - `Handle_EtcdFailure_ReturnsFailed`
+   - `Handle_ResponseContainsOnlyAcceptedField`
+2. `src/tests/DataCluster.EtcdNode.UnitTests/App/S3WorkerServerCertHandlerTests.cs` (4):
+   - `Handle_ValidInstance_DelegatesToIssuer_AndReturnsOnlyFourFields`
+   - `Handle_Repeat_IsIdempotent`
+   - `Handle_InvalidBody_Returns400_WithoutIssuerCalls`
+   - `Handle_MissingCaOrEtcdFailure_ReturnsFailed_503Mapping`
+
+На момент записи обработчики `S3WorkerHeartbeatHandler.cs` и
+`S3WorkerServerCertHandler.cs` НЕ созданы — красная фаза зафиксирована после
+снятия гейта слота (§5), затем создана минимальная реализация (§6).
+
+### 4. Гейт слота
+
+Первый этап: **тесты записаны, красная фаза отложена до сигнала слота**
+(`dotnet build` / `dotnet test` не запускались, слот тяжёлых прогонов был занят
+этапом 12). Сигнал слота получен после влития харнесса с тегами по ветке
+(`git merge feat-s3worker` → `ba4944c`, fast-forward, конфликтов нет) — работа
+продолжена в том же заходе.
+
+Вне карты §3.1–§3.2 файлов в репозитории не создавалось и не менялось;
+`memory.md` и `review.md` не трогались; коммит не делался; P/Invoke нет.
+
+### 5. RED build
+
+Сигнал слота получен. Команда (фоновый запуск, task_id `bash-262730902d3d4722`):
+`DOTNET_CLI_UI_LANGUAGE=en dotnet build src/DataCluster.slnx -c Release --nologo > /tmp/datacluster-stage5-checks/t3-red-build.log 2>&1; echo EXIT=$? >> /tmp/datacluster-stage5-checks/t3-red-build.log`
+
+Результат: `EXIT=1`, `0 Warning(s)`, `3 Error(s)` — ожидаемо `error CS0246: ... 'S3WorkerHeartbeatHandler' could not be found` и `error CS0246: ... 'S3WorkerServerCertHandler' could not be found` (оба из наших тестовых файлов), плюс `error CS0246: ... 'S3WorkerSettingsHandler' could not be found` из соседней задачи Task 4 (ещё не реализован). Ошибок в теле наших 8 тестов нет — красная фаза зафиксирована по ожидаемой причине.
+
+Прогон 8 тестов на красной фазе (task_id `bash-2f339a056ccc457d`):
+`/tmp/datacluster-stage5-checks/t3-red-test.log` — `No test matches the given
+testcase filter` в ранее собранном DLL (тесты наших классов ещё не попали в
+сборку из-за `CS0246`).
+
+### 6. GREEN: реализация
+
+Созданы два файла по `plan.md:322–325`:
+- `src/DataCluster.EtcdNode.App/Api/Operations/S3WorkerHeartbeatHandler.cs`:
+  `JsonDocument.ParseAsync` в `try/catch (JsonException)`, проверка `Object` и
+  типов полей (`instance` непустой, `address` абсолютный `https` с непустым
+  хостом, `leader_claim` строго bool, `unix` int64 > 0); при нарушении —
+  `Failed(new S3WorkerValidationException(...))` без etcd-вызовов;
+  `updated_unix = time.GetUtcNow().ToUnixTimeSeconds()`, вызов
+  `store.WriteHeartbeatAsync("s3worker", instance, ..., EtcdDomainKeys.LocalEndpoint, ct)`,
+  успех → `S3WorkerHeartbeatResponse(true)` (`{"accepted":true}`), отказ → `Failed(error)`.
+- `src/DataCluster.EtcdNode.App/Api/Operations/S3WorkerServerCertHandler.cs`:
+  `JsonDocument.ParseAsync` в `try/catch (JsonException)`, проверка `Object` и
+  непустой строки `instance`; вызов `issuer.IssueForWorkerAsync("s3worker", instance, ct)`;
+  при успехе DTO ровно из 4 полей (`cert_pem`, `key_pem`, `ca_pem`,
+  `updated_unix`) без `Type`/`Instance`/`client_ca_key_pem`, при отказе — `Failed(error)`.
+
+Внедрение зависимостей и HTTP-маршруты — прерогатива Task 5, в Task 3 не трогались.
+
+### 7. Зелёная сборка и прогон 8 тестов
+
+**Изоляция сборки (обход через `/tmp`, без правок репозитория вне карты):**
+полная сборка `src/DataCluster.slnx` (`t3-green-build.log`, task_id
+`bash-6db2b3522bcb4584`) дала `EXIT=1` с единственной ошибкой
+`CS0246: 'S3WorkerSettingsHandler' could not be found` из теста соседней
+незавершённой Task 4; при исключении его через временный target
+`/tmp/datacluster-stage5-checks/t3-exclude-task4.targets`
+(`-p:CustomAfterMicrosoftCommonTargets=...`) выявились ошибки в тестах
+соседней незавершённой Task 5 (`S3WorkerRoutesTests.cs`: `NoopSelfStop`,
+`S3WorkerSettingsHandler`, `StringComparison` в `Contain`, `HttpStatusCode.BadRequest()`)
+и 6 ошибок `CS1503` в нашем файле (неверная перегрузка FluentAssertions
+`NotContain(..., StringComparison)`). Наши 6 ошибок исправлены в
+`S3WorkerServerCertHandlerTests.cs`; во временный target добавлен
+`<Compile Remove="**/S3WorkerRoutesTests.cs" />`.
+
+Зелёная сборка (task_id `bash-ed9a43c9ff8c4820`):
+`DOTNET_CLI_UI_LANGUAGE=en dotnet build src/DataCluster.slnx -c Release --nologo -p:CustomAfterMicrosoftCommonTargets=/tmp/datacluster-stage5-checks/t3-exclude-task4.targets > /tmp/datacluster-stage5-checks/t3-green-build-isolated.log 2>&1; echo EXIT=$? >> ...`
+→ `EXIT=0`, `0 Warning(s)`, `0 Error(s)`.
+
+Первый прогон 8 тестов (`t3-green-test.log`, task_id `bash-d9af3f927faa47d4`):
+`Failed: 1, Passed: 7` — `Handle_MissingCaOrEtcdFailure_ReturnsFailed_503Mapping`
+упал из-за дефекта тестового харнеса: `CreateGateway(caKeyPem: null)` подставлял
+`Ca.CaKeyPem` вместо удаления ключа. Харнес исправлен на явный флаг
+`CreateGateway(withCaKey: false)`; реализация обработчика не менялась.
+
+Итоговый прогон 8 тестов (task_id `bash-38be467374b5479e`):
+`DOTNET_CLI_UI_LANGUAGE=en dotnet test src/tests/DataCluster.EtcdNode.UnitTests -c Release --no-build --nologo --filter "FullyQualifiedName~S3WorkerHeartbeatHandlerTests|FullyQualifiedName~S3WorkerServerCertHandlerTests" > /tmp/datacluster-stage5-checks/t3-green-test.log 2>&1; echo EXIT=$? >> ...`
+→ `EXIT=0`, `Failed: 0, Passed: 8, Skipped: 0, Total: 8` (792 ms).
+
+Дополнительно: полный прогон юнит-проекта под изолированной сборкой
+(task_id `bash-879b28c80bb7431d`, `/tmp/datacluster-stage5-checks/t3-full-unit.log`)
+→ `EXIT=0`, `Failed: 0, Passed: 681, Skipped: 0, Total: 681` (27 s).
+
+### 8. Итог
+
+Task 3 выполнена по TDD: красная фаза зафиксирована (`CS0246` на оба
+обработчика), реализованы минимальные обработчики, зелёная изолированная
+Release-сборка (`0 Warning(s)`, `0 Error(s)`) и прогон ровно 8 тестов
+(`Passed: 8`, `Skipped: 0`), полный юнит-набор — `681/681`.
+
+Не проверено (вне скоупа Task 3):
+- сборка без временной изоляции (`/tmp/.../t3-exclude-task4.targets`) до
+  завершения тестов Tasks 4–5;
+- маршруты, DI и метрики секции `/api/s3worker/*` (Task 5);
+- WAF+etcd и живые mTLS-сценарии (Task 6);
+- полный трёхсерийный гейт EtcdNode (`DataCluster.E2ePrepare` и интеграции) —
+  запланирован на уровне этапа (Task 7).
