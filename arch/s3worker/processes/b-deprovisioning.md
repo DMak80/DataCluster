@@ -3,7 +3,8 @@
 Уровень 4. Полный демонтаж кластера от `config.state=TO_REMOVE` до чистых
 доменных ключей и снесённых docker-объектов. Родитель —
 [жизненный цикл кластера](../02-cluster-lifecycle.md) §3; состояния и переходы —
-[enums.md](enums.md); надзор, прекращаемый маркерами `REMOVING`, —
+[enums.md](enums.md); механизм клэймов — [J](j-worker-leader-election.md);
+надзор, прекращаемый маркерами `REMOVING`, —
 [C](c-node-supervisor.md); создание нового кластера с тем же именем —
 [A](a-provisioning.md). Контракт ключей `/s3/clusters/<C>/` задан в
 `arch/s3-clusters/02-keys.md` §1 (именем файла в тексте без ссылки).
@@ -21,7 +22,8 @@ EtcdNode проверяет только границы префиксов и ф
 ## Шаги X0–X3 и переходы
 
 ```text
-X0 клэйм <C> (lease TTL 15 с) + journal(op=deprovision, phase=started) через
+X0 клэйм <C> на обычном ключе (TTL 15 с по since_unix через канал 3,
+   [J](j-worker-leader-election.md)) + journal(op=deprovision, phase=started) через
    /api/s3worker/settings + снапшот P12 «до» (чтение префиксов
    /s3/clusters/<C>/ и /s3worker/*/<C> через /api/s3worker/settings/read)
 X1 маркеры REMOVING всем инстансам (запись nodes/<I>/state через
@@ -47,7 +49,8 @@ X3 etcd: физическое удаление по точным префикс�
    семантику задаёт воркер; томбстоуны и мягкое удаление НЕ применяются.
    Снапшот P12 «после»; финальная фаза done фиксируется до этого удаления
    и тем же запросом стирается вместе с /s3worker/work/<C> (журнал после
-   демонтажа не пересоздаётся); клэйм снимается явно (не ждём TTL)
+   демонтажа не пересоздаётся); клэйм снимается явно через
+   POST /api/s3worker/settings/delete (не ждём TTL)
 ```
 
 ## Идемпотентность и последствия

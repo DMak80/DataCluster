@@ -88,9 +88,11 @@ placement-селекторы и привязка к хостам, адресац
   `/s3worker/portalloc/<C>` (переживает rebuild; семантика —
   [../s3-clusters/08-coordination.md](../s3-clusters/08-coordination.md) §1).
   Довыделение выполняется только держателем глобального клэйма
-  `/s3worker/locks/portalloc`; не взял клэйм — InProgress (следующий тик),
-  смерть держателя гасит lease ≤ 15 с — takeover без оператора. Полностью
-  закреплённый portalloc (rebuild, повторный проход) клэйма не требует.
+  `/s3worker/locks/portalloc` на обычном ключе через канал 3; не взял клэйм —
+  InProgress (следующий тик), takeover после истечения TTL 15 с по `since_unix`
+  без оператора (механизм — `processes/j-worker-leader-election.md`, уровень 4,
+  текстом без ссылки). Полностью закреплённый portalloc (rebuild, повторный
+  проход) клэйма не требует.
   Публикаций на docker-хост и внешнего advertised-host нет.
 - **DNS-имя инстанса** `s3w-<C>-<I>` в единой сети контура
   `/settings/docker/network` (§5); закрепление DNS-привязки инстанса ведётся
@@ -122,8 +124,10 @@ placement-селекторы и привязка к хостам, адресац
 ## 6. Инстансы самого воркера
 
 - **Поставка**: контейнер `s3worker-<n>` (где `<n>` — 16 строчных hex,
-  случайный на каждое создание) образа `datacluster/s3worker:dev` под
-  управлением EtcdNode по ветке «тип + количество»
+  случайный на каждое создание) образа `datacluster/s3worker` с тегом
+  `DC_IMAGE_TAG` (дефолт `:dev` при отсутствии env,
+  `arch/etcdnode/processes/m-branch-image-tag.md` §1, именем файла в тексте
+  без ссылки) под управлением EtcdNode по ветке «тип + количество»
   (`/workers/counts/s3worker`, `arch/etcdnode/11-workers.md` §5, именем
   файла в тексте без ссылки). Один контейнер за тик на тип; при `count = 0`
   выравнивание до нуля; политика перезапуска не ставится (дрифт и подъём
@@ -144,10 +148,11 @@ placement-селекторы и привязка к хостам, адресац
   каждого контейнера воркера отдельно** (CN/SAN — сетевое имя именно этого
   контейнера, дочерний от главного CA); панель инициирует и проверяет
   генерацию (`POST`/`GET /api/admin-panel/workers/{type}/server-cert`, ответ с
-  `items`), воркер забирает свой серт по `POST /api/s3worker/server-cert` с
-  телом `{"instance":"<id>"}` по уже установленному mTLS-каналу (до генерации —
-  404/409, воркер повторяет; спека `643d388` §3.3, §5.4, канон EtcdNode
-  обновляется этапом 4; [04-security.md](04-security.md) §5).
+   `items`), воркер забирает свой серт по `POST /api/s3worker/server-cert` с
+   телом `{"instance":"<id>"}` по уже установленному mTLS-каналу (коды и
+   ретраи — `arch/etcdnode/07-api.md` §2,
+   `arch/etcdnode/processes/k-worker-server-cert.md` §2, именами файлов в
+   тексте без ссылки; [04-security.md](04-security.md) §5).
 - **Где используется**: создание кластера (`processes/a-provisioning.md`),
   добавление инстанса (`processes/d-add-node.md`), пересоздание надзором
   (`processes/c-node-supervisor.md`), ротация кредов

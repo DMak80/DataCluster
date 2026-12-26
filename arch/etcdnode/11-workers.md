@@ -81,7 +81,10 @@
 ## 5. Имплементер `s3worker`
 
 - Имя контейнера `s3worker-<n>`, где `<n>` — 16 строчных hex, случайный на
-  каждое создание; образ `datacluster/s3worker:dev`; сеть
+  каждое создание; образ `datacluster/s3worker` с тегом `DC_IMAGE_TAG`
+  (дефолт `:dev` при отсутствии env,
+  `arch/etcdnode/processes/m-branch-image-tag.md` §1, именем файла в тексте
+  без ссылки); сеть
   `/settings/docker/network`; API `:8080` внутри сети без host-публикации.
 - Монтирование `/var/run/docker.sock:/var/run/docker.sock`.
 - Env клиентского серта: `S3WORKER_API__TLS__CLIENT_CERT`,

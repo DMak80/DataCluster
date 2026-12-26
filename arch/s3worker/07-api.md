@@ -65,14 +65,18 @@ CN `adminpanel` (по образцу EtcdNode); пути операций сох
   `POST`/`GET /api/admin-panel/workers/{type}/server-cert`, ответ содержит
   `"items"` с фактами генерации и временем по контейнерам (закрытый ключ не
   отдаётся); воркер забирает свой серт по mTLS-каналу к EtcdNode операцией
-  `POST /api/s3worker/server-cert` с телом `{"instance":"<id>"}` (до генерации —
-  404/409, воркер повторяет; [04-security.md](04-security.md) §5). Клиентский
+  `POST /api/s3worker/server-cert` с телом `{"instance":"<id>"}` (коды и
+  ретраи — `arch/etcdnode/07-api.md` §2,
+  `arch/etcdnode/processes/k-worker-server-cert.md` §2, именами файлов в тексте
+  без ссылки; [04-security.md](04-security.md) §5). Клиентский
   серт самого воркера для этого канала инжектируется из env
   `S3WORKER_API__TLS__CLIENT_*` ([01-placement.md](01-placement.md) §6).
   Входящая грань использует полученный серт; исходящие вызовы (Docker Engine
   API, админ-грань ownS3, EtcdNode) его не используют. Коды авторизации и
-  параметры выпуска сертов закреплены в каноне EtcdNode и здесь не
-  пересказываются (канон EtcdNode обновляется этапом 4).
+  параметры выпуска сертов закреплены в `arch/etcdnode/07-api.md` §2,
+  `arch/etcdnode/09-api-sections.md` §2/§5 и
+  `arch/etcdnode/processes/k-worker-server-cert.md` §1–§3 (именами файлов в
+  тексте без ссылок) и здесь не пересказываются.
 
 ## 3. Валидация
 

@@ -1,0 +1,49 @@
+# Правки по ревью этапа 8: 2026-12-27
+
+**Рабочий контур:** `.worktrees/feat-s3worker-stage-8`, ветка `feat-s3worker-stage-8`.
+**Источник:** `stage-8/review.md` (пункты N1–N8; файл не трогается).
+**Логи команд:** `/tmp/datacluster-stage8-checks/stage-fix-*.log` (полный вывод, без обрезки).
+**Ограничение:** строго ОДНА тяжёлая команда в момент времени; чужие контейнеры/сети/тома не трогать.
+
+## Чек-лист
+
+- [x] N1 [Средняя] `WorkerStartup.cs:24-42`: 400 → терминальный `Result<ServerCertPayload>.Failed(...)` без PEM; 503/сетевые → повтор
+- [x] N2 [Средняя] ARCH-FIRST: канон `j-worker-leader-election.md` §2/§4 + `LeaderElection.cs` + план: tie-break по `instance` (`Ordinal`) только при равных `since_unix`; свежий чужой клэйм не вытесняется при любом `since_unix`
+- [x] N3 [Средняя] ARCH-FIRST: `enums.md` §4 строка `FAILED` с подробным описанием + согласование числа значений в плане (5 → 6)
+- [x] N4 [Низкая] `08-operability.md:190-191`: убрать приписывание «ответ панели с items» к воркерскому `POST /api/s3worker/server-cert` (или разделить форматы)
+- [x] N5 [Низкая] `WorkerLoopsHostedService.cs:43-50`: при отказе discovery без heartbeat на `options.EtcdNodes[0]`
+- [x] N6 [Низкая] `LeaderDecision.Holding`: убрать мёртвый members/`Holding`-ветки (или обеспечить возврат без изменения счётчика тестов)
+- [x] N7 [Низкая] `stage-8/plan.md:145,168,379`: объём 18 изменённых + 2 новых `arch/`, 21 изменённый + 28 новых = 49, со ссылкой на `lead-log.md:22` и `task1-canon.log:148-188`
+- [x] N8 [NIT] `arch/s3worker/processes/a-provisioning.md:8-9`, `arch/s3worker/01-placement.md:150`: регистр/отступ
+- [ ] Полный повторный гейт: Release-сборка → 8 юнит-серий → E2ePrepare → 3 интеграционные серии → статические гейты
+
+## Результаты по пунктам
+
+- **N1 (исправлено, arch-first):** в `EtcdChannel3Client.cs` добавлен `ServerCertRejectedException` для 400; `WorkerStartup.AcquireServerCertAsync` при `cert.Error is ServerCertRejectedException` возвращает терминальный `Result<ServerCertPayload>.Failed(new ApplicationException("server-cert request rejected: 400"))` без PEM и без повтора; 503/сетевые отказы по-прежнему `continue` с тиком 5 с. Канон `i-worker-startup.md` §2/§3 и `enums.md` §4 дополнены терминальным 400 → `FAILED`. В существующем тесте `EtcdChannel3ClientTests.RequestServerCert_PostsInstanceAndParsesResponseOrFails` добавлена проверка типа исключения для 400 (новых тестов нет, счётчик 28 сохранён).
+- **N2 (исправлено, arch-first):** `arch/s3worker/processes/j-worker-leader-election.md` §2/§4 явно зафиксировано: tie-break по `instance` (`Ordinal`) ONLY при равных `since_unix`; свежий чужой клэйм (`now - since_unix ≤ 15`) не вытесняется при любом `since_unix` претендента, включая расхождение часов. `LeaderElection.ShouldClaim` ограничен `(candidateSinceUnix == current.SinceUnix && TieBreakCompare(...) < 0)`; `TieBreakCompare` сохранён. План `plan.md:282,358` согласован. В существующем `LeaderElectionTests.ShouldClaim_AllowsAbsentExpiredAndSelf_WithOrdinalTieBreak` добавлена проверка отставания часов (`ShouldClaim("a", fresh, 100, 90) == false`); счётчик 28 сохранён.
+- **N3 (исправлено, arch-first):** в `arch/s3worker/processes/enums.md` §4 добавлена 6-я строка `FAILED` с подробным описанием (fail-fast до `:8080`, невалидный PEM, 400 server-cert, ошибка bind/загрузки серта, полупара `S3W_ETCD_BACKUP_*`, перезапуск контейнера выравниванием EtcdNode); `REQUEST_SERVER_CERT` переход дополнен 400 → `FAILED`; `i-worker-startup.md` §2/§3 согласован; `plan.md:58,157` — 5 → 6 значений.
+- **N4 (исправлено):** `arch/s3worker/08-operability.md:190-193` — у воркерского `POST /api/s3worker/server-cert` указан ответ воркера (4 поля `cert_pem`/`key_pem`/`ca_pem`/`updated_unix`), а `items` явно отнесён к панельному `POST/GET /api/admin-panel/workers/{type}/server-cert` со ссылкой на `07-api.md` §2.
+- **N5 (исправлено):** из `WorkerLoopsHostedService.TickAsync` ветки `!discovered.IsSuccess` удалён `SendHeartbeatAsync(options.EtcdNodes[0], false, ...)`; остались `metrics.ApiOperation(false)`, `health.MarkFailure(...)` и возврат до следующего тика.
+- **N6 (исправлено):** `LeaderDecision.Holding` удалён из enum, ветки `or LeaderDecision.Holding` удалены из `WorkerLoopsHostedService`, перечень возвратов обновлён в `plan.md:282`. Поведение удержания (`Renewed`) сохранено; тесты на `Holding` не ссылались, счётчики не менялись.
+- **N7 (исправлено):** `plan.md:145` дополнен 7 унаследованными процессными файлами со ссылкой на `lead-log.md:22` и `task1-canon.log:148-188`; `:168` — критерий `18 изменённых + 2 новых файла arch/`; `:379` — 21 изменённый + 28 новых = 49 файлов.
+- **N8 (исправлено):** `a-provisioning.md:8-9` — точки с строчной буквы заменены на «;»; `01-placement.md:150` — убран лишний ведущий пробел.
+- `review.md` не трогался.
+
+## Повторный гейт
+
+Обход `/tmp` (без правок репозитория, env-префикс при каждой команде): `NUGET_PACKAGES=/tmp/datacluster-stage8-checks/nuget-packages` (права записи в `~/.nuget/packages`), `NUGET_HTTP_CACHE_PATH`, `NUGET_PLUGINS_CACHE_PATH`, `NUGET_SCRATCH`, `DOCKER_CONFIG=/tmp/datacluster-stage8-checks/docker-config` (симлинк `cli-plugins`), `DOCKER_HOST=unix:///Users/demakaev/.docker/run/docker.sock`. Тяжёлые команды — строго по одной, сборка и тесты отдельными командами, тесты `--no-build`.
+
+1. **Release-сборка** (`stage-fix-build.log`, job `bash-c3827164946548fa`): `EXIT=0`, `Build succeeded.`, `0 Warning(s)`, `0 Error(s)`.
+2. **8 юнит-серий** (`stage-fix-unit-*.log`, каждая отдельной командой с `--no-build`, по очереди): `82 / 92 / 128 / 28 / 698 / 186 / 169 / 28` = **1411** Passed, `Failed: 0`, `Skipped: 0` во всех 8, `EXIT=0`.
+3. **`DataCluster.E2ePrepare`** (`stage-fix-e2eprepare.log`, job `bash-294407777b1743cc`): `EXIT=0`, `preparing 4 local images`, `[PHASE] e2e-prepare: done in 8 s`; `REUSE` ×3 + `REBUILD` s3worker (`fingerprint=a8a6a003b5515567`, пересборка из-за правок кода S3Worker). Label `dc.image.inputs` проверен для всех 4 образов (`stage-fix-e2eprepare-labels.log`): `etcdnode=7679c59d4dce5fa7`, `startup-panel=c99b813064a6ddad`, `adminpanel=04c3b92e49e338ae`, `s3worker=a8a6a003b5515567` (`INSPECT_EXIT=0`).
+4. **Интеграционные серии:**
+   - AdminPanel (`stage-fix-int-adminpanel.log`, job `bash-27fca82b99c4406e`): `EXIT=0`, `Failed: 0, Passed: 16, Skipped: 0, Total: 16`, 6 s; зачистка 3×diff (`stage-fix-int-adminpanel-cleanup.log`): `DIFF_ids_EXIT=0`, `DIFF_vols_EXIT=0`, `DIFF_nets_EXIT=0`.
+   - EtcdNode (`stage-fix-int-etcdnode.log`, job `bash-1478210d4ca04106`): `EXIT=0`, `Failed: 0, Passed: 121, Skipped: 0, Total: 121`, 5 m 48 s; известный дата-зависимый фейл `SeedBootstrapIntegrationTests.Bootstrap_WritesMissingKeys_Idempotent_NoOverwrite` не проявился. Фаза > 60 с — `[PHASE]`-записи в `stage-fix-int-etcdnode-monitor.log`, онлайн-мониторинг без остановки и без изменения таймаутов. Первый 3×diff (`stage-fix-int-etcdnode-cleanup.log`): `DIFF_ids_EXIT=1` (+1 `a302bff73898`, исчез до инспекта — ryuk), `DIFF_vols_EXIT=1` (+4 анонимных тома), `DIFF_nets_EXIT=0`. Инспект/логи/атрибуция ДО удаления (`stage-fix-int-etcdnode-attribution.log`, `...-attribution-summary.log`, `...-attribution-vols.log`): 4 анонимных тома созданы в 21:15:26Z и 21:18:39Z во время наших тестов (побочные тома образа `datacluster/etcdnode:feat-s3worker-stage-8` при `docker create` sentinel-контейнеров), без чужих объектов. Own-only удалены только эти 4 тома (`stage-fix-int-etcdnode-final-cleanup.log`, `RM_EXIT=0` ×4); финальные 3×diff: `DIFF_ids_EXIT=0`, `DIFF_vols_EXIT=0`, `DIFF_nets_EXIT=0`.
+   - S3Worker (`stage-fix-int-s3worker.log`, job `bash-addc35ee013f4c0c`): `EXIT=0`, `Failed: 0, Passed: 6, Skipped: 0, Total: 6`, 19 s; зачистка 3×diff (`stage-fix-int-s3worker-cleanup.log`): `DIFF_ids_EXIT=0`, `DIFF_vols_EXIT=0`, `DIFF_nets_EXIT=0`, `OWN_LEFT_EXIT=0`; телеметрия — 6 новых каталогов `/tmp/datacluster-s3worker-it-<guid>/` (сняты ДО удаления), diff телеметрии в том же логе.
+5. **Статические гейты** (`stage-fix-gates-summary.log`, job `bash-ba379917d9de4859`): `Skip`/`Ignore` пусто (`EXIT=1`), `DllImport`/`LibraryImport` пусто (`EXIT=1`), прямой etcd пусто (`EXIT=1`), межветочные ссылки `arch/s3worker/` пусто (`EXIT=1`), `git diff --check` пусто (`EXIT=0`), `git status --porcelain` — только файлы этапа 8 + `docs/superpowers/.../stage-8/` (`EXIT=0`).
+
+## Итог
+
+Все 8 пунктов ревью закрыты, `stage-8/review.md` не трогался. Полный повторный гейт пройден: Release `EXIT=0`, `0 Warning(s), 0 Error(s)`; 8 юнит-серий **1411** Passed / 0 Failed / 0 Skipped; 4 образа под тегом `feat-s3worker-stage-8` с актуальным Label `dc.image.inputs` (s3worker `REBUILD`, остальные `REUSE`); интеграции **16 / 121 / 6**, `Failed: 0`, `Skipped: 0`; после каждой серии 3×diff пустые, телеметрия до удаления; статические гейты чистые.
+
+Не проверено / вне объёма: `owns3:dev` и приёмочный прогон живой панели (этапы 9–15); известный дата-зависимый фейл `SeedBootstrapIntegrationTests.Bootstrap_WritesMissingKeys_Idempotent_NoOverwrite` в этом прогоне не воспроизвёлся; рантайм-поведение 400 fail-fast проверено юнит-тестами и интеграционным контуром (отдельного docker-сценария на 400 не добавлялось, счётчики 28/6 сохранены).

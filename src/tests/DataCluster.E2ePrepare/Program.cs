@@ -3,7 +3,7 @@ using System.Text;
 
 // Фаза подготовки docker-статики интеграционных тестов — ОТДЕЛЬНЫЙ запуск
 // ДО тестов: тег формируется из текущей git-ветки (в т.ч. worktree с
-// .git-файлом gitdir:), по каждому из трёх локальных образов принимается
+// .git-файлом gitdir:), по каждому из четырёх локальных образов принимается
 // решение REUSE / TAG-FROM-BASE / REBUILD по отпечатку входов
 // (arch/etcdnode/processes/m-branch-image-tag.md). Publish выполняется на
 // хосте, в образ — только publish-вывод; запись в publish-каталог этого
@@ -49,10 +49,11 @@ static async Task PrepareAsync(CancellationToken ct)
 
         var tag = BranchImageTag.Current;
         var baseTag = BranchImageTag.BaseTag(root);
-        Prepare.StaticPhase($"branch tag {tag} (base {baseTag ?? "none"}) — preparing 3 local images");
+        Prepare.StaticPhase($"branch tag {tag} (base {baseTag ?? "none"}) — preparing 4 local images");
         await Prepare.EnsureEtcdNodeImageAsync(root, tag, baseTag, ct);
         await Prepare.EnsureStartupPanelImageAsync(root, tag, baseTag, ct);
         await Prepare.EnsureAdminPanelImageAsync(root, tag, baseTag, ct);
+        await Prepare.EnsureS3WorkerImageAsync(root, tag, baseTag, ct);
         await Prepare.EnsureServiceProbeImageAsync(ct);
     }
     finally
@@ -214,6 +215,42 @@ internal static class Prepare
             "ADMINPANEL_PUBLISH_DIR=artifacts/e2e/adminpanel", image, fingerprint),
             ct, timeout: TimeSpan.FromMinutes(10),
             logFile: StaticProcessLogPath("adminpanel-image"));
+        StaticPhase($"{service}-image {image}: REBUILD ready in {sw.Elapsed.TotalSeconds:F0} s fingerprint={fingerprint ?? "unknown"}");
+    }
+
+    // S3Worker (этап 8): publish на хосте, в образ — только publish-вывод;
+    // общий тег ветки и отпечаток входов по m-branch-image-tag.md.
+    public static async Task EnsureS3WorkerImageAsync(
+        string root, string tag, string? baseTag, CancellationToken ct)
+    {
+        const string service = "s3worker";
+        const string repository = "datacluster/s3worker";
+        var image = $"{repository}:{tag}";
+        var fingerprint = BranchImageTag.InputsFingerprint(root, service);
+        if (fingerprint is not null
+            && await TryReuseOrTagFromBaseAsync(service, repository, tag, baseTag, fingerprint, ct))
+            return;
+
+        var rid = System.Runtime.InteropServices.RuntimeInformation.ProcessArchitecture
+            == System.Runtime.InteropServices.Architecture.Arm64 ? "linux-arm64" : "linux-x64";
+        var publishDir = Path.Combine(root, "artifacts", "e2e", "s3worker");
+
+        var sw = Stopwatch.StartNew();
+        StaticPhase($"{service}-image {image}: REBUILD fingerprint={fingerprint ?? "unknown"}: dotnet publish S3Worker.App self-contained {rid} (host)…");
+        await RunAsync("dotnet",
+        [
+            "publish", $"{root}/src/DataCluster.S3Worker.App/DataCluster.S3Worker.App.csproj",
+            "-c", "Release", "-r", rid, "--self-contained", "-o", publishDir,
+            "--nologo", "/nodeReuse:false",
+        ], ct, timeout: TimeSpan.FromMinutes(10), env: NoMsBuildReuseEnv,
+            logFile: StaticProcessLogPath("s3worker-publish"));
+        StaticPhase($"{service}-image {image}: publish ready in {sw.Elapsed.TotalSeconds:F0} s — docker build (context root)…");
+
+        sw.Restart();
+        await RunAsync("docker", BuildArgs(root, "docker/s3worker/Dockerfile",
+            "S3WORKER_PUBLISH_DIR=artifacts/e2e/s3worker", image, fingerprint),
+            ct, timeout: TimeSpan.FromMinutes(10),
+            logFile: StaticProcessLogPath("s3worker-image"));
         StaticPhase($"{service}-image {image}: REBUILD ready in {sw.Elapsed.TotalSeconds:F0} s fingerprint={fingerprint ?? "unknown"}");
     }
 

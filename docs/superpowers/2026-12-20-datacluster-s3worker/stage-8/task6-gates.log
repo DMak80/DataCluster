@@ -1,0 +1,88 @@
+# Task 6: Гейты, телеметрия, зачистка и статические проверки
+
+Worktree: `/Users/demakaev/ZCodeProject/DataCluster/.worktrees/feat-s3worker-stage-8`, ветка `feat-s3worker-stage-8`, HEAD `f9f0ed74b8d38a1018099edb692b6ca2880a8f08`.
+План: `docs/superpowers/2026-12-20-datacluster-s3worker/stage-8/plan.md` (§4 Task 6, §6, §7).
+Артефакт: только логи `/tmp/datacluster-stage8-checks/` и `/tmp/datacluster-*`, плюс этот инкрементальный лог; правок репозитория нет.
+Тяжёлые прогоны: слот подтверждён лидом задачи; внутри этапа строго ОДНА тяжёлая команда в момент времени.
+Фактическая база `f9f0ed7`: 1383 (`82 / 92 / 128 / 28 / 698 / 186 / 169`, `stage-5/task7-gates.log:30-37`) + 28 = **1411**.
+
+## Чек-лист
+
+- [x] Шаг 1: Release-сборка solution (`EXIT=0`, `0 Warning(s), 0 Error(s)`)
+- [x] Шаг 2: 8 юнит-серий по очереди с `--no-build` (8 × `EXIT=0`, 1411, `Failed: 0`, без Skipped)
+- [x] Шаг 3: `DataCluster.E2ePrepare` (`EXIT=0`, 4 образа под тегом `feat-s3worker-stage-8` с Label `dc.image.inputs`)
+- [x] Шаг 4: 3 интеграционные серии по очереди с `--no-build`, snapshot/diff/зачистка после каждой
+- [x] Шаг 5: статические гейты и объём (`git diff --check`, `git status --porcelain`, 4 grep’а)
+
+## Предпроверка окружения
+
+- `DOCKER_HOST` не задан в env; `DOCKER_HOST=unix:///Users/demakaev/.docker/run/docker.sock` проверен и доступен (Docker Desktop 29.10.2, `gate-env-probe.log`).
+- Обход `/tmp` (без правок репозитория): `NUGET_PACKAGES=/tmp/datacluster-stage8-checks/nuget-packages` (права записи в `~/.nuget/packages`), `NUGET_HTTP_CACHE_PATH`, `NUGET_PLUGINS_CACHE_PATH`, `NUGET_SCRATCH`, `DOCKER_CONFIG=/tmp/datacluster-stage8-checks/docker-config` (симлинк `cli-plugins`), `DOCKER_HOST=unix:///Users/demakaev/.docker/run/docker.sock` — env-префикс при каждой команде, не `export`.
+- В момент старта в docker есть чужие объекты параллельных этапов (`testcontainers-ryuk-222076a0…`, `etcd-node-a06f-72a277c6b219925f`); чужие объекты не трогать, own-only зачистка.
+
+## Шаг 1. Release-сборка
+
+- job `bash-19d2335bd1934df4`: `DOTNET_CLI_UI_LANGUAGE=en NUGET_PACKAGES=… NUGET_HTTP_CACHE_PATH=… NUGET_PLUGINS_CACHE_PATH=… NUGET_SCRATCH=… DOCKER_CONFIG=… DOCKER_HOST=… dotnet build src/DataCluster.slnx -c Release --nologo` → `/tmp/datacluster-stage8-checks/gate-build.log`: `EXIT=0`, `Build succeeded.`, `0 Warning(s)`, `0 Error(s)`, Time Elapsed 00:00:01.27.
+
+## Шаг 2. 8 юнит-серий
+
+Все 8 — отдельные команды с env-префиксом при самой команде и `--no-build`, по очереди; полный вывод в `/tmp/datacluster-stage8-checks/gate-unit-<p>.log`.
+
+| Серия | job id | Failed / Passed / Skipped / Total | EXIT | Лог |
+|---|---|---|---|---|
+| Shared.Core | `bash-b2c617a1a3b84b5c` | 0 / 82 / 0 / 82 (8 s) | 0 | `gate-unit-Shared.Core.log` |
+| Shared.Docker | `bash-e3187b6793024a41` | 0 / 92 / 0 / 92 (2 s) | 0 | `gate-unit-Shared.Docker.log` |
+| Shared.Etcd | `bash-7be10404f28b42f0` | 0 / 128 / 0 / 128 (950 ms) | 0 | `gate-unit-Shared.Etcd.log` |
+| Shared.Metrics | `bash-2f2846b305054031` | 0 / 28 / 0 / 28 (208 ms) | 0 | `gate-unit-Shared.Metrics.log` |
+| EtcdNode | `bash-e85854c7db174d08` | 0 / 698 / 0 / 698 (29 s) | 0 | `gate-unit-EtcdNode.log` |
+| StartupPanel | `bash-5d3eff2b84454b0e` | 0 / 186 / 0 / 186 (50 s) | 0 | `gate-unit-StartupPanel.log` |
+| AdminPanel | `bash-b0d5821050db40b8` | 0 / 169 / 0 / 169 (4 s) | 0 | `gate-unit-AdminPanel.log` |
+| S3Worker | `bash-6a03359315484841` | 0 / 28 / 0 / 28 (3 s) | 0 | `gate-unit-S3Worker.log` |
+
+Итого **1411** Passed (база `f9f0ed7` 1383 + 28), `Failed: 0`, `Skipped: 0` во всех 8 сериях. Проверка `grep -E 'Failed:[[:space:]]+0, Passed:[[:space:]]+28, Skipped:[[:space:]]+0, Total:[[:space:]]+28' gate-unit-S3Worker.log` → `EXIT=0` (`gate-unit-S3Worker-grep.log`).
+
+## Шаг 3. DataCluster.E2ePrepare
+
+- job `bash-13bc5854c057424c`: `DOTNET_CLI_UI_LANGUAGE=en NUGET_PACKAGES=… NUGET_HTTP_CACHE_PATH=… NUGET_PLUGINS_CACHE_PATH=… NUGET_SCRATCH=… DOCKER_CONFIG=… DOCKER_HOST=… dotnet run --project src/tests/DataCluster.E2ePrepare -c Release` → `/tmp/datacluster-stage8-checks/gate-e2eprepare.log`: `EXIT=0`, `preparing 4 local images`, `[PHASE] e2e-prepare: done in 1 s — tests can be run`; 4 × REUSE (отпечатки совпали с Task 5, пересборка не потребовалась), publish на хосте, без `COPY src/` и без push в registry.
+- `docker image inspect` (`gate-e2eprepare-labels.log`, job `bash-e3a91616129949fa`): 4 образа под тегом `feat-s3worker-stage-8` с Label `dc.image.inputs`: `etcdnode=7679c59d4dce5fa7`, `startup-panel=c99b813064a6ddad`, `adminpanel=04c3b92e49e338ae`, `s3worker=33ae4a86d4f78d1a` (`INSPECT_EXIT=0` для каждого).
+
+## Шаг 4. 3 интеграционные серии и зачистка
+
+### AdminPanel
+
+- job `bash-52dd5d861ed0448f`: `DOTNET_CLI_UI_LANGUAGE=en NUGET_PACKAGES=… NUGET_HTTP_CACHE_PATH=… NUGET_PLUGINS_CACHE_PATH=… NUGET_SCRATCH=… DOCKER_CONFIG=… DOCKER_HOST=… dotnet test src/tests/DataCluster.AdminPanel.IntegrationTests -c Release --no-build --nologo` → `/tmp/datacluster-stage8-checks/gate-int-adminpanel.log`: `EXIT=0`, `Passed! - Failed: 0, Passed: 16, Skipped: 0, Total: 16, Duration: 7 s` (фаза < 60 с, `[PHASE]` не требуется).
+- Snapshot до/после (`gate-int-adminpanel-before-*.txt` → `gate-int-adminpanel-after-*.txt`, `gate-int-adminpanel-cleanup.log`): `DIFF_ids_EXIT=0`, `DIFF_vols_EXIT=0`, `DIFF_nets_EXIT=0` (пустые diff). `docker events` (`gate-int-adminpanel-events.log`) подтверждает, что все созданные тестом `dcadm-*`-контейнеры, 2 тома и сеть `datacluster-test-dcadm-0e5277f449be` удалены в teardown ДО завершения серии; ручная зачистка не потребовалась, чужие объекты не трогались.
+
+### EtcdNode
+
+- `[PHASE] step4-int-etcdnode start 1798318318` (job `bash-40db848da55a4c19`); фаза > 60 с → `[PHASE] step4-int-etcdnode running since 1798318318, checked 1798318400` с актуальными docker-контейнерами и артефактами в `/tmp/datacluster-stage8-checks/gate-int-etcdnode-monitor.log`; тест не останавливался, таймауты не менялись. Онлайн-разбор на 5-й минуте (`gate-int-etcdnode-online1.log`, `gate-int-etcdnode-online2.log`): живая реконфигурация etcd (member add/remove), контейнеры отвечают 200 за ~1 мс, зависания нет.
+- Результат: `EXIT=0`, `Passed! - Failed: 0, Passed: 121, Skipped: 0, Total: 121, Duration: 5 m 43 s` (`gate-int-etcdnode.log`). Известный дата-зависимый фейл `SeedBootstrapIntegrationTests.Bootstrap_WritesMissingKeys_Idempotent_NoOverwrite` в этом прогоне не проявился.
+- Snapshot до/после (`gate-int-etcdnode-before-*.txt` → `gate-int-etcdnode-after-*.txt`, `gate-int-etcdnode-cleanup.log`): `DIFF_nets_EXIT=0`; `DIFF_ids_EXIT=1` (+1 `d4bbcf68a7c0` = `testcontainers-ryuk-3a0caa60-…`, исчез до инспекта), `DIFF_vols_EXIT=1` (+4 анонимных тома).
+- Атрибуция (`gate-int-etcdnode-attribution*.log`, `gate-int-etcdnode-events.log`, `gate-int-etcdnode-image-volumes.log`): 4 анонимных тома созданы в момент работы наших тестов `MembershipProcessTests.OrphanCleanup_ForeignInstallationIdObjects_AreNotListedOrRemoved` (20:53:19Z) и `SharedContourIsolationTests.ForeignContourObjects_InOtherNetwork_AreNotRemovedBySharedContour` (20:56:48Z) — побочные анонимные тома от `VOLUME /etcd-data,/snapshots` образа `datacluster/etcdnode:feat-s3worker-stage-8` при `docker create` sentinel-контейнеров с `--volume <named>:/data`; `docker rm -f` без `-v` их не удалил. Логи/inspect сняты ДО удаления (`gate-int-etcdnode-monitor2.log`, `gate-int-etcdnode-attribution4.log`, `gate-int-etcdnode-final-cleanup.log`).
+- Own-only зачистка: удалены ТОЛЬКО эти 4 анонимных тома (`RM_*_EXIT=0`, job `bash-2b0cf62ba7954210`); ryuk-контейнер и чужие контейнеры параллельных этапов не трогались. Финальные 3 diff до/после (`gate-int-etcdnode-final-cleanup.log`): `DIFF_ids_EXIT=0`, `DIFF_vols_EXIT=0`, `DIFF_nets_EXIT=0`.
+
+### S3Worker
+
+- job `bash-85351d5154c54854`: `DOTNET_CLI_UI_LANGUAGE=en NUGET_PACKAGES=… NUGET_HTTP_CACHE_PATH=… NUGET_PLUGINS_CACHE_PATH=… NUGET_SCRATCH=… DOCKER_CONFIG=… DOCKER_HOST=… dotnet test src/tests/DataCluster.S3Worker.IntegrationTests -c Release --no-build --nologo` → `/tmp/datacluster-stage8-checks/gate-int-s3worker.log`: `EXIT=0`, `Passed! - Failed: 0, Passed: 6, Skipped: 0, Total: 6, Duration: 20 s` (фаза < 60 с, `[PHASE]` не требуется).
+- Snapshot до/после (`gate-int-s3worker-before-*.txt` → `gate-int-s3worker-after-*.txt`, `gate-int-s3worker-cleanup.log`): `DIFF_ids_EXIT=0`, `DIFF_vols_EXIT=0`, `DIFF_nets_EXIT=0` (пустые diff); `docker events` (`gate-int-s3worker-events.log`, 42 события) подтверждает own-only teardown тестов.
+- Телеметрия (`gate-int-s3worker-telemetry.log`): 6 новых каталогов `/tmp/datacluster-s3worker-it-<guid>/` с логами/inspect/port/fake-state, снятыми ДО удаления; `docker ps -aq --filter label=datacluster.test.run` → 0 остатков. Чужие объекты не трогались.
+
+## Шаг 5. Статические гейты
+
+job `bash-42562bc32ab24a4d`; полный вывод каждого гейта в отдельный файл `/tmp/datacluster-stage8-checks/`:
+
+| Гейт | Файл | Результат |
+|---|---|---|
+| `grep -rn 'Skip =\|\[Skip\]\|\[Ignore\]' src/tests/` | `gate-skip.log` | пусто, `EXIT=1` |
+| `grep -rn 'DllImport\|LibraryImport' src/ --include='*.cs'` | `gate-pinvoke.log` | пусто, `EXIT=1` |
+| `grep -rn 'IEtcdGateway\|/v3/kv/\|Shared.Etcd' src/DataCluster.S3Worker.Core src/DataCluster.S3Worker.App` | `gate-direct-etcd.log` | пусто, `EXIT=1` |
+| `grep -rn '](\.\./etcdnode\|](\.\./adminpanel\|](\.\./\.\./' arch/s3worker/` | `gate-links.log` | пусто, `EXIT=1` |
+| `git diff --check` | `gate-diff-check.log` | пусто, `EXIT=0` |
+| `git status --porcelain` | `gate-status.log` | `EXIT=0`; только файлы из §3.1–§3.2 + `docs/superpowers/2026-12-20-datacluster-s3worker/stage-8/` (проверка составов каталогов — `gate-status-dirs.log`) |
+
+## Итог
+
+- Все 5 шагов Task 6 пройдены: Release-сборка `0 Warning(s), 0 Error(s)`; 8 юнит-серий **1411** Passed / 0 Failed / 0 Skipped (база `f9f0ed7` 1383 + 28); `E2ePrepare` 4 образа `feat-s3worker-stage-8` с Label `dc.image.inputs`; 3 интеграционные серии `16 / 121 / 6`, `Failed: 0`, `Skipped: 0`; 4 статических grep’а пусты, `git diff --check` чистый, статус в границах плана.
+- Зачистка: после AdminPanel, EtcdNode и S3Worker — финальные 3 diff `docker ps -aq` / `volume ls -q` / `network ls -q` пустые (`DIFF_*_EXIT=0`); для EtcdNode удалены 4 собственных анонимных тома от sentinel-тестов (inspect снят до удаления); чужие объекты параллельных этапов не трогались.
+- Обход `/tmp`: `NUGET_PACKAGES`, `NUGET_HTTP_CACHE_PATH`, `NUGET_PLUGINS_CACHE_PATH`, `NUGET_SCRATCH`, `DOCKER_CONFIG`, `DOCKER_HOST` — env-префикс при каждой команде; правок репозитория для обхода нет, бюджеты/таймауты не менялись, скипов нет, P/Invoke запрещён, телеметрия обязательна.
+- Не проверено / не требовалось этапом: `owns3:dev` (инстансы ownS3 — этапы 9–11); Known date-dependent fail `SeedBootstrapIntegrationTests.Bootstrap_WritesMissingKeys_Idempotent_NoOverwrite` в финальном прогоне EtcdNode не воспроизвёлся (121/121 зелёных), отдельная задача вне области этапа не потребовалась.

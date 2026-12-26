@@ -21,6 +21,10 @@
         <Project Path="DataCluster.AdminPanel.Etcd/DataCluster.AdminPanel.Etcd.csproj" />
         <Project Path="DataCluster.AdminPanel.Api/DataCluster.AdminPanel.Api.csproj" />
     </Folder>
+    <Folder Name="/s3worker/">
+        <Project Path="DataCluster.S3Worker.Core/DataCluster.S3Worker.Core.csproj" />
+        <Project Path="DataCluster.S3Worker.App/DataCluster.S3Worker.App.csproj" />
+    </Folder>
     <Folder Name="/tests/">
         <Project Path="tests/DataCluster.E2ePrepare/DataCluster.E2ePrepare.csproj" />
         <Project Path="tests/DataCluster.StartupPanel.UnitTests/DataCluster.StartupPanel.UnitTests.csproj" />
@@ -32,5 +36,7 @@
         <Project Path="tests/DataCluster.Shared.Metrics.UnitTests/DataCluster.Shared.Metrics.UnitTests.csproj" />
         <Project Path="tests/DataCluster.AdminPanel.UnitTests/DataCluster.AdminPanel.UnitTests.csproj" />
         <Project Path="tests/DataCluster.AdminPanel.IntegrationTests/DataCluster.AdminPanel.IntegrationTests.csproj" />
+        <Project Path="tests/DataCluster.S3Worker.UnitTests/DataCluster.S3Worker.UnitTests.csproj" />
+        <Project Path="tests/DataCluster.S3Worker.IntegrationTests/DataCluster.S3Worker.IntegrationTests.csproj" />
     </Folder>
 </Solution>

@@ -5,7 +5,8 @@
 [жизненный цикл кластера](../02-cluster-lifecycle.md); процессы —
 [A](a-provisioning.md), [B](b-deprovisioning.md), [C](c-node-supervisor.md),
 [D](d-add-node.md), [E](e-remove-node.md), [F](f-sync-probe.md),
-[G](g-mesh-governance.md), [H](h-credentials-rotator.md).
+[G](g-mesh-governance.md), [H](h-credentials-rotator.md),
+[I](i-worker-startup.md), [J](j-worker-leader-election.md).
 
 Статусы наблюдения `connectivity`/`sync` и статусы воркера
 `ACTIVE`/`STALE`/`UNREACHABLE` здесь НЕ дублируются: их единственные места —
@@ -66,3 +67,32 @@ waiting-* (InProgress — следующий тик), phase-маркеры во�
 значения секретов в неё не попадают). Waiting-фазы не затирают маркер начатой
 мутации — журнал читается процессами как носитель возобновляемости
 ([H](h-credentials-rotator.md)).
+
+## 4. Состояния старта воркера
+
+Полная таблица состояний процесса старта и получения серверного серта; все
+условия, действия и переходы — [I](i-worker-startup.md) §2.
+
+| Значение | Что означает | Переход |
+|---|---|---|
+| `LOAD_CLIENT_ENV` | Разбор env клиентского серта `S3WORKER_API__TLS__CLIENT_*`, спец-пары `S3W_ETCD_BACKUP_*` и `S3Worker:Api:{Instance,AdvertiseUrl,EtcdNodes}`, проверка полноты и парсинга PEM; закрытые ключи не логируются | `DISCOVER_ETCD` — полная валидная конфигурация; fail-fast без сетевых вызовов и подъёма грани при отсутствии/битости PEM или полупаре `S3W_ETCD_BACKUP_*` |
+| `DISCOVER_ETCD` | Выполняется `GET /api/discovery/nodes` по стартовым URL `S3Worker:Api:EtcdNodes` (открытый метод) с ретраем 5 с и таймаутом одного запроса 30 с | `REQUEST_SERVER_CERT` — непустой список живых EtcdNode; повтор при 503, таймауте, сетевом отказе или пустом списке |
+| `REQUEST_SERVER_CERT` | Отправляется `POST /api/s3worker/server-cert` с `{"instance":"<id>"}` по mTLS клиентским сертом CN `s3worker`; ожидаются четыре поля `cert_pem`, `key_pem`, `ca_pem`, `updated_unix`, PEM валидируется, закрытый ключ не логируется; коды и ретраи — по канону EtcdNode | `BIND_MTLS` — валидный ответ; повтор с перебором адресов discovery при отказе/503/таймауте; `FAILED` — 400 (отказ запроса) или невалидный материал серта |
+| `BIND_MTLS` | Kestrel поднимается на `:8080` с полученным по-контейнерным серверным сертом, доверие входящих клиентских сертов по `ca_pem`; параметры грани, 401/403 и открытые пути — по `arch/s3worker/07-api.md` §2 (именем файла в тексте без ссылки) | `READY` — bind и валидация цепочки прошли; fail-fast при ошибке bind/загрузки серта |
+| `READY` | mTLS-грань слушает `:8080`, запускаются циклы координации [J](j-worker-leader-election.md); отказ канала 3 после `READY` не роняет грань и не возвращает процесс к discovery | terminal `READY` на время жизни контейнера; `/healthz` отражает доступность канала 3 |
+| `FAILED` | Терминальное состояние отказа старта: fail-fast до подъёма `:8080` и любых сетевых вызовов после разбора env; причины — невалидный/неполный PEM клиентского серта или серверного серта в ответе, полупара `S3W_ETCD_BACKUP_*`, отказ `POST /api/s3worker/server-cert` с кодом 400, ошибка bind/загрузки серта; сообщение об ошибке не содержит PEM и закрытых ключей | terminal `FAILED`: контейнер не поднимает `:8080` и перезапускается выравниванием EtcdNode ([I](i-worker-startup.md) §2–§3) |
+
+## 5. Состояния выбора лидерства воркера
+
+Полная таблица состояний гонки за `/s3worker/leader` (обычный ключ без lease,
+TTL 15 с по `since_unix` через `POST /api/s3worker/settings`); все условия,
+переходы и граничные случаи — [J](j-worker-leader-election.md) §2.
+
+| Значение | Что означает | Переход |
+|---|---|---|
+| `CANDIDATE` | Воркер в `READY`, но ключ не удерживается; на каждом тике 5 с читает `/s3worker/leader` через `POST /api/s3worker/settings/read`, в heartbeat `leader_claim=false` | `CLAIM_READ` |
+| `CLAIM_READ` | Прочитан ответ по `/s3worker/leader`; владение оценивается по `now - since_unix > 15` (строго) и `instance` | `CLAIM_ACQUIRE` — ключа нет или TTL истёк; `CLAIM_RENEW` — свой свежий ключ; `CLAIM_LOST` — чужой свежий ключ; `CLAIM_STALE` — отказ канала 3 |
+| `CLAIM_ACQUIRE` | Свободный ключ захватывается записью `{"instance","since_unix"}` через `POST /api/s3worker/settings` после повторной сверки непосредственно перед записью | `CLAIM_RENEW` — запись подтверждена; `CLAIM_LOST` — проигрыш гонки; `CLAIM_STALE` — отказ канала 3 |
+| `CLAIM_RENEW` | Своё владение подтверждено; продление свежим `since_unix` на каждом тике 5 с, повторная сверка перед каждым действием singleton-процесса и перед продлением, `leader_claim=true` в heartbeat только при удержании | `CLAIM_RENEW` — подтверждено; `CLAIM_LOST` — ключ исчез/перезаписан/сверка не прошла; `CLAIM_STALE` — потеря связи с каналом 3 |
+| `CLAIM_LOST` | Владение чужое или проиграна гонка; `leader_claim=false` в heartbeat, singleton-действия и запись ключа не выполняются | `CANDIDATE` — следующий тик 5 с |
+| `CLAIM_STALE` | Владение не подтверждено из-за отказа/503/таймаута канала 3 (в т. ч. при потере связи во время удержания); `leader_claim=false`, singleton-действия приостановлены, чужой ключ не перезаписывается, свой не продлевается вслепую | `CLAIM_READ` — после восстановления связи с каналом 3 |

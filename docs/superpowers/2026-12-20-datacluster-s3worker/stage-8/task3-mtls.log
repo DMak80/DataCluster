@@ -1,0 +1,66 @@
+# Task 3 (Stage 8): Старт с клиентским сертом из env, получение серверного серта, mTLS-грань
+
+Рабочий контур: `/Users/demakaev/ZCodeProject/DataCluster/.worktrees/feat-s3worker-stage-8`
+Ветка: `feat-s3worker-stage-8`, база `f9f0ed7`
+Полный вывод команд: `/tmp/datacluster-stage8-checks/`
+Артефакт: этот лог (каркас + результат по каждому шагу)
+
+## Чек-лист
+
+- [x] Шаг 1 (красная фаза): 3 файла тестов (`S3WorkerEnvTests`, `AdminPanelCnMiddlewareTests`, `EtcdChannel3ClientTests`), сборка FAIL `CS0103`/`CS0246`
+- [x] Шаг 2 (минимальная реализация): `S3WorkerEnv.cs`, `EtcdChannel3Client.cs`, `AdminPanelCnMiddleware.cs`, `WorkerStartup.cs`, `Program.cs`
+- [x] Шаг 3 (зелёная фаза — проверки): отдельные сборка и тесты, `Passed: 14`, grep `Shared.Etcd`, `git diff --check`
+
+## Шаг 1 (красная фаза)
+
+Созданы 3 файла тестов (5 `S3WorkerEnvTests` + 4 `AdminPanelCnMiddlewareTests` + 3 `EtcdChannel3ClientTests` = 12 тестов; `TestPki` подключён ссылкой из Task 2, `CS0246` на `TestPki` нет).
+
+Команда (фон, task_id `bash-fd0d7a6102bf4954`, env-префикс с обходом NuGet через `/tmp/datacluster-stage8-checks/`):
+`DOTNET_CLI_UI_LANGUAGE=en NUGET_HTTP_CACHE_PATH=/tmp/datacluster-stage8-checks/nuget-http-cache NUGET_PLUGINS_CACHE_PATH=/tmp/datacluster-stage8-checks/nuget-plugins-cache NUGET_SCRATCH=/tmp/datacluster-stage8-checks/nuget-scratch dotnet build src/tests/DataCluster.S3Worker.UnitTests -c Release --nologo > /tmp/datacluster-stage8-checks/t3-red-build.log 2>&1; echo EXIT=$? >> /tmp/datacluster-stage8-checks/t3-red-build.log`
+
+Результат: `EXIT=1`, `0 Warning(s), 20 Error(s)`: `error CS0103: The name 'S3WorkerEnv' does not exist in the current context` (7), `error CS0246: The type or namespace name 'AdminPanelCnMiddleware' could not be found` (1), `error CS0246: The type or namespace name 'EtcdChannel3Client' could not be found` (1), остальное — каскадные `CS1061`/`CS8598` из-за неразрешённого `EtcdChannel3Client.CreateHandler`. Тесты не запускаются до зелёной сборки. Красная фаза подтверждена.
+
+## Шаг 2 (минимальная реализация)
+
+Созданы (namespace `DataCluster.S3Worker.Core` / `DataCluster.S3Worker.App`, без ссылки на `Shared.Etcd`, PEM/ключи не логируются):
+- `src/DataCluster.S3Worker.Core/S3WorkerEnv.cs`: `S3WorkerOptions`, `S3WorkerEnv.Load(Func<string, string?>)` → `Result<S3WorkerOptions>`; обязательные `S3WORKER_API__TLS__CLIENT_CERT/KEY/CA_PEM` валидируются `TlsMaterial.LoadPemPair`/`LoadPem` до старта Kestrel (`"S3WORKER_API__TLS__CLIENT_CERT/KEY/CA_PEM is required or invalid PEM"`); полупара `S3W_ETCD_BACKUP_*` → `"S3W_ETCD_BACKUP_* half pair is not allowed"`; `S3WORKER_API__ETCD_NODES` (default `https://etcd-seed:8080`, `;`, только https с хостом), `S3WORKER_API__INSTANCE` (default `Environment.MachineName`), `S3WORKER_API__ADVERTISE_URL` (default `https://<instance>:8080`).
+- `src/DataCluster.S3Worker.Core/EtcdChannel3Client.cs`: `CreateHandler` (клиентский серт из env, `ServerCertificateCustomValidationCallback` через `TlsChain.ValidateChain` против `ca_pem`, `SslProtocols.None`), `CreateHttpClient` (`Timeout=10 с`), `DiscoverAsync` (`GET /api/discovery/nodes`, `DiscoveryNode{url,instance}`, отказ всех адресов → `"discovery nodes unavailable"`), `RequestServerCertAsync` (POST `{"instance":"<id>"}` на `/api/s3worker/server-cert`, DTO ровно из 4 полей `cert_pem`/`key_pem`/`ca_pem`/`updated_unix`, 400/503/неполный JSON → `Result.Failed`).
+- `src/DataCluster.S3Worker.App/AdminPanelCnMiddleware.cs`: на `/api/*` нет серта → 401, чужой CN → 403 (`OrdinalIgnoreCase`, точное сравнение с `adminpanel`), открытые `/healthz` и `/metrics` не проверяются; перед ним ставится `ClientCertAuthMiddleware` (401 по цепочке к `ca_pem`).
+- `src/DataCluster.S3Worker.App/WorkerStartup.cs`: `AcquireServerCertAsync` — цикл `DISCOVER_ETCD` → `REQUEST_SERVER_CERT` с тиком 5 с на `TimeProvider`, перебор живых адресов discovery до первого успеха, валидация PEM до bind'а.
+- `src/DataCluster.S3Worker.App/Program.cs`: `S3WorkerEnv.Load` → fail-fast, `AcquireServerCertAsync` → `TlsMaterial.LoadPemPair`, Kestrel `ListenAnyIP(8080, UseHttps(...))` c `ClientCertificateMode.AllowCertificate` + `AllowAnyClientCertificate()`, DI `ClientCertAuthOptions(true, TlsMaterial.LoadPem(payload.CaPem))` и `TimeProvider.System`, `UseMiddleware<ClientCertAuthMiddleware>()` + `UseMiddleware<AdminPanelCnMiddleware>()`, открытые `/healthz`/`/metrics`, `GET /api/config` → `{"source":"env"}` (без TLS/секретов/endpoints), остальные `/api/admin-panel/*` → 404.
+
+В 3 файла тестов добавлены `using` на новые пространства имён; приведение тестов к компиляции (method group `cnMiddleware.InvokeAsync`, `ClientCertificates.Count`, `null!` для request-параметра колбэка).
+
+## Шаг 3 (зелёная фаза — проверки)
+
+Сборка и тесты — ОТДЕЛЬНЫМИ командами, env-префикс при команде (`NUGET_*` вынесены в `/tmp/datacluster-stage8-checks/` по причине недоступности системного http-cache по правам; файлы репозитория и версии пакетов не менялись):
+- `/tmp/datacluster-stage8-checks/t3-build.log`: `EXIT=0`, `Build succeeded.`, `0 Warning(s), 0 Error(s)` (27 проектов, solution `src/DataCluster.slnx`).
+- `/tmp/datacluster-stage8-checks/t3-test.log`: `EXIT=0`, `Passed! - Failed: 0, Passed: 14, Skipped: 0, Total: 14` (2 из Task 2 + 12 новых: 5 `S3WorkerEnvTests`, 4 `AdminPanelCnMiddlewareTests`, 3 `EtcdChannel3ClientTests`).
+- `/tmp/datacluster-stage8-checks/t3-greps.log`:
+  - `grep -n 'Shared.Etcd' src/DataCluster.S3Worker.Core/*.cs src/DataCluster.S3Worker.App/*.cs` → пусто (`EXIT=1`);
+  - `grep -n 'BEGIN ' ...` → пусто (`EXIT=1`);
+  - `git diff --check` → пусто (`EXIT=0`);
+  - `git status --porcelain` → только файлы Tasks 1–3 + `stage-8/`.
+- `/tmp/datacluster-stage8-checks/t3-red-counts.log`: уникальные ошибки красной фазы — 20 (`CS0103` 11, `CS0246` 2, каскадные `CS1061` 5, `CS8598` 2); `CS0103` на `S3WorkerEnv`, `CS0246` на `AdminPanelCnMiddleware` и `EtcdChannel3Client`, `TestPki` разрешён.
+
+## Правки по ревью Task 3 (N1–N7, 7/7)
+
+Исправлены все 7 пунктов отчёта `stage-8/review.md` (файлы ревью не трогались):
+- **N1** `WorkerStartup.cs`: `catch` при невалидном PEM в ответе `server-cert` → терминальный `Result<ServerCertPayload>.Failed(new ApplicationException("server-cert response contains invalid PEM"))` (без значений PEM); повтор оставлен только для отказа/503/таймаута.
+- **N2** `EtcdChannel3ClientTests.cs`: в кейсы добавлен `(HttpStatusCode.OK, "{not-json")`, проверяются `IsSuccess == false`, `Error.Message` содержит `"server-cert"` и не содержит тело ответа; в `EtcdChannel3Client.cs` `JsonException` перехватывается отдельно с сообщением `"server-cert response is invalid JSON"` без inner-исключения с телом. Счётчик 3 теста сохранён.
+- **N3** `AdminPanelCnMiddlewareTests.cs`: `ApiWithForeignCn_Returns403` дополнительно прогоняет валидные серты той же CA с CN `adminpanel-evil`, `adminpanel2`, `adminpanel.example` (плюс `s3worker`) → 403 на `/api/config`; счётчик 4 теста сохранён.
+- **N4** `S3WorkerEnvTests.cs`: по отдельности убраны каждый из трёх `S3WORKER_API__TLS__CLIENT_*`, подставлены битые PEM для `CLIENT_CERT`/`CLIENT_KEY`/`CLIENT_CA_PEM` (без утечки значения в ошибку), проверены обе полупары `S3W_ETCD_BACKUP_*`; счётчик 5 `[Fact]` сохранён.
+- **N5** `EtcdChannel3Client.cs`: `catch (Exception e) when (e is not OperationCanceledException || !ct.IsCancellationRequested)`, как в `DiscoverAsync`.
+- **N6** `Program.cs` + `S3WorkerEnv.cs`: добавлены POCO-группы `S3WorkerThresholds`/`S3WorkerLoops`/`S3WorkerWatchdog`/`S3WorkerParallelism` с дефолтами из `arch/s3worker/08-operability.md` §5; `GET /api/config` отдаёт `source:"env"`, `thresholds`, `loops`, `parallelism` (camelCase, без TLS/секретов/endpoints).
+- **N7** `EtcdChannel3ClientTests.cs`: удалена тавтологичная проверка `typeof(EtcdChannel3Client).Namespace`.
+
+Зелёная фаза после правок (сборка и тесты ОТДЕЛЬНЫМИ командами, env-префикс с обходом NuGet через `/tmp/datacluster-stage8-checks/`):
+- `/tmp/datacluster-stage8-checks/t3-fix-build.log`: `EXIT=0`, `Build succeeded.`, `0 Warning(s), 0 Error(s)`.
+- `/tmp/datacluster-stage8-checks/t3-fix-test.log`: `EXIT=0`, `Passed! - Failed: 0, Passed: 14, Skipped: 0, Total: 14` (5 + 4 + 3 + 2).
+- `/tmp/datacluster-stage8-checks/t3-fix-checks.log`: `git diff --check` → пусто (`EXIT=0`); `Shared.Etcd` и `'BEGIN '` → пусто (`EXIT=1`).
+
+## Не проверено / осталось
+
+- Интеграционные сценарии в docker (живой mTLS-старт, 401/403/200, `/api/config`, `GET /api/discovery/nodes`, реальный `POST /api/s3worker/server-cert`, запрос с сертом чужого CA на TLS-хендшейке) — Task 5, в этой задаче НЕ запускаются.
+- Тяжёлые прогоны (`DataCluster.E2ePrepare`, сборка 4-го образа, интеграционные серии, финальные гейты) — Task 5/6, в этой задаче НЕ запускаются.
+- Прикладные операции S3-домена и циклы координации/лидерства (`Task 4`, этапы 9–11) не реализовывались.

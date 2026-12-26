@@ -1,0 +1,49 @@
+# Task 2 (Stage 8): Каркас DataCluster.S3Worker.{Core,App}, Dockerfile и 4-й образ в харнессе
+
+Рабочий контур: `/Users/demakaev/ZCodeProject/DataCluster/.worktrees/feat-s3worker-stage-8`
+Ветка: `feat-s3worker-stage-8`, база `f9f0ed7`
+Полный вывод команд: `/tmp/datacluster-stage8-checks/`
+Артефакт: этот лог (каркас + результаты по шагам)
+
+## Чек-лист
+
+- [x] Шаг 1 (красная фаза): минимальные csproj + Program.cs + UnitTests.csproj + ImageHarnessTests.cs; сборка `EXIT=0`, тесты `Failed: 1, Passed: 1, Skipped: 0, Total: 2` (`unknown local image service 's3worker'`)
+- [x] Шаг 2 (минимальная зелёная реализация): BranchImageTag.cs, E2ePrepare/Program.cs, docker/s3worker/Dockerfile, уточнение csproj, slnx
+- [x] Шаг 3 (зелёная фаза — проверки): отдельные сборка и тесты, 5 grep-проверок, `git diff --check`
+
+## Шаг 1 (красная фаза)
+
+Созданы: `DataCluster.S3Worker.Core.csproj`, `DataCluster.S3Worker.App.csproj`, `Program.cs`, `DataCluster.S3Worker.UnitTests.csproj`, `ImageHarnessTests.cs`.
+
+Обход: первая сборка без env-префикса упала с `NU1900` (`Access to the path '/Users/demakaev/.local/share/NuGet/http-cache/.../vuln_index.dat-new' is denied`) — недоступен системный NuGet http-cache по правам; вынесен в `/tmp/datacluster-stage8-checks/nuget-{http-cache,plugins-cache,scratch}` через env-префикс при команде, файлы репозитория не менялись, версии пакетов не менялись.
+
+- `/tmp/datacluster-stage8-checks/t2-red-build.log`: `EXIT=0`, `Build succeeded.`, `0 Warning(s), 0 Error(s)`.
+- `/tmp/datacluster-stage8-checks/t2-red-test.log`: `EXIT=1`, `Failed! - Failed: 1, Passed: 1, Skipped: 0, Total: 2`; `ImageHarnessTests.S3Worker_Fingerprint_IsRegistered` → `System.ApplicationException: unknown local image service 's3worker'` (`BranchImageTag.cs:126`). Ожидаемая красная фаза подтверждена.
+
+## Шаг 2 (минимальная зелёная реализация)
+
+Выполнено аддитивно:
+- `src/tests/BranchImageTag.cs`: в `Inputs` добавлен `"s3worker"` (директории `src/DataCluster.S3Worker.App`, `src/DataCluster.S3Worker.Core`, `docker/s3worker`; csproj App; `docker/s3worker/Dockerfile`), комментарий «трёх» → «четырёх».
+- `src/tests/DataCluster.E2ePrepare/Program.cs`: «3 local images» → «4 local images», добавлен вызов `Prepare.EnsureS3WorkerImageAsync(root, tag, baseTag, ct)` и метод по образцу `EnsureEtcdNodeImageAsync` (`service="s3worker"`, `repository="datacluster/s3worker"`, publish `-r <rid> --self-contained -o artifacts/e2e/s3worker`, `BuildArgs` с `S3WORKER_PUBLISH_DIR=artifacts/e2e/s3worker`, 10-минутные бюджеты без изменений).
+- `docker/s3worker/Dockerfile`: runtime-слой `FROM 192.168.0.1:5000/mcr.microsoft.com/dotnet/runtime:11.0`, `ARG S3WORKER_PUBLISH_DIR`, `COPY ${S3WORKER_PUBLISH_DIR} /opt/s3worker/`, `chmod +x`, `EXPOSE 8080`, `ENTRYPOINT`; без `COPY src/` и sdk-стадии.
+- `src/DataCluster.S3Worker.Core.csproj`: `Microsoft.NET.Sdk`, `<ProjectReference>` на `Shared.Core` и `Shared.Tls`.
+- `src/DataCluster.S3Worker.App.csproj`: `Microsoft.NET.Sdk.Web`, `<ProjectReference>` на Core, `Shared.Core`, `Shared.Metrics`, `Shared.Tls`, `InternalsVisibleTo` для UnitTests/IntegrationTests; без `Shared.Etcd`.
+- `src/DataCluster.slnx`: `<Folder Name="/s3worker/">` с Core/App и строка `tests/DataCluster.S3Worker.UnitTests/...` в `/tests/`.
+
+## Шаг 3 (зелёная фаза — проверки)
+
+Сборка и тесты — ОТДЕЛЬНЫМИ командами, env-префикс при команде (`NUGET_*` вынесены в `/tmp/datacluster-stage8-checks/` по причине недоступности системного http-cache по правам):
+- `/tmp/datacluster-stage8-checks/t2-build.log`: `EXIT=0`, `Build succeeded.`, `0 Warning(s), 0 Error(s)` (25 проектов).
+- `/tmp/datacluster-stage8-checks/t2-test.log`: `EXIT=0`, `Passed! - Failed: 0, Passed: 2, Skipped: 0, Total: 2`.
+- `/tmp/datacluster-stage8-checks/t2-greps.log`:
+  - `grep -c '"s3worker"' src/tests/BranchImageTag.cs` → `1` (`EXIT=0`);
+  - `grep -c 'EnsureS3WorkerImageAsync' src/tests/DataCluster.E2ePrepare/Program.cs` → `2` (`EXIT=0`);
+  - `grep -n 'COPY src/\|FROM .*sdk' docker/s3worker/Dockerfile` → пусто (`EXIT=1`);
+  - `grep -n 'Shared.Etcd' src/DataCluster.S3Worker.App/*.csproj src/DataCluster.S3Worker.Core/*.csproj` → пусто (`EXIT=1`);
+  - `git diff --check` → пусто (`EXIT=0`).
+- `/tmp/datacluster-stage8-checks/t2-diff.log`: сводный diff трёх изменяемых файлов, правок вне карты Task 2 нет.
+
+## Не проверено / осталось
+
+- Тяжёлые прогоны (`DataCluster.E2ePrepare`, интеграционные серии, реальная сборка 4-го образа в docker) в этой задаче НЕ запускаются — по условию задачи.
+- Базовый FROM-образ `192.168.0.1:5000/mcr.microsoft.com/dotnet/runtime:11.0` и доступность docker/registry не проверялись (тест `S3Worker_Fingerprint_IsRegistered` допускает `null`-отпечаток при отсутствии образа, исключения не возникает).

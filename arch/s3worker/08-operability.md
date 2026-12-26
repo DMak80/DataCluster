@@ -3,8 +3,10 @@
 Уровень 3. Функция «эксплуатация»: классификация тика и владение клэймом,
 надёжность, наблюдаемость, конфигурация и риски. Процессы —
 [processes/a-provisioning.md](processes/a-provisioning.md)…
-[processes/h-credentials-rotator.md](processes/h-credentials-rotator.md);
-единственные таблицы перечислений — [processes/enums.md](processes/enums.md).
+[processes/h-credentials-rotator.md](processes/h-credentials-rotator.md),
+а также `processes/i-worker-startup.md`, `processes/j-worker-leader-election.md`
+(именами файлов в тексте без ссылок, уровень 4); единственные таблицы
+перечислений — [processes/enums.md](processes/enums.md).
 Родитель — [README.md](README.md); соседи — [01-placement.md](01-placement.md),
 [02-cluster-lifecycle.md](02-cluster-lifecycle.md), [03-node-scaling.md](03-node-scaling.md),
 [04-security.md](04-security.md), [05-mesh-governance.md](05-mesh-governance.md),
@@ -22,7 +24,9 @@
 [processes/e-remove-node.md](processes/e-remove-node.md),
 [processes/f-sync-probe.md](processes/f-sync-probe.md),
 [processes/g-mesh-governance.md](processes/g-mesh-governance.md),
-[processes/h-credentials-rotator.md](processes/h-credentials-rotator.md).
+[processes/h-credentials-rotator.md](processes/h-credentials-rotator.md),
+`processes/i-worker-startup.md`, `processes/j-worker-leader-election.md`
+(именами файлов в тексте без ссылок, уровень 4).
 
 ## 1. Тик и порядок веток
 
@@ -41,8 +45,9 @@ provision/надзор/зонд ждут не-etcd события — health-г�
 `POST /api/s3worker/settings/read` при исполнении. Применения etcd-значений
 процессами (ensure секретов/PKI, read-modify-write, снятие `state`) — только по
 факту изменения значения. Журналы `/s3worker/work/<C>` воркер пишет сам — в
-опросный кэш домена они не входят. Смерть инстанса гасит его клэймы-lease ≤ 15 с —
-takeover очередным тиком.
+опросный кэш домена они не входят. Владение клэймами истекает по TTL 15 с по
+`since_unix` на обычных ключах через `POST /api/s3worker/settings`; takeover —
+очередным тиком после истечения TTL ([J](processes/j-worker-leader-election.md) §2).
 
 Классификация тика по `config.state`:
 
@@ -65,7 +70,8 @@ Active-ветка: **живая заявка ротации — эксклюзи
 `POST /api/s3worker/settings/delete` ([../s3-clusters/01-transport.md](../s3-clusters/01-transport.md) §1).
 
 Все операции — только под живым клэймом `<C>`; владение держится на всём
-протяжении мутации: потеря lease прерывает исполняющийся тик
+протяжении мутации: потеря владения (истечение TTL по `since_unix`,
+[J](processes/j-worker-leader-election.md) §2) прерывает исполняющийся тик
 (cancellation-гвард), критические шаги — после живой сверки клэйма;
 journal-before-manipulations (`/s3worker/work/<C>`).
 
@@ -74,9 +80,12 @@ journal-before-manipulations (`/s3worker/work/<C>`).
 - **Идемпотентность**: каждый шаг перепроверяет факт (контейнер есть?
   health-грань отвечает? bucket существует? правило mesh стоит? `state` уже
   снят?); отказ между фазами — ретрай тиком по journal-фазе.
-- **Takeover ≤ TTL 15 с**: клэймы, journal, состояния, заявки и portalloc хранятся
-  в etcd; смерть инстанса гасит lease — другой инстанс продолжает с записанной
-  фазы; двойной контроллер невозможен (операции — только под живым клэймом).
+- **Takeover после истечения TTL 15 с по `since_unix`**: клэймы (обычные ключи
+  через `POST /api/s3worker/settings`), journal, состояния, заявки и portalloc
+  хранятся в etcd; после истечения TTL владелец теряет клэйм, другой инстанс
+  продолжает с записанной фазы; двойной контроллер невозможен (операции — только
+  после живой сверки клэйма; механизм —
+  [J](processes/j-worker-leader-election.md) §2).
 - **Условные записи и атомарность**: переходы защищены сверкой `mod_revision`
   `config`, `version==0` клэймов и заявок; RMW `endpoints` — по значению,
   прочитанному через `POST /api/s3worker/settings/read`; батч
@@ -164,14 +173,24 @@ S3Worker:Thresholds { NodeBootSec=100, NodeDeadSec=90, HealthIntervalSec=15,
                                                    # HealthIntervalSec — гейт сбора usage и health-проб надзора
 S3Worker:Parallelism { MaxClusters=4 }
 S3Worker:Snapshots { Dir="/snapshots", RetentionFiles=10, MaintenanceIntervalMin=60 }
-S3Worker:Api { EnableSeedEndpoint=false, Tls{...} }   # HTTPS-грань :8080, mTLS обязателен на /api/* ([07-api.md](07-api.md) §2)
+S3Worker:Api { EnableSeedEndpoint=false, Tls{...},
+               Instance="<hostname>", AdvertiseUrl="https://<hostname>:8080",
+               EtcdNodes="https://etcd-seed:8080" }
+                                                    # HTTPS-грань :8080, mTLS обязателен на /api/* ([07-api.md](07-api.md) §2);
+                                                    #   Instance/AdvertiseUrl/EtcdNodes — env S3WORKER_API__INSTANCE (по умолчанию
+                                                    #   hostname контейнера), S3WORKER_API__ADVERTISE_URL (https://<hostname>:8080),
+                                                    #   S3WORKER_API__ETCD_NODES (стартовые URL EtcdNode для GET /api/discovery/nodes)
+#   образ воркера datacluster/s3worker с тегом DC_IMAGE_TAG (дефолт :dev при отсутствии env,
+#   arch/etcdnode/processes/m-branch-image-tag.md §1, именем файла в тексте без ссылки)
 # env-секреты и доставка сертов:
 #   S3WORKER_API__TLS__CLIENT_CERT, S3WORKER_API__TLS__CLIENT_KEY,
 #   S3WORKER_API__TLS__CLIENT_CA_PEM  — клиентский серт CN s3worker для канала к EtcdNode ([01-placement.md](01-placement.md) §6)
 #   S3W_ETCD_BACKUP_ACCESSKEY, S3W_ETCD_BACKUP_SECRETKEY — спец-пара из /settings/s3worker/etcd-backup/**
 #   полупара S3W_ETCD_BACKUP_* — fail-fast старта ([04-security.md](04-security.md) §1);
 #   получение серверного серта своего контейнера — POST /api/s3worker/server-cert
-#   с телом {"instance":"<id>"} (EtcdNode, ответ панели с "items"; [07-api.md](07-api.md) §2)
+#   с телом {"instance":"<id>"} (EtcdNode, ответ воркера — четыре поля
+#   cert_pem/key_pem/ca_pem/updated_unix; ответ панели с "items" относится к
+#   POST/GET /api/admin-panel/workers/{type}/server-cert, [07-api.md](07-api.md) §2)
 ```
 
 Fail-fast валидации старта — неполные секретные пары (в т. ч. полупара
