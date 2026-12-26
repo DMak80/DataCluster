@@ -1,3 +1,5 @@
+using DataCluster.StartupPanel.Core.Docker;
+
 namespace DataCluster.StartupPanel.Core.State;
 
 /// <summary>Состояния прогона старта (arch/startup-panel/03-startup-process.md §1).</summary>
@@ -47,6 +49,26 @@ public sealed class StartupRunState
     public long? StartedAtUnix { get; private set; }
     public long? FinishedAtUnix { get; private set; }
     public string? LastError { get; private set; }
+    private ContourIdentity? _identity;
+
+    /// <summary>Идентификация контура последнего успешного прогона
+    /// (arch/startup-panel/03-startup-process.md §6); null — контур не запускался.</summary>
+    public ContourIdentity? Identity
+    {
+        get
+        {
+            lock (_gate)
+                return _identity;
+        }
+    }
+
+    /// <summary>Зафиксировать идентификатор установки, сеть и подключение контура.</summary>
+    public void SetIdentity(ContourIdentity identity)
+    {
+        ArgumentNullException.ThrowIfNull(identity);
+        lock (_gate)
+            _identity = identity;
+    }
 
     public StartupRunState()
     {
@@ -76,6 +98,22 @@ public sealed class StartupRunState
             StartedAtUnix = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
             FinishedAtUnix = null;
             LastError = null;
+            _identity = null;
+            foreach (var id in StepIds.All)
+                _steps[id] = (StartupStepState.Pending, string.Empty);
+        }
+    }
+
+    /// <summary>Сбросить в исходное состояние Idle (используется в тестах).</summary>
+    public void ResetToIdle()
+    {
+        lock (_gate)
+        {
+            Run = StartupRunStatus.Idle;
+            StartedAtUnix = null;
+            FinishedAtUnix = null;
+            LastError = null;
+            _identity = null;
             foreach (var id in StepIds.All)
                 _steps[id] = (StartupStepState.Pending, string.Empty);
         }

@@ -5,10 +5,14 @@
 public sealed class FakeStartupDocker : IStartupDocker
 {
     public const string AdminPanelImage = "datacluster/adminpanel:dev";
-    public const string AdminPanelName = "adminpanel";
 
     // Валидное managed-имя etcd-node-<i>-<n> (04-placement.md §2.1) для тестовых ригов.
-    public static string ManagedName(int k) => $"etcd-node-00a3-{k:x16}";
+    public static string ManagedName(int k, string installationId = "00a3")
+        => $"etcd-node-{installationId}-{k:x16}";
+
+    // Управляемый сервис adminpanel-<i> (ContourServiceName.For).
+    public static string AdminPanelName(string installationId = "00a3")
+        => AdminPanelSpecBuilder.Name(installationId);
 
     public HashSet<string> Networks { get; } = new(StringComparer.Ordinal);
     public HashSet<string> Volumes { get; } = new(StringComparer.Ordinal);
@@ -59,8 +63,11 @@ public sealed class FakeStartupDocker : IStartupDocker
             Containers[ManagedName(k)] = new ContainerRecord(ManagedName(k), "running", [network]);
         Containers[SeedSpecBuilder.SeedName] = seed with { State = "exited", Ports = [] };
         if (CreateAdminpanelOnSeedStart)
-            Containers[AdminPanelName] = new ContainerRecord(
-                AdminPanelName, "running", [network], HealthStatus: "healthy");
+        {
+            var panel = AdminPanelName();
+            Containers[panel] = new ContainerRecord(
+                panel, "running", [network], HealthStatus: "healthy");
+        }
     }
 
     public sealed record ContainerRecord(
@@ -130,7 +137,8 @@ public sealed class FakeStartupDocker : IStartupDocker
     {
         if (PanelWaitInspectHook is not null)
             await PanelWaitInspectHook(id);
-        if (id == AdminPanelName && InspectAdminpanelHook is not null)
+        if (InspectAdminpanelHook is not null
+            && ContourServiceName.TryInstallationId(id, AdminPanelSpecBuilder.ServiceType, out _))
             return InspectAdminpanelHook();
         if (!Containers.TryGetValue(id, out var record))
             return Result<DockerContainerInspect>.Failed(
@@ -169,7 +177,7 @@ public sealed class FakeStartupDocker : IStartupDocker
 
         // adminpanel сразу Running/healthy; seed остаётся Running с публикацией
         // API до CompleteSeedBootstrap() по принятому паролю.
-        if (idOrName == AdminPanelName)
+        if (ContourServiceName.TryInstallationId(idOrName, AdminPanelSpecBuilder.ServiceType, out _))
             Containers[idOrName] = Containers[idOrName] with
             {
                 State = "running",

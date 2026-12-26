@@ -105,8 +105,8 @@ public class PanelReadyTests
         for (var k = 1; k <= 3; k++)
             docker.Containers[FakeStartupDocker.ManagedName(k)] =
                 new FakeStartupDocker.ContainerRecord(FakeStartupDocker.ManagedName(k), "running", ["dc-net"]);
-        docker.Containers[FakeStartupDocker.AdminPanelName] = new FakeStartupDocker.ContainerRecord(
-            FakeStartupDocker.AdminPanelName, "running", ["dc-net"], HealthStatus: "healthy");
+        docker.Containers[FakeStartupDocker.AdminPanelName()] = new FakeStartupDocker.ContainerRecord(
+            FakeStartupDocker.AdminPanelName(), "running", ["dc-net"], HealthStatus: "healthy");
         var parameters = Valid();
         parameters.Password = string.Empty;
         parameters.EtcdPassword = string.Empty;
@@ -159,7 +159,7 @@ public class PanelReadyTests
     [Fact]
     public async Task PanelReady_WaitsForRunningHealthyPanel()
     {
-        var (_, orchestrator, state) = Build();
+        var (docker, orchestrator, state) = Build();
 
         orchestrator.TryStart(Valid()).Should().BeTrue();
         await WaitFinishedAsync(orchestrator);
@@ -167,6 +167,7 @@ public class PanelReadyTests
         state.Snapshot().Run.Should().Be(StartupRunStatus.Completed);
         Step(state, StepIds.PanelReady).State.Should().Be(StartupStepState.Ok);
         Step(state, StepIds.PanelReady).Detail.Should().Contain("adminpanel Running, health healthy");
+        docker.Containers.Should().ContainKey("adminpanel-00a3");
     }
 
     [Fact]
@@ -175,11 +176,11 @@ public class PanelReadyTests
         var clock = new TestTimeProvider();
         var docker = new FakeStartupDocker { Images = { StartupDefaults.Image, FakeStartupDocker.AdminPanelImage } };
         docker.CreateAdminpanelOnSeedStart = false;
-        docker.Containers[FakeStartupDocker.AdminPanelName] = new FakeStartupDocker.ContainerRecord(
-            FakeStartupDocker.AdminPanelName, "running", ["dc-net"], HealthStatus: "starting");
+        docker.Containers[FakeStartupDocker.AdminPanelName()] = new FakeStartupDocker.ContainerRecord(
+            FakeStartupDocker.AdminPanelName(), "running", ["dc-net"], HealthStatus: "starting");
         docker.PanelWaitListHook = prefix =>
         {
-            if (prefix == FakeStartupDocker.AdminPanelName)
+            if (prefix == FakeStartupDocker.AdminPanelName())
                 clock.Now = DateTimeOffset.UnixEpoch.AddSeconds(2000);
             return Task.CompletedTask;
         };
@@ -216,7 +217,7 @@ public class PanelReadyTests
             "adminpanel-other", "running", ["dc-net"], HealthStatus: "healthy");
         docker.PanelWaitListHook = prefix =>
         {
-            if (prefix == FakeStartupDocker.AdminPanelName)
+            if (prefix == FakeStartupDocker.AdminPanelName())
                 clock.Now = DateTimeOffset.UnixEpoch.AddSeconds(2000);
             return Task.CompletedTask;
         };
@@ -229,5 +230,46 @@ public class PanelReadyTests
         Step(state, StepIds.PanelReady).State.Should().Be(StartupStepState.Failed);
         docker.Containers.Should().ContainKey("adminpanel-other");
         docker.RemovedContainers.Should().NotContain("adminpanel-other");
+    }
+
+    [Fact]
+    public async Task Completed_CapturesInstallationId_AndResetsOnNewRun()
+    {
+        var (_, orchestrator, state) = Build();
+
+        orchestrator.TryStart(Valid()).Should().BeTrue();
+        await WaitFinishedAsync(orchestrator);
+
+        state.Snapshot().Run.Should().Be(StartupRunStatus.Completed);
+        state.Identity.Should().NotBeNull();
+        state.Identity!.InstallationId.Should().Be("00a3");
+        state.Identity.Network.Should().Be("dc-net");
+        state.Identity.Docker.Should().NotBeNull();
+        state.BeginRun();
+        state.Identity.Should().BeNull("новый прогон сбрасывает идентификацию прежнего контура");
+    }
+
+    [Fact]
+    public async Task Verify_WaitsForTransientAdminpanelRestart()
+    {
+        var docker = new FakeStartupDocker { Images = { StartupDefaults.Image, FakeStartupDocker.AdminPanelImage } };
+        var panelInspects = 0;
+        // panel-ready видит healthy (вызов 1), сразу после него лидер пересоздаёт
+        // adminpanel-<i>: первый инспект verify видит health: starting, затем healthy.
+        docker.InspectAdminpanelHook = () =>
+        {
+            var n = Interlocked.Increment(ref panelInspects);
+            return Result<DockerContainerInspect>.Success(new DockerContainerInspect(
+                FakeStartupDocker.AdminPanelName(), FakeStartupDocker.AdminPanelName(), [], [], [],
+                Running: true, Networks: ["dc-net"],
+                HealthStatus: n == 2 ? "starting" : "healthy"));
+        };
+        var (_, orchestrator, state) = Build(docker);
+
+        orchestrator.TryStart(Valid()).Should().BeTrue();
+        await WaitFinishedAsync(orchestrator);
+
+        state.Snapshot().Run.Should().Be(StartupRunStatus.Completed);
+        Step(state, StepIds.Verify).State.Should().Be(StartupStepState.Ok);
     }
 }

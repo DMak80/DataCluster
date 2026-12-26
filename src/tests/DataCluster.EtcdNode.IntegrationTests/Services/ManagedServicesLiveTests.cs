@@ -18,27 +18,29 @@ public sealed class ManagedServicesLiveTests(EtcdNodeServicesEnvironment env)
     {
         await env.ResetScenarioAsync("create");
         var name = env.ServiceName("create");
+        var containerName = env.ServiceContainerName("create");
         var hostPort = EtcdNodeServicesEnvironment.ProbeFreeTcpPort();
         try
         {
             await env.PutServiceDeclarationAsync(name, EtcdNodeServicesEnvironment.ProbeImage, hostPort, false);
 
             await EtcdNodeServicesEnvironment.PollUntilAsync(
-                async () => await env.ServiceRunningAsync(name), "service Running");
+                async () => await env.ServiceRunningAsync(containerName), "service Running");
             await EtcdNodeServicesEnvironment.PollUntilAsync(async () =>
             {
-                var current = await env.InspectServiceAsync(name);
+                var current = await env.InspectServiceAsync(containerName);
                 return current.NetworkSettings.Ports is { } ports
                        && ports.TryGetValue("2379/tcp", out var bindings)
                        && bindings?.Any(b => b?.HostPort == hostPort.ToString()) == true;
             }, "declared host port binding");
 
-            var inspect = await env.InspectServiceAsync(name);
+            var inspect = await env.InspectServiceAsync(containerName);
 
             inspect.State.Running.Should().BeTrue();
-            inspect.Config.Hostname.Should().Be(name);
+            containerName.Should().Be($"{name}-{env.InstallationIdHex}");
+            inspect.Config.Hostname.Should().Be(containerName);
             var network = inspect.NetworkSettings.Networks![env.NetworkName];
-            network.Aliases.Should().Contain(name);
+            network.Aliases.Should().Contain(containerName);
             inspect.NetworkSettings.Ports!["2379/tcp"].Should().OnlyContain(b => b.HostPort == hostPort.ToString());
             inspect.Config.Env.Should().Contain($"SCENARIO={name}");
             inspect.HostConfig.RestartPolicy.Name.Should().Be("unless-stopped",
@@ -56,13 +58,14 @@ public sealed class ManagedServicesLiveTests(EtcdNodeServicesEnvironment env)
     {
         await env.ResetScenarioAsync("inject");
         var name = env.ServiceName("inject");
+        var containerName = env.ServiceContainerName("inject");
         try
         {
             await env.PutServiceDeclarationAsync(
                 name, EtcdNodeServicesEnvironment.ProbeImage,
                 EtcdNodeServicesEnvironment.ProbeFreeTcpPort(), true);
             await EtcdNodeServicesEnvironment.PollUntilAsync(
-                async () => await env.ServiceRunningAsync(name), "service Running");
+                async () => await env.ServiceRunningAsync(containerName), "service Running");
 
             var clientKey = $"/workers/api_tls/clients/{name}";
             await EtcdNodeServicesEnvironment.PollUntilAsync(async () =>
@@ -77,7 +80,7 @@ public sealed class ManagedServicesLiveTests(EtcdNodeServicesEnvironment env)
                     ? ApiTlsJson.ParseServer(serverRead.Value.Value) : null;
                 if (parsed is null || server?.ClientCaPem is null)
                     return false;
-                var inspect = await env.TryInspectServiceAsync(name);
+                var inspect = await env.TryInspectServiceAsync(containerName);
                 var values = inspect?.Config.Env;
                 return values is not null
                     && values.Contains($"{ServiceClientEnv.ClientCert(name)}={parsed.CertPem}")
@@ -85,7 +88,7 @@ public sealed class ManagedServicesLiveTests(EtcdNodeServicesEnvironment env)
                     && values.Contains($"{ServiceClientEnv.ClientCa(name)}={server.ClientCaPem}");
             }, "injected client cert/key/CA env in service container");
 
-            var inspect = await env.InspectServiceAsync(name);
+            var inspect = await env.InspectServiceAsync(containerName);
             inspect.Config.Env.Should().Contain($"SCENARIO={name}");
             inspect.HostConfig.RestartPolicy.Name.Should().Be("unless-stopped");
         }
@@ -100,18 +103,19 @@ public sealed class ManagedServicesLiveTests(EtcdNodeServicesEnvironment env)
     {
         await env.ResetScenarioAsync("stopped");
         var name = env.ServiceName("stopped");
+        var containerName = env.ServiceContainerName("stopped");
         try
         {
             await env.PutServiceDeclarationAsync(
                 name, EtcdNodeServicesEnvironment.ProbeImage, EtcdNodeServicesEnvironment.ProbeFreeTcpPort(), false);
             await EtcdNodeServicesEnvironment.PollUntilAsync(
-                async () => await env.ServiceRunningAsync(name), "service Running");
-            var before = await env.InspectServiceAsync(name);
-            await DockerAsync($"stop {name}", okWhenMissing: false);
+                async () => await env.ServiceRunningAsync(containerName), "service Running");
+            var before = await env.InspectServiceAsync(containerName);
+            await DockerAsync($"stop {containerName}", okWhenMissing: false);
 
             await EtcdNodeServicesEnvironment.PollUntilAsync(
-                async () => await env.ServiceRunningAsync(name), "stopped service returned Running");
-            var after = await env.InspectServiceAsync(name);
+                async () => await env.ServiceRunningAsync(containerName), "stopped service returned Running");
+            var after = await env.InspectServiceAsync(containerName);
 
             after.State.Running.Should().BeTrue();
             after.Id.Should().Be(before.Id, "stopped service is started, not recreated");
@@ -127,13 +131,14 @@ public sealed class ManagedServicesLiveTests(EtcdNodeServicesEnvironment env)
     {
         await env.ResetScenarioAsync("drift");
         var name = env.ServiceName("drift");
+        var containerName = env.ServiceContainerName("drift");
         try
         {
             await env.PutServiceDeclarationAsync(
                 name, EtcdNodeServicesEnvironment.ProbeImage, EtcdNodeServicesEnvironment.ProbeFreeTcpPort(), false);
             await EtcdNodeServicesEnvironment.PollUntilAsync(
-                async () => await env.ServiceRunningAsync(name), "service Running");
-            var before = await env.InspectServiceAsync(name);
+                async () => await env.ServiceRunningAsync(containerName), "service Running");
+            var before = await env.InspectServiceAsync(containerName);
 
             await env.Gateway.PutAsync(
                 env.Endpoint, SettingsKeys.ServiceEnv(name, "SCENARIO"), $"drifted-{name}",
@@ -141,7 +146,7 @@ public sealed class ManagedServicesLiveTests(EtcdNodeServicesEnvironment env)
 
             await EtcdNodeServicesEnvironment.PollUntilAsync(async () =>
             {
-                var current = await env.TryInspectServiceAsync(name);
+                var current = await env.TryInspectServiceAsync(containerName);
                 return current is not null
                        && !current.Id.StartsWith(before.Id, StringComparison.Ordinal)
                        && current.Config.Env!.Contains($"SCENARIO=drifted-{name}");
@@ -158,13 +163,14 @@ public sealed class ManagedServicesLiveTests(EtcdNodeServicesEnvironment env)
     {
         await env.ResetScenarioAsync("foreign");
         var name = env.ServiceName("foreign");
+        var containerName = env.ServiceContainerName("foreign");
         try
         {
             var foreignBefore = await env.InspectServiceAsync($"{env.ObjectPrefix}-foreign");
             await env.PutServiceDeclarationAsync(
                 name, EtcdNodeServicesEnvironment.ProbeImage, EtcdNodeServicesEnvironment.ProbeFreeTcpPort(), false);
             await EtcdNodeServicesEnvironment.PollUntilAsync(
-                async () => await env.ServiceRunningAsync(name), "own service Running");
+                async () => await env.ServiceRunningAsync(containerName), "own service Running");
 
             var foreignAfter = await env.InspectServiceAsync($"{env.ObjectPrefix}-foreign");
 
@@ -182,6 +188,7 @@ public sealed class ManagedServicesLiveTests(EtcdNodeServicesEnvironment env)
     {
         await env.ResetScenarioAsync("takeover");
         var name = env.ServiceName("takeover");
+        var containerName = env.ServiceContainerName("takeover");
         try
         {
             var previousClaim = await env.LeaderClaimAsync();
@@ -191,7 +198,7 @@ public sealed class ManagedServicesLiveTests(EtcdNodeServicesEnvironment env)
 
             await EtcdNodeServicesEnvironment.PollUntilAsync(async () =>
             {
-                var exists = await DockerAsync($"inspect {name}", okWhenMissing: true);
+                var exists = await DockerAsync($"inspect {containerName}", okWhenMissing: true);
                 return exists.Length > 0;
             }, "docker operation started (service container created)");
 
@@ -204,11 +211,11 @@ public sealed class ManagedServicesLiveTests(EtcdNodeServicesEnvironment env)
 
             await env.WaitForNewLeaderAsync(previousClaim);
             await EtcdNodeServicesEnvironment.PollUntilAsync(
-                async () => await env.ServiceRunningAsync(name),
+                async () => await env.ServiceRunningAsync(containerName),
                 "new leader finished the service operation");
-            var inspect = await env.InspectServiceAsync(name);
+            var inspect = await env.InspectServiceAsync(containerName);
             inspect.State.Running.Should().BeTrue();
-            inspect.Config.Hostname.Should().Be(name);
+            inspect.Config.Hostname.Should().Be(containerName);
         }
         finally
         {
@@ -222,12 +229,13 @@ public sealed class ManagedServicesLiveTests(EtcdNodeServicesEnvironment env)
     {
         await env.ResetScenarioAsync("removal");
         var name = env.ServiceName("removal");
+        var containerName = env.ServiceContainerName("removal");
         try
         {
             await env.PutServiceDeclarationAsync(
                 name, EtcdNodeServicesEnvironment.ProbeImage, EtcdNodeServicesEnvironment.ProbeFreeTcpPort(), true);
             await EtcdNodeServicesEnvironment.PollUntilAsync(
-                async () => await env.ServiceRunningAsync(name), "service Running");
+                async () => await env.ServiceRunningAsync(containerName), "service Running");
             await EtcdNodeServicesEnvironment.PollUntilAsync(async () =>
             {
                 var cert = await env.Gateway.GetAsync(
@@ -237,8 +245,8 @@ public sealed class ManagedServicesLiveTests(EtcdNodeServicesEnvironment env)
 
             await env.DeleteServiceDeclarationAsync(name);
             await EtcdNodeServicesEnvironment.PollUntilAsync(
-                async () => await env.ServiceRunningAsync(name), "service Running after declaration removal");
-            var containerAfterDelete = await env.InspectServiceAsync(name);
+                async () => await env.ServiceRunningAsync(containerName), "service Running after declaration removal");
+            var containerAfterDelete = await env.InspectServiceAsync(containerName);
             var certAfterDelete = await env.Gateway.GetAsync(
                 env.Endpoint, $"/workers/api_tls/clients/{name}", TestContext.Current.CancellationToken);
 

@@ -11,7 +11,7 @@
 |---|---|
 | `DataCluster.StartupPanel.Api` (Web) | Kestrel-хост, HTTP endpoints ([02-api.md](02-api.md)), static `wwwroot` |
 | `DataCluster.StartupPanel.Core` | параметры/дефолты (включая `password` и docker-подключение — [02-api.md](02-api.md) §2.1), пароль etcd (`etcdPassword` — [02-api.md](02-api.md) §2), расчёт хэша пароля, TLS-генератор (включая закрытый ключ CA и самоподписанный серт панели), генератор временного CA и бутстрап-клиентского серта ([04-tls-zip.md](04-tls-zip.md) §1), бутстрап-клиент EtcdNode API (вызов `POST /api/etcd/password` шагом `etcd-password` — [03-startup-process.md](03-startup-process.md) §3), ZIP-кодек, docker-оркестрация, состояние прогона, self-stop |
-| `wwwroot/index.html` | страница оператора: форма с полем пароля, кнопки «Старт»/«Стоп», Export/Import, таблица 13 шагов с online-статусами |
+| `wwwroot/index.html` | страница оператора: форма с полем пароля, кнопки «Старт»/«Стоп», Export/Import, таблица 13 шагов с online-статусами, ссылка входа в админ-панель после старта ([02-api.md](02-api.md) §4) |
 
 Зависимости Core: `DataCluster.Shared.Docker` (типы `ContainerSpec`/
 `DockerContainer`, движок docker API — фасад/адаптер, §3) и
@@ -30,8 +30,9 @@ loopback (§4).
   (bind `docker.sock`), опционально tcp+mTLS или ssh-туннель. CLI docker
   в контейнере отсутствует и не используется.
 - Настройки панели (параметры формы + TLS-пакет) — ТОЛЬКО в памяти
-  процесса: без volume, без автосохранения; перезапуск сбрасывает к
-  дефолтам; перенос — ZIP export/import ([04-tls-zip.md](04-tls-zip.md)).
+  процесса: без volume, без сохранения на диск (изменения формы
+  записываются автоматически); перезапуск сбрасывает к дефолтам;
+  перенос — ZIP export/import ([04-tls-zip.md](04-tls-zip.md)).
 - Публикация `127.0.0.1:5080` (compose), внутри контейнера — `0.0.0.0:8080`;
   логина нет.
 
@@ -39,7 +40,7 @@ loopback (§4).
 
 Core держит узкий фасад `IStartupDocker` (ping, наличие образа, сеть,
 контейнеры по префиксу, инспект, create/start/stop/remove, тома, операции
-с контейнером `adminpanel`: inspect/start/create/docker-health) и адаптер
+ с контейнером `adminpanel-<i>`: inspect/start/create/docker-health) и адаптер
 `ContourDocker` над `IDockerEngine`: движок создаётся через
 `DockerEngineFactory` из параметров docker-подключения (`DockerSettings`:
 endpoint, TLS, SSH; дефолт — локальный сокет). Оркестратор
@@ -63,7 +64,7 @@ API v1.44) остаётся в `Shared.Docker`.
   прочие вызовы API узлов панели запрещены.
 - **Own-only зачистка.** Панель трогает только объекты своих точных
    префиксов (`etcd-seed`, `etcd-node-*`, тома managed-узлов по префиксу
-   `etcd-node-*` с содержимым `-data`/`-snapshots`, тома seed'а, `adminpanel`,
+   `etcd-node-*` с содержимым `-data`/`-snapshots`, тома seed'а, `adminpanel-<i>`,
    сеть из формы) — чужое не трогается. Формат managed-имени —
    [../etcdnode/04-placement.md](../etcdnode/04-placement.md) §2.1;
    точных предсказуемых имён managed-узлов нет.
@@ -71,7 +72,7 @@ API v1.44) остаётся в `Shared.Docker`.
   TLS PEM (в т.ч. env seed'а), закрытый ключ CA и ключ панели не попадают
   в `detail` шагов и журналы ([04-tls-zip.md](04-tls-zip.md)).
 - **Здоровье панели — docker-факт.** Старт-панель проверяет состояние
-  контейнера `adminpanel` и его docker-health; в сеть ДЦ она не ходит.
+   контейнера `adminpanel-<i>` и его docker-health; в сеть ДЦ она не ходит.
 - **Одновременно один прогон старта** ([03-startup-process.md](03-startup-process.md)):
   повторный `POST /api/start` при идущем старте — конфликт.
 - **Self-stop** ([03-startup-process.md](03-startup-process.md) §3): «Стоп»

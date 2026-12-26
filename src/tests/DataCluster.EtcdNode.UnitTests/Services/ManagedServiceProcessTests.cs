@@ -16,6 +16,8 @@ public class ManagedServiceProcessTests
 {
     private const string Network = "service-net";
     private const string ImageId = "sha256:image-id";
+    private const ushort InstallationId = 0x00a3;
+    private const string RuntimeName = "app-00a3";
 
     private static ServiceDeclaration Declaration(
         string name = "app",
@@ -37,15 +39,15 @@ public class ManagedServiceProcessTests
 
         result.IsSuccess.Should().BeTrue();
         docker.Created.Should().ContainSingle();
-        docker.Started.Should().ContainSingle().Which.Should().Be("app");
+        docker.Started.Should().ContainSingle().Which.Should().Be(RuntimeName);
         docker.Removed.Should().BeEmpty();
         var (name, spec) = docker.Created.Single();
-        name.Should().Be("app");
+        name.Should().Be(RuntimeName);
         spec.Image.Should().Be("probe:dev");
         spec.Ports.Should().ContainSingle().Which.Should().Be(new PortMap(8080, 18080));
-        spec.Hostname.Should().Be("app");
+        spec.Hostname.Should().Be(RuntimeName);
         spec.Network.Should().Be(Network);
-        spec.NetworkAliases.Should().Equal("app");
+        spec.NetworkAliases.Should().Equal(RuntimeName);
         spec.Env.Should().NotBeNull();
         spec.Env!["FLAG"].Should().Be("on");
         spec.RestartPolicy.Should().Be("unless-stopped");
@@ -60,13 +62,13 @@ public class ManagedServiceProcessTests
     public async Task StoppedService_StartsOnly()
     {
         var docker = new FakeServiceDocker();
-        docker.Containers["app"] = Running(actualEnv: ["FLAG=on"]) with { Running = false };
+        docker.Containers[RuntimeName] = Running(actualEnv: ["FLAG=on"]) with { Running = false };
         var process = NewProcess(docker, Declaration());
 
         var result = await process.TickAsync(CancellationToken.None);
 
         result.IsSuccess.Should().BeTrue();
-        docker.Started.Should().ContainSingle().Which.Should().Be("app");
+        docker.Started.Should().ContainSingle().Which.Should().Be(RuntimeName);
         docker.Created.Should().BeEmpty();
         docker.Removed.Should().BeEmpty();
     }
@@ -75,7 +77,7 @@ public class ManagedServiceProcessTests
     public async Task RunningService_DoesNothing()
     {
         var docker = new FakeServiceDocker();
-        docker.Containers["app"] = Running(actualEnv: ["FLAG=on"]);
+        docker.Containers[RuntimeName] = Running(actualEnv: ["FLAG=on"]);
         var process = NewProcess(docker, Declaration());
 
         var result = await process.TickAsync(CancellationToken.None);
@@ -90,13 +92,13 @@ public class ManagedServiceProcessTests
     public async Task RunningServiceWithDifferentImageId_ReplacesForce()
     {
         var docker = new FakeServiceDocker();
-        docker.Containers["app"] = Running("sha256:other", ["FLAG=on"]);
+        docker.Containers[RuntimeName] = Running("sha256:other", ["FLAG=on"]);
         var process = NewProcess(docker, Declaration());
 
         var result = await process.TickAsync(CancellationToken.None);
 
         result.IsSuccess.Should().BeTrue();
-        docker.Removed.Should().ContainSingle().Which.Name.Should().Be("app");
+        docker.Removed.Should().ContainSingle().Which.Name.Should().Be(RuntimeName);
         docker.Removed.Single().Force.Should().BeTrue();
         docker.Created.Should().ContainSingle();
         docker.Started.Should().ContainSingle();
@@ -106,7 +108,7 @@ public class ManagedServiceProcessTests
     public async Task RunningServiceWithDifferentEnv_Replaces()
     {
         var docker = new FakeServiceDocker();
-        docker.Containers["app"] = Running(actualEnv: ["FLAG=off"]);
+        docker.Containers[RuntimeName] = Running(actualEnv: ["FLAG=off"]);
         var process = NewProcess(docker, Declaration());
 
         var result = await process.TickAsync(CancellationToken.None);
@@ -121,7 +123,7 @@ public class ManagedServiceProcessTests
     public async Task RunningServiceWithDifferentPorts_Replaces()
     {
         var docker = new FakeServiceDocker();
-        docker.Containers["app"] = Running(
+        docker.Containers[RuntimeName] = Running(
             actualEnv: ["FLAG=on"],
             ports: [new PortMap(8080, 18081)]);
         var process = NewProcess(docker, Declaration());
@@ -138,14 +140,14 @@ public class ManagedServiceProcessTests
     public async Task FirstServiceFailure_DoesNotBlockSecondService()
     {
         var docker = new FakeServiceDocker();
-        docker.Containers["first"] = Running(actualEnv: ["FLAG=on"]) with { Running = false };
-        docker.FailStartNames.Add("first");
+        docker.Containers["first-00a3"] = Running(actualEnv: ["FLAG=on"]) with { Running = false };
+        docker.FailStartNames.Add("first-00a3");
         var process = NewProcess(docker, Declaration("first"), Declaration("second"));
 
         var result = await process.TickAsync(CancellationToken.None);
 
         result.IsSuccess.Should().BeFalse("first service start failed");
-        docker.Started.Should().Contain("second");
+        docker.Started.Should().Contain("second-00a3");
     }
 
     [Fact]
@@ -162,7 +164,8 @@ public class ManagedServiceProcessTests
             () => Network,
             () => "Plain",
             new FakeEtcdGateway(new Dictionary<string, string>()), ["http://localhost:2379"],
-            logger);
+            logger,
+            () => InstallationId);
 
         var result = await process.TickAsync(CancellationToken.None);
 
@@ -215,7 +218,8 @@ public class ManagedServiceProcessTests
             () => Network,
             () => "Plain",
             new FakeEtcdGateway(new Dictionary<string, string>()), ["http://localhost:2379"],
-            logger);
+            logger,
+            () => InstallationId);
 
         var result = await process.TickAsync(CancellationToken.None);
 
@@ -244,7 +248,8 @@ public class ManagedServiceProcessTests
             () => Network,
             () => "Plain",
             new FakeEtcdGateway(new Dictionary<string, string>()), ["http://localhost:2379"],
-            logger);
+            logger,
+            () => InstallationId);
 
         var result = await process.TickAsync(CancellationToken.None);
 
@@ -272,15 +277,83 @@ public class ManagedServiceProcessTests
         spec.Env!["APP_API__TLS__CLIENT_KEY"].Should().Be(key);
         spec.Env!["APP_API__TLS__CLIENT_CA_PEM"].Should().Be(ca);
         spec.RestartPolicy.Should().Be("unless-stopped");
-        docker.Started.Should().Equal("app");
+        docker.Started.Should().Equal(RuntimeName);
         gateway.GetCalls.Should().BeGreaterThan(0);
+    }
+
+    [Fact]
+    public async Task MissingInstallationId_FailsClosed_WithoutDockerMutations()
+    {
+        var docker = new FakeServiceDocker { InspectError = FakeServiceDocker.NotFound() };
+        var logger = new CapturingLogger<ManagedServiceProcess>();
+        var process = NewProcess(docker, [Declaration()], installationId: null, logger: logger);
+
+        var result = await process.TickAsync(CancellationToken.None);
+
+        result.IsSuccess.Should().BeFalse();
+        docker.Requests.Should().BeEmpty();
+        docker.Created.Should().BeEmpty();
+        docker.Started.Should().BeEmpty();
+        docker.Removed.Should().BeEmpty();
+        logger.Entries.Should().Contain(e => e.Level == LogLevel.Warning
+            && e.Message.Contains("installationId"));
+    }
+
+    [Fact]
+    public async Task AdminPanel_WaitsForEndpointsDeclaration_BeforeCreatingContainer()
+    {
+        var docker = new FakeServiceDocker { InspectError = FakeServiceDocker.NotFound() };
+        var logger = new CapturingLogger<ManagedServiceProcess>();
+        var withoutEndpoints = Declaration("adminpanel");
+        var process = NewProcess(docker, [withoutEndpoints], logger: logger);
+
+        var waiting = await process.TickAsync(CancellationToken.None);
+
+        waiting.IsSuccess.Should().BeTrue();
+        docker.Requests.Should().BeEmpty("до записи эндпоинтов контейнер не создаётся");
+        logger.Entries.Should().Contain(e => e.Message.Contains("WAITING_CONFIG"));
+
+        var withEndpoints = Declaration("adminpanel", env: new Dictionary<string, string>
+        {
+            ["ADMINPANEL_API__ENDPOINTS__0"] = "https://etcd-node-00a3-0000000000000001:8080",
+        });
+        var readyProcess = NewProcess(docker, [withEndpoints], logger: logger);
+        var ready = await readyProcess.TickAsync(CancellationToken.None);
+
+        ready.IsSuccess.Should().BeTrue();
+        docker.Created.Should().ContainSingle().Which.Name.Should().Be("adminpanel-00a3");
+        docker.Started.Should().Equal("adminpanel-00a3");
+    }
+
+    [Fact]
+    public async Task RuntimeName_UsedInAllDockerCallsAndSpec_WhileLogicalNameStaysInEtcdAndEnv()
+    {
+        var docker = new FakeServiceDocker();
+        docker.Containers["svc-create-00a3"] = Running("sha256:other", ["FLAG=on"]);
+        var (gateway, cert, key, ca) = ValidApiTls("svc-create");
+        var process = NewProcess(docker, [Declaration("svc-create", apiClient: true)], etcd: gateway);
+
+        var result = await process.TickAsync(CancellationToken.None);
+
+        result.IsSuccess.Should().BeTrue();
+        docker.Removed.Should().ContainSingle().Which.Name.Should().Be("svc-create-00a3");
+        docker.Started.Should().Equal("svc-create-00a3");
+        var (name, spec) = docker.Created.Should().ContainSingle().Subject;
+        name.Should().Be("svc-create-00a3");
+        spec.Hostname.Should().Be("svc-create-00a3");
+        spec.NetworkAliases.Should().Equal("svc-create-00a3");
+        // Логическое имя остаётся в etcd-ключах и env-префиксах.
+        gateway.Store.Should().ContainKey("/workers/api_tls/clients/svc-create");
+        spec.Env!["SVC_CREATE_API__TLS__CLIENT_CERT"].Should().Be(cert);
+        spec.Env!["SVC_CREATE_API__TLS__CLIENT_KEY"].Should().Be(key);
+        spec.Env!["SVC_CREATE_API__TLS__CLIENT_CA_PEM"].Should().Be(ca);
     }
 
     [Fact]
     public async Task RunningApiClientService_MissingInjectedEnv_ReplacesAndInjects()
     {
         var docker = new FakeServiceDocker();
-        docker.Containers["app"] = Running(actualEnv: ["FLAG=on"]);
+        docker.Containers[RuntimeName] = Running(actualEnv: ["FLAG=on"]);
         var (gateway, cert, key, ca) = ValidApiTls();
         var process = NewProcess(docker, [Declaration(apiClient: true)], etcd: gateway);
 
@@ -301,7 +374,7 @@ public class ManagedServiceProcessTests
     {
         var docker = new FakeServiceDocker();
         var (gateway, cert, key, ca) = ValidApiTls();
-        docker.Containers["app"] = Running(actualEnv:
+        docker.Containers[RuntimeName] = Running(actualEnv:
         [
             "FLAG=on",
             "APP_API__TLS__CLIENT_CERT=" + cert,
@@ -508,7 +581,11 @@ public class ManagedServiceProcessTests
         var declaration = new ServiceDeclaration(
             "adminpanel", "probe:dev", 1,
             [new ServicePort(8080, 18080)],
-            new Dictionary<string, string> { ["FLAG"] = "on" },
+            new Dictionary<string, string>
+            {
+                ["FLAG"] = "on",
+                ["ADMINPANEL_API__ENDPOINTS__0"] = "https://etcd-node-00a3-0000000000000001:8080",
+            },
             ApiClient: true);
         var process = NewProcess(docker, [declaration], etcd: gateway);
 
@@ -592,7 +669,11 @@ public class ManagedServiceProcessTests
         var declaration = new ServiceDeclaration(
             "adminpanel", "probe:dev", 1,
             [new ServicePort(8080, 18080)],
-            new Dictionary<string, string> { ["FLAG"] = "on" },
+            new Dictionary<string, string>
+            {
+                ["FLAG"] = "on",
+                ["ADMINPANEL_API__ENDPOINTS__0"] = "https://etcd-node-00a3-0000000000000001:8080",
+            },
             ApiClient: false);
         var process = NewProcess(docker, [declaration], etcd: gateway);
 
@@ -621,7 +702,11 @@ public class ManagedServiceProcessTests
         var declaration = new ServiceDeclaration(
             "adminpanel", "probe:dev", 1,
             [new ServicePort(8080, 18080)],
-            new Dictionary<string, string> { ["FLAG"] = "on" },
+            new Dictionary<string, string>
+            {
+                ["FLAG"] = "on",
+                ["ADMINPANEL_API__ENDPOINTS__0"] = "https://etcd-node-00a3-0000000000000001:8080",
+            },
             ApiClient: true);
         var process = NewProcess(docker, [declaration], etcd: gateway, logger: logger);
 
@@ -705,7 +790,8 @@ public class ManagedServiceProcessTests
         string mode = "Plain",
         string network = Network,
         FakeEtcdGateway? etcd = null,
-        ILogger<ManagedServiceProcess>? logger = null)
+        ILogger<ManagedServiceProcess>? logger = null,
+        ushort? installationId = InstallationId)
         => new(
             docker,
             () => new ServiceCatalog(services, []),
@@ -713,14 +799,15 @@ public class ManagedServiceProcessTests
             () => mode,
             etcd ?? new FakeEtcdGateway(new Dictionary<string, string>()),
             ["http://localhost:2379"],
-            logger ?? NullLogger<ManagedServiceProcess>.Instance);
+            logger ?? NullLogger<ManagedServiceProcess>.Instance,
+            () => installationId);
 
     private static DockerContainerInspect Running(
         string imageId = ImageId,
         string[]? actualEnv = null,
         PortMap[]? ports = null)
         => new(
-            "container-id", "app", ["app"], actualEnv ?? [],
+            "container-id", RuntimeName, [RuntimeName], actualEnv ?? [],
             ports ?? [new PortMap(8080, 18080)],
             Running: true, ImageId: imageId);
 

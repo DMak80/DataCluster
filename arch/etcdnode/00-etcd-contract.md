@@ -234,7 +234,7 @@ etcd-backup кластера: признак `etcd_backup=true`, адреса и
 | Ключ | Формат / дефолт | Назначение |
 |---|---|---|
 | `/settings/services/<name>/image` | строка, обязателен | образ контейнера |
-| `/settings/services/<name>/count` | целое, дефолт 1; сейчас допустимо только 1 | число контейнеров; при 1 имя контейнера = `<name>` |
+| `/settings/services/<name>/count` | целое, дефолт 1; сейчас допустимо только 1 | число контейнеров; runtime-имя контейнера — `<name>-<i>` ([processes/e-services.md](processes/e-services.md) §3 и §6.1 настоящего документа) |
 | `/settings/services/<name>/ports/<i>/container` | целое 1..65535 | порт в контейнере |
 | `/settings/services/<name>/ports/<i>/host` | целое 1..65535 | host-порт публикации; bind `0.0.0.0` |
 | `/settings/services/<name>/env/<KEY>` | строка; массивы — `KEY__0`, `KEY__1`, … | env контейнера |
@@ -266,6 +266,13 @@ managed-узлов; ссылка на [07-api.md](07-api.md) §3 /
 | `/settings/services/adminpanel/ports/0/host` | `7080` |
 | `/settings/services/adminpanel/api-client` | `true` |
 
+Runtime-имя контейнера, hostname и network-alias сервиса — `adminpanel-<i>`,
+где `<i>` — `/settings/etcdnode/installationId`
+([processes/e-services.md](processes/e-services.md) §3);
+ключи декларации и тип сервиса остаются `adminpanel`. До записи
+`ADMINPANEL_API__ENDPOINTS__0..N` лидер не создаёт контейнер `adminpanel-<i>`
+([processes/e-services.md](processes/e-services.md) §3).
+
 Декларация «managed-узлы + seed» не меняется: при выполнении условия вывода
 ([processes/d-seed-lifecycle.md](processes/d-seed-lifecycle.md) §1), **до**
 `TRANSFERRING_LEADER`/`REMOVING_SELF`, seed записывает txn `NotExists` (без
@@ -273,8 +280,9 @@ managed-узлов; ссылка на [07-api.md](07-api.md) §3 /
 `0..N-1` — `https://<managedName>:8080` (managed-имена в порядке возрастания
 `CreatedRevision` из `/etcd/nodes/used/`), `...__N` —
 `https://etcd-seed:8080`. Источник имён — `used` и member list, прочитанные
-тем же тиком. Применение env лидером — по правилу `DRIFTED`
-([processes/e-services.md](processes/e-services.md) §4–§5).
+тем же тиком. Первое применение env — при создании контейнера после появления
+ключей (`ABSENT` → `CreateStart`, [processes/e-services.md](processes/e-services.md)
+§3–§4); последующее изменение — по правилу `DRIFTED` (§5).
 
 ## 7. Ветка `/settings/adminpanel/**` — настройки админ-панели
 

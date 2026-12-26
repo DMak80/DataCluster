@@ -69,6 +69,10 @@
         #docker-status { font-size: 1.2rem; font-weight: 700; }
         .status-ok { color: var(--ok); }
         .status-error { color: var(--bad); }
+        .admin-link { margin-top: 12px; padding: 10px 14px; border-radius: 8px;
+                      background: #ecfdf3; border: 1px solid #b7e4c7; font-size: 13px;
+                      display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+        .admin-link a { color: var(--accent-dark); font-weight: 600; }
         .footer-note { color: var(--muted); font-size: 12px; text-align: center; margin-top: 8px; }
     </style>
 </head>
@@ -162,18 +166,22 @@
             </div>
             <p class="hint">
                 Эти же параметры использует прогон старта (шаг «Проверка docker и образов»).
-                Настройки хранятся в памяти панели.
+                Настройки сохраняются автоматически в памяти панели.
             </p>
         </div>
 
         <div class="card">
             <div class="toolbar">
-                <button class="btn" id="save">Сохранить параметры</button>
                 <button class="btn" id="start">Старт</button>
                 <button class="btn danger" id="stop">Стоп</button>
                 <button class="btn ghost" id="export">Export</button>
                 <button class="btn ghost" id="import">Import ZIP</button>
                 <span id="startup-message"></span>
+            </div>
+            <div id="admin-panel-link" class="admin-link" style="display:none">
+                <span>Контур запущен. Вход в админ-панель:</span>
+                <a id="admin-panel-url" href="https://127.0.0.1:7080" target="_blank" rel="noopener">https://127.0.0.1:7080</a>
+                <span class="detail">(вход по паролю панели из параметров)</span>
             </div>
             <p class="hint">
                 «Стоп» останавливает только контейнер панели — контур продолжает работать.
@@ -217,6 +225,25 @@
             const el = $('startup-message');
             el.textContent = text;
             el.className = cls || '';
+        };
+
+        let dirty = false;
+        let saveTimer = null;
+        let saveRevision = 0;
+        let saveChain = Promise.resolve();
+        let tlsImported = false;
+
+        const markDirty = () => {
+            dirty = true;
+            saveRevision++;
+            if (saveTimer !== null) clearTimeout(saveTimer);
+            saveTimer = setTimeout(() => { saveTimer = null; saveParameters(false); }, 300);
+        };
+
+        const flushParameters = async () => {
+            if (saveTimer !== null) { clearTimeout(saveTimer); saveTimer = null; }
+            if (!dirty) return true;
+            return await saveParameters(false);
         };
 
         const collectDocker = () => {
@@ -266,10 +293,14 @@
             $('tls-mode').value = p.tlsMode ?? 'Generate';
             $('password').value = p.password ?? '';
             $('etcd-password').value = p.etcdPassword ?? '';
+            tlsImported = p.tlsPresent === true;
             fillDocker(p.docker);
+            if (saveTimer !== null) { clearTimeout(saveTimer); saveTimer = null; }
+            dirty = false;
         };
 
-        const saveParameters = async () => {
+        const saveParameters = async (showSuccess = false) => {
+            const revision = saveRevision;
             const payload = {
                 network: $('network').value.trim(),
                 nodeCount: parseInt($('node-count').value, 10),
@@ -278,20 +309,70 @@
                 etcdPassword: $('etcd-password').value,
                 docker: collectDocker(),
             };
-            const response = await fetch('/api/startup', {
-                method: 'PUT',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify(payload),
+            const task = saveChain.then(async () => {
+                try {
+                    const response = await fetch('/api/startup', {
+                        method: 'PUT',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify(payload),
+                    });
+                    if (response.ok) {
+                        if (revision === saveRevision) dirty = false;
+                        if (showSuccess) message('Параметры сохранены', 'ok');
+                        return true;
+                    }
+                    const body = await response.json().catch(() => ({}));
+                    const errs = body.errors ? Object.values(body.errors).flat().join('; ') : 'ошибка валидации';
+                    message(errs, 'err');
+                    return false;
+                } catch (e) {
+                    message(`не удалось сохранить параметры: ${e.message}`, 'err');
+                    return false;
+                }
             });
-            if (response.ok) message('Параметры сохранены', 'ok');
-            else {
-                const body = await response.json();
-                const errs = body.errors ? Object.values(body.errors).flat().join('; ') : 'ошибка валидации';
-                message(errs, 'err');
+            saveChain = task.catch(() => false);
+            return await task;
+        };
+
+        const validateStart = () => {
+            const missing = [];
+            if (!$('network').value.trim()) missing.push('имя сети контура');
+            const countRaw = $('node-count').value.trim();
+            const count = Number(countRaw);
+            if (!countRaw || !Number.isInteger(count) || count < 1 || count > 7)
+                missing.push('N managed-узлов (1–7)');
+            if (!$('password').value) missing.push('пароль панели');
+            if (!$('etcd-password').value) missing.push('пароль etcd');
+            const type = $('docker-connection-type').value;
+            const endpoint = $('docker-endpoint').value.trim();
+            const prefix = type === 'Unix' ? 'unix://' : type === 'Tcp' ? 'tcp://' : 'ssh://';
+            if (!endpoint) missing.push('endpoint docker-подключения');
+            else if (!endpoint.startsWith(prefix))
+                missing.push(`endpoint docker-подключения (нужен ${prefix})`);
+            if (type === 'Tcp') {
+                const ca = $('docker-tls-ca').value.trim();
+                const cert = $('docker-tls-cert').value.trim();
+                const key = $('docker-tls-key').value.trim();
+                if (ca || cert || key) {
+                    if (!ca) missing.push('TLS: CA демона');
+                    if (!cert) missing.push('TLS: клиентский серт');
+                    if (!key) missing.push('TLS: клиентский ключ');
+                }
+            } else if (type === 'Ssh' && !$('docker-ssh-key').value.trim()) {
+                missing.push('SSH: приватный ключ');
             }
+            if ($('tls-mode').value === 'Import' && !tlsImported)
+                missing.push('импортированный ZIP-архив настроек и сертов');
+            return missing;
         };
 
         const start = async () => {
+            if (!(await flushParameters())) return;
+            const missing = validateStart();
+            if (missing.length) {
+                message(`Не заданы параметры: ${missing.join(', ')}. Старт не выполнен.`, 'err');
+                return;
+            }
             const response = await fetch('/api/start', { method: 'POST' });
             const body = await response.json().catch(() => ({}));
             if (response.ok) message('Старт запущен', 'ok');
@@ -306,7 +387,10 @@
             else message(body.error || `ошибка ${response.status}`, 'err');
         };
 
-        const exportZip = () => { window.location.href = '/api/export'; };
+        const exportZip = async () => {
+            if (!(await flushParameters())) return;
+            window.location.href = '/api/export';
+        };
 
         const importZip = async () => {
             const file = $('tls-file').files[0];
@@ -314,7 +398,7 @@
             const form = new FormData();
             form.append('file', file);
             const response = await fetch('/api/import', { method: 'POST', body: form });
-            if (response.ok) { message('Импорт выполнен', 'ok'); loadParameters(); }
+            if (response.ok) { tlsImported = true; message('Импорт выполнен', 'ok'); await loadParameters(); }
             else {
                 const body = await response.json().catch(() => ({}));
                 message(body.error || `ошибка ${response.status}`, 'err');
@@ -338,8 +422,12 @@
                 row.appendChild(td);
                 tbody.appendChild(row);
             });
+            const alive = state.run === 'Completed' && state.contourAlive === true;
             if (state.lastError) message(state.lastError, 'err');
-            else if (state.run === 'Completed') message('Контур запущен', 'ok');
+            else if (alive) message('Контур запущен', 'ok');
+            else if (state.run === 'Completed' && wasAlive) message('Контур не запущен', 'err');
+            wasAlive = alive;
+            $('admin-panel-link').style.display = alive ? 'flex' : 'none';
         };
 
         const originLabel = () => 'локальная сборка';
@@ -407,29 +495,35 @@
             el.className = cls;
         };
 
+        let wasAlive = false;
         let pollTimer = null;
         const pollState = async () => {
             try {
                 const state = await (await fetch('/api/state')).json();
                 renderState(state);
-                if (state.run === 'Running' && pollTimer === null) {
-                    pollTimer = setInterval(pollState, 2000);
-                } else if (state.run !== 'Running' && pollTimer !== null) {
-                    clearInterval(pollTimer);
-                    pollTimer = null;
-                }
+                if (pollTimer === null) pollTimer = setInterval(pollState, 2000);
             } catch {
                 // панель останавливается — поллинг прекращается сам
             }
         };
 
-        $('save').onclick = saveParameters;
         $('start').onclick = start;
         $('stop').onclick = stop;
         $('export').onclick = exportZip;
         $('import').onclick = importZip;
         $('check-connection').onclick = checkConnection;
-        $('docker-connection-type').onchange = applyDockerFieldsVisibility;
+        $('docker-connection-type').onchange = () => {
+            applyDockerFieldsVisibility();
+            markDirty();
+        };
+        [
+            'network', 'node-count', 'tls-mode', 'password', 'etcd-password',
+            'docker-endpoint', 'docker-tls-ca', 'docker-tls-cert', 'docker-tls-key',
+            'docker-ssh-key', 'docker-ssh-fingerprint',
+        ].forEach((id) => {
+            $(id).addEventListener('input', markDirty);
+            $(id).addEventListener('change', markDirty);
+        });
         applyDockerFieldsVisibility();
         loadParameters();
         loadImages();

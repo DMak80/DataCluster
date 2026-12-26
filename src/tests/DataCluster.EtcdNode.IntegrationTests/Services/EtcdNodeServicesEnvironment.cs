@@ -82,6 +82,11 @@ public sealed class EtcdNodeServicesEnvironment : IAsyncLifetime
 
     public string ServiceName(string scenario) => $"{ObjectPrefix}-svc-{scenario}";
 
+    /// <summary>Фактическое имя контейнера сервиса: логический тип + идентификатор
+    /// установки (arch/etcdnode/processes/e-services.md §3).</summary>
+    public string ServiceContainerName(string scenario)
+        => ContourServiceName.For(ServiceName(scenario), InstallationId);
+
     private string InitialCluster => string.Join(",", Enumerable.Range(1, 3)
         .Select(i => $"{NodeName(i)}=http://{NodeName(i)}:2380"));
 
@@ -306,6 +311,7 @@ public sealed class EtcdNodeServicesEnvironment : IAsyncLifetime
     {
         var ct = TestContext.Current.CancellationToken;
         var name = ServiceName(scenario);
+        var containerName = ServiceContainerName(scenario);
         await Gateway.DeleteAsync(
             Endpoint, $"{SettingsKeys.ServicesPrefix}{name}/", prefix: true, ct);
         // Клиентский серт сервиса — префиксно: лидер не удаляет ключи снятых
@@ -314,7 +320,7 @@ public sealed class EtcdNodeServicesEnvironment : IAsyncLifetime
         // GetAsync ниже — range [key, PrefixEnd(key)) — захватил бы оставшийся
         // ключ соседнего сценария. Сброс своих клиентских сертов — префиксом.
         await Gateway.DeleteAsync(Endpoint, $"/workers/api_tls/clients/{name}", prefix: true, ct);
-        await DockerAsync($"rm -f {name}", okWhenMissing: true);
+        await DockerAsync($"rm -f {containerName}", okWhenMissing: true);
         await DockerAsync($"volume rm {name}-data {name}-snapshots", okWhenMissing: true);
 
         var declaration = await Gateway.RangeAsync(
@@ -324,7 +330,7 @@ public sealed class EtcdNodeServicesEnvironment : IAsyncLifetime
         var client = await Gateway.GetAsync(Endpoint, $"/workers/api_tls/clients/{name}", ct);
         client.IsSuccess.Should().BeTrue(client.Error?.Message);
         client.Value.Should().BeNull($"scenario {scenario} client cert must be reset");
-        var containerGone = await DockerAsync($"inspect {name}", okWhenMissing: true);
+        var containerGone = await DockerAsync($"inspect {containerName}", okWhenMissing: true);
         containerGone.Should().BeEmpty($"scenario {scenario} container must be reset");
     }
 
@@ -332,9 +338,10 @@ public sealed class EtcdNodeServicesEnvironment : IAsyncLifetime
     {
         var ct = TestContext.Current.CancellationToken;
         var name = ServiceName(scenario);
+        var containerName = ServiceContainerName(scenario);
         await DeleteServiceDeclarationAsync(name);
         await Gateway.DeleteAsync(Endpoint, $"/workers/api_tls/clients/{name}", prefix: true, ct);
-        await DockerAsync($"rm -f {name}", okWhenMissing: true);
+        await DockerAsync($"rm -f {containerName}", okWhenMissing: true);
         await DockerAsync($"volume rm {name}-data {name}-snapshots", okWhenMissing: true);
     }
 

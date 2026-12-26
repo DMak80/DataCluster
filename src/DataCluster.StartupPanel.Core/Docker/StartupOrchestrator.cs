@@ -15,7 +15,6 @@ namespace DataCluster.StartupPanel.Core.Docker;
 public sealed class StartupOrchestrator
 {
     private const string AdminPanelImage = "datacluster/adminpanel:dev";
-    private const string AdminPanelName = "adminpanel";
 
     private readonly StartupParametersStore _store;
     private readonly StartupRunState _state;
@@ -25,6 +24,7 @@ public sealed class StartupOrchestrator
     private int _running;
     private string _currentStep = StepIds.DockerCheck;
     private string _network = "";
+    private string? _installationId;
     private string? _engineError;
     private IReadOnlyDictionary<string, string>? _seedEnv;
 
@@ -64,6 +64,7 @@ public sealed class StartupOrchestrator
     private async Task RunAsync(StartupParameters parameters)
     {
         _network = parameters.Network;
+        _installationId = null;
         _seedEnv = null;
         _store.ClearBootstrap();
         await using IStartupDocker? docker = TryCreateEngine(parameters);
@@ -75,17 +76,21 @@ public sealed class StartupOrchestrator
             await DockerCheckAsync(docker);
             if (!await AlreadyRunningAsync(docker, parameters))
             {
-                await CleanupRepeatAsync(cleanup, parameters.Network);
+                await CleanupRepeatAsync(cleanup, parameters.Network, _installationId);
                 await NetworkAsync(docker, parameters.Network);
                 await TlsSettingsAsync(docker, parameters);
                 await SeedCreateAsync(docker, parameters);
                 await EtcdPasswordAsync(docker, parameters);
                 await EtcdInitAsync(docker);
                 await ManagedNodesAsync(docker, parameters.NodeCount);
-                await PanelReadyAsync(docker);
+                var installationId = await TryReadInstallationIdAsync(docker, parameters.Network)
+                    ?? throw new ApplicationException(
+                        "не удалось определить идентификатор установки из имён managed-узлов");
+                await PanelReadyAsync(docker, installationId);
                 await SeedExitAsync(docker);
                 await SeedRemoveAsync(docker);
-                await VerifyAsync(docker, parameters.NodeCount);
+                await VerifyAsync(docker, parameters.NodeCount, installationId);
+                await CaptureIdentityAsync(docker, parameters, installationId);
             }
 
             _state.MarkCompleted();
@@ -101,7 +106,8 @@ public sealed class StartupOrchestrator
             {
                 try
                 {
-                    await new ContourCleanup(docker).RunAsync(parameters.Network, CancellationToken.None);
+                    await new ContourCleanup(docker).RunAsync(
+                        parameters.Network, CancellationToken.None, _installationId);
                 }
                 catch (Exception cleanupError)
                 {
@@ -134,16 +140,18 @@ public sealed class StartupOrchestrator
     /// <summary>Ремонт панели в ветке already-running: ensure/start, без
     /// пересоздания живого контейнера (конкуренция с лидером EtcdNode
     /// безопасна по канону e-services).</summary>
-    private async Task EnsurePanelAsync(IStartupDocker docker, StartupParameters parameters)
+    private async Task EnsurePanelAsync(
+        IStartupDocker docker, StartupParameters parameters, string installationId)
     {
-        var inspect = await docker.InspectContainerAsync(AdminPanelSpecBuilder.Name, CancellationToken.None);
+        var panelName = AdminPanelSpecBuilder.Name(installationId);
+        var inspect = await docker.InspectContainerAsync(panelName, CancellationToken.None);
         if (!inspect.IsSuccess)
         {
             if (inspect.Error is not DockerHttpException notFound || notFound.StatusCode != 404)
                 throw new PanelRepairFailedException(
                     $"инспект adminpanel: {inspect.Error!.Message}");
             var created = await docker.CreateContainerAsync(
-                AdminPanelSpecBuilder.Build(parameters), AdminPanelSpecBuilder.Name, CancellationToken.None);
+                AdminPanelSpecBuilder.Build(parameters, installationId), panelName, CancellationToken.None);
             if (!created.IsSuccess)
             {
                 if (created.Error is DockerHttpException conflict && conflict.StatusCode == 409
@@ -158,7 +166,7 @@ public sealed class StartupOrchestrator
             return; // контейнер жив — дрифт не лечится в ремонте панели
         }
 
-        var started = await docker.StartContainerAsync(AdminPanelSpecBuilder.Name, CancellationToken.None);
+        var started = await docker.StartContainerAsync(panelName, CancellationToken.None);
         if (!started.IsSuccess)
         {
             if (started.Error is DockerHttpException notModified && notModified.StatusCode == 304)
@@ -193,10 +201,19 @@ public sealed class StartupOrchestrator
         const string step = StepIds.AlreadyRunning;
         _currentStep = step;
         _state.MarkRunning(step);
-        var health = await ContourHealth.CheckAsync(docker, parameters.Network, parameters.NodeCount, CancellationToken.None);
+        var installationId = await TryReadInstallationIdAsync(docker, parameters.Network);
+        if (installationId is null)
+        {
+            _state.MarkOk(step, "не запущен");
+            return false;
+        }
+
+        var health = await ContourHealth.CheckAsync(
+            docker, parameters.Network, parameters.NodeCount, installationId, CancellationToken.None);
         if (health.NetworkExists && health.RunningNodes == parameters.NodeCount
             && health.SeedAbsent && health.PanelHealthy)
         {
+            await CaptureIdentityAsync(docker, parameters, installationId);
             _state.CompleteAlreadyRunning("Контур уже запущен — действий не требуется");
             return true;
         }
@@ -208,11 +225,11 @@ public sealed class StartupOrchestrator
             if (health.PanelError is not null)
                 throw new PanelRepairFailedException(
                     $"инспект adminpanel: {health.PanelError.Message}");
-            await EnsurePanelAsync(docker, parameters);
+            await EnsurePanelAsync(docker, parameters, installationId);
             var repaired = await WaitUntilAsync(async () =>
             {
                 var inspect = await docker.InspectContainerAsync(
-                    AdminPanelSpecBuilder.Name, CancellationToken.None);
+                    AdminPanelSpecBuilder.Name(installationId), CancellationToken.None);
                 return inspect.IsSuccess
                     && inspect.Value.Running == true
                     && inspect.Value.HealthStatus == "healthy";
@@ -224,7 +241,7 @@ public sealed class StartupOrchestrator
             try
             {
                 finalHealth = await ContourHealth.CheckAsync(
-                    docker, parameters.Network, parameters.NodeCount, CancellationToken.None);
+                    docker, parameters.Network, parameters.NodeCount, installationId, CancellationToken.None);
             }
             catch (Exception e)
             {
@@ -235,6 +252,7 @@ public sealed class StartupOrchestrator
             if (finalHealth.NetworkExists && finalHealth.RunningNodes == parameters.NodeCount
                 && finalHealth.SeedAbsent && finalHealth.PanelHealthy)
             {
+                await CaptureIdentityAsync(docker, parameters, installationId);
                 _state.CompleteAlreadyRunning("уже запущено — adminpanel восстановлена");
                 return true;
             }
@@ -247,12 +265,13 @@ public sealed class StartupOrchestrator
         return false;
     }
 
-    private async Task CleanupRepeatAsync(ContourCleanup cleanup, string network)
+    private async Task CleanupRepeatAsync(
+        ContourCleanup cleanup, string network, string? installationId)
     {
         const string step = StepIds.CleanupRepeat;
         _currentStep = step;
         _state.MarkRunning(step);
-        await cleanup.RunAsync(network, CancellationToken.None);
+        await cleanup.RunAsync(network, CancellationToken.None, installationId);
         _state.MarkOk(step);
     }
 
@@ -427,22 +446,23 @@ public sealed class StartupOrchestrator
         _state.MarkOk(step, $"{nodeCount} из {nodeCount} работают");
     }
 
-    private async Task PanelReadyAsync(IStartupDocker docker)
+    private async Task PanelReadyAsync(IStartupDocker docker, string installationId)
     {
         const string step = StepIds.PanelReady;
         _currentStep = step;
         _state.MarkRunning(step);
+        var panelName = AdminPanelSpecBuilder.Name(installationId);
         var ready = await WaitUntilAsync(async () =>
         {
-            var list = await docker.ListContainersAsync(AdminPanelName, all: true, CancellationToken.None);
+            var list = await docker.ListContainersAsync(panelName, all: true, CancellationToken.None);
             if (!list.IsSuccess)
                 return false;
             var panel = list.Value.FirstOrDefault(container =>
-                container.Names.Contains(AdminPanelName, StringComparer.Ordinal));
+                container.Names.Contains(panelName, StringComparer.Ordinal));
             if (panel is null)
                 return false;
             var inspect = await docker.InspectContainerAsync(
-                AdminPanelSpecBuilder.Name, CancellationToken.None);
+                panelName, CancellationToken.None);
             return inspect.IsSuccess
                 && inspect.Value.Running == true
                 && inspect.Value.HealthStatus == "healthy";
@@ -485,23 +505,30 @@ public sealed class StartupOrchestrator
         _state.MarkOk(step);
     }
 
-    private async Task VerifyAsync(IStartupDocker docker, int nodeCount)
+    private async Task VerifyAsync(IStartupDocker docker, int nodeCount, string installationId)
     {
         const string step = StepIds.Verify;
         _currentStep = step;
         _state.MarkRunning(step);
-        var health = await ContourHealth.CheckAsync(docker, _network, nodeCount, CancellationToken.None);
-        if (!health.NetworkExists)
-            throw new ApplicationException($"проверка не пройдена: сеть {_network} отсутствует");
-        if (health.RunningNodes != nodeCount)
-            throw new ApplicationException(
-                $"проверка не пройдена: работающих etcdNode {health.RunningNodes}, ожидается {nodeCount}");
-        if (!health.SeedAbsent)
-            throw new ApplicationException("проверка не пройдена: seed-контейнер остался");
-        if (health.PanelError is not null)
-            throw new ApplicationException(
-                $"проверка не пройдена: adminpanel недоступна: {health.PanelError.Message}");
-        if (!health.PanelHealthy)
+        // Лидер EtcdNode может пересоздать adminpanel-<i> по дрифту env между
+        // panel-ready и verify; ждём фактического healthy в дедлайне канона.
+        var verified = await WaitUntilAsync(async () =>
+        {
+            var health = await ContourHealth.CheckAsync(
+                docker, _network, nodeCount, installationId, CancellationToken.None);
+            if (!health.NetworkExists)
+                throw new ApplicationException($"проверка не пройдена: сеть {_network} отсутствует");
+            if (health.RunningNodes != nodeCount)
+                throw new ApplicationException(
+                    $"проверка не пройдена: работающих etcdNode {health.RunningNodes}, ожидается {nodeCount}");
+            if (!health.SeedAbsent)
+                throw new ApplicationException("проверка не пройдена: seed-контейнер остался");
+            if (health.PanelError is not null)
+                throw new ApplicationException(
+                    $"проверка не пройдена: adminpanel недоступна: {health.PanelError.Message}");
+            return health.PanelHealthy;
+        }, CancellationToken.None);
+        if (!verified)
             throw new ApplicationException("проверка не пройдена: adminpanel не Running/healthy");
         _state.MarkOk(step, $"{nodeCount} работающих etcdNode, adminpanel healthy, seed удалён");
     }
@@ -525,6 +552,57 @@ public sealed class StartupOrchestrator
         return running;
     }
 
+    /// <summary>Зафиксировать идентификатор установки `<i>` из имени работающего
+    /// managed-узла (arch/startup-panel/03-startup-process.md §6).</summary>
+    private async Task CaptureIdentityAsync(
+        IStartupDocker docker, StartupParameters parameters, string? installationId = null)
+    {
+        var id = installationId ?? _installationId
+            ?? await TryReadInstallationIdAsync(docker, parameters.Network);
+        if (id is null)
+            throw new ApplicationException(
+                "не удалось определить идентификатор установки из имён managed-узлов");
+        _state.SetIdentity(new ContourIdentity(id, parameters.Network, parameters.Docker));
+    }
+
+    /// <summary>Прочитать `<i>` из имени РАБОТАЮЩЕГО managed-узла `etcd-node-&lt;i&gt;-&lt;n&gt;`
+    /// в сети `network` (arch/startup-panel/03-startup-process.md §6). Ошибка
+    /// листинга/инспекта или отсутствие подходящего узла — null.</summary>
+    private async Task<string?> TryReadInstallationIdAsync(IStartupDocker docker, string network)
+    {
+        try
+        {
+            var list = await docker.ListContainersAsync(
+                ContourCleanup.ManagedPrefix, all: false, CancellationToken.None);
+            if (!list.IsSuccess)
+                return null;
+            foreach (var container in list.Value)
+            {
+                string? id = null;
+                foreach (var name in container.Names)
+                    if (ManagedNodeName.TryInstallationId(name, out var found))
+                    {
+                        id = found;
+                        break;
+                    }
+                if (id is null)
+                    continue;
+                var inspect = await docker.InspectContainerAsync(container.Id, CancellationToken.None);
+                if (inspect.IsSuccess && inspect.Value.Networks?.Contains(network) == true)
+                {
+                    _installationId = id;
+                    return id;
+                }
+            }
+        }
+        catch
+        {
+            // docker недоступен — идентификатор не прочитан
+        }
+
+        return null;
+    }
+
     private async Task<bool> WaitUntilAsync(Func<Task<bool>> condition, CancellationToken ct)
     {
         var deadline = _timeProvider.GetUtcNow().AddSeconds(StartupDefaults.ThresholdsNodeBootSec);
@@ -533,7 +611,7 @@ public sealed class StartupOrchestrator
         {
             if (await condition())
                 return true;
-                        if (_timeProvider.GetUtcNow() >= deadline)
+            if (_timeProvider.GetUtcNow() >= deadline)
                 return false;
             await Task.Delay(poll, ct);
         }

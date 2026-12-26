@@ -41,12 +41,14 @@ public class AdminPanelRepairTests
         await WaitFinishedAsync(orchestrator);
 
         state.Snapshot().Run.Should().Be(StartupRunStatus.Completed);
-        var created = docker.Created.Single(c => c.Name == FakeStartupDocker.AdminPanelName).Spec;
+        var createdEntry = docker.Created.Single(c => c.Name == "adminpanel-00a3");
+        var created = createdEntry.Spec;
+        createdEntry.Name.Should().Be(AdminPanelSpecBuilder.Name("00a3"));
         created.Image.Should().Be(FakeStartupDocker.AdminPanelImage);
         created.Ports.Should().Equal([new PortMap(8080, 7080)]);
         created.Network.Should().Be("dc-net");
-        created.NetworkAliases.Should().Equal([FakeStartupDocker.AdminPanelName]);
-        created.Hostname.Should().Be(FakeStartupDocker.AdminPanelName);
+        created.NetworkAliases.Should().Equal([FakeStartupDocker.AdminPanelName()]);
+        created.Hostname.Should().Be(FakeStartupDocker.AdminPanelName());
         created.RestartPolicy.Should().Be("unless-stopped");
         created.Binds.Should().BeNull();
         created.Env.Should().NotBeNull();
@@ -59,16 +61,16 @@ public class AdminPanelRepairTests
     public async Task PanelStopped_IsStarted_AndRunCompletes()
     {
         var (docker, orchestrator, state) = Build();
-        docker.Containers[FakeStartupDocker.AdminPanelName] =
-            new FakeStartupDocker.ContainerRecord(FakeStartupDocker.AdminPanelName, "exited", ["dc-net"]);
+        docker.Containers[FakeStartupDocker.AdminPanelName()] =
+            new FakeStartupDocker.ContainerRecord(FakeStartupDocker.AdminPanelName(), "exited", ["dc-net"]);
 
         orchestrator.TryStart(Valid()).Should().BeTrue();
         await WaitFinishedAsync(orchestrator);
 
         state.Snapshot().Run.Should().Be(StartupRunStatus.Completed);
-        docker.Containers[FakeStartupDocker.AdminPanelName].State.Should().Be("running");
-        docker.Containers[FakeStartupDocker.AdminPanelName].HealthStatus.Should().Be("healthy");
-        docker.Created.Should().NotContain(c => c.Name == FakeStartupDocker.AdminPanelName);
+        docker.Containers[FakeStartupDocker.AdminPanelName()].State.Should().Be("running");
+        docker.Containers[FakeStartupDocker.AdminPanelName()].HealthStatus.Should().Be("healthy");
+        docker.Created.Should().NotContain(c => c.Name == FakeStartupDocker.AdminPanelName());
     }
 
     [Fact]
@@ -89,9 +91,9 @@ public class AdminPanelRepairTests
         var (docker, orchestrator, state) = Build();
         docker.StartHook = () =>
         {
-            docker.Containers[FakeStartupDocker.AdminPanelName] =
+            docker.Containers[FakeStartupDocker.AdminPanelName()] =
                 new FakeStartupDocker.ContainerRecord(
-                    FakeStartupDocker.AdminPanelName, "running", ["dc-net"], HealthStatus: "healthy");
+                    FakeStartupDocker.AdminPanelName(), "running", ["dc-net"], HealthStatus: "healthy");
             return Task.FromResult<Result>(Result.Failed(
                 new DockerHttpException("POST", "/containers/adminpanel/start", 304, "already started")));
         };
@@ -109,9 +111,9 @@ public class AdminPanelRepairTests
         var (docker, orchestrator, state) = Build();
         docker.CreateHook = (_, _) =>
         {
-            docker.Containers[FakeStartupDocker.AdminPanelName] =
+            docker.Containers[FakeStartupDocker.AdminPanelName()] =
                 new FakeStartupDocker.ContainerRecord(
-                    FakeStartupDocker.AdminPanelName, "running", ["dc-net"], HealthStatus: "healthy");
+                    FakeStartupDocker.AdminPanelName(), "running", ["dc-net"], HealthStatus: "healthy");
             return Task.FromResult<Result>(Result.Failed(
                 new DockerHttpException("POST", "/containers/create", 409, "already exists")));
         };
@@ -120,7 +122,7 @@ public class AdminPanelRepairTests
         await WaitFinishedAsync(orchestrator);
 
         state.Snapshot().Run.Should().Be(StartupRunStatus.Completed);
-        docker.Created.Should().NotContain(c => c.Name == FakeStartupDocker.AdminPanelName);
+        docker.Created.Should().NotContain(c => c.Name == FakeStartupDocker.AdminPanelName());
     }
 
     [Fact]
@@ -137,13 +139,13 @@ public class AdminPanelRepairTests
     {
         var clock = new TestTimeProvider();
         var (docker, orchestrator, state) = Build(clock: clock);
-        docker.Containers[FakeStartupDocker.AdminPanelName] =
+        docker.Containers[FakeStartupDocker.AdminPanelName()] =
             new FakeStartupDocker.ContainerRecord(
-                FakeStartupDocker.AdminPanelName, "running", ["dc-net"], HealthStatus: "starting");
+                FakeStartupDocker.AdminPanelName(), "running", ["dc-net"], HealthStatus: "starting");
         var adminpanelInspects = 0;
         docker.PanelWaitInspectHook = id =>
         {
-            if (id == FakeStartupDocker.AdminPanelName && Interlocked.Increment(ref adminpanelInspects) == 3)
+            if (id == FakeStartupDocker.AdminPanelName() && Interlocked.Increment(ref adminpanelInspects) == 3)
                 clock.Now = DateTimeOffset.UnixEpoch.AddSeconds(200);
             return Task.CompletedTask;
         };
@@ -155,15 +157,15 @@ public class AdminPanelRepairTests
         Step(state, StepIds.AlreadyRunning).Detail.Should().Contain("adminpanel не стала healthy");
         docker.RemovedContainers.Should().NotContain(c => c.StartsWith("etcd-node-", StringComparison.Ordinal));
         docker.Networks.Should().Contain("dc-net");
-        docker.Containers.Should().ContainKey(FakeStartupDocker.AdminPanelName);
+        docker.Containers.Should().ContainKey(FakeStartupDocker.AdminPanelName());
     }
 
     [Fact]
     public async Task PanelRepairDockerError_FailsWithoutCleanup()
     {
         var (docker, orchestrator, state) = Build();
-        docker.Containers[FakeStartupDocker.AdminPanelName] =
-            new FakeStartupDocker.ContainerRecord(FakeStartupDocker.AdminPanelName, "exited", ["dc-net"]);
+        docker.Containers[FakeStartupDocker.AdminPanelName()] =
+            new FakeStartupDocker.ContainerRecord(FakeStartupDocker.AdminPanelName(), "exited", ["dc-net"]);
         docker.StartHook = () => Task.FromResult<Result>(Result.Failed(
             new DockerHttpException("POST", "/containers/adminpanel/start", 500, "daemon error")));
 
@@ -203,7 +205,7 @@ public class AdminPanelRepairTests
         var adminpanelInspects = 0;
         docker.PanelWaitInspectHook = id =>
         {
-            if (id == FakeStartupDocker.AdminPanelName
+            if (id == FakeStartupDocker.AdminPanelName()
                 && Interlocked.Increment(ref adminpanelInspects) == 3)
             {
                 docker.Containers["etcd-seed"] = new FakeStartupDocker.ContainerRecord(
@@ -254,13 +256,13 @@ public class AdminPanelRepairTests
     {
         var clock = new TestTimeProvider();
         var (docker, orchestrator, state) = Build(clock: clock);
-        docker.Containers[FakeStartupDocker.AdminPanelName] =
+        docker.Containers[FakeStartupDocker.AdminPanelName()] =
             new FakeStartupDocker.ContainerRecord(
-                FakeStartupDocker.AdminPanelName, "running", ["dc-net"], HealthStatus: "unhealthy");
+                FakeStartupDocker.AdminPanelName(), "running", ["dc-net"], HealthStatus: "unhealthy");
         var adminpanelInspects = 0;
         docker.PanelWaitInspectHook = id =>
         {
-            if (id == FakeStartupDocker.AdminPanelName && Interlocked.Increment(ref adminpanelInspects) == 3)
+            if (id == FakeStartupDocker.AdminPanelName() && Interlocked.Increment(ref adminpanelInspects) == 3)
                 clock.Now = DateTimeOffset.UnixEpoch.AddSeconds(200);
             return Task.CompletedTask;
         };
@@ -273,5 +275,31 @@ public class AdminPanelRepairTests
         docker.Networks.Should().Contain("dc-net");
         docker.DeletedNetworks.Should().NotContain("dc-net");
         docker.RemovedContainers.Should().NotContain(c => c.StartsWith("etcd-node-", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task PanelRepair_UsesInstallationIdFromManagedNodes()
+    {
+        var docker = new FakeStartupDocker
+        {
+            Images = { StartupDefaults.Image, FakeStartupDocker.AdminPanelImage },
+        };
+        docker.Networks.Add("dc-net");
+        for (var k = 1; k <= 3; k++)
+            docker.Containers[FakeStartupDocker.ManagedName(k, "beef")] =
+                new FakeStartupDocker.ContainerRecord(
+                    FakeStartupDocker.ManagedName(k, "beef"), "running", ["dc-net"]);
+        var state = new StartupRunState();
+        var orchestrator = new StartupOrchestrator(
+            new StartupParametersStore(), state, _ => docker);
+
+        orchestrator.TryStart(Valid()).Should().BeTrue();
+        await WaitFinishedAsync(orchestrator);
+
+        state.Snapshot().Run.Should().Be(StartupRunStatus.Completed);
+        docker.Created.Should().ContainSingle(c => c.Name == "adminpanel-beef");
+        docker.Created[0].Spec.Hostname.Should().Be("adminpanel-beef");
+        docker.Created[0].Spec.NetworkAliases.Should().Equal(["adminpanel-beef"]);
+        docker.Containers.Should().ContainKey("adminpanel-beef").And.NotContainKey("adminpanel-00a3");
     }
 }

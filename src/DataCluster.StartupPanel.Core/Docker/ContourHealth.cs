@@ -19,6 +19,7 @@ public static class ContourHealth
         IStartupDocker docker,
         string network,
         int nodeCount,
+        string installationId,
         CancellationToken ct)
     {
         ArgumentNullException.ThrowIfNull(docker);
@@ -47,7 +48,8 @@ public static class ContourHealth
         if (!seedList.IsSuccess)
             throw new ApplicationException($"проверка seed: {seedList.Error!.Message}");
 
-        var panelInspect = await docker.InspectContainerAsync(AdminPanelSpecBuilder.Name, ct);
+        var panelInspect = await docker.InspectContainerAsync(
+            AdminPanelSpecBuilder.Name(installationId), ct);
         bool panelHealthy = false;
         Exception? panelError = null;
         if (!panelInspect.IsSuccess)

@@ -35,8 +35,16 @@ if (Environment.GetEnvironmentVariable("ASPNETCORE_URLS") is null)
 app.UseDefaultFiles();
 app.UseStaticFiles();
 
-// Текущие параметры формы.
-app.MapGet("/api/startup", (StartupParametersStore store) => store.Current);
+// Текущие параметры формы + признак наличия TLS-пакета в памяти
+// (arch/startup-panel/02-api.md §2): UI восстанавливает состояние Import после
+// перезагрузки страницы без повторного импорта ZIP.
+app.MapGet("/api/startup", (StartupParametersStore store) =>
+{
+    var p = store.Current;
+    return Results.Ok(new StartupParametersView(
+        p.Network, p.NodeCount, p.Password, p.EtcdPassword, p.TlsMode, p.Docker,
+        store.Tls is not null));
+});
 
 // Сохранить параметры: валидация формы (сеть непустая, N 1..7) — 400 при ошибке.
 app.MapPut("/api/startup", (StartupParametersStore store, StartupParameters parameters) =>
@@ -49,24 +57,30 @@ app.MapPut("/api/startup", (StartupParametersStore store, StartupParameters para
 });
 
 // Состояние прогона + доска 13 шагов (поллинг UI); DTO — общий с 202 /api/start.
-static object StateDto(StartupRunState state)
+static async Task<object> StateDto(StartupRunState state, CancellationToken ct)
 {
     var (run, startedAt, finishedAt, lastError, steps) = state.Snapshot();
-    return new { run, startedAt, finishedAt, lastError, steps };
+    var contourAlive = run == StartupRunStatus.Completed
+        && state.Identity is { } identity
+        && await ContourAliveChecker.CheckAsync(identity, ct: ct);
+    return new { run, startedAt, finishedAt, lastError, contourAlive, steps };
 }
 
-app.MapGet("/api/state", (StartupRunState state) => Results.Ok(StateDto(state)));
+app.MapGet("/api/state", async (StartupRunState state, CancellationToken ct)
+    => Results.Ok(await StateDto(state, ct)));
 
 // Запустить прогон старта (arch/startup-panel/02-api.md §2): 202 + RunStateDto
 // (прогон Running); конфликт/валидация — ProblemDetails.
-app.MapPost("/api/start", (StartupOrchestrator orchestrator, StartupParametersStore store, StartupRunState state) =>
+app.MapPost("/api/start", async (
+    StartupOrchestrator orchestrator, StartupParametersStore store,
+    StartupRunState state, CancellationToken ct) =>
 {
     var parameters = store.Current;
     if (parameters.Validate() is { } validationError)
         return Results.Problem(statusCode: 400, title: "Параметры старта невалидны", detail: validationError);
     if (orchestrator.IsRunning || !orchestrator.TryStart(parameters))
         return Results.Problem(statusCode: 409, title: "Конфликт прогона", detail: "Прогон старта уже выполняется");
-    return Results.Accepted("/api/state", StateDto(state));
+    return Results.Accepted("/api/state", await StateDto(state, ct));
 });
 
 // Self-stop панели: ответ уходит ДО останова (OnCompleted); вне контейнера — 409.
@@ -149,5 +163,10 @@ app.Run();
 // Тело POST /api/check (arch/startup-panel/02-api.md §2.1): docker-подключение;
 // null-секции — без TLS/SSH (дефолт endpoint — локальный сокет).
 public sealed record DockerCheckRequest(DockerSettings? Docker);
+
+/// <summary>Ответ GET /api/startup: параметры формы + tlsPresent.</summary>
+public sealed record StartupParametersView(
+    string Network, int NodeCount, string Password, string EtcdPassword,
+    StartupTlsMode TlsMode, DockerSettings Docker, bool TlsPresent);
 
 public partial class Program;
