@@ -1,0 +1,58 @@
+# Этап 6 / Task 2: Core — спецификация контейнера `s3worker`, ключи спец-пары и redaction
+
+Ветка: `feat-s3worker-stage-6`; worktree: `/Users/demakaev/ZCodeProject/DataCluster/.worktrees/feat-s3worker-stage-6`; база: `f9f0ed7` + незакоммиченный канон Task 1.
+План: `docs/superpowers/2026-12-20-datacluster-s3worker/stage-6/plan.md` §3 Task 2 (строки 187–222), §1, §2, §3.9, §4, §5.
+
+## План шагов
+
+1. Прочтение обязательных документов и актуального кода (выполнено).
+2. Шаг 1а (красная фаза): аддитивный тест `Handle_RedactsS3WorkerEtcdBackupPair` в `AdminPanelKeysHandlerTests.cs`, сборка Release, тест с `--no-build`.
+3. Шаг 1b (красная фаза): `S3WorkerSpecBuilderTests.cs` (12 юнитов) + аддитивные константы в `SettingsKeys.cs`/`EtcdDomainKeys.cs`, сборка Release.
+4. Шаг 2 (зелёная фаза, минимальная реализация): `S3WorkerSpecBuilder.cs` + точечная ветка `TryRedact` в `AdminPanelKeysHandler.cs`.
+5. Шаг 3 (зелёная фаза проверка): сборка Release (`0 Warning(s), 0 Error(s)`), тесты `S3WorkerSpecBuilderTests` (12/12) и `AdminPanelKeysHandlerTests` (12/12).
+6. Итог, статические проверки, непроверенное.
+
+## Шаг 0. Исходное состояние и прочтение документов
+
+Прочитано до начала: `AGENTS.base.md`, `TASKS.md`, `REVIEW.md`, `TESTS.md`, `AGENTS.md` worktree, `spec.md` (§5.3, §6.2, §8 этап 6), `arch/etcdnode/11-workers.md` §5, `arch/etcdnode/processes/m-branch-image-tag.md`, `arch/etcdnode/09-api-sections.md` §5, `stage-6/plan.md` (§0, §1, §2, Task 2, §3.9, §4, §5); `WorkerAttribution.cs`, `IDockerEngine.cs` (`ContainerSpec`), `SettingsKeys.cs`, `EtcdDomainKeys.cs`, `AdminPanelKeysHandler.cs`, `AdminPanelKeysHandlerTests.cs`.
+Preflight: `/tmp/datacluster-stage6-checks/t2-preflight.log` — `EXIT=0`, ветка `feat-s3worker-stage-6`, HEAD `f9f0ed7`, в рабочем дереве 4 файла канона Task 1 (не трогаются).
+
+## Шаг 1а. Красная фаза — redaction спец-пары
+
+Добавлен ровно один аддитивный тест `Handle_RedactsS3WorkerEtcdBackupPair` в `AdminPanelKeysHandlerTests.cs` (11 → 12).
+Обход инфраструктуры (факт и причина): штатный `dotnet build` упал на `NU1900: Access to the path '/Users/demakaev/.local/share/NuGet/http-cache/.../vuln_index.dat-new' is denied` (`/tmp/datacluster-stage6-checks/t2-red-redaction-build.log`, `EXIT=1`). Обход только через `/tmp` без правок репозитория: env-префикс `NUGET_HTTP_CACHE_PATH=/tmp/datacluster-stage6-checks/nuget-http-cache NUGET_PLUGINS_CACHE_PATH=/tmp/datacluster-stage6-checks/nuget-plugins-cache NUGET_SCRATCH=/tmp/datacluster-stage6-checks/nuget-scratch` + `-p:NuGetAudit=false` при сборке.
+- Сборка: `/tmp/datacluster-stage6-checks/t2-red-redaction-build-w.log` → `EXIT=0`, `Build succeeded. 0 Warning(s), 0 Error(s)`.
+- Тест (`--no-build`, отдельная команда, job `bash-994222b97c1c414a`): `/tmp/datacluster-stage6-checks/t2-red-redaction-test.log` → `EXIT=1`, `Failed: 1, Passed: 0, Skipped: 0, Total: 1`, `Expected var item in result.Value.Items){item.ValueB64 to be <null>, but found "aXQtYWstcmVkYWN0aW9u"`.
+- Причина падения: `TryRedact` не содержит ветки для `/settings/s3worker/etcd-backup/**` и возвращает базовое значение как есть. Красная фаза подтверждена.
+
+## Шаг 1b. Красная фаза — спецификация `S3WorkerSpecBuilder` и константы
+
+Записаны `S3WorkerSpecBuilderTests.cs` (12 юнитов) и аддитивные константы: `SettingsKeys.cs` +3 (`S3WorkerEtcdBackupPrefix`, `S3WorkerEtcdBackupAccessKey`, `S3WorkerEtcdBackupSecretKey`), `EtcdDomainKeys.cs` +1 (`S3WorkerClientCertKey`). Класс `S3WorkerSpecBuilder` ещё не создан.
+- Сборка (job `bash-9f66a8003a054c08`, обход NuGet как в Шаге 1а): `/tmp/datacluster-stage6-checks/t2-red-build.log` → `EXIT=1`, `error CS0246: The type or namespace name 'S3WorkerContainerSpec' could not be found` (строки 23, 28); причина: класс спецификации не создан. Красная фаза подтверждена.
+
+## Шаг 2. Зелёная фаза — минимальная реализация
+
+Создан `src/DataCluster.EtcdNode.Core/Workers/S3WorkerSpecBuilder.cs`:
+- `S3WorkerContainerSpec` (8 полей, без `Ports`), `ImageRepository = "datacluster/s3worker"` (без `:dev`), `DockerSocketBind`, 5 констант env, `ResolveImage(tag)` с валидацией `[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}` → `InvalidOperationException("DC_IMAGE_TAG is required")`, генерация `<n>` 16 строчных hex CSPRNG до 16 попыток через `nameExists`, fail-fast на пустую сеть/`ArgumentException`, полупару спец-ключа и неполный материал клиентского серта (все сообщения статические, без значений), `Env` ровно из 5 ключей, `Labels = WorkerAttribution.LabelsFor("s3worker", name)`, `Binds = [DockerSocketBind]`, `RestartPolicy = "no"`.
+- В `AdminPanelKeysHandler.TryRedact` до `switch` добавлена ветка: `/settings/s3worker/etcd-backup/**` → `redacted = string.Empty; error = "value is redacted"; return false;` (элемент `{"key","error"}` без `value_b64`/`mod_revision`/`version`).
+
+Сборка и тесты — см. Шаг 3 (проверено: Release `0 Warning(s), 0 Error(s)`, 12/12 + 12/12).
+
+## Шаг 3. Зелёная фаза проверка
+
+- Сборка Release (job `bash-6afe5a5c44344263`, отдельная команда, обход NuGet как в Шаге 1а): `/tmp/datacluster-stage6-checks/t2-green-build.log` → `EXIT=0`, `Build succeeded. 0 Warning(s), 0 Error(s)`.
+- Тест `S3WorkerSpecBuilderTests` (job `bash-ca1ff1c3ce8c498c`, `--no-build`): `/tmp/datacluster-stage6-checks/t2-green-test.log` → `EXIT=0`, `Failed: 0, Passed: 12, Skipped: 0, Total: 12`.
+- Тест `AdminPanelKeysHandlerTests` (job `bash-de8422a0e8a74c14`, `--no-build`): `/tmp/datacluster-stage6-checks/t2-green-redaction-test.log` → `EXIT=0`, `Failed: 0, Passed: 12, Skipped: 0, Total: 12`.
+- Полная юнит-серия `DataCluster.EtcdNode.UnitTests` (job `bash-379651ff4ea34871`, `--no-build`, регрессионная проверка): `/tmp/datacluster-stage6-checks/t2-green-unit-full.log` → `EXIT=0`, `Failed: 0, Passed: 711, Skipped: 0, Total: 711` (база 698 + 13 новых).
+- Статические гейты §5 (job `bash-03de82ba38b04d10`): `/tmp/datacluster-stage6-checks/t2-green-gates.log` → env+binds `6`, `RestartPolicy = "no"` `1`, `/settings/s3worker/etcd-backup/` в `AdminPanelKeysHandler.cs` `1`, `datacluster/s3worker:dev` `0` (`EXIT=1`), `client_ca_key_pem|it-sk-` в `S3WorkerSpecBuilder.cs` `0` (`EXIT=1`), `git diff --check` `EXIT=0`.
+- Уточнение реализации по гейту: `S3WorkerContainerSpec` сохранён как позиционный `record` с дефолтами параметров (для object-инициализатора), при этом дефолт `RestartPolicy = ""`, чтобы единственная запись `"no"` была в `Build`; после правки выполнены финальная сборка, оба теста и гейты выше.
+
+## Итог и непроверенное
+
+**Итог:** Task 2 выполнен полностью по плану. Красная фаза: 1а → `Failed: 1, Passed: 0, Total: 1` (ожидаемое `ValueB64` не null), 1b → `EXIT=1`, `CS0246` на `S3WorkerContainerSpec`. Зелёная фаза: Release `0 Warning(s), 0 Error(s)`; `S3WorkerSpecBuilderTests` 12/12; `AdminPanelKeysHandlerTests` 12/12; полная серия EtcdNode.UnitTests 711/711. `RestartPolicy = "no"`, портов нет, `:dev` не закреплён (`datacluster/s3worker` + валидированный `DC_IMAGE_TAG`), сообщения исключений и логи не содержат значений секретов/сертов, redaction `/settings/s3worker/etcd-backup/**` возвращает `{"key","error"}` с фиксированным текстом.
+**Файлы задачи (6):** созданы `S3WorkerSpecBuilder.cs`, `S3WorkerSpecBuilderTests.cs`; изменены аддитивно/точечно `SettingsKeys.cs` (+3), `EtcdDomainKeys.cs` (+1), `AdminPanelKeysHandler.cs` (+1 ветка), `AdminPanelKeysHandlerTests.cs` (+1 тест). Файлы Task 1 и чужие файлы не тронуты; коммит не создавался.
+
+**Не проверено (вне объёма Task 2):**
+- Tasks 3–7 плана этапа 6, повторная подтяжка этапа 8 (`git merge --no-ff feat-s3worker`) и гейт из трёх серий (Release → 7 юнит-серий → `DataCluster.E2ePrepare` → 2 интеграционные серии), зачистка/телеметрия docker-объектов.
+- Реальное значение `DC_IMAGE_TAG` в рантайме агента и наличие четвёртого локального образа `datacluster/s3worker:<branch-tag>`; фактическое создание контейнера через `DockerEngine` и живой `POST /api/admin-panel/keys` с mTLS CN `adminpanel` (Task 6).
+- Сборка/тесты без обхода NuGet: штатный `dotnet build` блокируется правами на `~/.local/share/NuGet/http-cache` (`NU1900`); обход через `/tmp` с `-p:NuGetAudit=false` применён ко всем сборкам Task 2, результат гейта не подменён.

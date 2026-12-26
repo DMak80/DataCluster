@@ -80,9 +80,17 @@
 
 ## 5. Имплементер `s3worker`
 
-- Имя контейнера `s3worker-<n>`, где `<n>` — 16 строчных hex, случайный на
-  каждое создание; образ `datacluster/s3worker:dev`; сеть
+- Имя контейнера `s3worker-<n>`, где `<n>` — 16 строчных hex; `<n>`
+  генерируется заново при каждом создании и не совпадает с именами
+  существующих docker-контейнеров; при совпадении генерация повторяется.
+  Образ `datacluster/s3worker` с тегом ветки `DC_IMAGE_TAG` по
+  [processes/m-branch-image-tag.md](processes/m-branch-image-tag.md); сеть
   `/settings/docker/network`; API `:8080` внутри сети без host-публикации.
+- hostname и network-alias контейнера — `s3worker-<n>` (DNS-имя в сети
+  `/settings/docker/network`, SAN серверного серта по
+  [00-etcd-contract.md](00-etcd-contract.md) §1).
+- Тома (если создаются) — только с тремя метками атрибуции из §3 настоящего
+  документа.
 - Монтирование `/var/run/docker.sock:/var/run/docker.sock`.
 - Env клиентского серта: `S3WORKER_API__TLS__CLIENT_CERT`,
   `S3WORKER_API__TLS__CLIENT_KEY`, `S3WORKER_API__TLS__CLIENT_CA_PEM`

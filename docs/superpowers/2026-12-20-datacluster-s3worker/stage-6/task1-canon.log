@@ -1,0 +1,68 @@
+# Этап 6 / Task 1: канон `arch/etcdnode/**` до кода
+
+Артефакт исполнителя. Worktree: `.worktrees/feat-s3worker-stage-6`, ветка `feat-s3worker-stage-6`, база `f9f0ed7` (по решению пользователя: повторная подтяжка этапа 8 перед гейтами).
+
+## План работы
+
+- [x] Шаг 1 (красная фаза): 4 grep-команды в фоне, полный вывод в `/tmp/datacluster-stage6-checks/t1-red-*.log`
+- [x] Шаг 2 (зелёная фаза): 4 точечные правки `arch/etcdnode/**`
+- [x] Шаг 3 (зелёная проверка): все grep-гейты плана, `git diff --stat src/`, иерархия ссылок и отсутствие дублирования фактов
+
+## Шаг 1. Красная фаза канона
+
+Все 4 команды запущены в фоне (`run_in_background: true`), полный вывод — в файлы `/tmp/datacluster-stage6-checks/t1-red-*.log`.
+
+| job_id | Команда (по плану Task 1 Шаг 1) | Лог | Факт | Ожидаемо | Итог |
+|---|---|---|---|---|---|
+| `bash-69f7797200fd42a9` | `grep -c 'hostname и network-alias' arch/etcdnode/11-workers.md` | [t1-red-1.log](/tmp/datacluster-stage6-checks/t1-red-1.log) | `0`, `EXIT=1` | `0` (`EXIT=1`) | красный подтверждён |
+| `bash-443157fcf2a841a3` | `grep -c 'дрифту спецификации' arch/etcdnode/processes/i-worker-reconcile.md` | [t1-red-2.log](/tmp/datacluster-stage6-checks/t1-red-2.log) | `0`, `EXIT=1` | `0` (`EXIT=1`) | красный подтверждён |
+| `bash-c7d369e9c9184432` | `grep -c 'расхождение спецификации' arch/etcdnode/processes/enums.md` | [t1-red-3.log](/tmp/datacluster-stage6-checks/t1-red-3.log) | `0`, `EXIT=1` | `0` (`EXIT=1`) | красный подтверждён |
+| `bash-589ac92c0d2d47f6` | `grep -n '\[e-services.md\](e-services.md)' arch/etcdnode/processes/f-api-tls.md \| grep '^96:'` | [t1-red-4.log](/tmp/datacluster-stage6-checks/t1-red-4.log) | `96:[e-services.md](e-services.md)).`, `EXIT=0`, 1 вхождение | `EXIT=0`, 1 вхождение на строке 96 | красный подтверждён |
+
+Причина красной фазы: факты hostname/alias, дрифта спецификации и расхождения спецификации в каноне отсутствуют; ссылка F §4 на `e-services.md` для `s3worker` противоречит `e-services.md` §1 и `11-workers.md` §1.
+
+## Шаг 2. Зелёная фаза — точечные правки
+
+Внесены ровно 4 точечные правки `arch/etcdnode/**` (код, спеку, планы и логи других этапов не трогал):
+
+1. `arch/etcdnode/11-workers.md` §5 (стр. 83–91): уточнена генерация `<n>` (заново при каждом создании, без совпадения с именами существующих docker-контейнеров, при совпадении повтор), образ `datacluster/s3worker:dev` заменён на `datacluster/s3worker` с тегом ветки `DC_IMAGE_TAG` по [processes/m-branch-image-tag.md](processes/m-branch-image-tag.md) (ссылка на непосредственного дочернего документа уровня 4; `:dev` в §5 не закреплён), добавлены hostname и network-alias `s3worker-<n>` (DNS-имя в `/settings/docker/network`, SAN по `00-etcd-contract.md` §1) и правило для томов только с тремя метками атрибуции из §3 (ссылка, не пересказ меток).
+2. `arch/etcdnode/processes/i-worker-reconcile.md` §2 (стр. 31–32) и §4 (стр. 51–54): в `IN_SYNC` добавлено совпадение спецификации каждого контейнера с `../11-workers.md` §5; в `START_ONE` в столбец «Условие» добавлено «`actual < desired` либо расхождение спецификации атрибутированного контейнера ([../11-workers.md](../11-workers.md) §5)», в «Действие» — замена одного атрибутированного контейнера `stop` → `remove` → `create` → `start` с новым `<n>` в рамках того же одного действия на тип за тик; в §4 добавлен только пункт про удаление атрибутированных томов и отметки заменяемого экземпляра со ссылкой `:48–50` без пересказа правил 409/304/404.
+3. `arch/etcdnode/processes/enums.md` §11 (стр. 146–147): условия `IN_SYNC` и `START_ONE` приведены к единственной таблице I §2 ссылкой `[I](i-worker-reconcile.md) §2`, без пересказа.
+4. `arch/etcdnode/processes/f-api-tls.md` §4 (только строки 95–96): ссылка на `e-services.md` §5 для `s3worker` заменена на `выполняет имплементер s3worker по [../11-workers.md](../11-workers.md) §5 и [i-worker-reconcile.md](i-worker-reconcile.md) §2`; вхождения на строках 8, 104, 131 не тронуты.
+
+Замечание по базе `f9f0ed7`: `enums.md` §9 (стр. 122) ещё содержит `datacluster/s3worker:dev`, а `m-branch-image-tag.md` описывает три образа — это область этапа 8; по решению пользователя этап 6 НЕ правит `enums.md` §9 и НЕ закрепляет `:dev` в своём каноне/коде, а повторная подтяжка `feat-s3worker` перед гейтами принесёт обновление этапа 8.
+
+## Шаг 3. Зелёная проверка
+
+Все команды запущены в фоне (`run_in_background: true`), полный вывод — в файлы `/tmp/datacluster-stage6-checks/t1-green-*.log`; job id зафиксированы.
+
+| job_id | Команда | Лог | Факт | Ожидаемо | Итог |
+|---|---|---|---|---|---|
+| `bash-f092aae5b5b94fa0` | `grep -c 'hostname и network-alias' arch/etcdnode/11-workers.md` | [t1-green-1.log](/tmp/datacluster-stage6-checks/t1-green-1.log) | `1`, `EXIT=0` | `1` | зелёный |
+| `bash-f092aae5b5b94fa0` | `grep -c 'дрифту спецификации' arch/etcdnode/processes/i-worker-reconcile.md` | [t1-green-2.log](/tmp/datacluster-stage6-checks/t1-green-2.log) | `1`, `EXIT=0` | `1` | зелёный |
+| `bash-f092aae5b5b94fa0` | `grep -c 'расхождение спецификации' arch/etcdnode/processes/enums.md` | [t1-green-3.log](/tmp/datacluster-stage6-checks/t1-green-3.log) | `1`, `EXIT=0` | `1` | зелёный |
+| `bash-f092aae5b5b94fa0` | `grep -c 'i-worker-reconcile.md](i-worker-reconcile.md)' arch/etcdnode/processes/f-api-tls.md` | [t1-green-4.log](/tmp/datacluster-stage6-checks/t1-green-4.log) | `1`, `EXIT=0` | `1` | зелёный |
+| `bash-f092aae5b5b94fa0` | `grep -n '\[e-services.md\](e-services.md)' arch/etcdnode/processes/f-api-tls.md \| grep '^96:'` | [t1-green-5.log](/tmp/datacluster-stage6-checks/t1-green-5.log) | пусто, `EXIT=1` | пусто (`EXIT=1`) | зелёный |
+| `bash-f092aae5b5b94fa0` | `grep -c '\[e-services.md\](e-services.md)' arch/etcdnode/processes/f-api-tls.md` | [t1-green-6.log](/tmp/datacluster-stage6-checks/t1-green-6.log) | `3`, `EXIT=0` | `3` (строки 8, 104, 131) | зелёный |
+| `bash-fec73e43da7342c8` | `grep -c 'datacluster/s3worker:dev\|m-branch-image-tag.md' arch/etcdnode/11-workers.md arch/etcdnode/processes/enums.md` | [t1-green-7.log](/tmp/datacluster-stage6-checks/t1-green-7.log) | `11-workers.md:1`, `enums.md:1`, `EXIT=0` | `0` вхождений `:dev` и `1` ссылка на `m-branch-image-tag.md` в `11-workers.md` | частично см. ниже |
+| `bash-fec73e43da7342c8` | `grep -c 'datacluster/s3worker:dev' arch/etcdnode/11-workers.md` | [t1-green-7a.log](/tmp/datacluster-stage6-checks/t1-green-7a.log) | `0`, `EXIT=1` | `0` | зелёный |
+| `bash-fec73e43da7342c8` | `grep -c 'm-branch-image-tag.md' arch/etcdnode/11-workers.md` | [t1-green-7b.log](/tmp/datacluster-stage6-checks/t1-green-7b.log) | `1`, `EXIT=0` | `1` | зелёный |
+| `bash-479dc610aff44b07` | `git diff --stat arch/etcdnode/` | [t1-green-diff-arch.log](/tmp/datacluster-stage6-checks/t1-green-diff-arch.log) | 4 файла, `20 insertions(+), 8 deletions(-)`, `EXIT=0` | не более 4 файлов этапа 6 | зелёный |
+| `bash-479dc610aff44b07` | `git diff --stat src/` | [t1-green-diff-src.log](/tmp/datacluster-stage6-checks/t1-green-diff-src.log) | пусто, `EXIT=0` | пусто | зелёный |
+| `bash-ae74e627ad394784` | `git diff -- arch/etcdnode/` | [t1-green-full-diff.log](/tmp/datacluster-stage6-checks/t1-green-full-diff.log) | полный дифф 4 файлов, `EXIT=0` | сверка текста и иерархии | зелёный |
+| `bash-ae74e627ad394784` | `git diff --check` | [t1-green-diff-check.log](/tmp/datacluster-stage6-checks/t1-green-diff-check.log) | пусто, `EXIT=0` | пусто | зелёный |
+
+Разбор combined-гейта №7: на базе `f9f0ed7` `enums.md` §9 (стр. 122) ещё содержит `datacluster/s3worker:dev` — это не область Task 1 (в Task 1 правится только §11) и не область этапа 6: обновление `enums.md` §9, `m-branch-image-tag.md` и харнесса под четвёртый образ выполняет этап 8 при повторной подтяжке `feat-s3worker` перед гейтами (решение пользователя). В правках этапа 6 (§5 `11-workers.md`) `:dev` отсутствует (`0`) и ссылка на `m-branch-image-tag.md` ровно `1`.
+
+Иерархия ссылок и отсутствие дублирования фактов (проверено чтением [t1-green-full-diff.log](/tmp/datacluster-stage6-checks/t1-green-full-diff.log)):
+- `11-workers.md` (уровень 3) → `[00-etcd-contract.md]` (сосед, уровень 3), `[processes/m-branch-image-tag.md]` (непосредственный ребёнок, уровень 4), внутренняя ссылка §3; SAN и метки атрибуции не пересказаны, даны ссылкой.
+- `i-worker-reconcile.md`, `enums.md`, `f-api-tls.md` (уровень 4) → `[../11-workers.md]` (родитель, уровень 3) и `[i-worker-reconcile.md]`/`[I]` (сосед, уровень 4); правила 409/304/404 в I §4 не пересказаны, даны ссылкой `:48–50`.
+
+## Итог и непроверенное
+
+**Итог:** красная фаза подтверждена (0 / 0 / 0 + ссылка на строке 96), внесены ровно 4 точечные правки `arch/etcdnode/**`, зелёные grep-гейты плана пройдены, `git diff --stat src/` пуст, ссылки иерархичны, факты не дублируются.
+
+**Не проверено:**
+- Combined-гейт №7 на обеих файлах в сумме даёт `enums.md:1` (`datacluster/s3worker:dev` в §9 на базе `f9f0ed7`); устранение этого вхождения — за этапом 8 при повторной подтяжке `feat-s3worker` перед гейтами, в Task 1 §9 не трогается по буквальному тексту плана;
+- сборка, юнит- и интеграционные тесты, `DataCluster.E2ePrepare`, реальное поведение docker/etcd — не запускались (Task 1 — только канон);
+- соответствие канона будущему содержимому этапа 8 в `m-branch-image-tag.md` (на `f9f0ed7` там ещё три образа) — будет сверено после повторной подтяжки `feat-s3worker`.

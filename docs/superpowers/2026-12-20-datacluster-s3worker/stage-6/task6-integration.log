@@ -1,0 +1,102 @@
+# Этап 6 / Task 6: живые интеграции имплементера `s3worker` — журнал исполнения
+
+Worktree: `/Users/demakaev/ZCodeProject/DataCluster/.worktrees/feat-s3worker-stage-6` (ветка `feat-s3worker-stage-6`)
+Артефакт кода: `src/tests/DataCluster.EtcdNode.IntegrationTests/Services/S3WorkerImplementerLiveTests.cs`
+План: `docs/superpowers/2026-12-20-datacluster-s3worker/stage-6/plan.md` (§0, §1, §2.3, Task 6, §3.9, §4)
+
+## План шагов
+
+1. [ ] Обязательное чтение правил, спеки, плана и кода; фиксация факта окна красной фазы
+2. [ ] Предусловие красного окна: `S3WorkerImplementer` существует, `["s3worker"]` зарегистрирован в `Program.cs`
+3. [ ] Написать `S3WorkerImplementerLiveTests.cs` (6 живых сценариев, GUID-изоляция, полный `finally`-teardown с телеметрией ДО удаления, ассерт чистоты, валидный `clients/s3worker` с EKU `clientAuth`)
+4. [ ] Проверить сборку Release (отдельная команда, `/tmp`-обход NuGet)
+5. [ ] Проверить предусловие зелёной фазы: `"s3worker"` в `BranchImageTag.Inputs`, образ `datacluster/s3worker:<branch-tag>` доступен (`docker image inspect`), харнесс/слот
+6. [ ] Зелёная фаза: прогнать 6 сценариев `--no-build` (или зафиксировать fail-fast с точной подсказкой)
+
+## Шаг 1. Обязательное чтение и факт окна красной фазы
+
+Прочитаны до начала: `/Users/demakaev/ZCodeProject/AGENTS.base.md`, `/Users/demakaev/ZCodeProject/TASKS.md`, `/Users/demakaev/ZCodeProject/REVIEW.md`, `/Users/demakaev/ZCodeProject/TESTS.md`, `AGENTS.md` worktree, `spec.md` (§7, §8 этап 6), `stage-6/plan.md` (§0, §1, §2.3, Task 6, §3.9, §4), `stage-6/lead-log.md`, и код: `EtcdNodeServicesEnvironment.cs`, `EtcdNodeServicesCollection` (там же), `DockerEngineFactory.cs`, `DockerEngine.cs`, `IEtcdGateway.cs`, `WorkerAttribution.cs`, `WorkerCoordinationStore.cs`, `WorkerHeartbeat.cs`, `WorkerStatus.cs`, `WorkerCountKeys.cs`, `WorkerReconcileBudget.cs`, `WorkerImplementerBase.cs`, `ApiTlsJson.cs`, `ApiTlsCertificateFactory.cs` (`ApiTlsCaMaterial`), `ApiTlsValidator.cs`, `BranchImageTag.cs`, `S3WorkerImplementer.cs`, `S3WorkerSpecBuilder.cs`, `IDockerEngine.cs`, `AdminPanelKeysEndpointTests.cs`, `EtcdNodeApiFactory.cs`, `WorkerServerCertLiveTests.cs`, `Program.cs`, `DataCluster.EtcdNode.IntegrationTests.csproj`.
+
+**Факт окна красной фазы:** окно красной фазы Task 6 (`plan.md` §2.3, до завершения Tasks 4–5) прошло — Tasks 1–5 уже реализованы и приняты (`stage-6/lead-log.md:25–35`). Красная фаза НЕ инсценируется; вместо неё выполнено предусловие Шага 2.
+
+## Шаг 2. Предусловие красного окна (вместо инсценировки красной фазы)
+
+Команда (фон, job `bash-fd04ba38716a4990`), полный вывод `/tmp/datacluster-stage6-checks/t6-precondition.log`:
+- `grep -c 'public sealed class S3WorkerImplementer' src/DataCluster.EtcdNode.App/Workers/S3WorkerImplementer.cs` → `1`
+- `grep -c '\["s3worker"\] = sp.GetRequiredService<S3WorkerImplementer>()' src/DataCluster.EtcdNode.App/Program.cs` → `1`
+- `git log --oneline -1` → `f9f0ed7 Мерж этапа 5: секция /api/s3worker/*`
+
+Предусловие выполнено: имплементер и регистрация в реестре присутствуют. Переход к зелёной фазе (написание файла тестов → сборка → проверка предусловия образа/харнесса).
+
+## Шаг 3. Написание файла тестов
+
+Создан `src/tests/DataCluster.EtcdNode.IntegrationTests/Services/S3WorkerImplementerLiveTests.cs` с 6 сценариями из `plan.md` Task 6:
+1. `CountZeroToOne_CreatesAttributedContainerWithCanonicalSpec` — `IN_SYNC` при 0 → `START_ONE` → `StartOneAsync`; инспект: `^s3worker-[0-9a-f]{16}$`, hostname == alias == имя, `env.NetworkName`, 3 метки, `docker.sock`, `RestartPolicy="no"`, без host-портов, ровно 5 env с точными значениями без `SERVER_*`, валидность и не-перевыпуск `clients/s3worker` (`ApiTlsValidator.IsClient`).
+2. `CountToOnePerTick_ThenToZero` — 2 тика `START_ONE` и 2 тика `STOP_ONE` по одному действию на тик, удаление отметок, чужой GUID-контейнер без меток не затронут.
+3. `SpecDrift_IsReplacedWithinOneAction` — атрибутированный контейнер со stale env, `START_ONE` → замена в рамках одного списания бюджета, отметка удалена, логи без секретов.
+4. `Heartbeats_DeriveStatusAndLeader_AndCleanup` — 3 отметки (`ACTIVE/leader=true`, `STALE`, `UNREACHABLE`), `GetAddressAndStatusAsync`, `StopOneAsync` удаляет только свою отметку.
+5. `EtcdBackupSecrets_AreRedactedInPanelKeys` — `POST /api/admin-panel/keys` с mTLS CN `adminpanel` → `{"key","error"}` без `value_b64` и значений секретов.
+6. `Idempotency409And404_TakeoverByFact` — повтор в том же тике и прямой `create` 409 без дубля, внешнее удаление + `StopOneAsync` (404) с удалением отметки, takeover новым экземпляром по свежему docker-факту.
+
+Изоляция/teardown: `[Collection(EtcdNodeServicesCollection.Name)]`, `guid = Guid.NewGuid().ToString("N")[..8]` во всех засеянных ключах/именах, засев валидного `clients/s3worker` через `ApiTlsCertificateFactory.IssueClient` (EKU `clientAuth`), `finally` → `OwnScope.CleanupAsync`: телеметрия `docker logs --tail 20000` + `docker inspect` (с санитизацией PEM/секретов) ВСЕХ контейнеров сценария в `/tmp/datacluster-stage6-checks/<guid>/` ДО удаления → own-only удаление контейнеров/атрибутированных томов/точных ключей, восстановление исходного `clients/s3worker` → ассерт чистоты (свои контейнеры/ключи отсутствуют, контейнеры фикстуры не затронуты).
+
+## Шаг 4. Release-сборка
+
+Запущена фоном: job `bash-e9b6a0db30fb42bb`, полный вывод `/tmp/datacluster-stage6-checks/t6-green-build.log` → `EXIT=1`, 7 ошибок в новом файле тестов (`CS9124` захват параметров primary-конструктора `OwnScope`, `CS0120` вызов instance-метода `DeleteExactAsync` из вложенного класса).
+Исправлено в том же файле тестов (без правок чужих файлов): `OwnScope` переведён на явный конструктор, `DeleteExactAsync` перенесён в `OwnScope`.
+Повторная сборка: job `bash-f1be7ab0a5764c6b`, полный вывод `/tmp/datacluster-stage6-checks/t6-green-build-2.log` → `EXIT=1`, 6 ошибок (`CS0103` / `CS9105` leftover-ссылки на `docker`, `env`, `originalClientJson` в `OwnScope`).
+Исправлено точечно в `OwnScope.CleanupAsync` на `_docker`, `_env`, `_originalClientJson`.
+Финальная сборка: job `bash-0dbb242ba6064df3`, полный вывод `/tmp/datacluster-stage6-checks/t6-green-build-3.log` → `EXIT=0`, `0 Warning(s)`, `0 Error(s)`.
+Обход NuGet через `/tmp` (причина: `NU1900`, права на `~/.local/share/NuGet/http-cache`), файлы репозитория не меняются.
+
+## Шаг 5. Предусловие зелёной фазы (BranchImageTag / образ / харнесс)
+
+Команда (фон, job `bash-e6ab7b27a4614a52`), полный вывод `/tmp/datacluster-stage6-checks/t6-green-precondition.log`:
+- `grep -n '"s3worker"' src/tests/BranchImageTag.cs` → пусто (`GREP_EXIT=1`): `"s3worker"` ещё НЕ входит в `BranchImageTag.Inputs`;
+- `git log --oneline -1 feat-s3worker` → `f9f0ed7 Мерж этапа 5: секция /api/s3worker/*`, `git merge-base --is-ancestor feat-s3worker HEAD` → `ANCESTOR_EXIT=0`: этап 8 ещё не подтянут;
+- `docker image inspect datacluster/s3worker:feat-s3worker-stage-6` → `IMAGE_EXIT=1`: `No such image: datacluster/s3worker:feat-s3worker-stage-6` (на хосте есть только `datacluster/s3worker:feat-s3worker-stage-8` из параллельного этапа 8);
+- `grep -c 'DC_IMAGE_TAG' src/tests/DataCluster.EtcdNode.IntegrationTests/Services/EtcdNodeServicesEnvironment.cs` → `0`: харнесс ещё не передаёт `DC_IMAGE_TAG` в контейнеры агентов, поэтому при старте фикстуры `Program.cs:350` (`S3WorkerSpecBuilder.ResolveImage`) упадёт с `DC_IMAGE_TAG is required` даже после подтяжки образа.
+
+## Шаг 6. Зелёная фаза (живой прогон или fail-fast)
+
+**FAIL-FAST: зелёная фаза НЕ запускалась.** Тесты на неактуальном образе не запускались, харнесс/канон этапа 8 не подделывались и не менялись.
+
+Точная подсказка для разблокировки (по `plan.md` Task 6 Шаг 2 / §4):
+1. В worktree `feat-s3worker-stage-6` подтянуть актуальный `feat-s3worker`: `git merge --no-ff feat-s3worker` (этап 8 принесёт `"s3worker"` в `BranchImageTag.Inputs`, `DataCluster.E2ePrepare`, `docker/s3worker/**`, `DC_IMAGE_TAG` в харнесс/агенты и канон `m-branch-image-tag.md`);
+2. Пересобрать Release отдельной командой, затем `DOTNET_CLI_UI_LANGUAGE=en dotnet run --project src/tests/DataCluster.E2ePrepare -c Release` (отдельная команда, с `/tmp`-обходом NuGet при `NU1900`), чтобы собрать `datacluster/s3worker:<branch-tag>` (`datacluster/s3worker:feat-s3worker-stage-6`) из этого worktree;
+3. Убедиться `docker image inspect datacluster/s3worker:feat-s3worker-stage-6` → `EXIT=0` и `grep -c '"s3worker"' src/tests/BranchImageTag.cs` → `1`;
+4. Прогнать 6 сценариев отдельной командой с `--no-build`: `DOTNET_CLI_UI_LANGUAGE=en dotnet test src/tests/DataCluster.EtcdNode.IntegrationTests -c Release --no-build --nologo --filter "FullyQualifiedName~S3WorkerImplementerLiveTests"` → ожидаемо `EXIT=0`, `Failed: 0, Passed: 6, Skipped: 0, Total: 6`; после прогона — зачистка по `plan.md` §4 и телеметрия из `/tmp/datacluster-stage6-checks/<guid>/`.
+
+Продолжение по идентификатору: `stage-6-lead/s6-6-integration`.
+
+## Исправления по ревью кода Task 6 (`review-task6.md`, 6 пунктов)
+
+Все 6 пунктов исправлены точечно ТОЛЬКО в `S3WorkerImplementerLiveTests.cs`:
+- **N1 [Высокая]:** добавлен `SuspendFixtureAgentsAsync` (`supervisorctl stop/start etcdnode` на всех 3 узлах фикстуры, `[program:etcd]` остаётся живым); `BeginScenarioAsync` приостанавливает агентов на время сценариев 1–4 и 6; `OwnScope.CleanupAsync` сначала удаляет `CountKey`, затем возобновляет агентов **до** снятия телеметрии. Сценарий 5 (`POST /api/admin-panel/keys` с живым mTLS CN `adminpanel`) оставляет агентов работать: эндпоинт требует живого лидера, docker-мутаций `s3worker` в нём нет.
+- **N2 [Высокая]:** в `AssertCanonicalSpecAsync` `containerEnv` фильтруется по префиксам `S3WORKER_`/`S3W_` перед `HaveCount(5)`; проверяются точные значения 5 канонических ключей и отсутствие `S3WORKER_API__TLS__SERVER_*` (ENV базового образа `dotnet/runtime` не ломают ассерт).
+- **N3 [Высокая]:** `AttributedNamesAsync` отбирает контейнеры только с атрибуцией `s3worker`, каноническим именем и принадлежностью `env.NetworkName` (инспект `Networks`); предсканирование и добавление предсуществующих контейнеров в `_containers` (`TrackOwnContainersAsync`) удалено — отслеживаются только контейнеры, созданные самим сценарием.
+- **N4 [Средняя]:** в телеметрию пишется `Sanitize(logs)`; `Sanitize` расширен на `_env.ApiCaKeyPem`.
+- **N5 [Средняя]:** проверки отсутствия секретов заменены на булевы `Contains(...).Should().BeFalse(...)` без эха значения при падении (сценарии 3 и 5).
+- **N6 [Низкая]:** в сценарии 2 при каждом создании контейнера вызывается `scope.TrackHeartbeat(HeartbeatKey(name))`; отметки участвуют в чистке и ассерте чистоты `OwnScope.CleanupAsync`.
+
+Проверка после правок:
+- Release-сборка отдельной командой: job `bash-7d75b124fd0a4106` (`t6-review-build.log`) → `EXIT=1`, 2 ошибки `xUnit1051` (новый `CancellationToken` в `ShellAsync` не передан в двух вызовах); исправлено передачей `ct: ct`; повторная сборка job `bash-b3f788dd2e8047d6`, полный вывод `/tmp/datacluster-stage6-checks/t6-review-build-2.log` → `EXIT=0`, `0 Warning(s)`, `0 Error(s)` (с `/tmp`-обходом NuGet).
+- Повторная проверка предусловия этапа 8: job `bash-ec9617cbfdea49b7`, полный вывод `/tmp/datacluster-stage6-checks/t6-review-precondition.log` → `feat-s3worker` всё ещё `f9f0ed7`, `"s3worker"` в `BranchImageTag.cs` = `0`, `IMAGE_EXIT=1`, `DC_IMAGE_TAG` в харнесс = `0`. **Снова fail-fast без инсценировки**; живые тесты не запускались.
+
+## Исправления по повторному ревью Task 6 (`review-task6.md`, новый ревьюер: N7–N10)
+
+Все 4 пункта исправлены точечно ТОЛЬКО в `S3WorkerImplementerLiveTests.cs` (N1/N4 закрыты полностью):
+- **N7 [Высокая]:** `Sanitize` дополнительно заменяет JSON-экранированные формы секретов (`\n` → `\\n`, `\r\n` → `\\r\\n`, `JsonSerializer.Serialize(secret).Trim('"')`) для `_certPem`, `_keyPem`, `_env.ApiCaKeyPem`, `_accessKey`, `_secretKey`; добавлен `SanitizeInspect` — поразбору `JsonNode` маскирует значения `Config.Env` по имени ключа (`S3WORKER_API__TLS__CLIENT_*`, `S3W_ETCD_BACKUP_*`) перед записью `*.inspect.json`, затем применяет `Sanitize`.
+- **N8 [Средняя]:** `SuspendFixtureAgentsAsync` при частичном отказе откатывает `supervisorctl start etcdnode` на уже остановленных узлах до выброса; в `BeginScenarioAsync` `OwnScope` создаётся ДО приостановки агентов, участок приостановки и засева ключей обёрнут в `try/catch` с `scope.CleanupAsync()` (возобновление агентов + удаление засеянных ключей) перед повторным `throw`.
+- **N9 [Низкая]:** `InspectAsync` передаёт `ct: ct` в `ShellAsync`.
+- **N10 [NIT]:** исправлена опечатка «mутаций» → «мутаций».
+
+Проверка после правок:
+- Release-сборка отдельной командой: job `bash-009127e9d0f24140`, полный вывод `/tmp/datacluster-stage6-checks/t6-review2-build.log` → `EXIT=0`, `0 Warning(s)`, `0 Error(s)` (с `/tmp`-обходом NuGet).
+- Повторная проверка предусловия этапа 8: job `bash-669beda6aa2d40e1`, полный вывод `/tmp/datacluster-stage6-checks/t6-review2-precondition.log` → `feat-s3worker` = `f9f0ed7`, `"s3worker"` в `BranchImageTag.cs` = `0`, `IMAGE_EXIT=1`, `DC_IMAGE_TAG` = `0`. **Снова fail-fast без инсценировки**; живые тесты не запускались.
+
+## Не проверено
+
+- Живой прогон 6 сценариев (`Passed: 6`, `Skipped: 0`), телеметрия контейнеров и ассерт чистоты **не проверено** (заблокировано отсутствием `"s3worker"` в `BranchImageTag.Inputs` и образа `datacluster/s3worker:feat-s3worker-stage-6` до подтяжки этапа 8).
+- Поведение `POST /api/admin-panel/keys` с реальным mTLS CN `adminpanel` на спец-паре, инспект реального контейнера `s3worker` (hostname/alias/binds/restart/ports/env), замена по дрифту, удаление отметок и 409/404-идемпотентность в рантайме **не проверено**.
+- Наличие слота для тяжёлого прогона после подтяжки этапа 8 **не проверено** (слот подтверждается лидом задачи перед прогоном).

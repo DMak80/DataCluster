@@ -1,0 +1,52 @@
+# Этап 6 / Task 3: Core — безусловный выпуск `/workers/api_tls/clients/s3worker`
+
+Ветка: `feat-s3worker-stage-6`; worktree: `/Users/demakaev/ZCodeProject/DataCluster/.worktrees/feat-s3worker-stage-6`; база: `f9f0ed7` + незакоммиченный канон Task 1 и код/тесты Task 2 (не трогаются).
+План: `docs/superpowers/2026-12-20-datacluster-s3worker/stage-6/plan.md` §3 Task 3 (строки 226–248), §0, §1, §2, §5.
+
+## План шагов
+
+1. Прочтение обязательных документов и актуального кода (выполнено).
+2. Шаг 1 (красная фаза): +3 аддитивных теста в `ApiTlsProcessTests.cs`, сборка Release, тест `--no-build` с фильтром `ApiTlsProcessTests.S3WorkerClientCert` → ожидаемо `Failed: 2, Passed: 1, Total: 3`.
+3. Шаг 2 (зелёная фаза, минимальная правка): `ProcessClientsAsync` → локальная функция `ProcessOneClientAsync(string name, CancellationToken ct)`, сохранение обхода `api-client=true`, безусловный вызов для `"s3worker"`.
+4. Шаг 3 (зелёная фаза проверка): сборка Release (`0 Warning(s), 0 Error(s)`), тесты `ApiTlsProcessTests` → `15/15`, статический гейт §5.
+5. Итог, непроверенное.
+
+## Шаг 0. Исходное состояние и прочтение документов
+
+Прочитано до начала: `AGENTS.base.md`, `TASKS.md`, `REVIEW.md`, `TESTS.md`, `AGENTS.md` worktree, `spec.md` (§5.3, §8 этап 6), `arch/etcdnode/00-etcd-contract.md` §1/§2, `arch/etcdnode/processes/f-api-tls.md` §1/§4, `stage-6/plan.md` (§0, §1, §2, Task 3, §3.9, §4, §5), `task2-core.log`; `ApiTlsProcess.cs` (`ProcessClientsAsync`, строки 208–270), `ApiTlsProcessTests.cs` (12 существующих тестов), `ApiTlsJson.cs`, `ApiTlsValidator.cs`, `ApiTlsCertificateFactory.cs`.
+Preflight: `/tmp/datacluster-stage6-checks/t3-preflight.log` — `EXIT=0`, ветка `feat-s3worker-stage-6`, HEAD `f9f0ed7`, в рабочем дереве файлы Task 1 и Task 2 (не трогаются).
+
+## Шаг 1. Красная фаза — +3 аддитивных теста
+
+Добавлены ровно 3 аддитивных теста в `ApiTlsProcessTests.cs` (12 → 15), с валидным EKU `clientAuth` через `ApiTlsCertificateFactory.IssueClient` (образец `ApiTlsProcessTests.cs:186`) и `TestPki.IssueCertificate` (без EKU) для невалидного ключа CN `"other"`:
+1. `S3WorkerClientCert_IsIssuedWithoutServiceDeclaration` — пустой `Catalog()`, проверка `ContainsKey("/workers/api_tls/clients/s3worker")`, `updated_by:"etcdnode"`, `ApiTlsValidator.IsClient`.
+2. `S3WorkerClientCert_ValidKey_IsNotReissued` — регрессионный: валидный ключ `updated_unix=42` не перевыпускается, `ClientCertsWritten == 0`.
+3. `S3WorkerClientCert_InvalidKey_IsReissued` — серт CN `"other"` без EKU `clientAuth` перевыпускается с CN `"s3worker"` и `updated_unix > 1`.
+
+Обход инфраструктуры (факт и причина, как в `task2-core.log`): штатный `dotnet build` блокируется правами на `~/.local/share/NuGet/http-cache` (`NU1900`); обход только через `/tmp` без правок репозитория: env-префикс `NUGET_HTTP_CACHE_PATH=/tmp/datacluster-stage6-checks/nuget-http-cache NUGET_PLUGINS_CACHE_PATH=/tmp/datacluster-stage6-checks/nuget-plugins-cache NUGET_SCRATCH=/tmp/datacluster-stage6-checks/nuget-scratch` + `-p:NuGetAudit=false` при сборке.
+- Сборка (job `bash-53c2c6e2c11c4b8f`): `/tmp/datacluster-stage6-checks/t3-red-build.log` → `EXIT=0`, `Build succeeded. 0 Warning(s), 0 Error(s)`.
+- Тест `--no-build` (job `bash-ac7b721ce25e41b5`, отдельная команда): `/tmp/datacluster-stage6-checks/t3-red-test.log` → `EXIT=1`, `Failed: 2, Passed: 1, Skipped: 0, Total: 3`; падают тесты 1 («Expected gateway.Store.ContainsKey("/workers/api_tls/clients/s3worker") to be True because f-api-tls §4: unconditional s3worker client cert, but found False») и 3 («Expected ... to be ...»), тест 2 проходит. Причина: `ProcessClientsAsync` обходит только декларации `/settings/services/**` с `api-client=true`. Красная фаза подтверждена.
+- Повторная красная проверка на финальном наборе тестов (после уточнения теста 3 и правки двух существующих тестов по указанию лида этапа, на базовом `ApiTlsProcess.cs`): подготовка `/tmp/datacluster-stage6-checks/t3-red2-prepare.log` (`EXIT=0`), сборка `/tmp/datacluster-stage6-checks/t3-red2-build.log` (`EXIT=0`, `0 Warning(s), 0 Error(s)`), тест `/tmp/datacluster-stage6-checks/t3-red2-test.log` (`EXIT=1`, `Failed: 2, Passed: 1, Skipped: 0, Total: 3`; падают тесты 1 и 3 с «Expected material.UpdatedBy to be "etcdnode" ..., but "it" ...»). Красная фаза подтверждена для финального текста тестов.
+
+## Шаг 2. Зелёная фаза — минимальная правка `ProcessClientsAsync`
+
+В `src/DataCluster.EtcdNode.Core/Services/ApiTlsProcess.cs` (`ProcessClientsAsync`) тело цикла вынесено в локальную функцию `async Task<Result<bool>> ProcessOneClientAsync(string name, CancellationToken ct)` (замены `service.Name` → `name`, возврат `Result<bool>.Failed(...)` при отказе чтения/записи, `Success(true)` при выпуске, `Success(false)` при валидном ключе). Сохранён обход деклараций `services().Services.Where(s => s.ApiClient)` с прежней семантикой `written`/`failed`/`failure` и прежними сообщениями лога; после цикла безусловно вызван `ProcessOneClientAsync("s3worker", ct)` (с сохранением `failed`/`failure` и честным учётом выпуска в `written`), `updated_by:"etcdnode"` и формат JSON не менялись.
+
+**Уточнение по указанию лида этапа (факт и причина):** первая зелёная проверка (`/tmp/datacluster-stage6-checks/t3-green-test.log`, `Failed: 2, Passed: 13, Skipped: 0, Total: 15`) выявила, что безусловный выпуск `clients/s3worker` добавляет `+1` к `ClientCertsWritten` и ломает assertions двух существующих тестов (`ValidClientCert_IsNotRewritten`: ожидали `0`, получили `1`; `BrokenForeignOrExpiredClientCert_IsReissued`: ожидали `1`, получили `2`). По прямому указанию лида assertions не ослаблялись и не удалялись: в данных обоих тестов засеян валидный `/workers/api_tls/clients/s3worker` с EKU `clientAuth` через `ApiTlsCertificateFactory.IssueClient(ValidCaMaterial, "s3worker", Now)` + `ApiTlsJson.SerializeClient` (`updated_by:"it"`, `updated_unix:42`), благодаря чему безусловный выпуск для них — no-op, а проверяемое число записей относится только к декларации сервиса; в `ProcessClientsAsync` восстановлен честный учёт `written++` при выпуске `s3worker`.
+
+## Шаг 3. Зелёная фаза проверка
+
+- Сборка Release (job `bash-b02c228555ba476e`, отдельная команда, обход NuGet как в Шаге 1): `/tmp/datacluster-stage6-checks/t3-green3-build.log` → `EXIT=0`, `Build succeeded. 0 Warning(s), 0 Error(s)`.
+- Тест `--filter "FullyQualifiedName~ApiTlsProcessTests"` (job `bash-ebb153b6db5948fa`, `--no-build`, отдельная команда): `/tmp/datacluster-stage6-checks/t3-green3-test.log` → `EXIT=0`, `Failed: 0, Passed: 15, Skipped: 0, Total: 15` (12 существующих + 3 новых).
+- Статические гейты §5 (job `bash-c9f7d6e508b4475f`): `/tmp/datacluster-stage6-checks/t3-green3-gates.log` → `grep -c 'ProcessOneClientAsync("s3worker", ct)'` = `1`, `git diff --check` `EXIT=0`, в `git status --porcelain` только файлы карты §2.1–§2.2 Tasks 1–3 и артефакты `stage-6/`.
+- Регрессионная полная юнит-серия `DataCluster.EtcdNode.UnitTests` (job `bash-2b9579631f15417f`, `--no-build`): `/tmp/datacluster-stage6-checks/t3-green3-unit-full.log` → `EXIT=0`, `Failed: 0, Passed: 714, Skipped: 0, Total: 714` (база 698 + 13 Task 2 + 3 Task 3).
+
+## Итог и непроверенное
+
+**Итог:** Task 3 выполнен полностью по плану с учётом указания лида этапа. Красная фаза: `Failed: 2, Passed: 1, Skipped: 0, Total: 3` (падают `S3WorkerClientCert_IsIssuedWithoutServiceDeclaration` и `S3WorkerClientCert_InvalidKey_IsReissued`, проходит `S3WorkerClientCert_ValidKey_IsNotReissued`); повторно подтверждена на финальном тексте тестов. Зелёная фаза: Release `0 Warning(s), 0 Error(s)`; `ApiTlsProcessTests` `Failed: 0, Passed: 15, Skipped: 0, Total: 15`; полная серия `DataCluster.EtcdNode.UnitTests` `714/714`; `ProcessOneClientAsync("s3worker", ct)` = `1`, `git diff --check` чист.
+**Файлы задачи (2):** изменены `src/DataCluster.EtcdNode.Core/Services/ApiTlsProcess.cs` (`ProcessClientsAsync`) и `src/tests/DataCluster.EtcdNode.UnitTests/Services/ApiTlsProcessTests.cs` (+3 аддитивных теста, + засев валидного `clients/s3worker` в данных двух существующих тестов по указанию лида без ослабления assertions). Файлы Tasks 1–2, 4–7, спеку, канон, планы/логи других этапов и `AGENTS.md` не трогались; коммит не создавался.
+
+**Не проверено (вне объёма Task 3):**
+- Tasks 1–2 (канон и Core-спецификация) и Tasks 4–7 плана этапа 6, повторная подтяжка этапа 8 (`git merge --no-ff feat-s3worker`) и гейт из трёх серий (Release → 7 юнит-серий → `DataCluster.E2ePrepare` → 2 интеграционные серии), зачистка/телеметрия docker-объектов.
+- Поведение безусловного выпуска `clients/s3worker` на живом контуре EtcdNode с реальным etcd и лидерским тиком `ReconcileLoop` (Task 6), а также инжект серта в контейнер `s3worker` (Tasks 4–6).
+- Сборка/тесты без обхода NuGet: штатный `dotnet build` блокируется правами на `~/.local/share/NuGet/http-cache` (`NU1900`); обход через `/tmp` с `-p:NuGetAudit=false` применён ко всем сборкам Task 3, результат гейта не подменён.
