@@ -488,12 +488,13 @@ app.MapAppMetrics();
 app.MapHealthChecks("/healthz");
 app.MapWorkerApi();
 
-// Порядок старта (задача 6, g §1): сначала Kestrel слушает (API + /healthz подняты
-// — POST /api/etcd/password доступен лидеру), затем В ФОНЕ EtcdAuthProcess.RunAsync;
-// по завершении — best-effort перезагрузка конфигурации managed/external
-// (аутентифицированный gateway; отказ/невалид — прежний снапшот жив, паттерн
-// SettingsPollerHost), затем EtcdAuthGate.Open() (циклы/поллер стартуют). Ошибки
-// auth-процесса не роняют хост (повтор на тике автомата g).
+// Порядок старта (задача 6, g §1): сначала В ФОНЕ запускаются NodeStopProcess и
+// EtcdAuthProcess.RunAsync, затем await app.StartAsync() поднимает Kestrel
+// (API + /healthz; для managed это безопасно — пароль приходит после подъёма
+// Kestrel). По завершении auth-процесса — best-effort перезагрузка конфигурации
+// managed/external (аутентифицированный gateway; отказ/невалид — прежний снапшот
+// жив, паттерн SettingsPollerHost), затем EtcdAuthGate.Open() (циклы/поллер
+// стартуют). Ошибки auth-процесса не роняют хост (повтор на тике автомата g).
 _ = Task.Run(async () =>
 {
     try

@@ -32,7 +32,7 @@ public static class EtcdDomainKeys
     public const string UsedNamesPrefix = NodesPrefix + "used/";
 
     /// <summary>Префикс серверных сертов воркеров по типу (arch/etcdnode/00-etcd-contract.md §1).</summary>
-    public const string ServerCertsPrefix = "/workers/api_tls/servers/";
+    public const string ServerCertsPrefix = WorkerServerCertPrefix;
 
     /// <summary>Ветка серверных сертов managed-узлов etcdnode
     /// (arch/etcdnode/00-etcd-contract.md §1).</summary>

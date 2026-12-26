@@ -58,10 +58,9 @@
 
 - Триггер: managed/external-член есть в составе, его API отвечает, агент не
   подтвердил auth (нет своего `/etcd/instances/<id>`; для external — `/healthz`
-  показывает auth-ошибку). Для managed до переключения на постоянный серт API
-  отвечает только на `POST /api/etcd/password`
-  ([../01-agent.md](../01-agent.md) §4,
-  [../07-api.md](../07-api.md) §1).
+  показывает auth-ошибку). Для managed до переключения на постоянный серт
+  граница доступа из запросов по клиентскому сертификату —
+  [../07-api.md](../07-api.md) §1 ([../01-agent.md](../01-agent.md) §4).
 - Действие: вызов `POST /api/etcd/password`
   ([../10-etcd-auth.md](../10-etcd-auth.md) §5): для managed — по временному
   серту из env ([../00-etcd-contract.md](../00-etcd-contract.md) §1), для

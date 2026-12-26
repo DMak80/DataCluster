@@ -109,10 +109,11 @@ managed-узла в SAN общего серта исключено; серт к�
 `client_ca_pem`/`client_ca_key_pem` в ключ узла не копируются;
 `updated_by:"etcdnode"`, `updated_unix` обновляется при перевыпуске.
 Временный серверный серт managed-узла: выпускается лидером только на имя новой
-ноды `<name>` (CN `<name>`), подписывается `client_ca_key_pem` ключа
-`/workers/api_tls/etcdnode`, срок действия 5 минут, передаётся через env
-контейнера ([01-agent.md](01-agent.md) §3). Доверие на мTLS-грани и граница
-применения — [07-api.md](07-api.md) §1–§2 и
+ноды `<name>` (CN `<name>`), EKU `serverAuth` (`1.3.6.1.5.5.7.3.1`), SAN только
+`<name>`, подписывается `client_ca_key_pem` ключа `/workers/api_tls/etcdnode`,
+`notBefore=now`, `notAfter=now.AddMinutes(5)` (срок действия 5 минут), без записи
+в etcd, передаётся через env контейнера ([01-agent.md](01-agent.md) §3). Доверие
+на мTLS-грани и граница применения — [07-api.md](07-api.md) §1–§2 и
 [10-etcd-auth.md](10-etcd-auth.md) §5; переключение на серт узла и забывание
 env-серта — [01-agent.md](01-agent.md) §4.
 Клиентский серт ключа `/workers/api_tls/clients/<name>`: CN

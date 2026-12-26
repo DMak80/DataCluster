@@ -64,14 +64,10 @@ health-пробу (бюджет `NodeBootSec`) → `state=RUNNING` — voting-ч
 
 **До promote managed-член — learner:** его запросы по клиентскому сертификату
 отвергаются, пока он не станет членом группы ([01-agent.md](01-agent.md) §4);
-на временном серте из env из запросов по клиентскому сертификату доступен
-ИСКЛЮЧИТЕЛЬНО `POST /api/etcd/password` ([07-api.md](07-api.md) §1).
+граница доступа на временном серте из env — [07-api.md](07-api.md) §1.
 До чтения постоянного серта из etcd агент не работает и никак не декларируется
 (`/etcd/api/<id>`, `/etcd/instances/<id>`), статус ноды не поднимается выше
-`PROVISIONING`; ограничение временного серта не распространяется на открытые
-грани без клиентского серта (`GET /healthz`, `GET /metrics`,
-`GET /api/discovery/nodes`), `/healthz` — проверка готовности узла принимать
-запросы с новым сертом ([07-api.md](07-api.md) §1); проверка кредов агентом
+`PROVISIONING`; проверка кредов агентом
 (`ETCD_AUTHENTICATED`) и запись `/etcd/instances/<id>` происходят только после
 promote и переключения на постоянный серт
 ([processes/g-etcd-auth.md](processes/g-etcd-auth.md) §2–§3,

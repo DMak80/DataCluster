@@ -243,12 +243,8 @@ ETCDNODE_ROLE=managed|seed|external
     этого агент работает, декларирует доступность и статус ноды переходит в
     `RUNNING` ([05-membership.md](05-membership.md) §2,
     [processes/enums.md](processes/enums.md) §1). До чтения постоянного серта
-    агент НЕ работает и НЕ декларируется: из запросов по клиентскому сертификату
-    работает только `POST /api/etcd/password`, остальные запросы по клиентскому
-    сертификату не работают; ограничение временного серта не распространяется на
-    открытые грани без клиентского серта (`GET /healthz`, `GET /metrics`,
-    `GET /api/discovery/nodes`), `/healthz` — проверка готовности узла
-    принимать запросы с новым сертом; `/etcd/api/<id>` и `/etcd/instances/<id>`
+    агент НЕ работает и НЕ декларируется: граница доступа на временном серте —
+    [07-api.md](07-api.md) §1; `/etcd/api/<id>` и `/etcd/instances/<id>`
     не пишутся, статус ноды не поднимается выше `PROVISIONING`; на этапе learner
     запросы по клиентскому сертификату отвергаются, пока не станет членом группы
     ([05-membership.md](05-membership.md) §2). Если
@@ -258,7 +254,7 @@ ETCDNODE_ROLE=managed|seed|external
     берётся из `/workers/api_tls/etcdnode` (или env-фоллбек
     `ETCDNODE_API_TLS_CLIENT_CA`). После переключения агент подтверждает креды
     (`ETCD_AUTHENTICATED`), пишет `/etcd/instances/<id>` и `/etcd/api/<id>`,
-    отдаёт `/healthz`/`/metrics` и открывает гейт циклов.
+    и открывает гейт циклов.
   - `seed`: ожидание пароля от стартовой панели → member check → bootstrap auth →
     bootstrap-записи → переключение доверия API на CA контура → циклы
     ([processes/g-etcd-auth.md](processes/g-etcd-auth.md) §4); API на env-серте

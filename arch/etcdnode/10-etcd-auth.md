@@ -98,8 +98,8 @@ Auth включается в рантайме (флагов etcd для этог
 `POST /api/etcd/password` — секция `/api/etcd/*`, CN `etcdnode`
 ([09-api-sections.md](09-api-sections.md) §2):
 
-- для managed-узла это единственный метод на временном серте из env
-  ([00-etcd-contract.md](00-etcd-contract.md) §1, [07-api.md](07-api.md) §1);
+- для managed-узла граница доступа на временном серте из env —
+  [07-api.md](07-api.md) §1 ([00-etcd-contract.md](00-etcd-contract.md) §1);
 - тело `{"password":"<строка>"}`;
 - 200 — пароль принят; повтор с тем же паролем — 200 (идемпотентно);
 - 400 — пустая строка;

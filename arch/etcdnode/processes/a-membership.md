@@ -100,21 +100,23 @@ A5 недобор (managed < N): добавление —
       /etcd/nodes/<n>/state=NOT_INITIALIZED, /etcd/nodes/<n>/placed_on=<host>,
       /etcd/nodes/used/<name>=<n> (CreatedRevision = Kv.ModRevision;
       [00-etcd-contract.md](../00-etcd-contract.md) §1) →
-      выпуск ключа `/workers/api_tls/servers/etcdnode/<expected name>`
-      процессом [L](l-etcdnode-server-cert.md) и временного серта на
-      `<expected name>` для env контейнера
-      ([../00-etcd-contract.md](../00-etcd-contract.md) §1,
-      [../01-agent.md](../01-agent.md) §3); при `ISSUE_FAILED` создание
-      контейнера не начинается, повтор на следующем тике; постоянный серт
-      агент читает только из локального etcd по `<ETCDNODE_NODE_NAME>` без
-      фоллбэка на общий серт и без env-фоллбэка
-      ([L](l-etcdnode-server-cert.md) §3, [../01-agent.md](../01-agent.md) §4) →
       member add learner с новым member-ID и полем name=<name>
       (peer-urls http://<name>:2380);
       отказы: member-add не прошёл — /etcd/nodes/<n>/state → REMOVING
       (tombstone без member remove, ключи НЕ удалять, серт узла НЕ удалять:
        старый узел ещё работает до завершения полной замены) → тик Failed;
-   state=PROVISIONING → НОВЫЙ контейнер и НОВЫЕ data/snapshots-тома
+    state=PROVISIONING → выпуск ключа
+       `/workers/api_tls/servers/etcdnode/<expected name>` процессом
+       [L](l-etcdnode-server-cert.md) и временного серта на `<expected name>`
+       для env контейнера ([../00-etcd-contract.md](../00-etcd-contract.md) §1,
+       [../01-agent.md](../01-agent.md) §3,
+       [../05-membership.md](../05-membership.md) §2) до создания контейнера;
+       при `ISSUE_FAILED` контейнер не создаётся, member add и запись
+       `state=PROVISIONING` уже выполнены, повтор на следующем тике через
+       `ResumeAsync`; постоянный серт агент читает только из локального etcd по
+       `<ETCDNODE_NODE_NAME>` без фоллбэка на общий серт и без env-фоллбэка
+       ([L](l-etcdnode-server-cert.md) §3, [../01-agent.md](../01-agent.md) §4) →
+       НОВЫЙ контейнер и НОВЫЕ data/snapshots-тома
    (флаги [04-placement.md](../04-placement.md) §2, initial-cluster — полный
    состав + сам узел, единая сеть контура установки, без host-публикаций) →
    после подъёма API лидер выдаёт пароль
