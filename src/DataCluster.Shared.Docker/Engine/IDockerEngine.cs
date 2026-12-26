@@ -194,4 +194,5 @@ public sealed record ContainerSpec(
     IReadOnlyList<string>? ExtraHosts = null,
     double? CpuCores = null, long? MemoryBytes = null,
     string? RestartPolicy = null,
-    string? Label = null, string? LabelKey = null);
+    string? Label = null, string? LabelKey = null,
+    IReadOnlyDictionary<string, string>? Labels = null);

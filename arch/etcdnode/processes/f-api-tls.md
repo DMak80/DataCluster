@@ -132,7 +132,8 @@ managed-узла `etcdnode` — [l-etcdnode-server-cert.md](l-etcdnode-server-ce
   `e-services` пересоздаёт контейнер сервиса с актуальным env
    ([e-services.md](e-services.md) §5), панель проверяет через API (этап 2).
 - Серверные серты воркеров выпускает процесс
-  [K](k-worker-server-cert.md) в `/workers/api_tls/servers/<type>`;
+  [K](k-worker-server-cert.md) в `/workers/api_tls/servers/<type>/<instance>`
+  (по экземпляру);
   перевыпуск `/workers/api_tls/etcdnode` их не заменяет.
 
 ## 7. Идемпотентность и takeover

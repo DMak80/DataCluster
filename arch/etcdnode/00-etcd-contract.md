@@ -38,8 +38,8 @@
 | `/workers/api_tls/clients/s3worker` | JSON `{"cert_pem":"<PEM>","key_pem":"<PEM>","updated_unix":<unix>,"updated_by":"etcdnode"}` | лидер EtcdNode (безусловно, вне декларации `/settings/services/**`, [processes/f-api-tls.md](processes/f-api-tls.md) §4) | сам сервис через env ([11-workers.md](11-workers.md) §5); API-обработчик `admin-panel` (redaction) | клиентский серт CN `s3worker` ([09-api-sections.md](09-api-sections.md) §3) |
 | `/workers/counts/<type>` | строковое представление целого `≥ 0` | API-обработчик секции `admin-panel` (`PUT /api/admin-panel/workers/{type}/count`, для `etcdnode` — отображение на `/etcd/config` по §6.2) | лидер EtcdNode (`ReconcileLoop`, процесс I) и API-обработчик секции `admin-panel` | желаемое число воркеров типа (`<type>` — [processes/enums.md](processes/enums.md) §9) |
 | `/workers/coordination/<type>/heartbeats/<instance>` | JSON `{"address":"<url>","leader_claim":<bool>,"unix":<int>,"updated_unix":<int>}` | API-обработчик секции `s3worker` (`POST /api/s3worker/heartbeat`, тип `s3worker`) либо лидер EtcdNode в процессе J (тип `etcdnode`, из lease-ключей `/etcd/instances/<id>` и `/etcd/api/<id>`) | процесс J и API-обработчик секции `admin-panel` (`GET /api/admin-panel/workers/{type}`) | последняя координационная отметка экземпляра, обычный ключ без lease (удаляется только атрибутированной чисткой) |
-| `/workers/api_tls/servers/<type>` | JSON `{"cert_pem":"<PEM>","key_pem":"<PEM>","updated_unix":<int>,"updated_by":"etcdnode"}` | лидер EtcdNode по `POST /api/admin-panel/workers/{type}/server-cert` (процесс K) | API-обработчик секции `s3worker` (`POST /api/s3worker/server-cert`) и API-обработчик секции `admin-panel` — только `generated`/`updated_unix` в `GET /api/admin-panel/workers/{type}/server-cert` и redacted-значение в `POST /api/admin-panel/keys` (redaction — [09-api-sections.md](09-api-sections.md) §5); закрытый ключ и материал серта панели не отдаются | серверный серт воркера типа, дочерний от главного CA |
-| `/workers/api_tls/servers/etcdnode/<name>` | JSON `{"cert_pem":"<PEM>","key_pem":"<PEM>","updated_unix":<int>,"updated_by":"etcdnode"}`; `<name>` — имя managed-узла ([04-placement.md](04-placement.md) §2.1) | только лидер EtcdNode под `/etcd/leader` | сам агент этого узла (полный материал, только из локального etcd; [01-agent.md](01-agent.md) §4); API-обработчик `admin-panel` — только метаданные и redacted-значение в `POST /api/admin-panel/keys` (redaction — [09-api-sections.md](09-api-sections.md) §5); `GET /api/workers` — метаданные целевого серта без закрытого ключа | серверный серт managed-узла `etcdnode`, дочерний от главного CA; параметры выпуска — ниже в §1, состояния и переходы — [processes/l-etcdnode-server-cert.md](processes/l-etcdnode-server-cert.md) |
+| `/workers/api_tls/servers/<type>/<instance>` | JSON `{"cert_pem":"<PEM>","key_pem":"<PEM>","updated_unix":<int>,"updated_by":"etcdnode"}` | агент EtcdNode (процесс K; для `type=etcdnode` публичная инициация K запрещена — 404, серты managed-узлов выпускает только процесс L, см. строку ниже): по панельному `POST /api/admin-panel/workers/{type}/server-cert` (лидер под `/etcd/leader`) **для каждого атрибутированного контейнера типа**, либо по выдаче воркеру `POST /api/s3worker/server-cert` с `{"instance":"<id>"}` (обработчик любого живого агента, атомарная мутация txn по отсутствию ключа адресуется клиентскому URL лидера etcd по правилу [07-api.md](07-api.md) §2 «Декларация состава», не перезаписывая параллельный выпуск; при `INVALID` — перевыпуск по `ModRevisionEqual`; оба пути txn — §2 настоящего документа) | API-обработчик секции `s3worker` (`POST /api/s3worker/server-cert`, выдача всегда чтением из etcd) и API-обработчик секции `admin-panel` — только факты `generated`/`items` в `GET /api/admin-panel/workers/{type}/server-cert` и redacted-значение в `POST /api/admin-panel/keys` (redaction — [09-api-sections.md](09-api-sections.md) §5); закрытый ключ ни панели, ни в логи | серверный серт воркера конкретного контейнера `(type, instance)`, дочерний от главного CA |
+| `/workers/api_tls/servers/etcdnode/<name>` | JSON `{"cert_pem":"<PEM>","key_pem":"<PEM>","updated_unix":<int>,"updated_by":"etcdnode"}`; `<name>` — имя managed-узла ([04-placement.md](04-placement.md) §2.1) | только лидер EtcdNode под `/etcd/leader` (процесс [L](processes/l-etcdnode-server-cert.md); публичная инициация K для `type=etcdnode` запрещена — [07-api.md](07-api.md) §2) | сам агент этого узла (полный материал, только из локального etcd; [01-agent.md](01-agent.md) §4); API-обработчик `admin-panel` — только метаданные и redacted-значение в `POST /api/admin-panel/keys` (redaction — [09-api-sections.md](09-api-sections.md) §5); `GET /api/workers` — метаданные целевого серта без закрытого ключа | серверный серт managed-узла `etcdnode`, частный случай общего пути `/workers/api_tls/servers/<type>/<instance>` для `type=etcdnode` с отдельным писателем и параметрами выпуска, дочерний от главного CA; параметры выпуска — ниже в §1, состояния и переходы — [processes/l-etcdnode-server-cert.md](processes/l-etcdnode-server-cert.md) |
 | `/settings/s3worker/etcd-backup/accesskey` | строка-секрет | seed на bootstrap (txn «ключа нет», перезаписи нет, оператор не управляет) | только лидер EtcdNode (имплементер `s3worker` инжектирует `S3W_ETCD_BACKUP_ACCESSKEY`) | спец-пара для ключа `backups` etcd-backup кластера, панели не отдаётся (redaction — [09-api-sections.md](09-api-sections.md) §5) |
 | `/settings/s3worker/etcd-backup/secretkey` | строка-секрет | seed на bootstrap (txn «ключа нет», перезаписи нет, оператор не управляет) | только лидер EtcdNode (имплементер `s3worker` инжектирует `S3W_ETCD_BACKUP_SECRETKEY`) | спец-пара для ключа `backups` etcd-backup кластера, панели не отдаётся (redaction — [09-api-sections.md](09-api-sections.md) §5) |
 
@@ -51,7 +51,9 @@
 агента — `/etcd/config`.
 `/workers/api_tls/**` панель НЕ пишет: серверный ключ
 `/workers/api_tls/etcdnode` пишут seed (bootstrap) и лидер EtcdNode,
-клиентские `/workers/api_tls/clients/<name>` — только лидер. Координационные
+клиентские `/workers/api_tls/clients/<name>` — только лидер, серверные серты
+воркеров `/workers/api_tls/servers/<type>/<instance>` — агент EtcdNode
+(процесс K). Координационные
 ключи `/etcd/{leader,instances,work}` вне
 панельного контракта. Unknown-ключи — не ошибка (толерантные парсеры, как
 pg/kafka/valkey/s3).
@@ -59,13 +61,17 @@ pg/kafka/valkey/s3).
 ### Параметры выпуска сертов API
 
 Единственное место канонических параметров и SAN серверного серта воркера —
-настоящий раздел §1. Канонический набор SAN серверного серта воркера типа
-`/workers/api_tls/servers/<type>`: DNS-имена всех атрибутированных
-контейнеров этого типа в сети `/settings/docker/network` по правилу
-имплементера ([11-workers.md](11-workers.md) §5 для `s3worker`), дубликаты
-убираются; канонический набор SAN для `/workers/api_tls/etcdnode` приведён
-ниже. Параметры выпуска серверного серта воркера: CN `<type>`, EKU
-`serverAuth`, срок 3650 дней, подпись `client_ca_key_pem` ключа
+настоящий раздел §1. **Один серт на атрибутированный контейнер**
+`(type, instance)` (процесс K; для `type=etcdnode` публичная инициация K
+запрещена — 404): канонический SAN-набор серверного серта воркера ключа
+`/workers/api_tls/servers/<type>/<instance>` = DNS-имя именно этого контейнера
+в сети `/settings/docker/network` из docker-факта атрибутированных
+контейнеров (метки — [11-workers.md](11-workers.md) §3; имя/сетевой алиас —
+[11-workers.md](11-workers.md) §5 для `s3worker`,
+[04-placement.md](04-placement.md) §2.1 для `etcdnode`, дубликаты
+убираются); канонический набор SAN для `/workers/api_tls/etcdnode` не меняется
+(см. ниже). Параметры выпуска серверного серта воркера: CN = `<dnsName>`
+этого контейнера, EKU `serverAuth`, срок 3650 дней, подпись `client_ca_key_pem` ключа
 `/workers/api_tls/etcdnode`, `updated_by:"etcdnode"`; при перевыпуске
 сохраняются `client_ca_pem` и `client_ca_key_pem`. Никому не отдаются закрытый
 материал `client_ca_key_pem` и каноническая пара (`client_ca_pem` +
@@ -73,6 +79,13 @@ pg/kafka/valkey/s3).
 доверия по правилу настоящего §1 (панели, env
 `S3WORKER_API__TLS__CLIENT_CA_PEM`, поле `ca_pem` ответа
 `POST /api/s3worker/server-cert`; спецификация §5.3–§5.4).
+Параметры выпуска серверного серта managed-узла `etcdnode`
+`/workers/api_tls/servers/etcdnode/<name>` (процесс L, частный случай общего
+пути при `type=etcdnode`): CN `<name>`, EKU `serverAuth`, срок 3650 дней,
+подпись `client_ca_key_pem` ключа `/workers/api_tls/etcdnode`; SAN: `<name>`,
+`localhost`, `host.docker.internal`, IP `127.0.0.1`;
+`updated_by:"etcdnode"` (полное описание и правила взаимодействия с CA — ниже
+в настоящем §1).
 
 Семантика полей координационной отметки
 `/workers/coordination/<type>/heartbeats/<instance>`: `unix` — время отметки,
@@ -166,18 +179,38 @@ bootstrap — `etcdnode-seed`; лидер при перевыпуске серв
   запись — RMW по `mod_revision` (ключа нет — txn `version==0`),
   проигранная гонка — 503 и повтор клиента; для `etcdnode` каноническое
   хранилище числа — `/etcd/config` (правило §6.2).
-- **Серверный серт воркера** `/workers/api_tls/servers/<type>` выпускается по
-  параметрам §1; закрытый `client_ca_key_pem` не покидает EtcdNode, публичный
+- **Серверный серт воркера** `/workers/api_tls/servers/<type>/<instance>`
+  выпускается **по экземпляру** по параметрам §1: панельный POST выполняет
+  лидер под `/etcd/leader`
+  ([processes/k-worker-server-cert.md](processes/k-worker-server-cert.md) §1),
+  выдачу воркеру принимает обработчик любого живого агента EtcdNode и адресует
+  атомарную мутацию клиентскому URL лидера etcd
+  ([07-api.md](07-api.md) §2 «Декларация состава»). Два пути записи:
+  (а) ключа нет — `txn version==0` (`NotExists`), не перезаписывая
+  параллельный выпуск; (б) ключ существует, но серт `INVALID` — перевыпуск
+  с условной заменой по `ModRevisionEqual(key, read.ModRevision)`, не трогая
+  валидный параллельный выпуск. Выдача всегда идёт чтением из etcd с
+  обязательной валидацией серта перед отдачей; при невозможности получить
+  валидный серт — 503 (недоступность/ошибка etcd), невалидный серт не
+  выдаётся; закрытый `client_ca_key_pem` не покидает EtcdNode, публичный
   `client_ca_pem` выдаётся по правилу §1.
 - **Серт managed-узла `etcdnode`** — `/workers/api_tls/servers/etcdnode/<name>`
-  (формат, писатель и параметры выпуска — §1) удаляется в тех же точках, что
-  `/etcd/nodes/<n>/{state,placed_on}` и `/etcd/nodes/used/<name>`: A4 при
-  `keepTombstone:false`, A6 и `CleanupOrphanKeysAsync`
-  ([processes/a-membership.md](processes/a-membership.md) A4/A6). При tombstone
-  `REMOVING` (`keepTombstone:true`) серт не удаляется: старый узел ещё работает
-  до завершения полной замены. Валидный серт не переписывается, ошибка выпуска
-  не меняет существующее значение; состояния и переходы —
-  [processes/l-etcdnode-server-cert.md](processes/l-etcdnode-server-cert.md).
+   (формат, писатель и параметры выпуска — §1) удаляется в тех же точках, что
+   `/etcd/nodes/<n>/{state,placed_on}` и `/etcd/nodes/used/<name>`: A4 при
+   `keepTombstone:false`, A6 и `CleanupOrphanKeysAsync`
+   ([processes/a-membership.md](processes/a-membership.md) A4/A6). При tombstone
+   `REMOVING` (`keepTombstone:true`) серт не удаляется: старый узел ещё работает
+   до завершения полной замены. Валидный серт не переписывается, ошибка выпуска
+   не меняет существующее значение; состояния и переходы —
+   [processes/l-etcdnode-server-cert.md](processes/l-etcdnode-server-cert.md).
+- **Домены воркера `/s3/clusters/` и `/s3worker/`** — доступны воркеру только
+   через `/api/s3worker/*` для записи, чтения и **удаления** строго внутри этих
+   доменов (точные префиксы, префикс, равный ключу, удаляет этот ключ; любой
+   префикс вне доменов или без ведущего `/` отклоняется целиком — 400; ошибка
+   etcd — 503; [07-api.md](07-api.md) §2,
+   [09-api-sections.md](09-api-sections.md) §2). Отдельный процесс или
+   перечисление состояний для удаления не вводится — stateless
+   gateway-операция.
 - **Координационные ключи `/workers/coordination/**`** пишут только
   API-обработчик heartbeat (тип `s3worker`) и процесс J (лидер EtcdNode, тип
   `etcdnode`, с `unix` = момент наблюдения lease-ключа и `updated_unix` =

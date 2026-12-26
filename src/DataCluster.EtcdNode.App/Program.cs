@@ -5,8 +5,10 @@ using DataCluster.EtcdNode.App.Api;
 using DataCluster.EtcdNode.App.Api.Operations;
 using DataCluster.EtcdNode.App.HealthChecks;
 using DataCluster.EtcdNode.App.Loops;
+using DataCluster.EtcdNode.App.Workers;
 using DataCluster.EtcdNode.Core;
 using DataCluster.EtcdNode.Core.Api;
+using DataCluster.EtcdNode.Core.Docker;
 using DataCluster.EtcdNode.Core.Docker.Drivers;
 using DataCluster.EtcdNode.Core.Etcd;
 using DataCluster.EtcdNode.Core.Membership;
@@ -285,6 +287,35 @@ builder.Services.AddSingleton<IManagedServiceDocker>(sp =>
         },
         loggerFactory.CreateLogger<SettingsAwareServiceDocker>());
 });
+// Процесс K (arch/etcdnode/processes/k-worker-server-cert.md §1–§3):
+// перечисление атрибутированных контейнеров по docker-факту, выпуск/проверка
+// серверных сертов и панельный обработчик под /etcd/leader.
+builder.Services.AddSingleton(sp =>
+{
+    var provider = sp.GetRequiredService<EtcdNodeOptionsProvider>();
+    var loggerFactory = sp.GetRequiredService<ILoggerFactory>();
+    var docker = provider.Current.Docker;
+    var factory = new DockerEngineFactory(
+        docker.Tls, docker.Ssh,
+        loggerFactory.CreateLogger<DockerEngineFactory>(), loggerFactory);
+    var host = docker.Hosts.First();
+    return new WorkerContainerLister(
+        (DockerEngine)factory.Create(host.Endpoint, host.Name),
+        docker.Network,
+        loggerFactory.CreateLogger<WorkerContainerLister>());
+});
+builder.Services.AddSingleton(sp => new WorkerServerCertIssuer(
+    sp.GetRequiredService<IEtcdGateway>(), localEndpoints,
+    sp.GetRequiredService<WorkerContainerLister>().ListByTypeAsync,
+    sp.GetRequiredService<TimeProvider>(),
+    sp.GetRequiredService<ILoggerFactory>().CreateLogger<WorkerServerCertIssuer>()));
+builder.Services.AddSingleton(sp => new WorkerServerCertHandler(
+    sp.GetRequiredService<WorkerServerCertIssuer>(),
+    () => sp.GetRequiredService<ClaimStore>().IsLeader,
+    // Для type=etcdnode серт на тип не выпускается: POST/GET .../workers/etcdnode/server-cert
+    // возвращают 404 от маршрутизации без проверки /etcd/leader, серты managed-узлов
+    // выпускает только процесс L (arch/etcdnode/07-api.md §2, processes/enums.md §13).
+    ["s3worker"]));
 
 // f-api-tls и e-services — фазы того же лидерского тика (arch/etcdnode/08-operability.md §1).
 builder.Services.AddSingleton(sp => new ApiTlsProcess(
@@ -313,6 +344,30 @@ builder.Services.AddSingleton(sp => new WorkerCoordinationProcess(
 builder.Services.AddSingleton(sp => new AdminPanelWorkersHandler(
     sp.GetRequiredService<WorkerCoordinationStore>(),
     sp.GetRequiredService<EtcdNodeOptionsProvider>(),
+    sp.GetRequiredService<TimeProvider>()));
+builder.Services.AddSingleton<WorkerReconcileBudget>();
+builder.Services.AddSingleton(sp => new EtcdNodeWorkerImplementer(
+    sp.GetRequiredService<IEtcdGateway>(), localEndpoints,
+    sp.GetRequiredService<IManagedServiceDocker>(),
+    sp.GetRequiredService<MembershipProcess>(),
+    sp.GetRequiredService<WorkerReconcileBudget>(),
+    sp.GetRequiredService<WorkerCoordinationStore>(),
+    () => (sp.GetRequiredService<EtcdNodeOptionsProvider>().Current.Workers.ActiveSec,
+        sp.GetRequiredService<EtcdNodeOptionsProvider>().Current.Workers.UnreachableSec),
+    sp.GetRequiredService<TimeProvider>(),
+    sp.GetRequiredService<ILoggerFactory>().CreateLogger<EtcdNodeWorkerImplementer>()));
+builder.Services.AddSingleton<IReadOnlyDictionary<string, IWorkerImplementer>>(sp =>
+    new Dictionary<string, IWorkerImplementer>(StringComparer.Ordinal)
+    {
+        ["etcdnode"] = sp.GetRequiredService<EtcdNodeWorkerImplementer>()
+    });
+builder.Services.AddSingleton(sp => new WorkerReconcileProcess(
+    sp.GetRequiredService<IReadOnlyDictionary<string, IWorkerImplementer>>(),
+    sp.GetRequiredService<WorkerReconcileBudget>(),
+    sp.GetRequiredService<ILoggerFactory>().CreateLogger<WorkerReconcileProcess>()));
+builder.Services.AddSingleton(sp => new WorkerCountHandler(
+    sp.GetRequiredService<IEtcdGateway>(), localEndpoints,
+    sp.GetRequiredService<PutEtcdConfigHandler>(),
     sp.GetRequiredService<TimeProvider>()));
 builder.Services.AddSingleton<IContainerSelfStop>(sp => sp.GetRequiredService<IEtcdNodeDriver>());
 builder.Services.AddSingleton(sp => new NodeStopProcess(

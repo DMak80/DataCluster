@@ -1,5 +1,6 @@
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.Routing;
 using Microsoft.Extensions.DependencyInjection;
 using DataCluster.EtcdNode.App.Api.Operations;
@@ -14,11 +15,15 @@ namespace DataCluster.EtcdNode.App.Api;
 // POST /api/admin-panel/keys, GET /api/admin-panel/cluster/members,
 // GET /api/admin-panel/cluster/alarms,
 // GET /api/admin-panel/cluster/maintenance,
-// GET /api/admin-panel/workers/{type}.
+// PUT /api/admin-panel/workers/{type}/count,
+// GET /api/admin-panel/workers/{type},
+// POST/GET /api/admin-panel/workers/{type}/server-cert.
 // Метрики etcdnode_api_operations_total — метки put-etcd-config, get-config,
 // admin-get-config, admin-put-config, admin-keys, admin-cluster-members,
-// admin-cluster-alarms, admin-cluster-maintenance, admin-get-workers,
-// password, discovery-nodes
+// admin-cluster-alarms, admin-cluster-maintenance, admin-put-worker-count,
+// admin-get-workers,
+// admin-post-worker-server-cert, admin-get-worker-server-cert, password,
+// discovery-nodes
 // (EtcdApiMetrics.Track — фактический код, успех и ошибки);
 // POST /api/etcd/stop счётчик не инкрементирует (self-stop — вне диагностики
 // операций API).
@@ -184,6 +189,37 @@ public static class ApiModule
             return response;
         });
 
+        // PUT /api/admin-panel/workers/{type}/count — задать желаемое число
+        // воркеров типа (07-api.md §2, 00-etcd-contract.md §2/§6.2): 200 /
+        // 400 / 404 / 409 / 503; метрика admin-put-worker-count.
+        endpoints.MapPut("/api/admin-panel/workers/{type}/count", async (
+            string type, HttpContext context, CancellationToken ct) =>
+        {
+            // Резолв из RequestServices: вывод метаданных всех маршрутов ApiModule
+            // на .NET 11 не требует регистрации нового обработчика в чужих хостах.
+            var handler = context.RequestServices.GetRequiredService<WorkerCountHandler>();
+            var result = await handler.HandleAsync(type, context.Request.Body, ct);
+            var response = result.IsSuccess
+                ? Results.Ok(result.Value)
+                : result.Error switch
+                {
+                    WorkerCountValidationException => Results.Problem(
+                        statusCode: StatusCodes.Status400BadRequest,
+                        title: "Validation failed", detail: result.Error.Message),
+                    UnknownWorkerTypeException => Results.Problem(
+                        statusCode: StatusCodes.Status404NotFound,
+                        title: "Unknown worker type", detail: result.Error.Message),
+                    EtcdQuorumGuardException => Results.Problem(
+                        statusCode: StatusCodes.Status409Conflict,
+                        title: "Unsafe membership", detail: result.Error.Message),
+                    _ => Results.Problem(
+                        statusCode: StatusCodes.Status503ServiceUnavailable,
+                        title: "Etcd unavailable", detail: result.Error!.Message),
+                };
+            metrics.Track("admin-put-worker-count", GetStatusCode(response));
+            return response;
+        });
+
         // GET /api/admin-panel/workers/{type} — адреса, статусы и наблюдаемый
         // лидер типа (07-api.md §2, 12-worker-coordination.md §2–§3, J §3):
         // 200 / 404 (неизвестный тип) / 503 (отказ etcd); метрика admin-get-workers.
@@ -202,6 +238,58 @@ public static class ApiModule
                     : Results.Problem(statusCode: StatusCodes.Status503ServiceUnavailable,
                         title: "Etcd unavailable", detail: result.Error!.Message);
             metrics.Track("admin-get-workers", GetStatusCode(response));
+            return response;
+        });
+
+        // POST /api/admin-panel/workers/{type}/server-cert — идемпотентный
+        // выпуск недостающих сертов для всех атрибутированных контейнеров типа
+        // (07-api.md §2, k-worker-server-cert.md §1–§3): 200 / 404 (неизвестный
+        // тип) / 503 (не-лидер, нет CA, ошибка etcd/docker); метрика
+        // admin-post-worker-server-cert с фактическим кодом.
+        endpoints.MapPost("/api/admin-panel/workers/{type}/server-cert", async (
+            string type, [FromServices] WorkerServerCertHandler handler, CancellationToken ct) =>
+        {
+            var result = await handler.GenerateAsync(type, ct);
+            var response = result.IsSuccess
+                ? Results.Ok(result.Value)
+                : result.Error switch
+                {
+                    WorkerServerCertUnknownTypeException => Results.Problem(
+                        statusCode: StatusCodes.Status404NotFound,
+                        title: "Unknown worker type",
+                        detail: result.Error.Message),
+                    _ => Results.Problem(
+                        statusCode: StatusCodes.Status503ServiceUnavailable,
+                        title: "Worker server certificate unavailable",
+                        detail: result.Error!.Message),
+                };
+            metrics.Track("admin-post-worker-server-cert", GetStatusCode(response));
+            return response;
+        });
+
+        // GET /api/admin-panel/workers/{type}/server-cert — проверка наличия
+        // валидных сертов по контейнерам без записи (07-api.md §2,
+        // k-worker-server-cert.md §2): 200 / 404 (неизвестный тип) / 503
+        // (ошибка etcd/docker); метрика admin-get-worker-server-cert с
+        // фактическим кодом.
+        endpoints.MapGet("/api/admin-panel/workers/{type}/server-cert", async (
+            string type, [FromServices] WorkerServerCertHandler handler, CancellationToken ct) =>
+        {
+            var result = await handler.GetAsync(type, ct);
+            var response = result.IsSuccess
+                ? Results.Ok(result.Value)
+                : result.Error switch
+                {
+                    WorkerServerCertUnknownTypeException => Results.Problem(
+                        statusCode: StatusCodes.Status404NotFound,
+                        title: "Unknown worker type",
+                        detail: result.Error.Message),
+                    _ => Results.Problem(
+                        statusCode: StatusCodes.Status503ServiceUnavailable,
+                        title: "Etcd unavailable",
+                        detail: result.Error!.Message),
+                };
+            metrics.Track("admin-get-worker-server-cert", GetStatusCode(response));
             return response;
         });
 

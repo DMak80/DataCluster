@@ -18,7 +18,7 @@
 |---|---|---|---|
 | `/api/etcd/*` | EtcdNode как клиент другого EtcdNode | `etcdnode` | config GET/PUT, stop, password |
 | `/api/admin-panel/*` | AdminPanel | `adminpanel` | config GET/PUT, keys, cluster members/alarms/maintenance; 4 операции воркеров (`PUT .../workers/{type}/count`, `GET .../workers/{type}`, `POST`/`GET .../workers/{type}/server-cert`) |
-| `/api/s3worker/*` | S3Worker | `s3worker` | 4 операции из [07-api.md](07-api.md) §2: `POST /settings`, `POST /settings/read`, `POST /heartbeat`, `POST /server-cert` |
+| `/api/s3worker/*` | S3Worker | `s3worker` | 5 операций из [07-api.md](07-api.md) §2: `POST /settings`, `POST /settings/read`, `POST /settings/delete`, `POST /heartbeat`, `POST /server-cert` |
 
 Правила авторизации:
 
@@ -80,8 +80,7 @@ Redaction секретов в ответах `POST /api/admin-panel/keys` — о
 | `/workers/api_tls/etcdnode` | `key_pem`, `client_ca_key_pem` |
 | `/workers/api_tls/clients/adminpanel` | ничего (свой серт и ключ панели) |
 | `/workers/api_tls/clients/<имя>` | `key_pem` |
-| `/workers/api_tls/servers/<type>` | `key_pem` (остальные поля, включая `cert_pem` и `updated_unix`, сохраняются) |
-| `/workers/api_tls/servers/etcdnode/<name>` | `key_pem` (остальные поля `cert_pem`, `updated_unix`, `updated_by` сохраняются) |
+| `/workers/api_tls/servers/` (все ключи `/workers/api_tls/servers/<type>/<instance>`, включая `etcdnode/<name>`) | `key_pem` (остальные поля, включая `cert_pem`, `updated_unix`, `updated_by`, сохраняются) |
 | `/settings/s3worker/etcd-backup/**` | значение полностью маскируется элементом `{"key","error"}` с фиксированным текстом без секрета |
 
 Redaction выполняется по JSON-полям значения: ключ
@@ -96,8 +95,9 @@ Redaction выполняется по JSON-полям значения: ключ
 (битый JSON, массив, строка, число и т. п.), не отдаётся: элемент
 возвращается как `{"key","error"}` (без `value_b64`, `mod_revision`,
 `version`), чтобы закрытый ключ не утёк; текст `error` фиксированный и
-значения не содержит. Это правило распространяется на префиксы
-`/workers/api_tls/servers/<type>`, `/workers/api_tls/servers/etcdnode/<name>` и
+значения не содержит. Это правило распространяется на префикс
+`/workers/api_tls/servers/` (все ключи
+`/workers/api_tls/servers/<type>/<instance>`, включая `etcdnode/<name>`) и
 `/settings/s3worker/etcd-backup/**`.
 Несекретные ключи возвращаются как есть (в том
 числе невалидный JSON — raw base64). Список разрешённых префиксов на

@@ -164,7 +164,7 @@ Docker-политика перезапуска контейнеров EtcdNode �
 
 ## 13. Состояния серверного серта воркера
 
-Полная таблица состояний ключа `/workers/api_tls/servers/<type>`; все
+Полная таблица состояний ключа `/workers/api_tls/servers/<type>/<instance>`; все
 переходы и условия — [K](k-worker-server-cert.md) §2.
 Область ACTION таблицы K — типы с сертом на тип (сейчас `s3worker`): для
 `etcdnode` серт на тип не создаётся, `POST`/`GET .../workers/etcdnode/server-cert` → 404
@@ -173,12 +173,12 @@ Docker-политика перезапуска контейнеров EtcdNode �
 
 | Значение | Условие |
 |---|---|
-| `NOT_GENERATED` | Ключа `/workers/api_tls/servers/<type>` нет; `POST /api/s3worker/server-cert` до генерации панелью — 404/409, воркер повторяет |
+| `NOT_GENERATED` | Ключа `/workers/api_tls/servers/<type>/<instance>` нет; при запросе воркера EtcdNode выпускает его сам атомарно (txn по отсутствию ключа по клиентскому URL лидера etcd), затем отдаёт серт, прочитанный из etcd и провалидированный; недоступность/ошибка etcd — 503, воркер повторяет |
 | `CA_MISSING` | `client_ca_key_pem` ключа `/workers/api_tls/etcdnode` отсутствует или не парсится; генерация невозможна, 503 |
 | `GENERATION_FAILED` | Ошибка выпуска или записи ключа; существующий ключ не меняется, 503 |
-| `VALID` | Серт парсится, не истёк, EKU `serverAuth`, подпись совпадает с `client_ca_pem`, SAN покрывает канонический набор |
-| `INVALID` | Битый PEM, истёк, неверный EKU, чужой CA или SAN не покрывает DNS-имена контейнеров; требуется перевыпуск |
-| `ISSUED` | Воркер получил `cert_pem`, `key_pem`, `ca_pem` и `updated_unix` по `POST /api/s3worker/server-cert`; состояние etcd не меняется |
+| `VALID` | Серт парсится, не истёк, CN/SAN = DNS-имя этого контейнера, EKU `serverAuth`, подпись совпадает с `client_ca_pem` |
+| `INVALID` | Битый PEM, истёк, неверный EKU, чужой CA или CN/SAN не покрывают DNS-имя контейнера; требуется перевыпуск с новым `updated_unix`, при выдаче воркеру — по `TxnCompare.ModRevisionEqual(key, read.ModRevision)` и обязательной валидации прочитанного из etcd серта (без валидного серта — 503) |
+| `ISSUED` | Воркер получил `cert_pem`, `key_pem`, `ca_pem` и `updated_unix` своего контейнера по `POST /api/s3worker/server-cert` с `instance`, серт прочитан из etcd и провалидирован; состояние etcd не меняется |
 
 ## 14. Состояния серта узла `etcdnode` (`/workers/api_tls/servers/etcdnode/<name>`)
 

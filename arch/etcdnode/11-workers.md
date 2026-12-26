@@ -92,7 +92,7 @@
   (из `/settings/s3worker/etcd-backup/**`; полупара — fail-fast старта,
   [00-etcd-contract.md](00-etcd-contract.md) §1).
 - Серверный серт в env НЕ инжектируется — доставка исключительно по
-  `POST /api/s3worker/server-cert`
-  ([processes/k-worker-server-cert.md](processes/k-worker-server-cert.md)).
+  `POST /api/s3worker/server-cert` с указанием своего `instance`
+  ([processes/k-worker-server-cert.md](processes/k-worker-server-cert.md) §1–§3).
 - Политика перезапуска контейнера не ставится: дрифт и подъём обеспечивает
   процесс I ([processes/i-worker-reconcile.md](processes/i-worker-reconcile.md)).

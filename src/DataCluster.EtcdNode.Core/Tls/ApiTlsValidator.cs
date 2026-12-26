@@ -25,6 +25,13 @@ public static class ApiTlsValidator
            && HasEku(cert, "1.3.6.1.5.5.7.3.2")
            && TlsChain.ValidateChain(cert, ca);
 
+    /// <summary>Валидация серта конкретного контейнера: точное совпадение CN
+    /// с DNS-именем контейнера, SAN, EKU serverAuth и цепочка к главному CA.</summary>
+    public static bool IsWorkerServer(
+        X509Certificate2 cert, X509Certificate2 ca, string dnsName, DateTimeOffset now)
+        => string.Equals(CommonName(cert), dnsName, StringComparison.Ordinal)
+           && IsServer(cert, ca, [dnsName], [], now);
+
     private static bool HasEku(X509Certificate2 cert, string oid)
         => cert.Extensions.OfType<X509EnhancedKeyUsageExtension>()
             .Any(e => e.EnhancedKeyUsages.Cast<System.Security.Cryptography.Oid>()
@@ -41,4 +48,16 @@ public static class ApiTlsValidator
             .OfType<X509SubjectAlternativeNameExtension>()
             .Any(extension => extension.EnumerateIPAddresses()
                 .Any(value => value.Equals(ip))));
+
+    private static string? CommonName(X509Certificate2 cert)
+    {
+        foreach (var part in cert.Subject.Split(','))
+        {
+            var trimmed = part.Trim();
+            if (trimmed.StartsWith("CN=", StringComparison.OrdinalIgnoreCase))
+                return trimmed.Substring(3).Trim();
+        }
+
+        return null;
+    }
 }

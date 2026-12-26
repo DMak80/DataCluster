@@ -63,9 +63,9 @@
 | `/s3worker/rotations/<C>` | заявки ротации кредов кластера `<C>` |
 | `/s3worker/probes/<C>` | результаты зондов кластера `<C>` |
 
-Все ключи пишутся только через `POST /api/s3worker/settings` (префикс
-`/s3worker/`); EtcdNode проверяет только границы ключей и не интерпретирует
-семантику. Ключ `/s3worker/api/<id>` из pg НЕ переносится: адрес и статус
+Все ключи пишутся только через `POST /api/s3worker/settings` и удаляются
+только через `POST /api/s3worker/settings/delete` (префикс `/s3worker/`),
+EtcdNode не интерпретирует семантику. Ключ `/s3worker/api/<id>` из pg НЕ переносится: адрес и статус
 выдаёт `GET /api/admin-panel/workers/{type}` по отметке
 ([07-api.md](07-api.md) §2), серверный серт выпускает EtcdNode
 ([processes/k-worker-server-cert.md](processes/k-worker-server-cert.md)).

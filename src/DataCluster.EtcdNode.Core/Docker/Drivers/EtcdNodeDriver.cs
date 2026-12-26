@@ -1,5 +1,6 @@
 using System.Globalization;
 using DataCluster.EtcdNode.Core.Membership;
+using DataCluster.EtcdNode.Core.Workers;
 using DataCluster.Shared.Docker;
 
 namespace DataCluster.EtcdNode.Core.Docker.Drivers;
@@ -128,10 +129,20 @@ public sealed class PlainEtcdNodeDriver(
             if (!prepared.IsSuccess)
                 throw prepared.Error!;
 
-            var volume = await engine.EnsureVolumeAsync(volumeName, LabelKey, LabelValue, ct);
+            var nodeLabels = WorkerAttribution.LabelsFor("etcdnode", name);
+            Result volume, snapshots;
+            if (engine is DockerEngine dockerEngine)
+            {
+                volume = await dockerEngine.EnsureVolumeAsync(volumeName, nodeLabels, ct);
+                snapshots = await dockerEngine.EnsureVolumeAsync(snapshotsName, nodeLabels, ct);
+            }
+            else
+            {
+                volume = await engine.EnsureVolumeAsync(volumeName, LabelKey, LabelValue, ct);
+                snapshots = await engine.EnsureVolumeAsync(snapshotsName, LabelKey, LabelValue, ct);
+            }
             if (!volume.IsSuccess)
                 throw volume.Error!;
-            var snapshots = await engine.EnsureVolumeAsync(snapshotsName, LabelKey, LabelValue, ct);
             if (!snapshots.IsSuccess)
                 throw snapshots.Error!;
 
@@ -147,6 +158,7 @@ public sealed class PlainEtcdNodeDriver(
                 SnapshotsVolumeDest: "/snapshots",
                 Network: spec.Network,
                 RestartPolicy: "no", // Docker restart-политика не ставится (06-node-supervision.md §5)
+                Labels: nodeLabels,
                 LabelKey: LabelKey,
                 Label: LabelValue,
                 Binds: ["/var/run/docker.sock:/var/run/docker.sock"]);
@@ -440,14 +452,24 @@ public sealed class SwarmEtcdNodeDriver(
             }
 
             // Том слепков — второй EnsureVolume (кэш агента, /snapshots).
-            var volume = await _engine.EnsureVolumeAsync(
-                dataName,
-                PlainEtcdNodeDriver.LabelKey, PlainEtcdNodeDriver.LabelValue, ct);
+            var nodeLabels = WorkerAttribution.LabelsFor("etcdnode", name);
+            Result volume, snapshotsVolume;
+            if (_engine is DockerEngine dockerEngine)
+            {
+                volume = await dockerEngine.EnsureVolumeAsync(dataName, nodeLabels, ct);
+                snapshotsVolume = await dockerEngine.EnsureVolumeAsync(snapshotsName, nodeLabels, ct);
+            }
+            else
+            {
+                volume = await _engine.EnsureVolumeAsync(
+                    dataName,
+                    PlainEtcdNodeDriver.LabelKey, PlainEtcdNodeDriver.LabelValue, ct);
+                snapshotsVolume = await _engine.EnsureVolumeAsync(
+                    snapshotsName,
+                    PlainEtcdNodeDriver.LabelKey, PlainEtcdNodeDriver.LabelValue, ct);
+            }
             if (!volume.IsSuccess)
                 throw volume.Error!;
-            var snapshotsVolume = await _engine.EnsureVolumeAsync(
-                snapshotsName,
-                PlainEtcdNodeDriver.LabelKey, PlainEtcdNodeDriver.LabelValue, ct);
             if (!snapshotsVolume.IsSuccess)
                 throw snapshotsVolume.Error!;
 
@@ -461,6 +483,7 @@ public sealed class SwarmEtcdNodeDriver(
                 VolumeDest: "/etcd-data",
                 SnapshotsVolumeName: snapshotsName,
                 SnapshotsVolumeDest: "/snapshots",
+                Labels: nodeLabels,
                 LabelKey: PlainEtcdNodeDriver.LabelKey,
                 Label: PlainEtcdNodeDriver.LabelValue);
             var serviceSpec = new ServiceSpec(name, template, target.Id);
