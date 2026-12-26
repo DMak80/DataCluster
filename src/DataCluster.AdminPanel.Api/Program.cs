@@ -69,6 +69,9 @@ builder.Services.AddSingleton<WorkersQueryHandler>();
 builder.Services.AddSingleton<AlertsQueryHandler>();
 builder.Services.AddSingleton<EtcdConfigCommands>();
 builder.Services.AddSingleton<WorkerCommands>();
+builder.Services.AddSingleton<Channel1WorkerClient>();
+builder.Services.AddSingleton<IChannel1WorkerClient>(sp => sp.GetRequiredService<Channel1WorkerClient>());
+builder.Services.AddSingleton<WorkerAddressSelector>();
 
 builder.Services.AddAdminPanelCore();
 

@@ -1,0 +1,26 @@
+[feat-s3worker-stage-12 fd3c90c] Этап 12: клиент канала 1 и выбор адреса воркера
+ 22 files changed, 782 insertions(+), 3 deletions(-)
+ create mode 100644 docs/superpowers/2026-12-20-datacluster-s3worker/stage-12/logs/cmd-commit-task4.log
+ create mode 100644 docs/superpowers/2026-12-20-datacluster-s3worker/stage-12/logs/task2-baseline-build-nuget-tmp.log
+ create mode 100644 docs/superpowers/2026-12-20-datacluster-s3worker/stage-12/logs/task2-baseline-build.log
+ create mode 100644 docs/superpowers/2026-12-20-datacluster-s3worker/stage-12/logs/task2-baseline-test.log
+ create mode 100644 docs/superpowers/2026-12-20-datacluster-s3worker/stage-12/logs/task2-n1-green-build.log
+ create mode 100644 docs/superpowers/2026-12-20-datacluster-s3worker/stage-12/logs/task2-n1-green-test.log
+ create mode 100644 docs/superpowers/2026-12-20-datacluster-s3worker/stage-12/logs/task2-n1-red-build.log
+ create mode 100644 docs/superpowers/2026-12-20-datacluster-s3worker/stage-12/logs/task2-n1-red-test.log
+ create mode 100644 docs/superpowers/2026-12-20-datacluster-s3worker/stage-12/logs/task2-step2-red-build.log
+ create mode 100644 docs/superpowers/2026-12-20-datacluster-s3worker/stage-12/logs/task2-step4-green-build.log
+ create mode 100644 docs/superpowers/2026-12-20-datacluster-s3worker/stage-12/logs/task2-step4-green-build2.log
+ create mode 100644 docs/superpowers/2026-12-20-datacluster-s3worker/stage-12/logs/task2-step4-green-test.log
+ create mode 100644 docs/superpowers/2026-12-20-datacluster-s3worker/stage-12/logs/task2-step4-green-test2.log
+ create mode 100644 docs/superpowers/2026-12-20-datacluster-s3worker/stage-12/task-2-log.md
+ create mode 100644 src/DataCluster.AdminPanel.Core/WorkerManagementModels.cs
+ create mode 100644 src/DataCluster.AdminPanel.Etcd/Api/Channel1WorkerModels.cs
+ create mode 100644 src/DataCluster.AdminPanel.Etcd/Api/Channel1WorkerParser.cs
+ create mode 100644 src/DataCluster.AdminPanel.Etcd/Workers/WorkerAddressSelector.cs
+ create mode 100644 src/tests/DataCluster.AdminPanel.UnitTests/WorkerAddressSelectorTests.cs
+ create mode 100644 src/tests/DataCluster.AdminPanel.UnitTests/WorkerManagementParserTests.cs
+EXIT=0
+?? docs/superpowers/2026-12-20-datacluster-s3worker/stage-12/logs/cmd-commit-task2.log
+?? docs/superpowers/2026-12-20-datacluster-s3worker/stage-12/review-task2.md
+?? docs/superpowers/2026-12-20-datacluster-s3worker/stage-12/review.md

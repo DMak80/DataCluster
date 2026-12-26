@@ -1,0 +1,37 @@
+Test run for /Users/demakaev/ZCodeProject/DataCluster/.worktrees/feat-s3worker-stage-12/src/tests/DataCluster.AdminPanel.IntegrationTests/bin/Release/net11.0/DataCluster.AdminPanel.IntegrationTests.dll (.NETCoreApp,Version=v11.0)
+A total of 1 test files matched the specified pattern.
+[xUnit.net 00:00:03.33]     DataCluster.AdminPanel.IntegrationTests.WorkerManagementIntegrationTests.ServerCertEndpoints_ExposeGenerationFactsOnly_AndEmptyItemsGeneratedTrue [FAIL]
+[xUnit.net 00:00:03.71]     DataCluster.AdminPanel.IntegrationTests.WorkerManagementIntegrationTests.GetWorkersAndActiveAddresses_ComeFromChannel1Only [FAIL]
+  Failed DataCluster.AdminPanel.IntegrationTests.WorkerManagementIntegrationTests.ServerCertEndpoints_ExposeGenerationFactsOnly_AndEmptyItemsGeneratedTrue [615 ms]
+  Error Message:
+   Expected agent.AdminPanel.WorkerRoutes {empty} to contain "GET /api/admin-panel/workers/s3worker/server-cert".
+  Stack Trace:
+     at FluentAssertions.Execution.LateBoundTestFramework.Throw(String message)
+   at FluentAssertions.Execution.TestFrameworkProvider.Throw(String message)
+   at FluentAssertions.Execution.DefaultAssertionStrategy.HandleFailure(String message)
+   at FluentAssertions.Execution.AssertionScope.FailWith(Func`1 failReasonFunc)
+   at FluentAssertions.Execution.AssertionScope.FailWith(Func`1 failReasonFunc)
+   at FluentAssertions.Execution.AssertionScope.FailWith(String message, Object[] args)
+   at FluentAssertions.Collections.GenericCollectionAssertions`3.Contain(T expected, String because, Object[] becauseArgs)
+   at DataCluster.AdminPanel.IntegrationTests.WorkerManagementIntegrationTests.ServerCertEndpoints_ExposeGenerationFactsOnly_AndEmptyItemsGeneratedTrue() in /Users/demakaev/ZCodeProject/DataCluster/.worktrees/feat-s3worker-stage-12/src/tests/DataCluster.AdminPanel.IntegrationTests/WorkerManagementIntegrationTests.cs:line 149
+   at DataCluster.AdminPanel.IntegrationTests.WorkerManagementIntegrationTests.ServerCertEndpoints_ExposeGenerationFactsOnly_AndEmptyItemsGeneratedTrue() in /Users/demakaev/ZCodeProject/DataCluster/.worktrees/feat-s3worker-stage-12/src/tests/DataCluster.AdminPanel.IntegrationTests/WorkerManagementIntegrationTests.cs:line 172
+   at DataCluster.AdminPanel.IntegrationTests.WorkerManagementIntegrationTests.ServerCertEndpoints_ExposeGenerationFactsOnly_AndEmptyItemsGeneratedTrue() in /Users/demakaev/ZCodeProject/DataCluster/.worktrees/feat-s3worker-stage-12/src/tests/DataCluster.AdminPanel.IntegrationTests/WorkerManagementIntegrationTests.cs:line 172
+--- End of stack trace from previous location ---
+  Failed DataCluster.AdminPanel.IntegrationTests.WorkerManagementIntegrationTests.GetWorkersAndActiveAddresses_ComeFromChannel1Only [375 ms]
+  Error Message:
+   Expected agent.AdminPanel.WorkerRoutes {empty} to contain "GET /api/admin-panel/workers/s3worker".
+  Stack Trace:
+     at FluentAssertions.Execution.LateBoundTestFramework.Throw(String message)
+   at FluentAssertions.Execution.TestFrameworkProvider.Throw(String message)
+   at FluentAssertions.Execution.DefaultAssertionStrategy.HandleFailure(String message)
+   at FluentAssertions.Execution.AssertionScope.FailWith(Func`1 failReasonFunc)
+   at FluentAssertions.Execution.AssertionScope.FailWith(Func`1 failReasonFunc)
+   at FluentAssertions.Execution.AssertionScope.FailWith(String message, Object[] args)
+   at FluentAssertions.Collections.GenericCollectionAssertions`3.Contain(T expected, String because, Object[] becauseArgs)
+   at DataCluster.AdminPanel.IntegrationTests.WorkerManagementIntegrationTests.GetWorkersAndActiveAddresses_ComeFromChannel1Only() in /Users/demakaev/ZCodeProject/DataCluster/.worktrees/feat-s3worker-stage-12/src/tests/DataCluster.AdminPanel.IntegrationTests/WorkerManagementIntegrationTests.cs:line 96
+   at DataCluster.AdminPanel.IntegrationTests.WorkerManagementIntegrationTests.GetWorkersAndActiveAddresses_ComeFromChannel1Only() in /Users/demakaev/ZCodeProject/DataCluster/.worktrees/feat-s3worker-stage-12/src/tests/DataCluster.AdminPanel.IntegrationTests/WorkerManagementIntegrationTests.cs:line 111
+   at DataCluster.AdminPanel.IntegrationTests.WorkerManagementIntegrationTests.GetWorkersAndActiveAddresses_ComeFromChannel1Only() in /Users/demakaev/ZCodeProject/DataCluster/.worktrees/feat-s3worker-stage-12/src/tests/DataCluster.AdminPanel.IntegrationTests/WorkerManagementIntegrationTests.cs:line 111
+--- End of stack trace from previous location ---
+
+Failed!  - Failed:     2, Passed:     2, Skipped:     0, Total:     4, Duration: 1 s - DataCluster.AdminPanel.IntegrationTests.dll (net11.0)
+EXIT=1

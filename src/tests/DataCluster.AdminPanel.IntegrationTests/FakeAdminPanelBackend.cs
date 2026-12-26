@@ -7,6 +7,8 @@ namespace DataCluster.AdminPanel.IntegrationTests;
 /// <see cref="Routes"/>/<see cref="KeyRequests"/> потокобезопасны: панель шлёт
 /// keys/members/alarms параллельно (SnapshotRefresher). Keys и статусы между
 /// тиками не меняются во время запроса.
+/// <see cref="WorkerRoutes"/>/<see cref="WorkerCountBodies"/> потокобезопасны и
+/// фиксируют вызовы 4 маршрутов канала 1 /api/admin-panel/workers/{type}*.
 /// </summary>
 public sealed class FakeAdminPanelBackend
 {
@@ -28,7 +30,15 @@ public sealed class FakeAdminPanelBackend
     public int AlarmsStatus { get; set; } = 200;
     public int MaintenanceStatus { get; set; } = 200;
     public int ConfigPutStatus { get; set; } = 200;
+    public string WorkersJson { get; set; } = """{"items":[]}""";
+    public int WorkersStatus { get; set; } = 200;
+    public string ServerCertPostJson { get; set; } = """{"type":"s3worker","generated":false,"items":[]}""";
+    public string ServerCertGetJson { get; set; } = """{"type":"s3worker","generated":true,"items":[]}""";
+    public int ServerCertStatus { get; set; } = 200;
+    public int CountPutStatus { get; set; } = 200;
     public ConcurrentBag<string[]> KeyRequests { get; } = new();
     public ConcurrentBag<string> Routes { get; } = new();
+    public ConcurrentBag<string> WorkerCountBodies { get; } = new();
+    public ConcurrentBag<string> WorkerRoutes { get; } = new();
     public string? LastConfigBody { get; set; }
 }
