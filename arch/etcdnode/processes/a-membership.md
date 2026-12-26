@@ -121,11 +121,12 @@ A5 недобор (managed < N): добавление —
    state=RUNNING (voting; агент подтверждает креды — ETCD_AUTHENTICATED —
    и пишет /etcd/instances/<id> после promote) → фаза done
 A6 состав сошёлся (тик managed.Count == config.Nodes): CleanupOrphanKeysAsync —
-    после успешной доводки нового члена удаляются старый tombstone REMOVING,
-    /etcd/nodes/<n>/{state,placed_on} и /etcd/nodes/used/<name> (имя из used по
-    <n>) для <n> без члена в member list и без АКТИВНЫХ/ЗАПУЩЕННЫХ
-    docker-объектов (Plain: running-контейнеры; Swarm: running-таски;
-    stopped/exited и одни тома не защищают ключи); при отказе добавления
+     после успешной доводки нового члена удаляются старый tombstone REMOVING,
+     /etcd/nodes/<n>/{state,placed_on} и /etcd/nodes/used/<name> (имя из used по
+     <n>) для <n> без члена в member list и без АКТИВНЫХ/ЗАПУЩЕННЫХ
+     docker-объектов СВОЕГО installation ID (ListRunningNodeIdsAsync(installationId):
+     Plain: running-контейнеры; Swarm: running-таски; чужой <i> не защищает ключи;
+     stopped/exited и одни тома не защищают ключи); при отказе добавления
     tombstone REMOVING (keepTombstone:true) сохраняет все три ключа до
     успешного нового члена; фаза cleanup-orphans; остановленные/неактивные
     managed-объекты и сервисы без running-таска удаляются с атрибутированными

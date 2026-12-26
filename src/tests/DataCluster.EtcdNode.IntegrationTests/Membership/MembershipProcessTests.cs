@@ -301,12 +301,14 @@ public sealed class MembershipProcessTests(EtcdMembershipEnvironment env)
             if (members.IsSuccess)
                 foreach (var m in members.Value)
                     sb.Append($" member[{m.Name ?? "<unstarted>"}/{(m.IsLearner ? 'L' : 'V')}:{string.Join(",", m.PeerUrls)}]");
-            var ps = RunDocker("ps -a");
-            foreach (var line in ps.Split('\n', StringSplitOptions.RemoveEmptyEntries)
-                         .Where(l => l.Contains("etcd-node-")))
+            var ownPrefix = $"etcd-node-{env.InstallationIdHex}-";
+            var ps = RunDocker($"ps -a --filter name={ownPrefix} --format \"{{{{.Names}}}}\"");
+            foreach (var line in ps.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
             {
-                sb.Append(" [").Append(line.Trim()).Append(']');
-                var name = line.Trim().Split()[^1];
+                var name = line.Trim().TrimStart('/');
+                if (!name.StartsWith(ownPrefix, StringComparison.Ordinal))
+                    continue;
+                sb.Append(" [").Append(name).Append(']');
                 var logs = RunDocker($"logs --tail 3 {name}");
                 foreach (var logLine in logs.Split('\n', StringSplitOptions.RemoveEmptyEntries).TakeLast(2))
                     sb.Append(" log: ").Append(logLine.Length <= 200 ? logLine : logLine[..200]);
