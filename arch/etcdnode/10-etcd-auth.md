@@ -39,7 +39,11 @@ Auth включается в рантайме (флагов etcd для этог
   [processes/c-snapshot-export.md](processes/c-snapshot-export.md) C3
   передаёт `[Localhost]`).
 - Пароль не пишется на диск, в etcd, в env, в логи и в ответы API;
-  переменной пароля в env нет ни у одной роли.
+   переменной пароля в env нет ни у одной роли.
+- Все операции `/api/s3worker/*` (включая `POST /api/s3worker/heartbeat` и
+   чтение/запись `/s3/clusters/**`, `/s3worker/**`) исполняются gateway агента
+   с кредами `root` ([07-api.md](07-api.md) §2); EtcdNode остаётся единственным
+   прямым клиентом etcd; сертификаты воркеров и панели доступа к etcd не дают.
 
 ## 3. Источники и доставка пароля
 

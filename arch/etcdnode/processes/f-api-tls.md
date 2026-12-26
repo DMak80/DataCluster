@@ -5,20 +5,27 @@
 агента — [../01-agent.md](../01-agent.md); контракт ключей и параметры
 сертов — [../00-etcd-contract.md](../00-etcd-contract.md) §1–§2, §6; API —
 [../07-api.md](../07-api.md); сопровождение контейнера сервиса —
-[e-services.md](e-services.md).
+[e-services.md](e-services.md); серверные серты воркеров —
+[k-worker-server-cert.md](k-worker-server-cert.md).
 
 ## 1. Исполнитель, вход и запрет внешней инициации
 
 - Исполнитель — только лидер под единым клейм-ключом `/etcd/leader`; процесс
   выполняется на каждом тике `scanIntervalSec` внутри `ReconcileLoop`
   ([../01-agent.md](../01-agent.md) §4). Отдельного клейма и цикла нет.
-- Вход — `/workers/api_tls/etcdnode`, `/settings/services/**` и
-  `/workers/api_tls/clients/<name>`; выход — только ветка
-  `/workers/api_tls/**`. Форматы и права записи —
+- Вход — `/workers/api_tls/etcdnode`, `/settings/services/**`,
+  `/workers/api_tls/clients/<name>` и реестр типов воркеров
+  ([../11-workers.md](../11-workers.md) §2, [enums.md](enums.md) §9); выход —
+  только ветка `/workers/api_tls/**`. Форматы и права записи —
   [../00-etcd-contract.md](../00-etcd-contract.md) §1.
 - Внешней инициации нет: ни API, ни кнопки панели, ни оператор не запрашивают
   генерацию, загрузку или удаление сертов. Панель проверяет серты read-only
   через API EtcdNode (этап 2); прямого чтения etcd нет.
+- Выпуск клиентских сертов распространяется на
+  `/workers/api_tls/clients/s3worker` (CN `s3worker`, EKU `clientAuth`,
+  3650 дней, подпись `client_ca_key_pem`), без внешней инициации; инжект env
+  в контейнер `s3worker` выполняет имплементер
+  ([../11-workers.md](../11-workers.md) §5).
 - Потеря лидерства прерывает процесс на текущем действии; повтор после
   takeover начинается по факту ключа.
 
@@ -74,6 +81,13 @@
 выпускает его на бутстрапе при отсутствии; отсутствие декларации сервиса
 ключ не удаляет ([09-api-sections.md](../09-api-sections.md) §3).
 
+Точно так же лидер **безусловно** выпускает
+`/workers/api_tls/clients/s3worker` — CN `s3worker`, EKU `clientAuth` — **вне
+декларации** `/settings/services/**`, по образцу безусловного выпуска
+`clients/etcdnode` в настоящем §4, с проверкой валидности ключа по таблице
+настоящего §4. Декларация сервиса для `s3worker` не требуется и не создаётся
+([../00-etcd-contract.md](../00-etcd-contract.md) §6).
+
 Формат ключа — [../00-etcd-contract.md](../00-etcd-contract.md) §1; запись
 выполняет только лидер и ставит `updated_by:"etcdnode"`. Удаление сервиса из
 декларации ключ не удаляет; перестройка клиентского сервиса происходит по
@@ -90,8 +104,16 @@
   [e-services.md](e-services.md) §3–§4; без серта мутации через mTLS API
   недоступны.
 - Сам ключ `/workers/api_tls/etcdnode` без поля валиден; менять его ради
-  пустого поля нельзя — инвариант сохранения CA-полей действует всегда
-  ([../00-etcd-contract.md](../00-etcd-contract.md) §2).
+   пустого поля нельзя — инвариант сохранения CA-полей действует всегда
+   ([../00-etcd-contract.md](../00-etcd-contract.md) §2).
+- Тот же `client_ca_key_pem` используется процессом
+  [K](k-worker-server-cert.md) для серверных сертов воркеров; отсутствие ключа
+  блокирует и клиентские, и серверные выпуски. Никому не отдаются закрытый
+  `client_ca_key_pem` и каноническая пара (`client_ca_pem` +
+  `client_ca_key_pem`) целиком, тогда как публичный `client_ca_pem` выдаётся
+  для доверия по [../00-etcd-contract.md](../00-etcd-contract.md) §1 (панели,
+  env `S3WORKER_API__TLS__CLIENT_CA_PEM`, поле `ca_pem` ответа
+  `POST /api/s3worker/server-cert`; спецификация §5.3–§5.4).
 
 ## 6. После перевыпуска серверного серта
 
@@ -106,7 +128,10 @@
   Клиентские серты не требуют рестарта агентов: свой серт сервис получает
   через env при создании контейнера; при перевыпуске/появлении серта
   `e-services` пересоздаёт контейнер сервиса с актуальным env
-  ([e-services.md](e-services.md) §5), панель проверяет через API (этап 2).
+   ([e-services.md](e-services.md) §5), панель проверяет через API (этап 2).
+- Серверные серты воркеров выпускает процесс
+  [K](k-worker-server-cert.md) в `/workers/api_tls/servers/<type>`;
+  перевыпуск `/workers/api_tls/etcdnode` их не заменяет.
 
 ## 7. Идемпотентность и takeover
 

@@ -17,8 +17,8 @@
 | Секция | Клиент | CN клиентского серта | Что доступно |
 |---|---|---|---|
 | `/api/etcd/*` | EtcdNode как клиент другого EtcdNode | `etcdnode` | config GET/PUT, stop, password |
-| `/api/admin-panel/*` | AdminPanel | `adminpanel` | config GET/PUT, keys, cluster members/alarms/maintenance |
-| `/api/s3worker/*` | S3Worker (будущее) | `s3worker` | секция зарезервирована; операций нет |
+| `/api/admin-panel/*` | AdminPanel | `adminpanel` | config GET/PUT, keys, cluster members/alarms/maintenance; 4 операции воркеров (`PUT .../workers/{type}/count`, `GET .../workers/{type}`, `POST`/`GET .../workers/{type}/server-cert`) |
+| `/api/s3worker/*` | S3Worker | `s3worker` | 4 операции из [07-api.md](07-api.md) §2: `POST /settings`, `POST /settings/read`, `POST /heartbeat`, `POST /server-cert` |
 
 Правила авторизации:
 
@@ -42,7 +42,7 @@
 |---|---|---|---|---|
 | `/workers/api_tls/clients/adminpanel` | `adminpanel` | `clientAuth` | лидер EtcdNode | сам сервис через env (этап 2/7); агент API — для redaction |
 | `/workers/api_tls/clients/etcdnode` | `etcdnode` | `clientAuth` | лидер; seed на бутстрапе, если ключа нет | каждый агент (вызовы другого EtcdNode); агент API — для redaction |
-| `/workers/api_tls/clients/<будущий>` | `<имя>` | `clientAuth` | лидер | сам сервис; агент API — для redaction |
+| `/workers/api_tls/clients/s3worker` | `s3worker` | `clientAuth` | лидер EtcdNode | сам сервис через env ([11-workers.md](11-workers.md) §5); API-обработчик — для redaction |
 
 `etcdnode` — зарезервированное имя внутреннего клиента, а не декларация
 сервиса `/settings/services/etcdnode`: ключ выпускается лидером безусловно,
@@ -80,6 +80,8 @@ Redaction секретов в ответах `POST /api/admin-panel/keys` — о
 | `/workers/api_tls/etcdnode` | `key_pem`, `client_ca_key_pem` |
 | `/workers/api_tls/clients/adminpanel` | ничего (свой серт и ключ панели) |
 | `/workers/api_tls/clients/<имя>` | `key_pem` |
+| `/workers/api_tls/servers/<type>` | `key_pem` (остальные поля, включая `cert_pem` и `updated_unix`, сохраняются) |
+| `/settings/s3worker/etcd-backup/**` | значение полностью маскируется элементом `{"key","error"}` с фиксированным текстом без секрета |
 
 Redaction выполняется по JSON-полям значения: ключ
 `/workers/api_tls/etcdnode` — удаляются поля `key_pem` и
@@ -93,7 +95,9 @@ Redaction выполняется по JSON-полям значения: ключ
 (битый JSON, массив, строка, число и т. п.), не отдаётся: элемент
 возвращается как `{"key","error"}` (без `value_b64`, `mod_revision`,
 `version`), чтобы закрытый ключ не утёк; текст `error` фиксированный и
-значения не содержит. Несекретные ключи возвращаются как есть (в том
+значения не содержит. Это правило распространяется на оба префикса
+`/workers/api_tls/servers/<type>` и `/settings/s3worker/etcd-backup/**`.
+Несекретные ключи возвращаются как есть (в том
 числе невалидный JSON — raw base64). Список разрешённых префиксов на
 этапе 1 — все ключи; его сужение — roadmap `t06`, redaction от него не
 зависит.
@@ -112,6 +116,10 @@ Redaction выполняется по JSON-полям значения: ключ
 - Нет wildcard- и префиксных CN; сравнение только точное (§2).
 - Панель etcd не читает: все её чтения и мутации — через API
   ([10-etcd-auth.md](10-etcd-auth.md) §1–§2).
-- `/api/s3worker/*` зарезервирован без операций: CN `s3worker` проходит
-  авторизацию и получает 404 до появления операций; чужой CN — 403.
+- Главный серт `client_ca_pem` + `client_ca_key_pem` ключа
+  `/workers/api_tls/etcdnode` панели и воркерам не отдаётся; публичный
+  `client_ca_pem` выдаётся для доверия по
+  [00-etcd-contract.md](00-etcd-contract.md) §1. Выдача серверного серта
+  воркера — [processes/k-worker-server-cert.md](processes/k-worker-server-cert.md).
+- CN `s3worker` проходит авторизацию только в `/api/s3worker/*`; чужой CN — 403.
 - Discovery — без клиентского серта (`GET /api/discovery/nodes`, §1).

@@ -36,7 +36,7 @@ managed-узла); текущая операция завершается на �
 
 | Сегмент | Формат | Источник / правило |
 |---|---|---|
-| `etcd-node` | префикс компонента | имя компонента EtcdNode; зарезервировано в `/settings/services/**` ([00-etcd-contract.md](00-etcd-contract.md) §6) |
+| `etcd-node` | префикс компонента | имя компонента EtcdNode; зарезервировано в `/settings/services/**` для сервисов, не переведённых на воркеров ([00-etcd-contract.md](00-etcd-contract.md) §6); managed-узлы EtcdNode как воркерский тип управляются отображением `/workers/counts/etcdnode` → `/etcd/config` ([11-workers.md](11-workers.md) §4, [00-etcd-contract.md](00-etcd-contract.md) §6.2); формат имени `<name>` и правила генерации `<n>` не меняются |
 | `<i>` | `[0-9a-f]{4}` (4 строчных hex, 16 бит, ведущие нули сохраняются) | идентификатор установки `0x0000..0xffff`, один на кластер; генерируется seed-контейнером **при его старте** из `RandomNumberGenerator.GetBytes(2)` (`ushort`), публикуется через `/settings/etcdnode/installationId` (контракт ключа — [00-etcd-contract.md](00-etcd-contract.md) §5) |
 | `<n>` | `[0-9a-f]{16}` (16 строчных hex, 64 бит) | полностью случайный идентификатор ноды: `RandomNumberGenerator.GetBytes(8)` → `ulong`, формат `x16`; генерируется **заново при каждом добавлении члена** (включая полную замену); при генерации проверяется отсутствие имени среди текущих ключей etcd (`/etcd/nodes/used/`, `/etcd/nodes/<n>/{state,placed_on}`), member list и docker-объектов, до 16 попыток, при совпадении `<n>` генерируется заново |
 

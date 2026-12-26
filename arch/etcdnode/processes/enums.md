@@ -4,7 +4,8 @@
 агент EtcdNode. Формат ключей и контракт — [00-etcd-contract.md](../00-etcd-contract.md);
 процессы — [A](a-membership.md), [B](b-node-supervisor.md),
 [C](c-snapshot-export.md), [D](d-seed-lifecycle.md),
-[G](g-etcd-auth.md), [H](h-node-stop.md).
+[G](g-etcd-auth.md), [H](h-node-stop.md), [I](i-worker-reconcile.md),
+[J](j-worker-coordination.md), [K](k-worker-server-cert.md).
 
 ## 1. Состояние managed-узла (`/etcd/nodes/<n>/state`)
 
@@ -107,3 +108,68 @@ Docker-политика перезапуска контейнеров EtcdNode �
 | `STOPPING` | docker-stop выполняется | [H](h-node-stop.md) §2 |
 | `STOPPED` | контейнер остановлен | [H](h-node-stop.md) §2 |
 | `STOP_FAILED` | docker-stop не удался, повтор на следующем тике | [H](h-node-stop.md) §2 |
+
+## 9. Тип воркера (`<type>`)
+
+Единственная таблица всех зарегистрированных типов воркеров; ключ
+`/workers/counts/<type>` и CN клиентского серта воркера —
+[../00-etcd-contract.md](../00-etcd-contract.md) §1, §6.2.
+
+| Значение | Что означает | Спецификация имплементера |
+|---|---|---|
+| `etcdnode` | Узел etcd-контура (контейнер `etcdNode` образа `datacluster/etcdnode:dev`: etcd + агент EtcdNode под supervisord); желаемое число хранится в `/etcd/config` (отображение `/workers/counts/etcdnode` → `/etcd/config`, отдельный ключ не пишется); managed-узлы создаются/заменяются полной заменой члена, Docker-политика перезапуска не ставится; координационные отметки формирует лидер EtcdNode из `/etcd/instances/<id>` и `/etcd/api/<id>` | [../11-workers.md](../11-workers.md) §4 |
+| `s3worker` | Воркер переносимого домена s3-clusters (контейнер `s3worker-<n>` образа `datacluster/s3worker:dev`): Docker-доступ через `docker.sock`, единая сеть контура, API `:8080` без host-публикации, клиентский серт из env, серверный серт по `POST /api/s3worker/server-cert`, спец-пара `S3W_ETCD_BACKUP_*`; желаемое число — `/workers/counts/s3worker`; отметки пишет сам воркер через `POST /api/s3worker/heartbeat` | [../11-workers.md](../11-workers.md) §5 |
+
+## 10. Статус воркера (`GET /api/admin-panel/workers/{type}`)
+
+Единственная таблица всех значений статуса воркера. Источник давности — поле
+`unix` координационной отметки `/workers/coordination/<type>/heartbeats/<instance>`
+и часы агента (`now - unix`); пороги `activeSec` и `unreachableSec` —
+[../00-etcd-contract.md](../00-etcd-contract.md) §5.
+Переходы и вычисление — [J](j-worker-coordination.md) §2–§3.
+
+| Значение | Условие | Смысл для панели |
+|---|---|---|
+| `ACTIVE` | Возраст отметки `≤ activeSec` | Воркер жив, адрес пригоден для обращений |
+| `STALE` | `activeSec < возраст ≤ unreachableSec` | Адрес не гарантирован, нужна повторная проверка/перезапуск |
+| `UNREACHABLE` | Отметки нет или возраст `> unreachableSec` | Обращаться нельзя |
+
+## 11. Состояния выравнивания воркера
+
+Полная таблица состояний процесса выравнивания по ветке «тип + количество»;
+все переходы, условия и действия — [I](i-worker-reconcile.md) §2.
+
+| Значение | Условие |
+|---|---|
+| `DESIRED_UNKNOWN` | Ключа желаемого числа нет, значение невалидно или etcd не читается; действий нет, решение по факту следующего тика |
+| `IN_SYNC` | Фактическое число атрибутированных контейнеров типа равно желаемому (`actual == desired`); действий нет |
+| `START_ONE` | `actual < desired`: подъём одного контейнера этого типа (`StartOneAsync`) |
+| `STOP_ONE` | `actual > desired` (включая `desired = 0`): останов и удаление одного контейнера этого типа (`StopOneAsync`) |
+| `FAILED` | Ошибка docker/etcd при выполнении действия: лог «тип, операция, причина» без секретов, повтор по факту следующего тика |
+
+## 12. Состояния координации воркера
+
+Полная таблица состояний общего координационного процесса; все переходы и
+условия — [J](j-worker-coordination.md) §2.
+
+| Значение | Условие |
+|---|---|
+| `HEARTBEAT_ACCEPTED` | Валидное тело heartbeat и отметка записана в etcd (для `s3worker` — обработчиком секции `s3worker`, для `etcdnode` — лидером EtcdNode в процессе J из lease-ключей) |
+| `HEARTBEAT_REJECTED` | Невалидное тело или отказ etcd при записи отметки (400/503); повтор воркера |
+| `LEADER_OBSERVED` | Среди отметок типа есть `ACTIVE` с `leader_claim=true` — наблюдаемый лидер типа определён по [../12-worker-coordination.md](../12-worker-coordination.md) §3 |
+| `NO_LEADER` | Среди отметок типа нет `ACTIVE` с `leader_claim=true` |
+| `STATUS_DERIVED` | Для каждого экземпляра вычислены `status` по §10 настоящего документа и `leader` по [../12-worker-coordination.md](../12-worker-coordination.md) §3 |
+
+## 13. Состояния серверного серта воркера
+
+Полная таблица состояний ключа `/workers/api_tls/servers/<type>`; все
+переходы и условия — [K](k-worker-server-cert.md) §2.
+
+| Значение | Условие |
+|---|---|
+| `NOT_GENERATED` | Ключа `/workers/api_tls/servers/<type>` нет; `POST /api/s3worker/server-cert` до генерации панелью — 404/409, воркер повторяет |
+| `CA_MISSING` | `client_ca_key_pem` ключа `/workers/api_tls/etcdnode` отсутствует или не парсится; генерация невозможна, 503 |
+| `GENERATION_FAILED` | Ошибка выпуска или записи ключа; существующий ключ не меняется, 503 |
+| `VALID` | Серт парсится, не истёк, EKU `serverAuth`, подпись совпадает с `client_ca_pem`, SAN покрывает канонический набор |
+| `INVALID` | Битый PEM, истёк, неверный EKU, чужой CA или SAN не покрывает DNS-имена контейнеров; требуется перевыпуск |
+| `ISSUED` | Воркер получил `cert_pem`, `key_pem`, `ca_pem` и `updated_unix` по `POST /api/s3worker/server-cert`; состояние etcd не меняется |
