@@ -763,6 +763,148 @@ public class ManagedServiceProcessTests
             e.Message.Contains("BEGIN CERTIFICATE") || e.Message.Contains("BEGIN PRIVATE KEY"));
     }
 
+    [Fact]
+    public async Task AbsentService_DynamicHost_CreatesWithZeroHostPort_AndWritesActualOnce()
+    {
+        // InspectError не задаётся: 404 на первом тике, затем инспект созданного контейнера.
+        var docker = new FakeServiceDocker();
+        var gateway = new FakeEtcdGateway(new Dictionary<string, string>());
+        var process = NewProcess(
+            docker, [Declaration(ports: [new ServicePort(8080, null)])], etcd: gateway);
+
+        var result = await process.TickAsync(CancellationToken.None);
+
+        result.IsSuccess.Should().BeTrue();
+        docker.Created.Should().ContainSingle();
+        docker.Created.Single().Spec.Ports.Should().Equal(new PortMap(8080, 0));
+        gateway.Store.Should().ContainKey("/settings/services/app/ports/0/host");
+        gateway.Store["/settings/services/app/ports/0/host"].Should().Be("49153");
+        gateway.TxnCalls.Should().Be(1);
+        docker.Removed.Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task SecondTick_DynamicHostCaptured_NoDriftNoRecreation()
+    {
+        var docker = new FakeServiceDocker();
+        var gateway = new FakeEtcdGateway(new Dictionary<string, string>());
+        var firstProcess = NewProcess(
+            docker, [Declaration(ports: [new ServicePort(8080, null)])], etcd: gateway);
+
+        var first = await firstProcess.TickAsync(CancellationToken.None);
+        first.IsSuccess.Should().BeTrue();
+
+        var secondProcess = NewProcess(
+            docker, [Declaration(ports: [new ServicePort(8080, 49153)])], etcd: gateway);
+        var second = await secondProcess.TickAsync(CancellationToken.None);
+
+        second.IsSuccess.Should().BeTrue();
+        docker.Created.Should().ContainSingle();
+        docker.Started.Should().ContainSingle();
+        docker.Removed.Should().BeEmpty();
+        gateway.Store["/settings/services/app/ports/0/host"].Should().Be("49153");
+        gateway.TxnCalls.Should().Be(1);
+    }
+
+    [Fact]
+    public async Task DynamicHost_ExistingKey_IsNotOverwritten()
+    {
+        var docker = new FakeServiceDocker();
+        var gateway = new FakeEtcdGateway(new Dictionary<string, string>
+        {
+            ["/settings/services/app/ports/0/host"] = "7080",
+        });
+        var process = NewProcess(
+            docker, [Declaration(ports: [new ServicePort(8080, null)])], etcd: gateway);
+
+        var result = await process.TickAsync(CancellationToken.None);
+
+        result.IsSuccess.Should().BeTrue();
+        gateway.TxnCalls.Should().Be(1);
+        gateway.Store["/settings/services/app/ports/0/host"].Should().Be("7080");
+        docker.Created.Should().ContainSingle();
+        docker.Removed.Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task DynamicHost_EtcdWriteFails_LogsAndRetriesWithoutRecreation()
+    {
+        var docker = new FakeServiceDocker();
+        var gateway = new FakeEtcdGateway(new Dictionary<string, string>())
+        {
+            TxnError = new EtcdUnreachableException("etcd down"),
+        };
+        var logger = new CapturingLogger<ManagedServiceProcess>();
+        var process = NewProcess(
+            docker, [Declaration(ports: [new ServicePort(8080, null)])], etcd: gateway, logger: logger);
+
+        var first = await process.TickAsync(CancellationToken.None);
+
+        first.IsSuccess.Should().BeTrue();
+        docker.Created.Should().ContainSingle();
+        docker.Removed.Should().BeEmpty();
+        gateway.Store.Should().NotContainKey("/settings/services/app/ports/0/host");
+        gateway.TxnCalls.Should().Be(1);
+        logger.Entries.Should().Contain(e => e.Level == LogLevel.Warning
+            && e.Message.Contains("service=app")
+            && e.Message.Contains("operation=host-port-write")
+            && e.Message.Contains("etcd down"));
+
+        gateway.TxnError = null;
+        var second = await process.TickAsync(CancellationToken.None);
+
+        second.IsSuccess.Should().BeTrue();
+        gateway.Store["/settings/services/app/ports/0/host"].Should().Be("49153");
+        docker.Created.Should().ContainSingle();
+        docker.Removed.Should().BeEmpty();
+        gateway.TxnCalls.Should().Be(2);
+    }
+
+    [Fact]
+    public async Task DynamicHost_MissingActualPort_LogsThenNextTickReplacesToGetPublishedPort()
+    {
+        var docker = new FakeServiceDocker { EphemeralHostPort = 0 };
+        var gateway = new FakeEtcdGateway(new Dictionary<string, string>());
+        var logger = new CapturingLogger<ManagedServiceProcess>();
+        var process = NewProcess(
+            docker, [Declaration(ports: [new ServicePort(8080, null)])], etcd: gateway, logger: logger);
+
+        var first = await process.TickAsync(CancellationToken.None);
+
+        first.IsSuccess.Should().BeTrue();
+        docker.Created.Should().ContainSingle();
+        docker.Created.Single().Spec.Ports.Should().Equal(new PortMap(8080, 0));
+        logger.Entries.Should().Contain(e => e.Level == LogLevel.Warning
+            && e.Message.Contains("service=app")
+            && e.Message.Contains("operation=host-port-inspect")
+            && e.Message.Contains("actual host port is missing"));
+        gateway.Store.Should().NotContainKey("/settings/services/app/ports/0/host");
+        docker.Removed.Should().BeEmpty();
+        gateway.TxnCalls.Should().Be(0);
+
+        docker.EphemeralHostPort = 49154;
+        var second = await process.TickAsync(CancellationToken.None);
+
+        second.IsSuccess.Should().BeTrue();
+        docker.Removed.Should().ContainSingle().Which.Force.Should().BeTrue();
+        docker.Created.Should().HaveCount(2);
+        docker.Started.Should().HaveCount(2);
+        docker.Containers[RuntimeName].Ports.Should().Equal(new PortMap(8080, 49154));
+        gateway.Store["/settings/services/app/ports/0/host"].Should().Be("49154");
+        gateway.TxnCalls.Should().Be(1);
+
+        var captured = NewProcess(
+            docker, [Declaration(ports: [new ServicePort(8080, 49154)])], etcd: gateway);
+        var third = await captured.TickAsync(CancellationToken.None);
+
+        third.IsSuccess.Should().BeTrue();
+        docker.Created.Should().HaveCount(2);
+        docker.Started.Should().HaveCount(2);
+        docker.Removed.Should().ContainSingle();
+        gateway.Store["/settings/services/app/ports/0/host"].Should().Be("49154");
+        gateway.TxnCalls.Should().Be(1);
+    }
+
     private static (FakeEtcdGateway Gateway, string CertPem, string KeyPem, string CaPem)
         ValidApiTls(string serviceName = "app")
     {
@@ -821,6 +963,7 @@ public class ManagedServiceProcessTests
         public Exception? InspectError { get; set; }
         public Exception? ImageInspectError { get; set; }
         public bool ImageExists { get; set; } = true;
+        public int EphemeralHostPort { get; set; } = 49153;
         public List<string> Requests { get; } = [];
 
         public static DockerHttpException NotFound()
@@ -869,7 +1012,8 @@ public class ManagedServiceProcessTests
             Requests.Add("create");
             Created.Add((name, spec));
             Containers[name] = new DockerContainerInspect(
-                $"id-{name}", spec.Hostname, spec.NetworkAliases?.ToArray() ?? [], [.. env(spec.Env)], [.. spec.Ports],
+                $"id-{name}", spec.Hostname, spec.NetworkAliases?.ToArray() ?? [], [.. env(spec.Env)],
+                [.. spec.Ports.Select(p => p.HostPort > 0 ? p : new PortMap(p.ContainerPort, EphemeralHostPort, p.HostIp))],
                 Running: false, ImageId: "sha256:image-id");
             return Task.FromResult(Result.Success());
         }

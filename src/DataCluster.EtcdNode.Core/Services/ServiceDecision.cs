@@ -29,13 +29,17 @@ public sealed record ServiceDecision(ServiceAction Action, string State, string?
         if (!string.Equals(actual.ImageId, expectedImageId, StringComparison.Ordinal))
             reasons.Add("image-id");
 
-        var actualPorts = actual.Ports
-            .Select(p => (p.ContainerPort, p.HostPort))
-            .ToHashSet();
-        var expectedPorts = declaration.Ports
-            .Select(p => (p.Container, p.Host))
-            .ToHashSet();
-        if (!actualPorts.SetEquals(expectedPorts))
+        var actualPorts = actual.Ports;
+        var portMatches = declaration.Ports.Count == actualPorts.Length
+            && declaration.Ports.Select(p => p.Container).Distinct().Count() == declaration.Ports.Count
+            && declaration.Ports.All(p =>
+            {
+                var forContainer = actualPorts.Where(a => a.ContainerPort == p.Container).ToArray();
+                return forContainer.Length == 1
+                    && forContainer[0].HostPort > 0
+                    && (p.Host is null || forContainer[0].HostPort == p.Host);
+            });
+        if (!portMatches)
             reasons.Add("ports");
 
         var injected = injectedEnv ?? new Dictionary<string, string>();

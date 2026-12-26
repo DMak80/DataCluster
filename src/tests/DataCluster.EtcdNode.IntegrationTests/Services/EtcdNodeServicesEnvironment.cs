@@ -287,14 +287,18 @@ public sealed class EtcdNodeServicesEnvironment : IAsyncLifetime
         }));
     }
 
-    public async Task PutServiceDeclarationAsync(string name, string image, int hostPort, bool apiClient)
+    public async Task PutServiceDeclarationAsync(
+        string name, string image, int? hostPort, bool apiClient)
     {
         var ct = TestContext.Current.CancellationToken;
         var put = async (string key, string value) => await Gateway.PutAsync(Endpoint, key, value, null, ct);
+        if (hostPort is null)
+            await Gateway.DeleteAsync(Endpoint, SettingsKeys.ServicePortHost(name, 0), prefix: false, ct);
         await put(SettingsKeys.ServiceImage(name), image);
         await put(SettingsKeys.ServiceCount(name), "1");
         await put(SettingsKeys.ServicePortContainer(name, 0), "2379");
-        await put(SettingsKeys.ServicePortHost(name, 0), hostPort.ToString());
+        if (hostPort is { } port)
+            await put(SettingsKeys.ServicePortHost(name, 0), port.ToString());
         await put(SettingsKeys.ServiceEnv(name, "SCENARIO"), name);
         if (apiClient)
             await put(SettingsKeys.ServiceApiClient(name), "true");

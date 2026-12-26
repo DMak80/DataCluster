@@ -4,6 +4,7 @@ using DataCluster.EtcdNode.Core.Etcd;
 using DataCluster.EtcdNode.Core.Services;
 using DataCluster.EtcdNode.Core.Tls;
 using DataCluster.EtcdNode.IntegrationTests.Services;
+using DataCluster.Shared.Etcd.Client;
 using Xunit;
 
 namespace DataCluster.EtcdNode.IntegrationTests.Services;
@@ -257,6 +258,163 @@ public sealed class ManagedServicesLiveTests(EtcdNodeServicesEnvironment env)
         {
             await env.CleanupScenarioAsync("removal");
         }
+    }
+
+    [Fact]
+    public async Task Leader_UsesDeclaredHostPort_NoDriftAcrossTicks()
+    {
+        await env.ResetScenarioAsync("declared-port");
+        var name = env.ServiceName("declared-port");
+        var containerName = env.ServiceContainerName("declared-port");
+        var hostPort = EtcdNodeServicesEnvironment.ProbeFreeTcpPort();
+        try
+        {
+            await env.PutServiceDeclarationAsync(name, EtcdNodeServicesEnvironment.ProbeImage, hostPort, false);
+
+            await EtcdNodeServicesEnvironment.PollUntilAsync(
+                async () => await env.ServiceRunningAsync(containerName), "service Running");
+            await EtcdNodeServicesEnvironment.PollUntilAsync(async () =>
+            {
+                var current = await env.InspectServiceAsync(containerName);
+                return current.NetworkSettings.Ports is { } ports
+                       && ports.TryGetValue("2379/tcp", out var bindings)
+                       && bindings?.Any(b => b?.HostPort == hostPort.ToString()) == true;
+            }, "declared host port binding");
+
+            var first = await env.InspectServiceAsync(containerName);
+            var firstBindings = first.NetworkSettings.Ports!["2379/tcp"];
+            firstBindings.Should().NotBeNullOrEmpty();
+            firstBindings!.Any(b => b.HostPort == hostPort.ToString()).Should().BeTrue();
+            firstBindings.Should().OnlyContain(b => b.HostPort == hostPort.ToString());
+
+            var window = await ScanIntervalWindowAsync(env);
+            var start = DateTimeOffset.UtcNow;
+            await EtcdNodeServicesEnvironment.PollUntilAsync(async () =>
+            {
+                var cur = await env.InspectServiceAsync(containerName);
+                cur.Id.Should().Be(first.Id, "declared host port must not trigger container recreation");
+                var bindings = cur.NetworkSettings.Ports!["2379/tcp"];
+                bindings.Should().NotBeNullOrEmpty();
+                bindings!.Any(b => b.HostPort == hostPort.ToString()).Should().BeTrue();
+                bindings.Should().OnlyContain(b => b.HostPort == hostPort.ToString(),
+                    "declared host port binding must stay unchanged");
+                return DateTimeOffset.UtcNow - start >= window;
+            }, $"no drift during {window.TotalSeconds} s window of scanIntervalSec ticks");
+
+            var final = await env.InspectServiceAsync(containerName);
+            var finalBindings = final.NetworkSettings.Ports!["2379/tcp"];
+            finalBindings.Should().NotBeNullOrEmpty();
+            finalBindings!.Any(b => b.HostPort == hostPort.ToString()).Should().BeTrue();
+            finalBindings.Should().OnlyContain(b => b.HostPort == hostPort.ToString());
+            final.State.Running.Should().BeTrue();
+            final.Id.Should().Be(first.Id);
+            final.Config.Env.Should().Contain($"SCENARIO={name}");
+            final.HostConfig.RestartPolicy.Name.Should().Be("unless-stopped");
+        }
+        finally
+        {
+            await env.CleanupScenarioAsync("declared-port");
+        }
+    }
+
+    [Fact]
+    public async Task Leader_DynamicHostPort_WritesActualOnce_NoDriftAcrossTicks()
+    {
+        await env.ResetScenarioAsync("dynamic-port");
+        var name = env.ServiceName("dynamic-port");
+        var containerName = env.ServiceContainerName("dynamic-port");
+        var hostKey = SettingsKeys.ServicePortHost(name, 0);
+        try
+        {
+            await env.PutServiceDeclarationAsync(name, EtcdNodeServicesEnvironment.ProbeImage, null, false);
+
+            await EtcdNodeServicesEnvironment.PollUntilAsync(
+                async () => await env.ServiceRunningAsync(containerName), "service Running");
+
+            Kv? writtenKv = null;
+            await EtcdNodeServicesEnvironment.PollUntilAsync(async () =>
+            {
+                var ct = TestContext.Current.CancellationToken;
+                var read = await env.Gateway.GetAsync(env.Endpoint, hostKey, ct);
+                if (!read.IsSuccess || read.Value is null)
+                    return false;
+                if (!int.TryParse(read.Value.Value, out var writtenPort)
+                    || writtenPort is not (> 0 and <= 65535))
+                    return false;
+                writtenKv = read.Value;
+                return true;
+            }, "declared host port key");
+
+            writtenKv.Should().NotBeNull();
+            var writtenValue = writtenKv!.Value;
+            var writtenRevision = writtenKv!.ModRevision;
+
+            var first = await env.InspectServiceAsync(containerName);
+            var firstBindings = first.NetworkSettings.Ports!["2379/tcp"];
+            firstBindings.Should().NotBeNullOrEmpty();
+            var actual = firstBindings![0].HostPort;
+            int.TryParse(actual, out var actualPort).Should().BeTrue("actual host port must be numeric");
+            actualPort.Should().BeGreaterThan(0, "docker must assign a positive host port");
+            firstBindings.Any(b => b.HostPort == actual).Should().BeTrue();
+            firstBindings.Should().OnlyContain(b => b.HostPort == actual,
+                "all published bindings must use the same actual host port");
+            int.Parse(writtenValue).Should().Be(actualPort,
+                "declared host port key must capture the actual docker-assigned host port");
+            first.Config.Env.Should().Contain($"SCENARIO={name}");
+
+            var window = await ScanIntervalWindowAsync(env);
+            var start = DateTimeOffset.UtcNow;
+            await EtcdNodeServicesEnvironment.PollUntilAsync(async () =>
+            {
+                var ct = TestContext.Current.CancellationToken;
+                var cur = await env.InspectServiceAsync(containerName);
+                cur.Id.Should().Be(first.Id, "dynamic host port must not trigger container recreation");
+                var bindings = cur.NetworkSettings.Ports!["2379/tcp"];
+                bindings.Should().NotBeNullOrEmpty();
+                bindings!.Any(b => b.HostPort == actual).Should().BeTrue();
+                bindings.Should().OnlyContain(b => b.HostPort == actual,
+                    "dynamic host port binding must stay unchanged");
+                var read = await env.Gateway.GetAsync(env.Endpoint, hostKey, ct);
+                read.IsSuccess.Should().BeTrue(read.Error?.Message);
+                read.Value.Should().NotBeNull("declared host port key must stay present");
+                read.Value!.Value.Should().Be(writtenValue, "declared host port key must not be rewritten");
+                read.Value!.ModRevision.Should().Be(writtenRevision,
+                    "declared host port key must be written once (write-once)");
+                return DateTimeOffset.UtcNow - start >= window;
+            }, $"no drift during {window.TotalSeconds} s window of scanIntervalSec ticks");
+
+            var final = await env.InspectServiceAsync(containerName);
+            var finalRead = await env.Gateway.GetAsync(
+                env.Endpoint, hostKey, TestContext.Current.CancellationToken);
+            finalRead.IsSuccess.Should().BeTrue(finalRead.Error?.Message);
+            finalRead.Value.Should().NotBeNull();
+            final.State.Running.Should().BeTrue();
+            final.Id.Should().Be(first.Id);
+            var finalBindings = final.NetworkSettings.Ports!["2379/tcp"];
+            finalBindings.Should().NotBeNullOrEmpty();
+            finalBindings!.Any(b => b.HostPort == actual).Should().BeTrue();
+            finalBindings.Should().OnlyContain(b => b.HostPort == actual);
+            finalRead.Value!.Value.Should().Be(writtenValue);
+            finalRead.Value!.ModRevision.Should().Be(writtenRevision);
+            final.Config.Env.Should().Contain($"SCENARIO={name}");
+            final.HostConfig.RestartPolicy.Name.Should().Be("unless-stopped");
+        }
+        finally
+        {
+            await env.CleanupScenarioAsync("dynamic-port");
+        }
+    }
+
+    private static async Task<TimeSpan> ScanIntervalWindowAsync(EtcdNodeServicesEnvironment env)
+    {
+        var read = await env.Gateway.GetAsync(
+            env.Endpoint, SettingsKeys.LoopsScanIntervalSec, TestContext.Current.CancellationToken);
+        read.IsSuccess.Should().BeTrue(read.Error?.Message);
+        read.Value.Should().NotBeNull("scanIntervalSec must be declared in etcd");
+        int.TryParse(read.Value!.Value, out var seconds).Should().BeTrue(
+            $"scanIntervalSec must be an integer, actual='{read.Value!.Value}'");
+        seconds.Should().BeGreaterThan(0, "scanIntervalSec must be positive");
+        return TimeSpan.FromSeconds(3 * seconds);
     }
 
     private static async Task<string> DockerAsync(string args, bool okWhenMissing)
