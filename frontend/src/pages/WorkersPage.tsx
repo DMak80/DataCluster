@@ -15,7 +15,8 @@ import {
 import { LoadState } from '../components/LoadState';
 import { formatUnix, formatUptime } from '../utils/format';
 import { applyStatus } from '../utils/workerApplyStatus';
-import { certSummary, parseCountInput } from '../utils/workerManagement';
+import { certErrorAlertMessage, certErrorInstances } from '../utils/workerCertAlert';
+import { certSummary, hasServerCertUi, parseCountInput } from '../utils/workerManagement';
 
 const WORKER_TYPES: WorkerType[] = ['etcdnode', 's3worker'];
 
@@ -134,42 +135,46 @@ function WorkerManagementSection({ type }: { type: WorkerType }) {
           ))}
         </Table.Tbody>
       </Table>
-      <Group mt="md">
-        <Button variant="light" onClick={() => void checkCerts()}>Проверить серты</Button>
-        <Button variant="light" onClick={() => void generateCerts()}>Сгенерировать серты</Button>
-      </Group>
-      <Text size="xs" c="dimmed" mt="sm">Закрытый ключ и главный CA не отдаются.</Text>
-      {cert && (
+      {hasServerCertUi(type) && (
         <>
-          <Text size="xs" mt="xs">{certSummary(cert.response, cert.mode)}</Text>
-          <Table mt="xs">
-            <Table.Thead>
-              <Table.Tr>
-                <Table.Th>Инстанс</Table.Th>
-                <Table.Th>Серт</Table.Th>
-                <Table.Th>Обновлён</Table.Th>
-              </Table.Tr>
-            </Table.Thead>
-            <Table.Tbody>
-              {cert.response.items.map((item) => (
-                <Table.Tr key={item.instance}>
-                  <Table.Td>{item.instance}</Table.Td>
-                  <Table.Td>
-                    <Badge
-                      color={cert.mode === 'get'
-                        ? item.generated ? 'green' : 'red'
-                        : item.generated ? 'green' : 'gray'}
-                    >
-                      {cert.mode === 'get'
-                        ? item.generated ? 'обеспечен' : 'отсутствует'
-                        : item.generated ? 'выпущен' : 'без выпуска'}
-                    </Badge>
-                  </Table.Td>
-                  <Table.Td>{formatUnix(item.updated_unix ?? null)}</Table.Td>
-                </Table.Tr>
-              ))}
-            </Table.Tbody>
-          </Table>
+          <Group mt="md">
+            <Button variant="light" onClick={() => void checkCerts()}>Проверить серты</Button>
+            <Button variant="light" onClick={() => void generateCerts()}>Сгенерировать серты</Button>
+          </Group>
+          <Text size="xs" c="dimmed" mt="sm">Закрытый ключ и главный CA не отдаются.</Text>
+          {cert && (
+            <>
+              <Text size="xs" mt="xs">{certSummary(cert.response, cert.mode)}</Text>
+              <Table mt="xs">
+                <Table.Thead>
+                  <Table.Tr>
+                    <Table.Th>Инстанс</Table.Th>
+                    <Table.Th>Серт</Table.Th>
+                    <Table.Th>Обновлён</Table.Th>
+                  </Table.Tr>
+                </Table.Thead>
+                <Table.Tbody>
+                  {cert.response.items.map((item) => (
+                    <Table.Tr key={item.instance}>
+                      <Table.Td>{item.instance}</Table.Td>
+                      <Table.Td>
+                        <Badge
+                          color={cert.mode === 'get'
+                            ? item.generated ? 'green' : 'red'
+                            : item.generated ? 'green' : 'gray'}
+                        >
+                          {cert.mode === 'get'
+                            ? item.generated ? 'обеспечен' : 'отсутствует'
+                            : item.generated ? 'выпущен' : 'без выпуска'}
+                        </Badge>
+                      </Table.Td>
+                      <Table.Td>{formatUnix(item.updated_unix ?? null)}</Table.Td>
+                    </Table.Tr>
+                  ))}
+                </Table.Tbody>
+              </Table>
+            </>
+          )}
         </>
       )}
     </Card>
@@ -180,6 +185,8 @@ export function WorkersPage() {
   const query = useWorkers();
   const [config, setConfig] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  // Баннер живёт всё время расхождения отпечатков, без состояния закрытия.
+  const certAlert = certErrorAlertMessage(query.data ? certErrorInstances(query.data) : []);
 
   async function loadConfig() {
     setError(null);
@@ -207,6 +214,7 @@ export function WorkersPage() {
     <Stack>
       <Title order={3}>Воркеры</Title>
       <LoadState loading={query.isLoading} error={query.error} />
+      {certAlert && <Alert color="red" mt="sm">{certAlert}</Alert>}
       {error && <Alert color="red">{error}</Alert>}
       <Title order={4}>Управление воркерами</Title>
       {WORKER_TYPES.map((type) => <WorkerManagementSection key={type} type={type} />)}
@@ -220,7 +228,7 @@ export function WorkersPage() {
               <Table.Thead><Table.Tr><Table.Th>Инстанс</Table.Th><Table.Th>URL</Table.Th><Table.Th>Uptime</Table.Th><Table.Th>Health</Table.Th><Table.Th>Серт</Table.Th></Table.Tr></Table.Thead>
               <Table.Tbody>
                 {worker.instances.map((instance) => {
-                  const status = applyStatus(worker.targetCert?.thumbprint ?? null, instance.certThumbprint);
+                  const status = applyStatus(instance.targetCertThumbprint, instance.certThumbprint);
                   return (
                     <Table.Tr key={instance.instance}>
                       <Table.Td>{instance.instance}</Table.Td>
@@ -228,8 +236,8 @@ export function WorkersPage() {
                       <Table.Td>{formatUptime(instance.sinceUnix)}</Table.Td>
                       <Table.Td><Badge color={instance.health === 'healthy' ? 'green' : 'red'}>{instance.health ?? '—'}</Badge></Table.Td>
                       <Table.Td>
-                        <Badge color={status === 'applied' ? 'green' : status === 'pending-restart' ? 'yellow' : 'gray'}>
-                          {status === 'pending-restart' ? 'требуется перезапуск' : status}
+                        <Badge color={status === 'applied' ? 'green' : status === 'cert-error' ? 'red' : 'gray'}>
+                          {status === 'applied' ? 'применён' : status === 'cert-error' ? 'ошибка серта' : '—'}
                         </Badge>
                       </Table.Td>
                     </Table.Tr>

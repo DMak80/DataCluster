@@ -79,7 +79,7 @@ public static class OperationsModule
         endpoints.MapPost("/api/workers/{type}/server-cert", async (
             string type, WorkerCommands commands, CancellationToken ct) =>
         {
-            if (!WorkerTypes.Known.Contains(type))
+            if (!WorkerTypes.ServerCertTypes.Contains(type))
                 return UnknownType();
             var result = await commands.PostServerCertAsync(type, ct);
             return result.IsSuccess
@@ -90,7 +90,7 @@ public static class OperationsModule
         endpoints.MapGet("/api/workers/{type}/server-cert", async (
             string type, WorkerCommands commands, CancellationToken ct) =>
         {
-            if (!WorkerTypes.Known.Contains(type))
+            if (!WorkerTypes.ServerCertTypes.Contains(type))
                 return UnknownType();
             var result = await commands.GetServerCertAsync(type, ct);
             return result.IsSuccess

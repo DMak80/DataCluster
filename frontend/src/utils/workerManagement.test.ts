@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { WorkerServerCertResponseDto } from '../api/dto';
-import { certSummary, parseCountInput } from './workerManagement';
+import { certSummary, hasServerCertUi, parseCountInput } from './workerManagement';
 
 describe('workerManagement', () => {
   it('parseCountInput принимает неотрицательные целые и отклоняет невалидные значения', () => {
@@ -40,5 +40,13 @@ describe('workerManagement', () => {
 
   it('parseCountInput нормализует пробелы', () => {
     expect(parseCountInput(' 2 ')).toBe(2);
+  });
+
+  it('hasServerCertUi скрывает кнопки процесса K для etcdnode', () => {
+    expect(hasServerCertUi('etcdnode')).toBe(false);
+  });
+
+  it('hasServerCertUi показывает кнопки процесса K для s3worker', () => {
+    expect(hasServerCertUi('s3worker')).toBe(true);
   });
 });
