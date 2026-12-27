@@ -89,6 +89,43 @@ public class EtcdNodeNeighborClientTests
         client.TrustedCa.Should().NotBeNull();
     }
 
+    // Открытая грань GET /healthz (07-api.md §1, §2; spec.md §4.2 условие 2):
+    // базовый URL без /healthz, без клиентского серта; 200 — успех, 403/сеть —
+    // ошибка с HTTP-кодом/причиной без тела ответа.
+    [Fact]
+    public async Task GetHealthAsync_OpenEdge_200Success_And403OrNetworkFailed_NoClientCert()
+    {
+        const string baseUrl = "https://etcd-node-00a3-7f3c9a21b4e60d58:8080";
+        var ct = TestContext.Current.CancellationToken;
+
+        var okHandler = new CapturingHandler(() => new HttpResponseMessage(HttpStatusCode.OK));
+        using var okClient = new EtcdNodeNeighborClient(okHandler);
+        var ok = await okClient.GetHealthAsync(baseUrl, null, ct);
+        ok.IsSuccess.Should().BeTrue();
+        okHandler.Captured!.Method.Should().Be(HttpMethod.Get);
+        okHandler.Captured.RequestUri!.AbsolutePath.Should().Be("/healthz");
+
+        var forbiddenHandler = new CapturingHandler(() => new HttpResponseMessage(HttpStatusCode.Forbidden));
+        using var forbiddenClient = new EtcdNodeNeighborClient(forbiddenHandler);
+        var forbidden = await forbiddenClient.GetHealthAsync(baseUrl, null, ct);
+        forbidden.IsSuccess.Should().BeFalse();
+        forbidden.Error!.Message.Should().Contain("403");
+
+        var networkHandler = new CapturingHandler(() => throw new HttpRequestException("connection refused"));
+        using var networkClient = new EtcdNodeNeighborClient(networkHandler);
+        var network = await networkClient.GetHealthAsync(baseUrl, null, ct);
+        network.IsSuccess.Should().BeFalse();
+        network.Error!.Message.Should().Contain("unreachable");
+
+        var (clientCertPem, clientKeyPem) = GenerateSelfSigned("etcdnode");
+        var caPem = GenerateCaPem("contour-ca");
+        using var production = new EtcdNodeNeighborClient(
+            new ApiTlsMaterial("SERVER-CERT", "SERVER-KEY", caPem, clientCertPem, clientKeyPem));
+        production.ClientCertificate.Should().NotBeNull();
+        production.HealthClientCertificates.Should().BeNull(
+            "открытая грань /healthz не прикладывает клиентский серт");
+    }
+
     private static (string CertPem, string KeyPem) GenerateSelfSigned(string commonName)
     {
         using var rsa = RSA.Create(2048);

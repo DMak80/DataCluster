@@ -16,8 +16,9 @@ internal sealed record LeaderFacts(
     IReadOnlyList<EtcdMember> Members);
 
 /// <summary>Фазовые делегаты лидерского тика: наблюдение, состав, надзор,
-/// доставка пароля членам (g §3), затем завершающая цепочка сертов и сервисов
-/// и формирование отметок воркеров процессом J
+/// доставка пароля членам (g §3), затем завершающая цепочка сертов и сервисов,
+/// выравнивание воркеров, фаза cert-rotation (при наличии) и формирование
+/// отметок воркеров процессом J
 /// (arch/etcdnode/08-operability.md §1, processes/j-worker-coordination.md §1).</summary>
 internal sealed record LeaderTickPhases(
     Func<CancellationToken, Task<Result<LeaderFacts>>> Facts,
@@ -27,12 +28,14 @@ internal sealed record LeaderTickPhases(
     Func<CancellationToken, Task<Result>> ApiTls,
     Func<CancellationToken, Task<Result>> Services,
     Func<CancellationToken, Task<Result>> Workers,
-    Func<CancellationToken, Task<Result>> Coordination);
+    Func<CancellationToken, Task<Result>> Coordination,
+    Func<CancellationToken, Task<Result>>? CertRotation = null);
 
-/// <summary>Исполнение лидерского тика под единым клеймом. ApiTls, Services и
-/// Coordination — завершающая цепочка одного тика, но перед каждым её шагом
-/// работает один и тот же cancellation-гейт: упакованная в Result потеря
-/// отмены прерывает цепочку. Обычные отказы накапливаются; ApiTls/Services/
+/// <summary>Исполнение лидерского тика под единым клеймом. ApiTls, Services,
+/// Workers, CertRotation (при наличии) и Coordination — завершающая цепочка
+/// одного тика, но перед каждым её шагом работает один и тот же
+/// cancellation-гейт: упакованная в Result потеря отмены прерывает цепочку.
+/// Обычные отказы накапливаются; ApiTls/Services/Workers/CertRotation/
 /// Coordination вызываются даже после отказа наблюдения/membership.</summary>
 internal sealed class LeaderTick(LeaderTickPhases phases, ILogger<LeaderTick> logger,
     WorkerReconcileBudget? budget = null,
@@ -84,6 +87,11 @@ internal sealed class LeaderTick(LeaderTickPhases phases, ILogger<LeaderTick> lo
         ThrowIfCancellation(ct);
         await RunPhaseAsync("workers", phases.Workers, ct, errors);
         ThrowIfCancellation(ct);
+        if (phases.CertRotation is { } rotation)
+        {
+            await RunPhaseAsync("cert-rotation", rotation, ct, errors);
+            ThrowIfCancellation(ct);
+        }
         await RunPhaseAsync("coordination", phases.Coordination, ct, errors);
         ThrowIfCancellation(ct);
 
