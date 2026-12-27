@@ -1,6 +1,14 @@
 // Чистые функции UI управления воркерами и фактами серверных сертов
 // (arch/adminpanel/processes/n-worker-server-cert-ui.md §3).
-import type { WorkerServerCertResponseDto } from '../api/dto';
+import type { WorkerServerCertResponseDto, WorkerType } from '../api/dto';
+
+// Типы воркеров, для которых из панели доступны кнопки процесса K
+// (arch/adminpanel/03-panels.md §3).
+export const SERVER_CERT_TYPES: readonly WorkerType[] = ['s3worker'];
+
+export function hasServerCertUi(type: WorkerType): boolean {
+  return SERVER_CERT_TYPES.includes(type);
+}
 
 export function parseCountInput(raw: string): number | null {
   const trimmed = raw.trim();

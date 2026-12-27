@@ -24,7 +24,7 @@ public class PanelReadyTests
         var state = new StartupRunState();
         var orchestrator = new StartupOrchestrator(
             new StartupParametersStore(), state, _ => docker, clock,
-            (_, _) => client);
+            (_, _) => client, FakeStartupTlsAssets.Next);
         return (docker, orchestrator, state);
     }
 
@@ -74,7 +74,8 @@ public class PanelReadyTests
         var state = new StartupRunState();
         var api = new FakeBootstrapPasswordClient();
         var orchestrator = new StartupOrchestrator(
-            store, state, _ => docker, bootstrapClientFactory: (_, _) => api);
+            store, state, _ => docker, bootstrapClientFactory: (_, _) => api,
+            tlsAssetsFactory: FakeStartupTlsAssets.Next);
 
         orchestrator.TryStart(parameters).Should().BeTrue();
         await WaitFinishedAsync(orchestrator);
@@ -133,7 +134,8 @@ public class PanelReadyTests
         var state = new StartupRunState();
         var api = new FakeBootstrapPasswordClient();
         var orchestrator = new StartupOrchestrator(
-            store, state, _ => docker, bootstrapClientFactory: (_, _) => api);
+            store, state, _ => docker, bootstrapClientFactory: (_, _) => api,
+            tlsAssetsFactory: FakeStartupTlsAssets.Next);
 
         orchestrator.TryStart(Valid()).Should().BeTrue();
         await WaitFinishedAsync(orchestrator);
@@ -264,7 +266,7 @@ public class PanelReadyTests
                 Running: true, Networks: ["dc-net"],
                 HealthStatus: n == 2 ? "starting" : "healthy"));
         };
-        var (_, orchestrator, state) = Build(docker);
+        var (_, orchestrator, state) = Build(docker, new TestTimeProvider());
 
         orchestrator.TryStart(Valid()).Should().BeTrue();
         await WaitFinishedAsync(orchestrator);

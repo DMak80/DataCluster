@@ -5,6 +5,7 @@ using DataCluster.EtcdNode.Core.Etcd;
 using DataCluster.EtcdNode.IntegrationTests.Docker;
 using DataCluster.EtcdNode.Core.Provisioning;
 using DataCluster.EtcdNode.Core.Provisioning.Processes;
+using DataCluster.EtcdNode.Core.Tls;
 using DataCluster.Shared.Etcd.Client;
 using DataCluster.Shared.Etcd.Coordination;
 using DataCluster.Shared.Core;
@@ -403,6 +404,11 @@ public sealed class MembershipProcessTests(EtcdMembershipEnvironment env)
         // 3) Ключи домена (config — тоже: декларация не должна протекать).
         await rig.Claims.DisposeAsync();
         await env.Gateway.DeleteAsync(env.Endpoint, "/etcd/nodes/", prefix: true, ct);
+        // Канонические факты агента и пер-узловые серты, опубликованные ригом
+        // (изоляция ключей между кейсами общей фикстуры).
+        await env.Gateway.DeleteAsync(env.Endpoint, EtcdDomainKeys.ApiPrefix, prefix: true, ct);
+        await env.Gateway.DeleteAsync(env.Endpoint, EtcdDomainKeys.InstancesPrefix, prefix: true, ct);
+        await env.Gateway.DeleteAsync(env.Endpoint, EtcdDomainKeys.EtcdNodeServerCertsPrefix, prefix: true, ct);
         await env.Gateway.DeleteAsync(env.Endpoint, EtcdDomainKeys.ConfigKey, prefix: false, ct);
         await env.Gateway.DeleteAsync(env.Endpoint, DataCluster.EtcdNode.Core.Provisioning.EtcdWorkJournal.Key, prefix: false, ct);
 
@@ -944,14 +950,91 @@ public sealed class MembershipProcessTests(EtcdMembershipEnvironment env)
         public Task<Result<IReadOnlyList<EtcdMember>>> MemberListAsync(string endpoint, CancellationToken ct)
             => inner.MemberListAsync(Rewrite(endpoint), ct);
 
-        public Task<Result<EtcdMember>> MemberAddAsync(string endpoint, IReadOnlyList<string> peerUrls, bool isLearner, string? name, CancellationToken ct)
-            => inner.MemberAddAsync(Rewrite(endpoint), peerUrls, isLearner, name, ct);
+        public async Task<Result<EtcdMember>> MemberAddAsync(string endpoint, IReadOnlyList<string> peerUrls, bool isLearner, string? name, CancellationToken ct)
+        {
+            var added = await inner.MemberAddAsync(Rewrite(endpoint), peerUrls, isLearner, name, ct);
+            // A5 (l-etcdnode-server-cert.md §3): серт узла выпускается ДО создания
+            // контейнера, подпись — общим CA рига из /workers/api_tls/etcdnode.
+            if (added.IsSuccess && added.Value.Name is { Length: > 0 } addedName)
+                await EnsureNodeServerCertAsync(addedName, ct);
+            return added;
+        }
 
         public Task<Result> MemberRemoveAsync(string endpoint, ulong memberId, CancellationToken ct)
             => inner.MemberRemoveAsync(Rewrite(endpoint), memberId, ct);
 
-        public Task<Result> MemberPromoteAsync(string endpoint, ulong memberId, CancellationToken ct)
-            => inner.MemberPromoteAsync(Rewrite(endpoint), memberId, ct);
+        public async Task<Result> MemberPromoteAsync(string endpoint, ulong memberId, CancellationToken ct)
+        {
+            var promoted = await inner.MemberPromoteAsync(Rewrite(endpoint), memberId, ct);
+            // Имитация канонических фактов агента ПОСЛЕ promote (Program.cs:134–145,
+            // 522–550, ClaimStore.cs:424–435, a-membership.md:144–146): реальный
+            // пароль managed-агенту в риге не доставляется
+            // (RecordingPasswordDelivery), поэтому риг публикует /etcd/instances/<name>
+            // и /etcd/api/<name> с cert_thumbprint == отпечатку ключа серта узла;
+            // лидер сам переводит state в RUNNING по проверке этих фактов.
+            if (promoted.IsSuccess)
+            {
+                var members = await inner.MemberListAsync(targetEndpoint, ct);
+                var name = members.IsSuccess
+                    ? members.Value.FirstOrDefault(m => m.Id == memberId)?.Name
+                    : null;
+                if (name is { Length: > 0 })
+                    await PublishAgentCanonicalFactsAsync(name, ct);
+            }
+            return promoted;
+        }
+
+        private async Task<string?> EnsureNodeServerCertAsync(string name, CancellationToken ct)
+        {
+            var certKey = EtcdDomainKeys.NodeServerCertKey(name);
+            var read = await inner.GetAsync(targetEndpoint, certKey, ct);
+            if (!read.IsSuccess)
+                return null;
+            var existing = read.Value is { } kv ? ApiTlsJson.ParseWorkerServer(kv.Value) : null;
+            if (existing is not null)
+            {
+                try
+                {
+                    return ApiTlsValidator.Thumbprint(existing.CertPem);
+                }
+                catch (System.Security.Cryptography.CryptographicException)
+                {
+                    // Битый PEM — перевыпуск, как в ApiTlsProcess.IssueNodeServerCertAsync.
+                }
+            }
+
+            var caRead = await inner.GetAsync(targetEndpoint, EtcdDomainKeys.CertKey, ct);
+            if (!caRead.IsSuccess || caRead.Value is null)
+                return null;
+            var ca = ApiTlsJson.ParseServer(caRead.Value.Value);
+            if (ca?.ClientCaPem is null || ca.ClientCaKeyPem is null)
+                return null;
+            var now = DateTimeOffset.UtcNow;
+            var (certPem, keyPem) = ApiTlsCertificateFactory.IssueServer(
+                new ApiTlsCaMaterial(ca.ClientCaPem, ca.ClientCaKeyPem),
+                name,
+                [name, "localhost", "host.docker.internal"],
+                [System.Net.IPAddress.Parse("127.0.0.1")],
+                now);
+            var put = await inner.PutAsync(targetEndpoint, certKey,
+                ApiTlsJson.SerializeClient(new ApiTlsClientMaterial(
+                    certPem, keyPem, now.ToUnixTimeSeconds(), "etcdnode")), null, ct);
+            return put.IsSuccess ? ApiTlsValidator.Thumbprint(certPem) : null;
+        }
+
+        private async Task PublishAgentCanonicalFactsAsync(string name, CancellationToken ct)
+        {
+            var thumb = await EnsureNodeServerCertAsync(name, ct);
+            if (thumb is null)
+                return;
+            var instances = await inner.PutAsync(
+                targetEndpoint, EtcdDomainKeys.InstancesPrefix + name, name, null, ct);
+            if (!instances.IsSuccess)
+                return;
+            var apiJson = $$"""{"url":"https://{{name}}:8080","instance":"{{name}}","since_unix":{{DateTimeOffset.UtcNow.ToUnixTimeSeconds()}},"cert_thumbprint":"{{thumb}}"}""";
+            await inner.PutAsync(
+                targetEndpoint, EtcdDomainKeys.ApiPrefix + name, apiJson, null, ct);
+        }
 
         public Task<Result> MoveLeaderAsync(string endpoint, ulong targetMemberId, CancellationToken ct)
             => inner.MoveLeaderAsync(Rewrite(endpoint), targetMemberId, ct);

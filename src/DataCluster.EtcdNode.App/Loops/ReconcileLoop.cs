@@ -28,6 +28,7 @@ internal sealed class ReconcileLoop(
     WorkerCoordinationProcess coordination,
     WorkerReconcileBudget budget,
     WorkerReconcileProcess workers,
+    NodeCertRotationProcess rotation,
     DataCluster.Shared.Core.Hosting.ILoopProgress progress,
     ILoggerFactory loggerFactory,
     ILogger<ReconcileLoop> logger,
@@ -171,7 +172,8 @@ internal sealed class ReconcileLoop(
                 },
                 services.TickAsync,
                 workers.TickAsync,
-                coordination.TickAsync),
+                coordination.TickAsync,
+                rotation.TickAsync),
             loggerFactory.CreateLogger<LeaderTick>(),
             budget: budget,
             structuralOpProbe: () => membership.LastStructuralOp is not null ? "etcdnode" : null);

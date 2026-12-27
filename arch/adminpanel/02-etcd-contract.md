@@ -35,8 +35,10 @@
 |---|---|---|---|
 | `/etcd/config` | `EtcdDomainInfo` | декларация N managed-узлов; отсутствие = 0 | [../etcdnode/00-etcd-contract.md](../etcdnode/00-etcd-contract.md) §1 |
 | `/etcd/nodes/*/state`, `/etcd/nodes/*/placed_on` | `EtcdDomainInfo` | состояния и размещение managed-узлов | [../etcdnode/00-etcd-contract.md](../etcdnode/00-etcd-contract.md) §1 |
+| `/etcd/nodes/used/<name>` | `EtcdDomainInfo.UsedNames` | реестр выданных managed-имён; классификация managed/external | [../etcdnode/00-etcd-contract.md](../etcdnode/00-etcd-contract.md) §1, [../etcdnode/05-membership.md](../etcdnode/05-membership.md) §5 |
 | `/etcd/snapshots` | `EtcdSnapshotExportInfo` | статус DR-выгрузки | [../etcdnode/00-etcd-contract.md](../etcdnode/00-etcd-contract.md) §1, §3 |
 | `/workers/api_tls/etcdnode` | `WorkerApiCert` | серверный серт: только метаданные и `client_ca_pem`; `key_pem` и `client_ca_key_pem` панель не читает и не отдаёт | [../etcdnode/00-etcd-contract.md](../etcdnode/00-etcd-contract.md) §1 |
+| `/workers/api_tls/servers/etcdnode/<name>` | `WorkerCertEntry` с ключом `<name>` | индивидуальный серт managed-узла: только метаданные и `cert_pem`; `key_pem` маскируется на агенте; префикс уже входит в запрос `keys` (§5) | [../etcdnode/09-api-sections.md](../etcdnode/09-api-sections.md) §5 |
 | `/workers/api_tls/clients/<name>` | `WorkerApiCert` | свой `adminpanel` — `cert_pem`+`key_pem` получаются через env при создании контейнера ([../etcdnode/00-etcd-contract.md](../etcdnode/00-etcd-contract.md) §1); чужие клиенты — только `cert_pem` через `keys` с redaction ([../etcdnode/09-api-sections.md](../etcdnode/09-api-sections.md) §5) | [../etcdnode/00-etcd-contract.md](../etcdnode/00-etcd-contract.md) §1 |
 | `/settings/services/**` | проверка сертов | только имена сервисов и `api-client` | [../etcdnode/00-etcd-contract.md](../etcdnode/00-etcd-contract.md) §6 |
 | `/settings/adminpanel/**` | — | входит в точный набор префиксов запроса `keys` ([../etcdnode/07-api.md](../etcdnode/07-api.md) §2); значения панелью не разбираются: хэш пароля и TLS-материал панели приходят из env (`ADMINPANEL_AUTH__PASSWORD_HASH`, `ADMINPANEL_TLS__CERT`, `ADMINPANEL_TLS__KEY`); формат ключей — [../etcdnode/00-etcd-contract.md](../etcdnode/00-etcd-contract.md) §7 | [../etcdnode/00-etcd-contract.md](../etcdnode/00-etcd-contract.md) §7 |
@@ -73,9 +75,10 @@ Immutable records; состав полей:
 | Тип | Поля |
 |---|---|
 | `EtcdStatus` | endpoints, members, leader, alarms, quorum, lastRefresh, consecutiveFailures |
-| `EtcdDomainInfo` | config N; managed nodes (`state`, `placedOn`); snapshots export; API endpoints |
+| `EtcdDomainInfo` | config N; managed nodes (`state`, `placedOn`); `UsedNames` (managed-имена из `/etcd/nodes/used/`); snapshots export; API endpoints |
 | `EtcdSnapshotExportInfo` | state, lastUploadedUnix, lastObject, lastSha256, sizeBytes, intervalMin, error |
 | `WorkerApiCert` | subject, issuer, SAN, notBefore, notAfter, thumbprint, updatedUnix, updatedBy, validity |
+| `WorkerCerts` | запись `"etcdnode"` (общий серт `/workers/api_tls/etcdnode`) и записи `"<instance>"` (индивидуальные серты `/workers/api_tls/servers/etcdnode/<instance>`); выбор целевого серта инстанса — [03-panels.md](03-panels.md) §3 |
 | `WorkerEndpoint` | url, instance, sinceUnix, certThumbprint; источник — ответ discovery ([../etcdnode/07-api.md](../etcdnode/07-api.md) §3) |
 | `WorkerHealth` | instanceId, healthy, error, checkedUnix |
 | `Alert` | kind, severity, target, message, details, sinceUnix, remedy |
@@ -157,8 +160,8 @@ Immutable records; состав полей:
 | Задать число воркеров типа | `PUT /api/workers/{type}/count` | `PUT /api/admin-panel/workers/{type}/count` |
 | Адреса и статус воркеров типа | `GET /api/workers/{type}` | `GET /api/admin-panel/workers/{type}` |
 | Активные адреса воркеров типа | `GET /api/workers/{type}/active-addresses` | `GET /api/admin-panel/workers/{type}` |
-| Генерация серверных сертов воркеров | `POST /api/workers/{type}/server-cert` | `POST /api/admin-panel/workers/{type}/server-cert` |
-| Проверка серверных сертов воркеров | `GET /api/workers/{type}/server-cert` | `GET /api/admin-panel/workers/{type}/server-cert` |
+| Генерация серверных сертов воркеров | `POST /api/workers/{type}/server-cert` (для `etcdnode` → 404: процесс K не применяется, [../etcdnode/07-api.md](../etcdnode/07-api.md) §2; для `s3worker` — без изменений) | `POST /api/admin-panel/workers/{type}/server-cert` |
+| Проверка серверных сертов воркеров | `GET /api/workers/{type}/server-cert` (для `etcdnode` → 404: процесс K не применяется, [../etcdnode/07-api.md](../etcdnode/07-api.md) §2; для `s3worker` — без изменений) | `GET /api/admin-panel/workers/{type}/server-cert` |
 
 Тела запросов, ответы и коды 4 операций канала 1 — единственный источник
 [../etcdnode/07-api.md](../etcdnode/07-api.md) §2 (не дублировать); DTO панели

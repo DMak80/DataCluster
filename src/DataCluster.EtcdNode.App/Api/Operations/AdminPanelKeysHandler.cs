@@ -100,10 +100,14 @@ public sealed class AdminPanelKeysHandler(
     }
 
     // Redaction по JSON-полям значения (09-api-sections.md §5): серверный серт —
-    // key_pem/client_ca_key_pem; чужой клиентский серт — key_pem; по-контейнерные
-    // серверные серты воркеров (/workers/api_tls/servers/<type>/<instance>) —
-    // key_pem; свой серт панели (clients/adminpanel) не редактируется. Несекретное
-    // значение возвращается как есть (в т.ч. невалидный JSON — raw base64).
+    // key_pem/client_ca_key_pem; чужой клиентский серт — key_pem; все серверные
+    // серты под префиксом /workers/api_tls/servers/ (по-контейнерные
+    // /workers/api_tls/servers/<type>/<instance>, включая
+    // /workers/api_tls/servers/etcdnode/<name>) — key_pem; свой серт панели
+    // (clients/adminpanel) не редактируется. Не-JSON-объект по префиксам с
+    // redaction (в т.ч. битый JSON) → {"key","error"} без value_b64,
+    // mod_revision, version. Несекретное значение возвращается как есть
+    // (в т.ч. невалидный JSON — raw base64).
     private static bool TryRedact(
         string key, string value, out string redacted, out string? error)
     {
@@ -120,7 +124,7 @@ public sealed class AdminPanelKeysHandler(
             "/workers/api_tls/clients/adminpanel" => null,
             var k when k.StartsWith("/workers/api_tls/clients/", StringComparison.Ordinal)
                 => new[] { "key_pem" },
-            var k when k.StartsWith("/workers/api_tls/servers/", StringComparison.Ordinal)
+            var k when k.StartsWith(EtcdDomainKeys.WorkerServerCertPrefix, StringComparison.Ordinal)
                 => new[] { "key_pem" },
             _ => null,
         };

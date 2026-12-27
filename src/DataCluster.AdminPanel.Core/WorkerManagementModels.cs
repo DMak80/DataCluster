@@ -7,6 +7,10 @@ public static class WorkerTypes
 {
     public static IReadOnlySet<string> Known { get; } =
         new ReadOnlySet<string>(new HashSet<string>(["etcdnode", "s3worker"], StringComparer.Ordinal));
+
+    /// <summary>Типы воркеров, для которых выпускается серт на тип (процесс K).</summary>
+    public static IReadOnlySet<string> ServerCertTypes { get; } =
+        new ReadOnlySet<string>(new HashSet<string>(["s3worker"], StringComparer.Ordinal));
 }
 
 /// <summary>Статус воркера по давности координационной отметки (arch/etcdnode/processes/enums.md §10).</summary>

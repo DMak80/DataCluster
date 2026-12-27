@@ -35,6 +35,18 @@ public static class EtcdDomainKeys
     /// (arch/etcdnode/00-etcd-contract.md §1).</summary>
     public const string UsedNamesPrefix = NodesPrefix + "used/";
 
+    /// <summary>Префикс серверных сертов воркеров по типу (arch/etcdnode/00-etcd-contract.md §1).</summary>
+    public const string ServerCertsPrefix = WorkerServerCertPrefix;
+
+    /// <summary>Ветка серверных сертов managed-узлов etcdnode
+    /// (arch/etcdnode/00-etcd-contract.md §1).</summary>
+    public const string EtcdNodeServerCertsPrefix = ServerCertsPrefix + "etcdnode/";
+
+    /// <summary>Ключ серта managed-узла etcdnode
+    /// /workers/api_tls/servers/etcdnode/&lt;name&gt; (arch/etcdnode/00-etcd-contract.md §1,
+    /// arch/etcdnode/04-placement.md §2.1).</summary>
+    public static string NodeServerCertKey(string name) => $"{EtcdNodeServerCertsPrefix}{name}";
+
     public static string StateKey(string nodeId) => $"{NodesPrefix}{nodeId}/state";
 
     public static string PlacedOnKey(string nodeId) => $"{NodesPrefix}{nodeId}/placed_on";

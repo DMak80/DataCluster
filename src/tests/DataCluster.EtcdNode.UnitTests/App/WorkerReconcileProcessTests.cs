@@ -1,10 +1,13 @@
 using DataCluster.EtcdNode.App.Loops;
 using DataCluster.EtcdNode.App.Workers;
 using DataCluster.EtcdNode.Core.Etcd;
+using DataCluster.EtcdNode.Core.Membership;
+using DataCluster.EtcdNode.Core.Provisioning.Processes;
 using DataCluster.EtcdNode.Core.Workers;
 using DataCluster.EtcdNode.UnitTests.Fakes;
 using DataCluster.EtcdNode.UnitTests.Provisioning;
 using DataCluster.Shared.Docker;
+using DataCluster.Shared.Etcd.Client;
 using Microsoft.Extensions.Logging.Abstractions;
 
 namespace DataCluster.EtcdNode.UnitTests.App;
@@ -281,5 +284,49 @@ public class WorkerReconcileProcessTests
 
         await Assert.ThrowsAsync<OperationCanceledException>(() => process.TickAsync(cts.Token));
         calls.Should().Equal("etcdnode:compare");
+    }
+
+    [Fact]
+    public async Task S3WorkerUnaffectedByEtcdnodeRotationBudget()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var gateway = SingleActionRig.NewGateway();
+        gateway.LeaderId = 1;
+        gateway.Members.Add(SingleActionRig.ExternalSeed());
+        for (var k = 1; k <= 3; k++)
+            SingleActionRig.SeedRunningManaged(gateway, k, (ulong)(k + 1));
+        gateway.Store[EtcdDomainKeys.StateKey(SingleActionRig.NodeId(1))] =
+            $"\"{ManagedNodeStates.Removing}\"";
+        gateway.Store[EtcdDomainKeys.ConfigKey] = EtcdConfigJson.Serialize(4, 1);
+
+        var budget = new WorkerReconcileBudget();
+        // Ротация etcdnode списала общий бюджет типа; s3worker выравнивается независимо
+        // (arch/etcdnode/08-operability.md §1, processes/i-worker-reconcile.md §3).
+        budget.TryConsume("etcdnode").Should().BeTrue();
+        var calls = new List<string>();
+        var s3worker = new RecordingImplementer("s3worker", budget, calls)
+        {
+            State = WorkerReconcileState.StartOne, Desired = 1, Actual = 0,
+        };
+        var etcdnode = new EtcdNodeWorkerImplementer(
+            gateway, [EtcdDomainKeys.LocalEndpoint], new SingleActionDocker(),
+            SingleActionRig.NewMembership(gateway), budget,
+            new WorkerCoordinationStore(gateway), () => (30, 90),
+            new FakeTimeProvider(DateTimeOffset.FromUnixTimeSeconds(1000)),
+            NullLogger<EtcdNodeWorkerImplementer>.Instance);
+        var process = NewProcess(new Dictionary<string, IWorkerImplementer>(StringComparer.Ordinal)
+        {
+            ["etcdnode"] = etcdnode,
+            ["s3worker"] = s3worker,
+        }, budget);
+
+        var result = await process.TickAsync(ct);
+
+        result.IsSuccess.Should().BeTrue(result.Error?.Message);
+        calls.Should().Equal("s3worker:compare", "s3worker:start");
+        s3worker.Actual.Should().Be(1);
+        budget.IsConsumed("s3worker").Should().BeTrue();
+        gateway.MemberAddCalls.Should().BeEmpty();
+        gateway.MemberRemoveCalls.Should().BeEmpty();
     }
 }

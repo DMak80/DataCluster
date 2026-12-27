@@ -11,10 +11,13 @@
 ## 1. Исполнитель и вход
 
 - Процесс исполняет КАЖДЫЙ агент при старте (до циклов): вход — локальный
-  etcd (`http://localhost:2379`), env-серт API и временный CA
-  (`ETCDNODE_API_TLS_*`, `ETCDNODE_BOOTSTRAP_CA_PEM` — env —
-  [../01-agent.md](../01-agent.md) §3), пароль из
-  `POST /api/etcd/password` ([../10-etcd-auth.md](../10-etcd-auth.md) §5).
+  etcd (`http://localhost:2379`), env TLS-материал API
+  ([../01-agent.md](../01-agent.md) §3; для managed — временный серт из env
+  ([../00-etcd-contract.md](../00-etcd-contract.md) §1,
+  [../10-etcd-auth.md](../10-etcd-auth.md) §5);
+  для seed — дополнительно
+  `ETCDNODE_BOOTSTRAP_CA_PEM`), пароль из `POST /api/etcd/password`
+  ([../10-etcd-auth.md](../10-etcd-auth.md) §5).
 - seed дополнительно исполняет бутстрап (§4): member check, включение auth,
   bootstrap-записи, переключение доверия API.
 - Лидер исполняет доставку пароля членам (§3).
@@ -54,20 +57,26 @@
 дублируется).
 
 - Триггер: managed/external-член есть в составе, его API отвечает, агент не
-  подтвердил auth (нет своего `/etcd/instances/<id>` или `/healthz`
-  показывает auth-ошибку).
+  подтвердил auth (нет своего `/etcd/instances/<id>`; для external — `/healthz`
+  показывает auth-ошибку). Для managed до переключения на постоянный серт
+  граница доступа из запросов по клиентскому сертификату —
+  [../07-api.md](../07-api.md) §1 ([../01-agent.md](../01-agent.md) §4).
 - Действие: вызов `POST /api/etcd/password`
-  ([../10-etcd-auth.md](../10-etcd-auth.md) §5) по CA контура (внутренний
-  клиентский серт `etcdnode`); повтор — каждый тик `ReconcileLoop`.
+  ([../10-etcd-auth.md](../10-etcd-auth.md) §5): для managed — по временному
+  серту из env ([../00-etcd-contract.md](../00-etcd-contract.md) §1), для
+  external — по CA контура; в обоих случаях с внутренним клиентским сертом
+  `etcdnode`; повтор — каждый тик `ReconcileLoop`.
 - Переходы: `PASSWORD_UNSET` → `PASSWORD_SENDING` (пароль отправлен,
   подтверждения нет); `PASSWORD_SENDING` → `PASSWORD_CONFIRMED` (200);
   `PASSWORD_SENDING` → `PASSWORD_REJECTED` (409/ошибка);
   `PASSWORD_REJECTED` → `PASSWORD_SENDING` (повтор следующим тиком).
 - Подтверждение доставки — HTTP 200 (`PASSWORD_CONFIRMED`). Managed-член до
-  promote — learner: его клиентские KV-RPC отвергаются
+  promote — learner: его запросы отвергаются
   ([../05-membership.md](../05-membership.md) §2), поэтому
-  `/etcd/instances/<id>` и проверка кредов агентом (`ETCD_AUTHENTICATED`)
-  появляются только после promote (voter). Уже существующий
+  `/etcd/instances/<id>`, `/etcd/api/<id>` и проверка кредов агентом
+  (`ETCD_AUTHENTICATED`) появляются только после promote, полной готовности
+  локального etcd, чтения постоянного серта и переключения на него
+  ([../01-agent.md](../01-agent.md) §4). Уже существующий
   `/etcd/instances/<id>` — подтверждение без вызова.
 - Гейт `MembershipProcess` перед promote ([A](a-membership.md) A2/A5) ждёт
   подтверждение доставки (200) в бюджете `NodeBootSec`: 409/ошибка —
@@ -107,11 +116,11 @@
   отвергает, пока пользователя `root` нет — `10` §6): случай «учётки нет»
   исключён; неверный пароль — `ETCD_AUTH_REJECTED` (§2).
 - etcd недоступен — состояние остаётся, повтор на следующем тике.
-- learner до promote отвергает клиентские KV-RPC 503
-  ([../05-membership.md](../05-membership.md) §2) — не auth-ошибка:
+- learner до promote отвергает запросы ([../05-membership.md](../05-membership.md) §2):
   `AUTH_PROBE` остаётся, предложенный в этот период пароль сохраняется и
   проверяется после promote; `ETCD_AUTH_VERIFYING` при transient-отказе
-  также остаётся.
+  также остаётся; работа и декларация доступности — только после чтения
+  постоянного серта ([../01-agent.md](../01-agent.md) §4).
 - Несовпадение CA (клиентский серт не проверяется ни временным CA, ни CA
   контура) — лог, повтор; секрет в лог не пишется.
 - Нет внутреннего клиентского серта — выпуск из `client_ca_key_pem` или

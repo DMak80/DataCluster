@@ -10,7 +10,7 @@
 Та же mTLS-грань `:8080`, что и внешний API (канон —
 [07-api.md](07-api.md) §1). Открыты без клиентского серта: `GET /healthz`,
 `GET /metrics`, `GET /api/discovery/nodes`. Все остальные `/api/*` — закрытые:
-требуют клиентский серт.
+требуют клиентский серт (для managed до переключения — [07-api.md](07-api.md) §1).
 
 ## 2. Секции и CN
 
@@ -80,7 +80,7 @@ Redaction секретов в ответах `POST /api/admin-panel/keys` — о
 | `/workers/api_tls/etcdnode` | `key_pem`, `client_ca_key_pem` |
 | `/workers/api_tls/clients/adminpanel` | ничего (свой серт и ключ панели) |
 | `/workers/api_tls/clients/<имя>` | `key_pem` |
-| `/workers/api_tls/servers/<type>/<instance>` (все ключи под префиксом `/workers/api_tls/servers/`) | `key_pem` (остальные поля, включая `cert_pem` и `updated_unix`, сохраняются) |
+| `/workers/api_tls/servers/` (все ключи `/workers/api_tls/servers/<type>/<instance>`, включая `etcdnode/<name>`) | `key_pem` (остальные поля, включая `cert_pem`, `updated_unix`, `updated_by`, сохраняются) |
 | `/settings/s3worker/etcd-backup/**` | значение полностью маскируется элементом `{"key","error"}` с фиксированным текстом без секрета |
 
 Redaction выполняется по JSON-полям значения: ключ
@@ -97,7 +97,7 @@ Redaction выполняется по JSON-полям значения: ключ
 `version`), чтобы закрытый ключ не утёк; текст `error` фиксированный и
 значения не содержит. Это правило распространяется на префикс
 `/workers/api_tls/servers/` (все ключи
-`/workers/api_tls/servers/<type>/<instance>`) и
+`/workers/api_tls/servers/<type>/<instance>`, включая `etcdnode/<name>`) и
 `/settings/s3worker/etcd-backup/**`.
 Несекретные ключи возвращаются как есть (в том
 числе невалидный JSON — raw base64). Список разрешённых префиксов на

@@ -6,15 +6,16 @@
 [C](c-snapshot-export.md), [D](d-seed-lifecycle.md), [E](e-services.md),
 [G](g-etcd-auth.md), [H](h-node-stop.md), [I](i-worker-reconcile.md),
 [J](j-worker-coordination.md), [K](k-worker-server-cert.md),
-[L](l-dynamic-host-port.md).
+[L](l-etcdnode-server-cert.md) (сертификат узла `etcdnode`),
+[L](l-dynamic-host-port.md) (динамический host-порт).
 
 ## 1. Состояние managed-узла (`/etcd/nodes/<n>/state`)
 
 | Значение | Что означает | Кто пишет | Выходы |
 |---|---|---|---|
 | `NOT_INITIALIZED` | Лист узла создан по `<n>` до member-add и записано `/etcd/nodes/used/<name>`; узел ещё не заявлен членом | агент-лидер (подготовка add) | `PROVISIONING` — [A](a-membership.md) |
-| `PROVISIONING` | Член добавлен (learner) с новым member-ID, создан НОВЫЙ контейнер и НОВЫЕ тома, API отвечает; доставка пароля не подтверждена (200) или promote не прошёл | агент-лидер | `RUNNING` — promote + подтверждённый подъём [A](a-membership.md); `REMOVING` — откат [A](a-membership.md) A5 |
-| `RUNNING` | Член voting (promote выполнен), агент подтверждает auth etcd (`ETCD_AUTHENTICATED`) и пишет `/etcd/instances/<id>` после promote ([05-membership.md](../05-membership.md) §2); health-проба клиентской грани отвечает | агент-лидер | `UNREACHABLE` — молчание дольше `NodeDeadSec` или член unstarted [B](b-node-supervisor.md); `REMOVING` — вывод/полная замена [A](a-membership.md) A3/A4 |
+| `PROVISIONING` | Член добавлен (learner) с новым member-ID, создан НОВЫЙ контейнер и НОВЫЕ тома; до чтения постоянного серта из etcd агент не работает и никак не декларируется (доступен только `POST /api/etcd/password` на временном серте, [../01-agent.md](../01-agent.md) §4); доставка пароля не подтверждена (200), promote не прошёл или постоянный серт ещё не прочитан | агент-лидер | `RUNNING` — promote + полная готовность локального etcd + чтение постоянного серта и переключение на него + подтверждённый подъём [A](a-membership.md); `REMOVING` — откат [A](a-membership.md) A5 |
+| `RUNNING` | Член voting (promote выполнен), агент прочитал постоянный серт из локального etcd, переключился на него и забыл env-серт, подтверждает auth etcd (`ETCD_AUTHENTICATED`) и пишет `/etcd/instances/<id>` ([05-membership.md](../05-membership.md) §2, [../01-agent.md](../01-agent.md) §4); health-проба клиентской грани отвечает | агент-лидер | `UNREACHABLE` — молчание дольше `NodeDeadSec` или член unstarted [B](b-node-supervisor.md); `REMOVING` — вывод/полная замена [A](a-membership.md) A3/A4 |
 | `UNREACHABLE` | Узел молчит/unstarted дольше `NodeDeadSec`; деструктива нет | агент-лидер | `RUNNING` — возврат пробы [B](b-node-supervisor.md); `REMOVING` — полная замена [A](a-membership.md) A3 |
 | `REMOVING` | Tombstone старого/неудавшегося `<n>`: идёт вывод узла (перебор/полная замена) или откат добавления; все три ключа (`state`, `placed_on`, `used`) сохраняются до успешного нового члена | агент-лидер | `/etcd/nodes/<n>/{state,placed_on}` и `/etcd/nodes/used/<name>` удаляются при переборе (`keepTombstone:false`) сразу либо в A6 после успешного нового члена, если `<n>` нет в member list и нет активных/запущенных docker-объектов — [A](a-membership.md) A4/A6 |
 
@@ -165,6 +166,10 @@ Docker-политика перезапуска контейнеров EtcdNode �
 
 Полная таблица состояний ключа `/workers/api_tls/servers/<type>/<instance>`; все
 переходы и условия — [K](k-worker-server-cert.md) §2.
+Область ACTION таблицы K — типы с сертом на тип (сейчас `s3worker`): для
+`etcdnode` серт на тип не создаётся, `POST`/`GET .../workers/etcdnode/server-cert` → 404
+([../07-api.md](../07-api.md) §2); серты managed-узлов `etcdnode` выпускает
+процесс [L](l-etcdnode-server-cert.md).
 
 | Значение | Условие |
 |---|---|
@@ -175,9 +180,26 @@ Docker-политика перезапуска контейнеров EtcdNode �
 | `INVALID` | Битый PEM, истёк, неверный EKU, чужой CA или CN/SAN не покрывают DNS-имя контейнера; требуется перевыпуск с новым `updated_unix`, при выдаче воркеру — по `TxnCompare.ModRevisionEqual(key, read.ModRevision)` и обязательной валидации прочитанного из etcd серта (без валидного серта — 503) |
 | `ISSUED` | Воркер получил `cert_pem`, `key_pem`, `ca_pem` и `updated_unix` своего контейнера по `POST /api/s3worker/server-cert` с `instance`, серт прочитан из etcd и провалидирован; состояние etcd не меняется |
 
-## 14. Состояния фиксации динамического host-порта
+## 14. Состояния серта узла `etcdnode` (`/workers/api_tls/servers/etcdnode/<name>`)
 
-Полная таблица всех значений состояний процесса L; все переходы, условия и
+Полная таблица всех значений состояния серта managed-узла `etcdnode`; формат
+ключа и параметры выпуска — [../00-etcd-contract.md](../00-etcd-contract.md)
+§1–§2, все переходы, условия и действия — [L](l-etcdnode-server-cert.md) §2.
+
+| Значение | Условие |
+|---|---|
+| `ABSENT` | managed-узел запланирован/создаётся, ключа `/workers/api_tls/servers/etcdnode/<name>` нет; выпуск и запись ключа до создания контейнера |
+| `ISSUE_FAILED` | Нет или не парсится `client_ca_key_pem`, либо ошибка выпуска или записи; существующий ключ не меняется, создание контейнера не начинается, повтор на следующем тике |
+| `VALID` | Ключ парсится, не истёк, EKU `serverAuth`, подпись совпадает с `client_ca_pem`, SAN покрывает `<name>` + служебные имена по [../00-etcd-contract.md](../00-etcd-contract.md) §1; действий нет |
+| `REISSUE_PENDING` | Существующий ключ невалиден: битый PEM, истёк, неверный EKU, чужой CA или SAN не покрывает `<name>` + служебные имена; перевыпуск с новым `updated_unix`, `updated_by:"etcdnode"` |
+| `APPLIED` | Агент прочитал постоянный серт, переключился на него, начал работать/декларироваться и его `cert_thumbprint` в `/etcd/api/<id>` ([../00-etcd-contract.md](../00-etcd-contract.md) §1) совпадает с отпечатком ключа узла; действий нет |
+| `CERT_MISMATCH` | Отпечаток агента отсутствует или не совпадает с отпечатком ключа узла; узел становится кандидатом на ротацию, панель/алерты показывают «ошибка серта» |
+| `DELETED` | Ключи ноды удалены (перебор / A6 / `CleanupOrphanKeysAsync`), ключ `/workers/api_tls/servers/etcdnode/<name>` удаляется в той же точке; конечное состояние |
+
+## 15. Состояния фиксации динамического host-порта
+
+Полная таблица всех значений состояний процесса L (динамический host-порт,
+[l-dynamic-host-port.md](l-dynamic-host-port.md)); все переходы, условия и
 действия — [L](l-dynamic-host-port.md) §2.
 
 | Значение | Что означает |
@@ -188,7 +210,7 @@ Docker-политика перезапуска контейнеров EtcdNode �
 | `CAPTURED` | `NotExists`-запись завершилась успехом (`Succeeded == true` — вписано, либо `false` — ключ уже был); ключ существует, существующее значение не перезаписано; до подхвата ключа снапшотом `/settings/**` повтор идемпотентен |
 | `ETCD_WRITE_FAILED` | Отказ etcd при `NotExists`-записи ключа `ports/<i>/host`; ошибки и наблюдаемость — [L](l-dynamic-host-port.md) §5 |
 
-## 15. Действия фиксации динамического host-порта
+## 16. Действия фиксации динамического host-порта
 
 Полная таблица всех значений действий процесса L; условия выбора и переходы —
 [L](l-dynamic-host-port.md) §2–§3.

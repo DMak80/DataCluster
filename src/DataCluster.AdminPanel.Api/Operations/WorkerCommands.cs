@@ -3,6 +3,7 @@ using DataCluster.AdminPanel.Core;
 using DataCluster.AdminPanel.Etcd.Api;
 using DataCluster.AdminPanel.Etcd.Workers;
 using DataCluster.Shared.Core;
+using Microsoft.AspNetCore.Http;
 
 namespace DataCluster.AdminPanel.Api.Operations;
 
@@ -66,11 +67,21 @@ public sealed class WorkerCommands(
 
     /// <summary>POST /api/workers/{type}/server-cert → POST /api/admin-panel/workers/{type}/server-cert.</summary>
     public Task<Result<WorkerServerCertResponseDto>> PostServerCertAsync(string type, CancellationToken ct)
-        => CallAsync(async () => ToDto(await _channel1.PostServerCertAsync(type, ct)));
+    {
+        if (!WorkerTypes.ServerCertTypes.Contains(type))
+            return Task.FromResult(Result<WorkerServerCertResponseDto>.Failed(
+                new WorkerProblemDetails(StatusCodes.Status404NotFound, "")));
+        return CallAsync(async () => ToDto(await _channel1.PostServerCertAsync(type, ct)));
+    }
 
     /// <summary>GET /api/workers/{type}/server-cert → GET /api/admin-panel/workers/{type}/server-cert.</summary>
     public Task<Result<WorkerServerCertResponseDto>> GetServerCertAsync(string type, CancellationToken ct)
-        => CallAsync(async () => ToDto(await _channel1.GetServerCertAsync(type, ct)));
+    {
+        if (!WorkerTypes.ServerCertTypes.Contains(type))
+            return Task.FromResult(Result<WorkerServerCertResponseDto>.Failed(
+                new WorkerProblemDetails(StatusCodes.Status404NotFound, "")));
+        return CallAsync(async () => ToDto(await _channel1.GetServerCertAsync(type, ct)));
+    }
 
     /// <summary>Отбор только ACTIVE-адресов из ответа канала 1 для канала 2.</summary>
     public Task<Result<ActiveWorkerAddressesResponseDto>> GetActiveAddressesAsync(string type, CancellationToken ct)

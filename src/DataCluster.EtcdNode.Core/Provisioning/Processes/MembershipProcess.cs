@@ -1,8 +1,11 @@
+using System.Security.Cryptography;
 using System.Globalization;
+using System.Text.Json;
 using DataCluster.EtcdNode.Core.Membership;
 using DataCluster.EtcdNode.Core.Docker.Drivers;
 using DataCluster.EtcdNode.Core.Etcd;
 using DataCluster.EtcdNode.Core.Services;
+using DataCluster.EtcdNode.Core.Tls;
 using DataCluster.Shared.Core.Hosting;
 using DataCluster.Shared.Etcd.Client;
 
@@ -30,7 +33,7 @@ public sealed class MembershipProcess(
 {
     private const string Op = "membership";
 
-    /// <summary>Последняя успешная структурная операция тика ("add"/"remove"/"promote")
+    /// <summary>Последняя успешная структурная операция тика ("add"/"remove"/"promote"/"replace")
     /// для общего бюджета имплементера etcdnode (план stage-3 Task 5, Task 6).</summary>
     public string? LastStructuralOp { get; private set; }
 
@@ -72,8 +75,19 @@ public sealed class MembershipProcess(
         var inProgress = managed.FirstOrDefault(m =>
             nodes.FirstOrDefault(n => n.NodeId == m.NodeId) is { State: not null } node
             && node.State == ManagedNodeStates.Provisioning);
-        if (inProgress is { } resuming)
-            return await ResumeAsync(resuming, ct);
+
+        // Приоритет (1): начатая замена непрерываема — tombstone REMOVING или
+        // PROVISIONING по факту ключей. Выполняем ТОЛЬКО ветку продолжения,
+        // не вызывая A3/A4 поверх незавершённой замены
+        // (arch/etcdnode/08-operability.md §1, processes/a-membership.md A2/A5/A6).
+        if (MembershipDecisions.HasInProgressReplacement(nodes, used))
+        {
+            if (inProgress is { } resuming)
+                return await ResumeAsync(resuming, ct);
+            if (managed.Count < config.Nodes)
+                return await AddAsync(members.Value, used, nodes, ct);
+            return await CleanupOrphanKeysAsync(nodes, ct);
+        }
 
         // Полная замена: DetectDeadReplacement требует известного лидера,
         // не-лидера и успешной инспекции docker; положительно остановленный/отсутствующий
@@ -209,18 +223,37 @@ public sealed class MembershipProcess(
         if (!provisioningPut.IsSuccess)
             return Result.Failed(provisioningPut.Error!);
 
-        // Перевыпуск серверного серта API с покрытием ожидаемого <name> ДО
-        // создания контейнера (f-api-tls.md §3); обновлённый материал уходит
-        // в env managed-узла через options.ApiTlsMaterial.
+        // Выпуск постоянного серта managed-узла ДО создания контейнера
+        // (l-etcdnode-server-cert.md §3, a-membership.md A5); при ISSUE_FAILED
+        // контейнер не создаётся, повтор на следующем тике. Постоянный серт узла
+        // НЕ передаётся в env: агент читает его из локального etcd по ключу
+        // /workers/api_tls/servers/etcdnode/<name> с fail-fast без фоллбэка.
         if (apiTls is not null)
         {
-            var freshServer = await apiTls.EnsureServerCertCoversAsync(nodeName, ct);
-            if (!freshServer.IsSuccess)
-                return Result.Failed(freshServer.Error!);
-            var freshMaterial = new ApiTlsMaterial(
-                freshServer.Value.CertPem, freshServer.Value.KeyPem, freshServer.Value.ClientCaPem,
+            var nodeCert = await apiTls.IssueNodeServerCertAsync(nodeName, ct);
+            if (!nodeCert.IsSuccess)
+                return Result.Failed(nodeCert.Error!);
+
+            // Fail-closed чтение /workers/api_tls/etcdnode: без client_ca_pem
+            // managed-узел не стартует. В существующие env
+            // ETCDNODE_API_TLS_{CERT,KEY,CLIENT_CA} передаётся ТОЛЬКО временный
+            // серт на <name> (5 минут, общий корневой CA, без записи в etcd)
+            // исключительно для POST /api/etcd/password (01-agent.md §3–§4).
+            var commonRead = await GetFailoverAsync(EtcdDomainKeys.CertKey, ct);
+            if (!commonRead.IsSuccess)
+                return Result.Failed(commonRead.Error!);
+            var common = commonRead.Value is { } certKv
+                ? ApiTlsJson.ParseServer(certKv.Value)
+                : null;
+            if (common is null || string.IsNullOrWhiteSpace(common.ClientCaPem))
+                return Result.Failed(new ApplicationException(
+                    "client_ca_pem is missing or invalid in /workers/api_tls/etcdnode — fail-closed"));
+            var tempCert = await apiTls.IssueTempNodeServerCertAsync(nodeName, ct);
+            if (!tempCert.IsSuccess)
+                return Result.Failed(tempCert.Error!);
+            options.ApiTlsMaterial = new ApiTlsMaterial(
+                tempCert.Value.CertPem, tempCert.Value.KeyPem, common.ClientCaPem,
                 options.ApiTlsMaterial?.ClientCertPem, options.ApiTlsMaterial?.ClientKeyPem);
-            options.ApiTlsMaterial = freshMaterial;
         }
 
         // Контейнер (сеть контура, флаги EtcdNodeSpecBuilder, адресация —
@@ -267,9 +300,11 @@ public sealed class MembershipProcess(
         var promoted = await PromoteAsync(new ManagedMember(nodeName, nodeId, 0, addedMember), ct);
         if (!promoted.IsSuccess)
             return promoted; // transient: promote-ретраи тиками (PROVISIONING)
-
-        await journal.WriteAsync(Op, "done", claims.InstanceId, null, ct);
-        LastStructuralOp = "add";
+        // Фаза done пишется в TryCompletePromotionAsync только после
+        // канонического RUNNING (a-membership.md:144–146); до активации серта
+        // агентом операция add ещё не завершена.
+        if (promoted.Value)
+            LastStructuralOp = "add";
         return Result.Success();
     }
 
@@ -292,6 +327,18 @@ public sealed class MembershipProcess(
             if (leader is null || member.Member.Id == leader)
                 return Result.Failed(new ApplicationException(
                     $"{member.Name}: cannot replace etcd leader or with undefined leader"));
+            // Бюджет NodeBootSec — только для promoted-узла, ожидающего
+            // активации постоянного серта (a-membership.md A2, ../01-agent.md §4);
+            // learner/ISSUE_FAILED заменяется немедленно следующим тиком
+            // (a-membership.md:114–117).
+            if (!member.Member.IsLearner)
+            {
+                var booting = await WithinNodeBootBudgetAsync(ct);
+                if (!booting.IsSuccess)
+                    return Result.Failed(booting.Error!);
+                if (booting.Value)
+                    return Result.Success();
+            }
             return await RemoveAsync(member.Name, member.NodeId, member.Member.Id, "replacing",
                 removeVolume: true, keepTombstone: true, ct);
         }
@@ -312,50 +359,153 @@ public sealed class MembershipProcess(
     // 408/429/5xx) — сохранить member/контейнер/тома, PROVISIONING, ретрай
     // следующим тиком; подтверждённое исчезновение члена (fresh is null) или
     // постоянный отказ etcd — откат RemoveAsync с tombstone REMOVING.
-    private async Task<Result> PromoteAsync(ManagedMember member, CancellationToken ct)
+    // Result<bool>.Value — выполнено ли каноническое условие RUNNING (фаза done).
+    private async Task<Result<bool>> PromoteAsync(ManagedMember member, CancellationToken ct)
     {
         // Факт по свежему составу: promote уже-voting члена etcd 3.5 отвергает
         // перманентно («can only promote a learner») — сверка ДО вызова
         // закрывает краш-окно (идемпотентность по факту).
         var members = await MemberListFailoverAsync(ct);
         if (!members.IsSuccess)
-            return await RollbackOrTransientAsync(members.Error!, ct);
+            return Result<bool>.Failed(members.Error!);
         var fresh = members.Value.FirstOrDefault(m => m.Id == member.Member.Id);
         if (fresh is null)
             return await RollbackAsync(ct);
         if (!fresh.IsLearner)
         {
-            var caughtUp = await PutFailoverAsync(
-                EtcdDomainKeys.StateKey(member.NodeId), $"\"{ManagedNodeStates.Running}\"", ct);
-            if (!caughtUp.IsSuccess)
-                return Result.Failed(caughtUp.Error!);
-            await journal.WriteAsync(Op, "done", claims.InstanceId, null, ct);
-            LastStructuralOp = "promote";
-            return Result.Success();
+            return await TryCompletePromotionAsync(member, ct);
         }
 
         await journal.WriteAsync(Op, "promoting", claims.InstanceId, null, ct);
         var promoted = await MemberPromoteAsync(member.Member.Id, ct);
         if (!promoted.IsSuccess)
             return await RollbackOrTransientAsync(promoted.Error!, ct);
-        var put = await PutFailoverAsync(
-            EtcdDomainKeys.StateKey(member.NodeId), $"\"{ManagedNodeStates.Running}\"", ct);
-        if (!put.IsSuccess)
-            return Result.Failed(put.Error!); // transient: resume-ветка следующего тика допишет RUNNING
         LastStructuralOp = "promote";
-        return Result.Success();
+        return await TryCompletePromotionAsync(member, ct);
 
-        Task<Result> RollbackAsync(CancellationToken token)
-            => RemoveAsync(member.Name, member.NodeId, member.Member.Id, "removing",
-                removeVolume: true, keepTombstone: true, token);
+        async Task<Result<bool>> RollbackAsync(CancellationToken token)
+            => AsCompleted(await RemoveAsync(member.Name, member.NodeId, member.Member.Id, "removing",
+                removeVolume: true, keepTombstone: true, token));
 
         // Transient-ошибка promote/опроса состава сохраняет learner и контейнер;
         // постоянный отказ etcd — терминальное условие отката (§2).
-        Task<Result> RollbackOrTransientAsync(Exception error, CancellationToken token)
+        async Task<Result<bool>> RollbackOrTransientAsync(Exception error, CancellationToken token)
             => IsTransientMemberError(error)
-                ? Task.FromResult(Result.Failed(error))
-                : RemoveAsync(member.Name, member.NodeId, member.Member.Id, "removing",
-                    removeVolume: true, keepTombstone: true, token);
+                ? Result<bool>.Failed(error)
+                : AsCompleted(await RemoveAsync(member.Name, member.NodeId, member.Member.Id, "removing",
+                    removeVolume: true, keepTombstone: true, token));
+
+        static Result<bool> AsCompleted(Result removed)
+            => removed.IsSuccess ? Result<bool>.Success(false) : Result<bool>.Failed(removed.Error!);
+    }
+
+    // Каноническое условие RUNNING (arch/etcdnode/processes/a-membership.md:144–146,
+    // ../01-agent.md §4, processes/l-etcdnode-server-cert.md §2 APPLIED):
+    // voting-член + /etcd/instances/<name> (агент подтвердил креды и переключился
+    // на постоянный серт) + /etcd/api/<name> с cert_thumbprint == отпечатку
+    // /workers/api_tls/servers/etcdnode/<name>. До этого узел остаётся
+    // PROVISIONING, повторная проверка — следующим тиком ResumeAsync.
+    private async Task<Result<bool>> TryCompletePromotionAsync(ManagedMember member, CancellationToken ct)
+    {
+        var members = await MemberListFailoverAsync(ct);
+        if (!members.IsSuccess)
+            return Result<bool>.Failed(members.Error!);
+        var fresh = members.Value.FirstOrDefault(m => m.Id == member.Member.Id);
+        if (fresh is null || fresh.IsLearner)
+            return Result<bool>.Failed(new ApplicationException(
+                $"{member.Name}: promoted member is missing or still a learner"));
+
+        var instances = await GetFailoverAsync(EtcdDomainKeys.InstancesPrefix + member.Name, ct);
+        if (!instances.IsSuccess)
+            return Result<bool>.Failed(instances.Error!);
+        if (instances.Value is null)
+            return Result<bool>.Success(false);
+
+        var certRead = await GetFailoverAsync(EtcdDomainKeys.NodeServerCertKey(member.Name), ct);
+        if (!certRead.IsSuccess)
+            return Result<bool>.Failed(certRead.Error!);
+        var cert = certRead.Value is { } certKv ? ApiTlsJson.ParseWorkerServer(certKv.Value) : null;
+        if (cert is null)
+            return Result<bool>.Success(false);
+        string certThumb;
+        try
+        {
+            certThumb = ApiTlsValidator.Thumbprint(cert.CertPem);
+        }
+        catch (CryptographicException)
+        {
+            return Result<bool>.Success(false);
+        }
+
+        var apiRead = await GetFailoverAsync(EtcdDomainKeys.ApiPrefix + member.Name, ct);
+        if (!apiRead.IsSuccess)
+            return Result<bool>.Failed(apiRead.Error!);
+        if (!DiscoveryThumbMatches(apiRead.Value?.Value, certThumb))
+            return Result<bool>.Success(false);
+
+        var put = await PutFailoverAsync(
+            EtcdDomainKeys.StateKey(member.NodeId), $"\"{ManagedNodeStates.Running}\"", ct);
+        if (!put.IsSuccess)
+            return Result<bool>.Failed(put.Error!);
+        await journal.WriteAsync(Op, "done", claims.InstanceId, null, ct);
+        LastStructuralOp = "promote";
+        return Result<bool>.Success(true);
+    }
+
+    private static bool DiscoveryThumbMatches(string? apiJson, string certThumb)
+    {
+        if (string.IsNullOrEmpty(apiJson))
+            return false;
+        try
+        {
+            using var doc = JsonDocument.Parse(apiJson);
+            if (doc.RootElement.ValueKind != JsonValueKind.Object
+                || !doc.RootElement.TryGetProperty("cert_thumbprint", out var prop)
+                || prop.ValueKind != JsonValueKind.String)
+                return false;
+            var discovered = prop.GetString();
+            return !string.IsNullOrEmpty(discovered)
+                && string.Equals(discovered, certThumb, StringComparison.Ordinal);
+        }
+        catch (JsonException)
+        {
+            return false;
+        }
+    }
+
+    // Окно загрузки берётся только из факта этого promote (op="membership",
+    // phase="promoting" в существующем /etcd/work) и существующего бюджета
+    // NodeBootSec: посторонние записи общего журнала не сбрасывают отсчёт.
+    private async Task<Result<bool>> WithinNodeBootBudgetAsync(CancellationToken ct)
+    {
+        var journalRead = await GetFailoverAsync(EtcdWorkJournal.Key, ct);
+        if (!journalRead.IsSuccess)
+            return Result<bool>.Failed(journalRead.Error!);
+        if (journalRead.Value is not { } kv)
+            return Result<bool>.Success(false);
+        try
+        {
+            using var doc = JsonDocument.Parse(kv.Value);
+            if (doc.RootElement.ValueKind == JsonValueKind.Object
+                && doc.RootElement.TryGetProperty("op", out var op)
+                && op.ValueKind == JsonValueKind.String
+                && string.Equals(op.GetString(), Op, StringComparison.Ordinal)
+                && doc.RootElement.TryGetProperty("phase", out var phase)
+                && phase.ValueKind == JsonValueKind.String
+                && string.Equals(phase.GetString(), "promoting", StringComparison.Ordinal)
+                && doc.RootElement.TryGetProperty("updated_unix", out var updated)
+                && updated.ValueKind == JsonValueKind.Number
+                && updated.TryGetInt64(out var unix))
+            {
+                return Result<bool>.Success(
+                    DateTimeOffset.UtcNow.ToUnixTimeSeconds() - unix < Math.Max(1, options.NodeBootSec));
+            }
+        }
+        catch (JsonException)
+        {
+            // Нет факта promoting-фазы — A2 разрешает замену.
+        }
+        return Result<bool>.Success(false);
     }
 
     // Вывод члена + снос контейнера/атрибутированных томов + состояние ключей
@@ -401,7 +551,9 @@ public sealed class MembershipProcess(
                     return Result.Failed(fresh.Error!);
                 usedForCleanup = fresh.Value;
             }
-            await CleanupKeysAsync(nodeId, usedForCleanup, ct);
+            var cleaned = await CleanupKeysAsync(nodeId, usedForCleanup, ct);
+            if (!cleaned.IsSuccess)
+                return cleaned;
         }
 
         await journal.WriteAsync(Op, "done", claims.InstanceId, null, ct);
@@ -426,11 +578,12 @@ public sealed class MembershipProcess(
            || http.Body.Contains("not-in-sync", StringComparison.OrdinalIgnoreCase)
            || http.Body.Contains("in sync with leader", StringComparison.OrdinalIgnoreCase);
 
-    // Reconcile-чистка (takeover-доводка): /etcd/nodes/<n>/{state,placed_on} и
-    // /etcd/nodes/used/<name> (имя из used по <n>), у которых НЕТ члена в составе
-    // и НЕТ активного/запущенного docker-объекта (ListRunningNodeIdsAsync) —
-    // чистятся (краш-окно вывода не оставляет вечных ключей). Состав и активные
-    // объекты — свежие, НА МОМЕНТ решения (A6).
+    // Reconcile-чистка (takeover-доводка): /etcd/nodes/<n>/{state,placed_on},
+    // /etcd/nodes/used/<name> (имя из used по <n>) и серт узла, у которых НЕТ
+    // члена в составе и НЕТ активного/запущенного docker-объекта
+    // (ListRunningNodeIdsAsync) — чистятся (краш-окно вывода не оставляет вечных
+    // ключей); дополнительно удаляются осиротевшие серты СВОЕГО installation ID
+    // без записи used. Состав и активные объекты — свежие, НА МОМЕНТ решения (A6).
     private async Task<Result> CleanupOrphanKeysAsync(
         IReadOnlyList<EtcdNodesParser.ManagedNodeState> nodes, CancellationToken ct)
     {
@@ -446,7 +599,11 @@ public sealed class MembershipProcess(
         if (!range.IsSuccess)
             return Result.Failed(range.Error!);
         var used = EtcdNodesParser.ParseUsed(range.Value);
-        if (nodes.Count == 0 && used.Count == 0)
+
+        var certs = await RangeFailoverAsync(EtcdDomainKeys.EtcdNodeServerCertsPrefix, ct);
+        if (!certs.IsSuccess)
+            return Result.Failed(certs.Error!);
+        if (nodes.Count == 0 && used.Count == 0 && certs.Value.Count == 0)
             return Result.Success();
 
         var members = await MemberListFailoverAsync(ct);
@@ -454,6 +611,10 @@ public sealed class MembershipProcess(
             return Result.Failed(members.Error!);
         var (fresh, _) = EtcdContourMembers.Build(members.Value, used, options.InstallationId);
         var memberNodeIds = fresh.Select(m => m.NodeId).ToHashSet(StringComparer.Ordinal);
+        var memberNames = members.Value
+            .Where(m => m.Name is { Length: > 0 })
+            .Select(m => m.Name!)
+            .ToHashSet(StringComparer.Ordinal);
 
         // Защищают ТОЛЬКО активные/запущенные объекты СВОЕГО installation ID
         // (Plain: running-контейнеры; Swarm: сервисы с running-таском);
@@ -472,7 +633,28 @@ public sealed class MembershipProcess(
         foreach (var nodeId in candidates)
         {
             await journal.WriteAsync(Op, "cleanup-orphans", claims.InstanceId, null, ct);
-            await CleanupKeysAsync(nodeId, used, ct);
+            var cleaned = await CleanupKeysAsync(nodeId, used, ct);
+            if (!cleaned.IsSuccess)
+                return cleaned;
+        }
+
+        // Окно краша/утраченного used: серт своего installation ID без записи
+        // used, без активного члена и без запущенного docker-объекта — сирота,
+        // удаляется в той же фазе cleanup-orphans (00 §2, A6, l §4, spec §2.5).
+        var usedNames = used.Select(u => u.Name).ToHashSet(StringComparer.Ordinal);
+        foreach (var kv in certs.Value)
+        {
+            var name = kv.Key[EtcdDomainKeys.EtcdNodeServerCertsPrefix.Length..];
+            if (!EtcdNodeName.TryParse(name, out var parts)
+                || parts.InstallationId != options.InstallationId.Value
+                || usedNames.Contains(name)
+                || memberNames.Contains(name)
+                || runningNodeIds.Contains(parts.NodeId.ToString("x16", CultureInfo.InvariantCulture)))
+                continue;
+            await journal.WriteAsync(Op, "cleanup-orphans", claims.InstanceId, null, ct);
+            var deleted = await DeleteFailoverAsync(kv.Key, ct);
+            if (!deleted.IsSuccess)
+                return Result.Failed(deleted.Error!);
         }
 
         return Result.Success();
@@ -492,13 +674,32 @@ public sealed class MembershipProcess(
             : Result<IReadOnlyList<EtcdNodesParser.UsedName>>.Failed(range.Error!);
     }
 
-    private async Task CleanupKeysAsync(
+    private async Task<Result> CleanupKeysAsync(
         string nodeId, IReadOnlyList<EtcdNodesParser.UsedName> used, CancellationToken ct)
     {
-        await DeleteFailoverAsync(EtcdDomainKeys.StateKey(nodeId), ct);
-        await DeleteFailoverAsync(EtcdDomainKeys.PlacedOnKey(nodeId), ct);
+        // Серверный серт узла удаляется ПЕРЕД ключами ноды в той же точке
+        // (00-etcd-contract.md §2, a-membership.md A4/A6, spec.md §2.5);
+        // при tombstone REMOVING CleanupKeysAsync не вызывается. Отказ удаления
+        // серта не даёт удалить ключи ноды — следующий тик повторит чистку целиком.
         foreach (var entry in used.Where(u => u.NodeId == nodeId))
-            await DeleteFailoverAsync(EtcdDomainKeys.UsedNameKey(entry.Name), ct);
+        {
+            var cert = await DeleteFailoverAsync(EtcdDomainKeys.NodeServerCertKey(entry.Name), ct);
+            if (!cert.IsSuccess)
+                return Result.Failed(cert.Error!);
+        }
+        var state = await DeleteFailoverAsync(EtcdDomainKeys.StateKey(nodeId), ct);
+        if (!state.IsSuccess)
+            return Result.Failed(state.Error!);
+        var placed = await DeleteFailoverAsync(EtcdDomainKeys.PlacedOnKey(nodeId), ct);
+        if (!placed.IsSuccess)
+            return Result.Failed(placed.Error!);
+        foreach (var entry in used.Where(u => u.NodeId == nodeId))
+        {
+            var usedKey = await DeleteFailoverAsync(EtcdDomainKeys.UsedNameKey(entry.Name), ct);
+            if (!usedKey.IsSuccess)
+                return Result.Failed(usedKey.Error!);
+        }
+        return Result.Success();
     }
 
     private async Task<Result<EtcdStatusPayload>> StatusFailoverAsync(CancellationToken ct)
@@ -644,6 +845,63 @@ public sealed class MembershipProcess(
 
         return Result.Failed(
             last.Error ?? new EtcdUnreachableException("etcd endpoints are not set"));
+    }
+
+    /// <summary>Есть ли начатая замена по свежему failover-ранжу /etcd/nodes/:
+    /// tombstone REMOVING или PROVISIONING, включая записи used с NodeId
+    /// такого узла (arch/etcdnode/08-operability.md §1, A2/A5/A6).</summary>
+    public async Task<Result<bool>> HasActiveReplacementAsync(CancellationToken ct)
+    {
+        var range = await RangeFailoverAsync(EtcdDomainKeys.NodesPrefix, ct);
+        if (!range.IsSuccess)
+            return Result<bool>.Failed(range.Error!);
+        return Result<bool>.Success(MembershipDecisions.HasInProgressReplacement(
+            EtcdNodesParser.Parse(range.Value),
+            EtcdNodesParser.ParseUsed(range.Value)));
+    }
+
+    /// <summary>Точка входа полной замены выбранного managed-члена для ротации
+    /// сертов (план этапа 2 Задача 3, spec.md §4.2): по свежим фактам
+    /// used/member list/state, не лидер и без уже активной замены.
+    /// Переиспользует RemoveAsync(..., "replacing", removeVolume:true,
+    /// keepTombstone:true) — нового типа мутации нет.</summary>
+    public async Task<Result> ReplaceNamedAsync(string nodeName, CancellationToken ct)
+    {
+        LastStructuralOp = null;
+        var status = await StatusFailoverAsync(ct);
+        if (!status.IsSuccess)
+            return Result.Failed(status.Error!);
+        if (status.Value.LeaderMemberId is not { } leaderId)
+            return Result.Failed(new ApplicationException("etcd leader is not known"));
+
+        var members = await MemberListFailoverAsync(ct);
+        if (!members.IsSuccess)
+            return Result.Failed(members.Error!);
+        var nodesRange = await RangeFailoverAsync(EtcdDomainKeys.NodesPrefix, ct);
+        if (!nodesRange.IsSuccess)
+            return Result.Failed(nodesRange.Error!);
+        var nodes = EtcdNodesParser.Parse(nodesRange.Value);
+        var used = EtcdNodesParser.ParseUsed(nodesRange.Value);
+
+        var usedEntry = used.FirstOrDefault(u => string.Equals(u.Name, nodeName, StringComparison.Ordinal));
+        if (usedEntry is null)
+            return Result.Failed(new ApplicationException($"node {nodeName} is not in /etcd/nodes/used/"));
+        var member = members.Value.FirstOrDefault(m => string.Equals(m.Name, nodeName, StringComparison.Ordinal));
+        if (member is null)
+            return Result.Failed(new ApplicationException($"member {nodeName} is not in member list"));
+        if (member.Id == leaderId)
+            return Result.Failed(new ApplicationException($"etcd leader {nodeName} cannot be replaced"));
+        if (nodes.FirstOrDefault(n => n.NodeId == usedEntry.NodeId)?.State != ManagedNodeStates.Running)
+            return Result.Failed(new ApplicationException($"node {nodeName} is not RUNNING"));
+        if (MembershipDecisions.HasInProgressReplacement(nodes, used))
+            return Result.Failed(new ApplicationException("replacement is already in progress"));
+
+        var removed = await RemoveAsync(nodeName, usedEntry.NodeId, member.Id, "replacing",
+            removeVolume: true, keepTombstone: true, ct);
+        if (!removed.IsSuccess)
+            return removed;
+        LastStructuralOp = "replace";
+        return Result.Success();
     }
 
     /// <summary>Ровно одно добавление managed-члена по свежим фактам для

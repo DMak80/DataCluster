@@ -4,7 +4,7 @@ namespace DataCluster.AdminPanel.Etcd.Parsing;
 
 /// <summary>
 /// Парсер домена /etcd/: config → декларация; /etcd/nodes/&lt;n&gt;/{state,placed_on}
-/// (16 строчных hex) → managed-узлы; /etcd/nodes/used/&lt;name&gt; игнорируется.
+/// (16 строчных hex) → managed-узлы; /etcd/nodes/used/&lt;name&gt; → реестр managed-имён.
 /// Битые значения — parseError-записи, тик не падает.
 /// </summary>
 public static class EtcdDomainParser
@@ -44,12 +44,20 @@ public static class EtcdDomainParser
         }
 
         var nodes = new Dictionary<string, ManagedNodeView>(StringComparer.Ordinal);
+        var usedNames = new HashSet<string>(StringComparer.Ordinal);
         foreach (var kv in nodeKvs)
         {
             var segments = kv.Key.Split('/');
             if (segments.Length != 5 || segments[1] != "etcd" || segments[2] != "nodes")
                 continue;
-            // <n> — ровно 16 строчных hex; segments[3]="used" не проходит проверку.
+            // Реестр managed-имён /etcd/nodes/used/<name>: добавляем до проверки 16-hex nodeId.
+            if (segments[3] == "used")
+            {
+                if (!string.IsNullOrEmpty(segments[4]))
+                    usedNames.Add(segments[4]);
+                continue;
+            }
+            // <n> — ровно 16 строчных hex.
             var nodeId = segments[3];
             if (nodeId.Length != 16 || !nodeId.All(c => c is (>= '0' and <= '9') or (>= 'a' and <= 'f')))
                 continue;
@@ -68,6 +76,6 @@ public static class EtcdDomainParser
         }
 
         return (new EtcdDomainInfo(declared, created,
-            nodes.Values.OrderBy(n => n.NodeId, StringComparer.Ordinal).ToList()), errors);
+            nodes.Values.OrderBy(n => n.NodeId, StringComparer.Ordinal).ToList(), UsedNames: usedNames), errors);
     }
 }

@@ -22,6 +22,9 @@ public sealed class StartupOrchestrator
     private readonly Func<DockerSettings, IStartupDocker> _dockerFactory;
     private readonly TimeProvider _timeProvider;
     private readonly Func<TlsPackage, BootstrapTlsPackage, IBootstrapPasswordClient> _bootstrapClients;
+    // Точка подмены TLS-материала для юнит-тестов: в продакшн-рантайме null
+    // и материалы создаются штатным генератором на каждый старт (arch/startup-panel/04-tls-zip.md §1).
+    private readonly Func<string, string, (TlsPackage Tls, BootstrapTlsPackage Bootstrap)>? _tlsAssetsFactory;
     private int _running;
     private string _currentStep = StepIds.DockerCheck;
     private string _network = "";
@@ -37,7 +40,8 @@ public sealed class StartupOrchestrator
         StartupRunState state,
         Func<DockerSettings, IStartupDocker>? dockerFactory = null,
         TimeProvider? timeProvider = null,
-        Func<TlsPackage, BootstrapTlsPackage, IBootstrapPasswordClient>? bootstrapClientFactory = null)
+        Func<TlsPackage, BootstrapTlsPackage, IBootstrapPasswordClient>? bootstrapClientFactory = null,
+        Func<string, string, (TlsPackage Tls, BootstrapTlsPackage Bootstrap)>? tlsAssetsFactory = null)
     {
         _store = store;
         _state = state;
@@ -45,6 +49,7 @@ public sealed class StartupOrchestrator
         _timeProvider = timeProvider ?? TimeProvider.System;
         _bootstrapClients = bootstrapClientFactory
             ?? ((tls, bootstrap) => new EtcdBootstrapClient(tls, bootstrap));
+        _tlsAssetsFactory = tlsAssetsFactory;
     }
 
     /// <summary>Идёт ли сейчас прогон (второй старт — конфликт 409).</summary>
@@ -302,6 +307,19 @@ public sealed class StartupOrchestrator
         if (string.IsNullOrEmpty(parameters.EtcdPassword))
             throw new ApplicationException("пароль etcd обязателен");
 
+        var host = await DockerHostResolver.ResolveAsync(docker, parameters.Docker, CancellationToken.None);
+        var (runtimeTls, bootstrap) = _tlsAssetsFactory is not null
+            ? _tlsAssetsFactory(host, parameters.Network)
+            : CreateTlsAssets(parameters, host);
+        _store.SetTls(runtimeTls);
+        _store.SetBootstrap(bootstrap);
+        _seedEnv = SeedSpecBuilder.BuildEnv(parameters, runtimeTls, bootstrap);
+        _state.MarkOk(step, $"TLS: {parameters.TlsMode}, N={parameters.NodeCount}");
+    }
+
+    private (TlsPackage Tls, BootstrapTlsPackage Bootstrap) CreateTlsAssets(
+        StartupParameters parameters, string host)
+    {
         var tls = parameters.TlsMode == StartupTlsMode.Import
             ? _store.Tls
             : TlsGenerator.Generate();
@@ -309,14 +327,9 @@ public sealed class StartupOrchestrator
             throw new ApplicationException(
                 "режим TLS Import, но пакет не импортирован — загрузите ZIP");
 
-        var host = await DockerHostResolver.ResolveAsync(docker, parameters.Docker, CancellationToken.None);
         var runtimeTls = TlsGenerator.WithPanelCertificate(tls, host, parameters.Network);
         runtimeTls = TlsGenerator.WithInternalClient(runtimeTls);
-        var bootstrap = TlsGenerator.GenerateBootstrap();
-        _store.SetTls(runtimeTls);
-        _store.SetBootstrap(bootstrap);
-        _seedEnv = SeedSpecBuilder.BuildEnv(parameters, runtimeTls, bootstrap);
-        _state.MarkOk(step, $"TLS: {parameters.TlsMode}, N={parameters.NodeCount}");
+        return (runtimeTls, TlsGenerator.GenerateBootstrap());
     }
 
     private async Task SeedCreateAsync(IStartupDocker docker, StartupParameters parameters)
@@ -424,7 +437,7 @@ public sealed class StartupOrchestrator
             if (_timeProvider.GetUtcNow() >= deadline)
                 throw new ApplicationException(
                     $"seed не принял пароль etcd за {StartupDefaults.ThresholdsNodeBootSec} с: {lastError}");
-            await Task.Delay(poll, CancellationToken.None);
+            await Task.Delay(poll, _timeProvider, CancellationToken.None);
         }
     }
 
@@ -643,7 +656,7 @@ public sealed class StartupOrchestrator
                 return true;
             if (_timeProvider.GetUtcNow() >= deadline)
                 return false;
-            await Task.Delay(poll, ct);
+            await Task.Delay(poll, _timeProvider, ct);
         }
     }
 }

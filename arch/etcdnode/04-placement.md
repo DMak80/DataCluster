@@ -144,7 +144,9 @@ move-leader, порядок endpoint-декларации) — минималь�
   полной конфигурацией; отдельного контейнера-воркера с docker-доступом нет.
 - Каждый агент поднимает API `:8080` (mTLS), пишет свой lease-ключ дискавери
   `/etcd/api/<id>` и ключ живости `/etcd/instances/<id>`
-  ([07-api.md](07-api.md) §3); координация — lease-клеймы, лидер один
+  ([07-api.md](07-api.md) §3; для managed — только после чтения постоянного
+  серта и переключения на него, [01-agent.md](01-agent.md) §4); координация —
+  lease-клеймы, лидер один
   (`/etcd/leader`, [08-operability.md](08-operability.md) §1).
 - Вызовы соседних агентов — по `/api/etcd/*` с внутренним сертом
   `clients/etcdnode` ([09-api-sections.md](09-api-sections.md) §3).
