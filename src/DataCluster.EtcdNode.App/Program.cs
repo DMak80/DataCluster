@@ -416,6 +416,17 @@ builder.Services.AddSingleton(sp => new MembershipProcess(
     sp.GetRequiredService<IEtcdNodePasswordDelivery>(),
     sp.GetRequiredService<ILoopProgress>(),
     sp.GetRequiredService<ApiTlsProcess>()));
+// Процесс L (ротация сертов managed-узлов etcdnode) — фаза cert-rotation после
+// операций состава/надзора и выравнивания I, тот же WorkerReconcileBudget.
+builder.Services.AddSingleton(sp => new NodeCertRotationProcess(
+    sp.GetRequiredService<IEtcdGateway>(), localEndpoints,
+    sp.GetRequiredService<EtcdProvisioningOptions>(),
+    sp.GetRequiredService<IEtcdNodeDriver>(),
+    sp.GetRequiredService<EtcdNodeNeighborClient>(),
+    sp.GetRequiredService<MembershipProcess>(),
+    sp.GetRequiredService<EtcdWorkJournal>(),
+    sp.GetRequiredService<WorkerReconcileBudget>(),
+    sp.GetRequiredService<ILoggerFactory>().CreateLogger<NodeCertRotationProcess>()));
 builder.Services.AddSingleton(sp => new NodeSupervisor(
     sp.GetRequiredService<IEtcdGateway>(), localEndpoints,
     sp.GetRequiredService<EtcdWorkJournal>(), sp.GetRequiredService<IEtcdNodeDriver>(),

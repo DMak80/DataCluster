@@ -38,7 +38,8 @@ public class MembershipProcessSingleActionTests
         gateway.MemberAddCalls.Should().HaveCount(1);
         gateway.MemberAddCalls[0].Endpoint.Should().Be(LeaderUrl);
         gateway.MemberPromoteCalls.Should().HaveCount(1);
-        membership.LastStructuralOp.Should().Be("add");
+        membership.LastStructuralOp.Should().Be("promote",
+            "promote выполнен, но канонический RUNNING (a-membership.md:144–146) ещё не достигнут");
 
         // Состав сошёлся (4 managed при config.Nodes=4): повтор без изменений.
         SingleActionRig.SeedRunningManaged(gateway, 4, 100);
@@ -104,6 +105,7 @@ internal sealed class SingleActionEtcdGateway : IEtcdGateway
     public List<(string Endpoint, ulong MemberId)> MemberRemoveCalls { get; } = [];
     public List<(string Endpoint, string Key, bool Prefix)> DeleteCalls { get; } = [];
     public HashSet<string> GetFailedKeys { get; } = [];
+    public HashSet<string> DeleteFailedKeys { get; } = [];
 
     public SingleActionEtcdGateway()
     {
@@ -132,6 +134,8 @@ internal sealed class SingleActionEtcdGateway : IEtcdGateway
     public Task<Result> DeleteAsync(string endpoint, string keyOrPrefix, bool prefix, CancellationToken ct)
     {
         DeleteCalls.Add((endpoint, keyOrPrefix, prefix));
+        if (DeleteFailedKeys.Contains(keyOrPrefix))
+            return Task.FromResult(Result.Failed(new IOException("etcd delete unavailable")));
         var keys = Store.Keys
             .Where(k => prefix ? k.StartsWith(keyOrPrefix, StringComparison.Ordinal) : k == keyOrPrefix)
             .ToArray();
@@ -301,6 +305,8 @@ internal sealed class SingleActionEtcdNodeDriver : IEtcdNodeDriver
 {
     public List<EtcdNodeSpec> Ensured { get; } = [];
     public List<(string Name, bool RemoveVolume)> Removed { get; } = [];
+    public Func<string, Result<EtcdNodeInspection?>>? InspectOverride { get; set; }
+    public List<string> RunningNodeIds { get; } = [];
 
     public Task<Result<IReadOnlyList<string>>> GetSwarmNodesAsync(CancellationToken ct)
         => Task.FromResult(Result<IReadOnlyList<string>>.Success((IReadOnlyList<string>)["local"]));
@@ -318,13 +324,15 @@ internal sealed class SingleActionEtcdNodeDriver : IEtcdNodeDriver
     }
 
     public Task<Result<EtcdNodeInspection?>> InspectNodeAsync(string nodeName, CancellationToken ct)
-        => Task.FromResult(Result<EtcdNodeInspection?>.Success(new EtcdNodeInspection("local", Running: true)));
+        => Task.FromResult(InspectOverride is { } inspect
+            ? inspect(nodeName)
+            : Result<EtcdNodeInspection?>.Success(new EtcdNodeInspection("local", Running: true)));
 
     public Task<Result<IReadOnlyList<string>>> ListNodeObjectsAsync(ushort installationId, CancellationToken ct)
         => Task.FromResult(Result<IReadOnlyList<string>>.Success((IReadOnlyList<string>)[]));
 
     public Task<Result<IReadOnlyList<string>>> ListRunningNodeIdsAsync(ushort installationId, CancellationToken ct)
-        => Task.FromResult(Result<IReadOnlyList<string>>.Success((IReadOnlyList<string>)[]));
+        => Task.FromResult(Result<IReadOnlyList<string>>.Success((IReadOnlyList<string>)RunningNodeIds.ToList()));
 
     public Task<Result> StopSelfAsync(string nodeName, CancellationToken ct)
         => Task.FromResult(Result.Success());

@@ -88,6 +88,14 @@ public sealed class EtcdNodeWorkerImplementer : WorkerImplementerBase
 
     public override async Task<Result> StartOneAsync(CancellationToken ct)
     {
+        // Приоритет (1): начатая замена не прерывается, вторая структурная операция
+        // etcdnode не начинается (arch/etcdnode/08-operability.md §1).
+        var active = await _membership.HasActiveReplacementAsync(ct);
+        if (!active.IsSuccess)
+            return Result.Failed(active.Error!);
+        if (active.Value)
+            return Result.Success();
+
         // Единственное списание бюджета на тип за тик: процесс I только проверяет
         // IsConsumed, не вызывая TryConsume повторно.
         if (!_budget.TryConsume(Type))
@@ -98,6 +106,12 @@ public sealed class EtcdNodeWorkerImplementer : WorkerImplementerBase
 
     public override async Task<Result> StopOneAsync(CancellationToken ct)
     {
+        var active = await _membership.HasActiveReplacementAsync(ct);
+        if (!active.IsSuccess)
+            return Result.Failed(active.Error!);
+        if (active.Value)
+            return Result.Success();
+
         if (!_budget.TryConsume(Type))
             return Result.Success();
         var removed = await _membership.RemoveOneAsync(ct);

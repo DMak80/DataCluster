@@ -40,8 +40,21 @@
 | `VALID` | Ключ парсится, не истёк, EKU `serverAuth`, подпись совпадает с `client_ca_pem`, SAN покрывает `<name>` + служебные имена | Действий нет | `VALID`; при невалидности → `REISSUE_PENDING`; после переключения агента на этот серт → `APPLIED` |
 | `REISSUE_PENDING` | Существующий ключ невалиден (битый PEM / истёк / EKU / чужой CA / SAN) | Перевыпустить с новым `updated_unix`, `updated_by:"etcdnode"` | `VALID` либо `ISSUE_FAILED` |
 | `APPLIED` | Агент прочитал постоянный серт, переключился на него и его `cert_thumbprint` в `/etcd/api/<id>` совпадает с отпечатком ключа узла | Действий нет | `APPLIED`; при расхождении → `CERT_MISMATCH`; при удалении ключа ноды → `DELETED` |
-| `CERT_MISMATCH` | Отпечаток агента отсутствует или не совпадает с отпечатком ключа узла | Узел становится кандидатом на ротацию (полная замена, этап 2); панель/алерты показывают «ошибка серта» | `DELETED` после полной замены; новый узел проходит `ABSENT` → `VALID` → `APPLIED` |
-| `DELETED` | Ключи ноды удалены (перебор / A6 / `CleanupOrphanKeysAsync`) | Удалить `/workers/api_tls/servers/etcdnode/<name>` в той же точке | Конечное состояние |
+| `CERT_MISMATCH` | Отпечаток агента в `/etcd/api/<id>` отсутствует или не совпадает с отпечатком ключа узла | Узел становится кандидатом на ротацию; панель/алерты этапа 3 показывают «ошибка серта» ([../08-operability.md](../08-operability.md) §6) | `DELETED` после полной замены и полного восстановления ([../08-operability.md](../08-operability.md) §1); новый узел проходит `ABSENT` → `VALID` → `APPLIED` (отпечаток совпал после полного восстановления) |
+| `DELETED` | Ключи ноды удалены в точках A4 (`keepTombstone:false`), A6 и `CleanupOrphanKeysAsync` | Удалить `/workers/api_tls/servers/etcdnode/<name>` в той же точке ([A](a-membership.md) A4/A6, [../00-etcd-contract.md](../00-etcd-contract.md) §2); при tombstone `REMOVING` (`keepTombstone:true`) серт не удаляется (§4) | Конечное состояние |
+
+### Связь с процессами A, B и I
+
+- Ротация при `CERT_MISMATCH` — полная замена managed-члена A3/A5/A6
+  ([a-membership.md](a-membership.md)) с наблюдением B1 и сносом осиротевших
+  docker-объектов B3 ([b-node-supervisor.md](b-node-supervisor.md)); новый тип
+  мутации, статус-ключей, клеймов и бюджетов не вводится.
+- Takeover начатой замены ведут A2/A5 ([a-membership.md](a-membership.md)) по
+  факту `state=REMOVING`/`PROVISIONING`, `/etcd/nodes/used/<name>`, member list
+  и docker-объектов ([../00-etcd-contract.md](../00-etcd-contract.md) §2).
+- Приоритет (1)→(2)→(3), сериализация по типу `etcdnode` и признак полного
+  восстановления (5 условий) — [../08-operability.md](../08-operability.md) §1;
+  бюджет процесса I — [i-worker-reconcile.md](i-worker-reconcile.md) §3.
 
 ## 3. Выпуск до контейнера, старт агента и переключение серта
 
@@ -81,13 +94,10 @@
   серт не удаляется ([a-membership.md](a-membership.md) A4/A6,
   [../00-etcd-contract.md](../00-etcd-contract.md) §2).
 
-## 5. Граница этапа 1
+## 5. Итог этапа 2
 
-- Реализуются `ABSENT`, `ISSUE_FAILED`, `VALID`, `REISSUE_PENDING` и удаление
-  `DELETED` в точках A4 (`keepTombstone:false`), A6 и
-  `CleanupOrphanKeysAsync` ([a-membership.md](a-membership.md) A4/A6,
-  [b-node-supervisor.md](b-node-supervisor.md) B3).
-- `APPLIED`, `CERT_MISMATCH` и переходы ротации добавляются этапом 2; таблица
-  всех семи значений уже зафиксирована в [enums.md](enums.md) §14.
+- Все состояния и переходы, удаление, приоритет и признак полного восстановления —
+  §2 (полная таблица значений — [enums.md](enums.md) §14); идемпотентность —
+  §4.
 - Исключение `etcdnode` из процесса K — [enums.md](enums.md) §13,
   [../07-api.md](../07-api.md) §2.

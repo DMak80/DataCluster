@@ -32,6 +32,15 @@ public static class ApiTlsValidator
         => string.Equals(CommonName(cert), dnsName, StringComparison.Ordinal)
            && IsServer(cert, ca, [dnsName], [], now);
 
+    /// <summary>Отпечаток серта по PEM: нижний hex SHA-256 от RawData
+    /// (spec.md §4.2 условие 3; Program.cs:134–135). Невалидный PEM —
+    /// <see cref="CryptographicException"/>.</summary>
+    public static string Thumbprint(string certPem)
+    {
+        using var cert = X509Certificate2.CreateFromPem(certPem);
+        return Convert.ToHexString(SHA256.HashData(cert.RawData)).ToLowerInvariant();
+    }
+
     private static bool HasEku(X509Certificate2 cert, string oid)
         => cert.Extensions.OfType<X509EnhancedKeyUsageExtension>()
             .Any(e => e.EnhancedKeyUsages.Cast<System.Security.Cryptography.Oid>()

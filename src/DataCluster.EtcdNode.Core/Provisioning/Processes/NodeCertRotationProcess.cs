@@ -1,0 +1,495 @@
+using System.Globalization;
+using System.Security.Cryptography;
+using System.Text.Json;
+using DataCluster.EtcdNode.Core.Api;
+using DataCluster.EtcdNode.Core.Docker.Drivers;
+using DataCluster.EtcdNode.Core.Etcd;
+using DataCluster.EtcdNode.Core.Membership;
+using DataCluster.EtcdNode.Core.Provisioning;
+using DataCluster.EtcdNode.Core.Tls;
+using DataCluster.EtcdNode.Core.Workers;
+using DataCluster.Shared.Etcd.Client;
+using Microsoft.Extensions.Logging;
+
+namespace DataCluster.EtcdNode.Core.Provisioning.Processes;
+
+/// <summary>Автоматическая ротация сертов managed-узлов etcdnode
+/// (spec.md §4.1–§4.4, arch/etcdnode/08-operability.md §1,
+/// processes/l-etcdnode-server-cert.md): детерминированный отбор кандидатов по
+/// CreatedRevision, проверка всех 5 условий полного восстановления перед
+/// переходом к следующему узлу и запуск ровно одной замены за тик при свободном
+/// бюджете типа <c>etcdnode</c>. Новых статус-ключей, клеймов и бюджетов нет;
+/// формат /etcd/work не расширяется.</summary>
+public sealed class NodeCertRotationProcess(
+    IEtcdGateway gateway,
+    string[] endpoints,
+    EtcdProvisioningOptions options,
+    IEtcdNodeDriver driver,
+    EtcdNodeNeighborClient neighbor,
+    MembershipProcess membership,
+    EtcdWorkJournal journal,
+    WorkerReconcileBudget budget,
+    ILogger<NodeCertRotationProcess> logger)
+{
+    private const string Op = "cert-rotation";
+    private const string Type = "etcdnode";
+
+    /// <summary>Кандидаты на ротацию: только RUNNING managed-узлы (OQ-2:
+    /// PROVISIONING/REMOVING ведутся A2/A5/A6), у которых отпечаток discovery
+    /// отсутствует или не совпадает с отпечатком целевого серта узла
+    /// (отсутствие любого из них = расхождение). Порядок — по CreatedRevision
+    /// (ModRevision записи /etcd/nodes/used/&lt;name&gt;), затем Name (Ordinal).
+    /// <paramref name="expectedThumbprintFor"/> — имя узла с намеренно
+    /// отличающимся ожидаемым отпечатком для нега unit-теста; в проде не передаётся.</summary>
+    public static IReadOnlyList<EtcdNodesParser.UsedName> SelectCandidates(
+        IReadOnlyList<EtcdNodesParser.UsedName> used,
+        IReadOnlyDictionary<string, string?> nodeStates,
+        IReadOnlyDictionary<string, string?> discoveryThumbprints,
+        IReadOnlyDictionary<string, string?> certThumbprints,
+        string? expectedThumbprintFor = null)
+    {
+        var candidates = new List<EtcdNodesParser.UsedName>();
+        foreach (var entry in used)
+        {
+            if (!nodeStates.TryGetValue(entry.Name, out var state)
+                || !string.Equals(state, ManagedNodeStates.Running, StringComparison.Ordinal))
+                continue;
+
+            var discovered = discoveryThumbprints.GetValueOrDefault(entry.Name);
+            var expected = certThumbprints.GetValueOrDefault(entry.Name);
+            var mismatch = string.IsNullOrEmpty(discovered)
+                || string.IsNullOrEmpty(expected)
+                || !string.Equals(discovered, expected, StringComparison.Ordinal);
+            if (mismatch || string.Equals(expectedThumbprintFor, entry.Name, StringComparison.Ordinal))
+                candidates.Add(entry);
+        }
+
+        return candidates
+            .OrderBy(c => c.ModRevision)
+            .ThenBy(c => c.Name, StringComparer.Ordinal)
+            .ToList();
+    }
+
+    /// <summary>Признак полного восстановления — все 5 условий §4.2 без привязки
+    /// к конкретному &lt;old name&gt; (OQ-3 вариант (а)): promoted + RUNNING,
+    /// health-проба /healthz, совпадение отпечатка discovery и ключа серта
+    /// нового узла активной замены (самого молодого managed-члена по
+    /// CreatedRevision), кворум/состав, отсутствие любых осиротевших ключей ноды/
+    /// сертов/docker-объектов своего installation ID. До удаления старых ключей
+    /// условие (5) проверяется по tombstone state=REMOVING +
+    /// /etcd/nodes/used/&lt;name&gt; и требует появления нового члена.</summary>
+    public async Task<Result<bool>> IsRecoveredAsync(CancellationToken ct)
+    {
+        try
+        {
+            var status = await StatusFailoverAsync(ct);
+            if (!status.IsSuccess)
+                return Result<bool>.Failed(status.Error!);
+            var leaderId = status.Value.LeaderMemberId;
+
+            var members = await MemberListFailoverAsync(ct);
+            if (!members.IsSuccess)
+                return Result<bool>.Failed(members.Error!);
+
+            var configKv = await GetFailoverAsync(EtcdDomainKeys.ConfigKey, ct);
+            if (!configKv.IsSuccess)
+                return Result<bool>.Failed(configKv.Error!);
+            var config = configKv.Value is { } kv ? EtcdConfigJson.Parse(kv.Value) : null;
+
+            var nodesRange = await RangeFailoverAsync(EtcdDomainKeys.NodesPrefix, ct);
+            if (!nodesRange.IsSuccess)
+                return Result<bool>.Failed(nodesRange.Error!);
+            var nodes = EtcdNodesParser.Parse(nodesRange.Value);
+            var used = EtcdNodesParser.ParseUsed(nodesRange.Value);
+
+            var certRange = await RangeFailoverAsync(EtcdDomainKeys.EtcdNodeServerCertsPrefix, ct);
+            if (!certRange.IsSuccess)
+                return Result<bool>.Failed(certRange.Error!);
+            var certByKey = certRange.Value.ToDictionary(k => k.Key, k => k.Value, StringComparer.Ordinal);
+
+            var apiRange = await RangeFailoverAsync(EtcdDomainKeys.ApiPrefix, ct);
+            if (!apiRange.IsSuccess)
+                return Result<bool>.Failed(apiRange.Error!);
+            var apiByKey = apiRange.Value.ToDictionary(k => k.Key, k => k.Value, StringComparer.Ordinal);
+
+            var commonKv = await GetFailoverAsync(EtcdDomainKeys.CertKey, ct);
+            if (!commonKv.IsSuccess)
+                return Result<bool>.Failed(commonKv.Error!);
+            // Открытая грань /healthz доверяет публичному CA контура; без ключа — системное доверие.
+            var clientCaPem = commonKv.Value is { } common
+                ? ApiTlsJson.ParseServer(common.Value)?.ClientCaPem
+                : null;
+
+            if (options.InstallationId is not { } installationId)
+                return Result<bool>.Failed(new ApplicationException(
+                    "installation ID is missing or invalid — recovery check is fail-closed"));
+
+            var dockerObjects = await driver.ListNodeObjectsAsync(installationId, ct);
+            if (!dockerObjects.IsSuccess)
+                return Result<bool>.Failed(dockerObjects.Error!);
+            var runningNodeIds = await driver.ListRunningNodeIdsAsync(installationId, ct);
+            if (!runningNodeIds.IsSuccess)
+                return Result<bool>.Failed(runningNodeIds.Error!);
+
+            var (managed, external) = EtcdContourMembers.Build(members.Value, used, installationId);
+            var statesByNodeId = nodes.ToDictionary(n => n.NodeId, n => n.State, StringComparer.Ordinal);
+            var memberNodeIds = managed.Select(m => m.NodeId).ToHashSet(StringComparer.Ordinal);
+            var managedNames = managed.Select(m => m.Name).ToHashSet(StringComparer.Ordinal);
+            var runningIds = runningNodeIds.Value.ToHashSet(StringComparer.Ordinal);
+
+            // Tombstone активной замены и реестр имён до удаления старых ключей
+            // (OQ-3 вариант (а)); вычисляются до условий (1)/(4), чтобы не зафиксировать
+            // ложный done до появления нового члена (после ReplaceNamedAsync, до AddAsync).
+            var tombstonedNodeIds = nodes
+                .Where(n => string.Equals(n.State, ManagedNodeStates.Removing, StringComparison.Ordinal)
+                    && !memberNodeIds.Contains(n.NodeId))
+                .Select(n => n.NodeId)
+                .ToHashSet(StringComparer.Ordinal);
+            var tombstonedUsedNames = used
+                .Where(u => tombstonedNodeIds.Contains(u.NodeId))
+                .Select(u => u.Name)
+                .ToHashSet(StringComparer.Ordinal);
+            var usedNames = used.Select(u => u.Name).ToHashSet(StringComparer.Ordinal);
+
+            // Новый узел активной замены — самый молодой managed-член по
+            // CreatedRevision (без привязки к <old name>); при наличии tombstone
+            // его CreatedRevision обязан быть выше удаляемой записи used.
+            var newestManaged = managed
+                .OrderByDescending(m => m.CreatedRevision)
+                .ThenByDescending(m => m.Name, StringComparer.Ordinal)
+                .FirstOrDefault();
+            var tombstonedMaxRevision = used
+                .Where(u => tombstonedUsedNames.Contains(u.Name))
+                .Select(u => u.ModRevision)
+                .DefaultIfEmpty(0UL)
+                .Max();
+
+            // (1) новый member promoted (не learner) и его state == RUNNING;
+            // до появления нового члена активной замены восстановления нет.
+            if (managed.Count == 0 || managed.Any(m => m.Member.IsLearner
+                    || !string.Equals(statesByNodeId.GetValueOrDefault(m.NodeId),
+                        ManagedNodeStates.Running, StringComparison.Ordinal))
+                || (tombstonedNodeIds.Count > 0
+                    && (newestManaged is null || newestManaged.CreatedRevision <= tombstonedMaxRevision)))
+                return Result<bool>.Success(false);
+
+            // (2) health-проба открытой грани :8080/healthz (GetHealthAsync добавляет суффикс).
+            foreach (var m in managed)
+            {
+                var health = await neighbor.GetHealthAsync($"https://{m.Name}:8080", clientCaPem, ct);
+                if (!health.IsSuccess)
+                {
+                    logger.LogWarning("cert-rotation: health probe failed for {Node}: {Reason}",
+                        m.Name, health.Error!.Message);
+                    return Result<bool>.Success(false);
+                }
+            }
+
+            // (3) discovery /etcd/api/<new name> == отпечаток ключа серта НОВОГО
+            // узла активной замены; остальные узлы очереди в переходный период
+            // ещё могут быть не ротированы (spec.md §4.1).
+            if (newestManaged is null
+                || !ApiDiscoveryThumbprintMatches(apiByKey, certByKey, newestManaged.Name))
+                return Result<bool>.Success(false);
+
+            // (4) кворум (external + N ≥ 3), лидер etcd известен, состав = декларации.
+            if (config is null || leaderId is null
+                || members.Value.All(m => m.Id != leaderId.Value)
+                || managed.Count != config.Nodes
+                || external.Count + config.Nodes < 3)
+                return Result<bool>.Success(false);
+
+            // (5) отсутствие любых осиротевших ключей ноды/сертов/docker-объектов.
+            // До удаления старых ключей их наличие допустимо только при tombstone
+            // REMOVING + /etcd/nodes/used/<name> с CreatedRevision ниже нового члена.
+            // /etcd/nodes/<n>/{state,placed_on} без члена: только tombstone REMOVING.
+            if (nodes.Any(n => !memberNodeIds.Contains(n.NodeId)
+                    && !tombstonedNodeIds.Contains(n.NodeId)))
+                return Result<bool>.Success(false);
+            // /etcd/nodes/used/<name> без члена: только запись, парная tombstone REMOVING.
+            foreach (var entry in used.Where(u => !memberNodeIds.Contains(u.NodeId)))
+                if (!tombstonedUsedNames.Contains(entry.Name))
+                    return Result<bool>.Success(false);
+            // Серты без записи used — сироты; серт удаляемого узла чистится в A6 вместе с ключами.
+            foreach (var key in certByKey.Keys)
+            {
+                var name = key[EtcdDomainKeys.EtcdNodeServerCertsPrefix.Length..];
+                if (!usedNames.Contains(name))
+                    return Result<bool>.Success(false);
+            }
+            // Docker-объекты своего installation ID: только текущие managed-узлы.
+            foreach (var o in dockerObjects.Value)
+            {
+                if (!EtcdNodeName.TryParseDockerObjectName(o, installationId, out var parts))
+                    continue;
+                if (!managedNames.Contains(parts.Name))
+                    return Result<bool>.Success(false);
+            }
+            // Активные/запущенные docker-объекты вне member list блокируют восстановление.
+            if (runningIds.Any(id => !memberNodeIds.Contains(id)))
+                return Result<bool>.Success(false);
+
+            return Result<bool>.Success(true);
+        }
+        catch (Exception e) when (e is not OperationCanceledException)
+        {
+            return Result<bool>.Failed(e);
+        }
+    }
+
+    /// <summary>Один тик ротации: единственное списание бюджета <c>etcdnode</c>.
+    /// Приоритет (1) — начатая замена непрерываема и ожидает полного восстановления
+    /// (при успехе journal cert-rotation/done); приоритет (3) — не более одного
+    /// нового кандидата на тик (journal cert-rotation/start + ReplaceNamedAsync).
+    /// Отсутствие кандидата — Success без мутаций; отказы — Result.Failed.</summary>
+    public async Task<Result> TickAsync(CancellationToken ct)
+    {
+        if (!budget.TryConsume(Type))
+            return Result.Success();
+
+        try
+        {
+            var status = await StatusFailoverAsync(ct);
+            if (!status.IsSuccess)
+                return Result.Failed(status.Error!);
+            if (status.Value.LeaderMemberId is null)
+                return Result.Failed(new ApplicationException("etcd leader is not known"));
+
+            var nodesRange = await RangeFailoverAsync(EtcdDomainKeys.NodesPrefix, ct);
+            if (!nodesRange.IsSuccess)
+                return Result.Failed(nodesRange.Error!);
+            var nodes = EtcdNodesParser.Parse(nodesRange.Value);
+            var used = EtcdNodesParser.ParseUsed(nodesRange.Value);
+
+            var certRange = await RangeFailoverAsync(EtcdDomainKeys.EtcdNodeServerCertsPrefix, ct);
+            if (!certRange.IsSuccess)
+                return Result.Failed(certRange.Error!);
+            var apiRange = await RangeFailoverAsync(EtcdDomainKeys.ApiPrefix, ct);
+            if (!apiRange.IsSuccess)
+                return Result.Failed(apiRange.Error!);
+
+            var active = await membership.HasActiveReplacementAsync(ct);
+            if (!active.IsSuccess)
+                return Result.Failed(active.Error!);
+
+            var instance = await LeaderInstanceAsync(ct);
+
+            if (active.Value)
+            {
+                // Начатую замену доводим до конца; новый кандидат не стартует.
+                var recovered = await IsRecoveredAsync(ct);
+                if (!recovered.IsSuccess)
+                    return Result.Failed(recovered.Error!);
+                if (!recovered.Value)
+                    return Result.Success();
+                return await journal.WriteAsync(Op, "done", instance, null, ct);
+            }
+
+            var statesByNodeId = nodes.ToDictionary(n => n.NodeId, n => n.State, StringComparer.Ordinal);
+            var nodeStates = new Dictionary<string, string?>(StringComparer.Ordinal);
+            foreach (var entry in used)
+                nodeStates[entry.Name] = statesByNodeId.GetValueOrDefault(entry.NodeId);
+
+            var discoveryThumbprints = ParseDiscoveryThumbprints(apiRange.Value);
+            var certThumbprints = ParseCertThumbprints(certRange.Value);
+
+            var candidate = SelectCandidates(used, nodeStates, discoveryThumbprints, certThumbprints)
+                .FirstOrDefault();
+            if (candidate is null)
+                return Result.Success();
+
+            var reason = ReasonWithoutSecrets(nodeStates, discoveryThumbprints, certThumbprints, candidate.Name);
+            var started = await journal.WriteAsync(Op, "start", instance, reason, ct);
+            if (!started.IsSuccess)
+                return Result.Failed(started.Error!);
+            logger.LogWarning("cert-rotation: starting replacement for {Node} ({Reason})",
+                candidate.Name, reason);
+            return await membership.ReplaceNamedAsync(candidate.Name, ct);
+        }
+        catch (Exception e) when (e is not OperationCanceledException)
+        {
+            return Result.Failed(e);
+        }
+    }
+
+    private static bool ApiDiscoveryThumbprintMatches(
+        IReadOnlyDictionary<string, string> apiByKey,
+        IReadOnlyDictionary<string, string> certByKey,
+        string name)
+    {
+        if (!apiByKey.TryGetValue(EtcdDomainKeys.ApiPrefix + name, out var apiJson)
+            || !certByKey.TryGetValue(EtcdDomainKeys.NodeServerCertKey(name), out var certJson))
+            return false;
+        var material = ApiTlsJson.ParseWorkerServer(certJson);
+        if (material is null)
+            return false;
+        string? discovered;
+        try
+        {
+            using var doc = JsonDocument.Parse(apiJson);
+            discovered = doc.RootElement.ValueKind == JsonValueKind.Object
+                && doc.RootElement.TryGetProperty("cert_thumbprint", out var thumb)
+                && thumb.ValueKind == JsonValueKind.String
+                ? thumb.GetString()
+                : null;
+        }
+        catch (JsonException)
+        {
+            return false;
+        }
+
+        if (string.IsNullOrEmpty(discovered))
+            return false;
+        try
+        {
+            return string.Equals(discovered, ApiTlsValidator.Thumbprint(material.CertPem), StringComparison.Ordinal);
+        }
+        catch (CryptographicException)
+        {
+            return false;
+        }
+    }
+
+    private static Dictionary<string, string?> ParseDiscoveryThumbprints(IReadOnlyList<Kv> kvs)
+    {
+        var result = new Dictionary<string, string?>(StringComparer.Ordinal);
+        foreach (var kv in kvs)
+        {
+            var name = kv.Key[EtcdDomainKeys.ApiPrefix.Length..];
+            string? thumb = null;
+            try
+            {
+                using var doc = JsonDocument.Parse(kv.Value);
+                if (doc.RootElement.ValueKind == JsonValueKind.Object
+                    && doc.RootElement.TryGetProperty("cert_thumbprint", out var prop)
+                    && prop.ValueKind == JsonValueKind.String)
+                    thumb = prop.GetString();
+            }
+            catch (JsonException)
+            {
+                // Отсутствие/битый JSON discovery = расхождение.
+            }
+            result[name] = thumb;
+        }
+        return result;
+    }
+
+    private static Dictionary<string, string?> ParseCertThumbprints(IReadOnlyList<Kv> kvs)
+    {
+        var result = new Dictionary<string, string?>(StringComparer.Ordinal);
+        foreach (var kv in kvs)
+        {
+            var name = kv.Key[EtcdDomainKeys.EtcdNodeServerCertsPrefix.Length..];
+            var material = ApiTlsJson.ParseWorkerServer(kv.Value);
+            string? thumb = null;
+            if (material is not null)
+            {
+                try
+                {
+                    thumb = ApiTlsValidator.Thumbprint(material.CertPem);
+                }
+                catch (CryptographicException)
+                {
+                    // Битый PEM = расхождение.
+                }
+            }
+            result[name] = thumb;
+        }
+        return result;
+    }
+
+    private static string ReasonWithoutSecrets(
+        IReadOnlyDictionary<string, string?> nodeStates,
+        IReadOnlyDictionary<string, string?> discoveryThumbprints,
+        IReadOnlyDictionary<string, string?> certThumbprints,
+        string name)
+    {
+        if (!discoveryThumbprints.TryGetValue(name, out var discovered) || string.IsNullOrEmpty(discovered))
+            return "discovery-thumbprint-missing";
+        if (!certThumbprints.TryGetValue(name, out var expected) || string.IsNullOrEmpty(expected))
+            return "cert-thumbprint-missing";
+        if (!string.Equals(nodeStates.GetValueOrDefault(name), ManagedNodeStates.Running, StringComparison.Ordinal))
+            return "node-not-running";
+        return "cert-thumbprint-mismatch";
+    }
+
+    private async Task<string> LeaderInstanceAsync(CancellationToken ct)
+    {
+        var claim = await GetFailoverAsync(EtcdDomainKeys.LeaderKey, ct);
+        if (claim.IsSuccess && claim.Value is { } kv)
+        {
+            try
+            {
+                using var doc = JsonDocument.Parse(kv.Value);
+                if (doc.RootElement.ValueKind == JsonValueKind.Object
+                    && doc.RootElement.TryGetProperty("instance", out var prop)
+                    && prop.ValueKind == JsonValueKind.String
+                    && prop.GetString() is { Length: > 0 } instance)
+                    return instance;
+            }
+            catch (JsonException)
+            {
+                // Фоллбэк на нейтральную метку без секретов.
+            }
+        }
+        return options.InstallationId is { } id
+            ? id.ToString("x4", CultureInfo.InvariantCulture)
+            : "etcdnode-leader";
+    }
+
+    private async Task<Result<EtcdStatusPayload>> StatusFailoverAsync(CancellationToken ct)
+    {
+        Result<EtcdStatusPayload> last = default;
+        foreach (var endpoint in endpoints)
+        {
+            var status = await gateway.StatusAsync(endpoint, ct);
+            if (status.IsSuccess)
+                return status;
+            last = status;
+        }
+        return Result<EtcdStatusPayload>.Failed(
+            last.Error ?? new EtcdUnreachableException("etcd endpoints are not set"));
+    }
+
+    private async Task<Result<IReadOnlyList<EtcdMember>>> MemberListFailoverAsync(CancellationToken ct)
+    {
+        Result<IReadOnlyList<EtcdMember>> last = default;
+        foreach (var endpoint in endpoints)
+        {
+            var list = await gateway.MemberListAsync(endpoint, ct);
+            if (list.IsSuccess)
+                return list;
+            last = list;
+        }
+        return Result<IReadOnlyList<EtcdMember>>.Failed(
+            last.Error ?? new EtcdUnreachableException("etcd endpoints are not set"));
+    }
+
+    private async Task<Result<Kv?>> GetFailoverAsync(string key, CancellationToken ct)
+    {
+        Result<Kv?> last = default;
+        foreach (var endpoint in endpoints)
+        {
+            var got = await gateway.GetAsync(endpoint, key, ct);
+            if (got.IsSuccess)
+                return got;
+            last = got;
+        }
+        return Result<Kv?>.Failed(
+            last.Error ?? new EtcdUnreachableException("etcd endpoints are not set"));
+    }
+
+    private async Task<Result<IReadOnlyList<Kv>>> RangeFailoverAsync(string prefix, CancellationToken ct)
+    {
+        Result<IReadOnlyList<Kv>> last = default;
+        foreach (var endpoint in endpoints)
+        {
+            var range = await gateway.RangeAsync(endpoint, prefix, ct);
+            if (range.IsSuccess)
+                return range;
+            last = range;
+        }
+        return Result<IReadOnlyList<Kv>>.Failed(
+            last.Error ?? new EtcdUnreachableException("etcd endpoints are not set"));
+    }
+}

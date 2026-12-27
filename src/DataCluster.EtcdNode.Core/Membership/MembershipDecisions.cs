@@ -1,3 +1,4 @@
+using DataCluster.EtcdNode.Core.Etcd;
 using DataCluster.Shared.Etcd.Client;
 
 namespace DataCluster.EtcdNode.Core.Membership;
@@ -29,6 +30,16 @@ public static class MembershipDecisions
     /// <summary>Кворум-гвард remove: после вывода останется ≥ 3 членов.</summary>
     public static bool QuorumRemoveGuard(int totalMembersAfterRemove)
         => totalMembersAfterRemove >= 3;
+
+    /// <summary>Начатая замена по факту ключей /etcd/nodes/ и реестра
+    /// /etcd/nodes/used/: tombstone REMOVING или PROVISIONING (включая запись
+    /// used с NodeId такого узла). Пока замена не доиграна, новую структурную
+    /// операцию не начинаем (arch/etcdnode/08-operability.md §1,
+    /// processes/a-membership.md A2/A5/A6).</summary>
+    public static bool HasInProgressReplacement(
+        IReadOnlyList<EtcdNodesParser.ManagedNodeState> nodes,
+        IReadOnlyList<EtcdNodesParser.UsedName> used)
+        => nodes.Any(n => n.State is ManagedNodeStates.Removing or ManagedNodeStates.Provisioning);
 
     /// <summary>Детект полной замены члена (Q1-a, arch/etcdnode/05-membership.md):
     /// успешная инспекция + положительно остановленный/отсутствующий контейнер

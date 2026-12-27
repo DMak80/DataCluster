@@ -1,12 +1,16 @@
 using DataCluster.EtcdNode.App.Loops;
 using DataCluster.EtcdNode.App.Workers;
 using DataCluster.EtcdNode.Core.Etcd;
+using DataCluster.EtcdNode.Core.Membership;
+using DataCluster.EtcdNode.Core.Provisioning;
 using DataCluster.EtcdNode.Core.Provisioning.Processes;
 using DataCluster.EtcdNode.Core.Workers;
 using DataCluster.EtcdNode.UnitTests.Fakes;
 using DataCluster.EtcdNode.UnitTests.Provisioning;
+using DataCluster.Shared.Core;
 using DataCluster.Shared.Docker;
 using DataCluster.Shared.Etcd.Client;
+using DataCluster.Shared.Etcd.Coordination;
 using Microsoft.Extensions.Logging.Abstractions;
 
 namespace DataCluster.EtcdNode.UnitTests.App;
@@ -27,10 +31,10 @@ public class EtcdNodeWorkerImplementerTests
         => WorkerAttribution.LabelsFor("etcdnode", instance);
 
     private static EtcdNodeWorkerImplementer NewImplementer(
-        SingleActionEtcdGateway gateway, SingleActionDocker docker,
+        IEtcdGateway gateway, SingleActionDocker docker,
         WorkerReconcileBudget budget, MembershipProcess? membership = null)
     {
-        membership ??= SingleActionRig.NewMembership(gateway);
+        membership ??= SingleActionRig.NewMembership((SingleActionEtcdGateway)gateway);
         var store = new WorkerCoordinationStore(gateway);
         return new EtcdNodeWorkerImplementer(
             gateway, [Endpoint], docker, membership, budget, store,
@@ -163,7 +167,8 @@ public class EtcdNodeWorkerImplementerTests
         var started = await impl.StartOneAsync(ct);
         started.IsSuccess.Should().BeTrue(started.Error?.Message);
         budget.IsConsumed("etcdnode").Should().BeTrue();
-        membership.LastStructuralOp.Should().Be("add");
+        membership.LastStructuralOp.Should().Be("promote",
+            "promote выполнен, но канонический RUNNING (a-membership.md:144–146) ещё не достигнут");
         gateway.MemberAddCalls.Should().HaveCount(1);
 
         // Реальная связка WorkerReconcileProcess + EtcdNodeWorkerImplementer на одном
@@ -238,5 +243,113 @@ public class EtcdNodeWorkerImplementerTests
         skipped.IsSuccess.Should().BeTrue(skipped.Error?.Message);
         gateway.MemberRemoveCalls.Should().HaveCount(removeCalls);
         gateway.DeleteCalls.Should().HaveCount(before);
+    }
+
+    [Fact]
+    public async Task StartOneAsync_And_StopOneAsync_SkipWhenReplacementInProgress()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var gateway = SingleActionRig.NewGateway();
+        gateway.LeaderId = 1;
+        gateway.Members.Add(SingleActionRig.ExternalSeed());
+        for (var k = 1; k <= 3; k++)
+            SingleActionRig.SeedRunningManaged(gateway, k, (ulong)(k + 1));
+        // Начатая замена (tombstone REMOVING): имплементер не начинает вторую
+        // структурную операцию etcdnode (arch/etcdnode/08-operability.md §1).
+        gateway.Store[EtcdDomainKeys.StateKey(SingleActionRig.NodeId(1))] =
+            $"\"{ManagedNodeStates.Removing}\"";
+        gateway.Store[EtcdDomainKeys.ConfigKey] = EtcdConfigJson.Serialize(4, 1);
+
+        var budget = new WorkerReconcileBudget();
+        var membership = SingleActionRig.NewMembership(gateway);
+        var impl = NewImplementer(gateway, new SingleActionDocker(), budget, membership);
+
+        (await membership.HasActiveReplacementAsync(ct)).Value.Should().BeTrue();
+
+        var started = await impl.StartOneAsync(ct);
+        started.IsSuccess.Should().BeTrue(started.Error?.Message);
+        gateway.MemberAddCalls.Should().BeEmpty();
+        membership.LastStructuralOp.Should().BeNull();
+        budget.IsConsumed("etcdnode").Should().BeFalse();
+
+        var stopped = await impl.StopOneAsync(ct);
+        stopped.IsSuccess.Should().BeTrue(stopped.Error?.Message);
+        gateway.MemberRemoveCalls.Should().BeEmpty();
+        gateway.DeleteCalls.Should().BeEmpty();
+        membership.LastStructuralOp.Should().BeNull();
+        budget.IsConsumed("etcdnode").Should().BeFalse();
+
+        // Отказ чтения /etcd/nodes/ — Result.Failed без структурных действий.
+        var failingGateway = new RangeFailingGateway(gateway);
+        failingGateway.FailRange = true;
+        var failedImpl = NewImplementer(
+            failingGateway, new SingleActionDocker(), new WorkerReconcileBudget(),
+            NewMembership(failingGateway));
+
+        var failedStart = await failedImpl.StartOneAsync(ct);
+        failedStart.IsSuccess.Should().BeFalse();
+        failedStart.Error!.Message.Should().Be("nodes unavailable");
+        var failedStop = await failedImpl.StopOneAsync(ct);
+        failedStop.IsSuccess.Should().BeFalse();
+        failedStop.Error!.Message.Should().Be("nodes unavailable");
+        gateway.MemberAddCalls.Should().BeEmpty();
+        gateway.MemberRemoveCalls.Should().BeEmpty();
+        gateway.DeleteCalls.Should().BeEmpty();
+    }
+
+    private static MembershipProcess NewMembership(IEtcdGateway gateway)
+    {
+        var options = SingleActionRig.Options();
+        var driver = new SingleActionEtcdNodeDriver();
+        var provisioner = new EtcdNodeProvisioner(driver, gateway, options);
+        var journal = new EtcdWorkJournal(gateway, [Endpoint]);
+        var claims = new ClaimStore("/etcd", [Endpoint], gateway, TimeProvider.System, instanceId: "unit-rig");
+        return new MembershipProcess(
+            gateway, [Endpoint], journal, driver, provisioner, claims, options,
+            new SingleActionPasswordDelivery());
+    }
+
+    private sealed class RangeFailingGateway(SingleActionEtcdGateway inner) : IEtcdGateway
+    {
+        public bool FailRange { get; set; }
+
+        public Task<Result<IReadOnlyList<Kv>>> RangeAsync(string endpoint, string prefix, CancellationToken ct)
+            => FailRange
+                ? Task.FromResult(Result<IReadOnlyList<Kv>>.Failed(new IOException("nodes unavailable")))
+                : inner.RangeAsync(endpoint, prefix, ct);
+
+        public Task<Result<Kv?>> GetAsync(string endpoint, string key, CancellationToken ct)
+            => inner.GetAsync(endpoint, key, ct);
+        public Task<Result> PutAsync(string endpoint, string key, string value, long? lease, CancellationToken ct)
+            => inner.PutAsync(endpoint, key, value, lease, ct);
+        public Task<Result> DeleteAsync(string endpoint, string keyOrPrefix, bool prefix, CancellationToken ct)
+            => inner.DeleteAsync(endpoint, keyOrPrefix, prefix, ct);
+        public Task<Result<TxnResult>> TxnAsync(string endpoint, TxnRequest req, CancellationToken ct)
+            => inner.TxnAsync(endpoint, req, ct);
+        public Task<Result<long>> LeaseGrantAsync(string endpoint, int ttlSec, CancellationToken ct)
+            => inner.LeaseGrantAsync(endpoint, ttlSec, ct);
+        public Task<Result> LeaseRevokeAsync(string endpoint, long lease, CancellationToken ct)
+            => inner.LeaseRevokeAsync(endpoint, lease, ct);
+        public Task<Result> LeaseKeepaliveAsync(string endpoint, long lease, CancellationToken ct)
+            => inner.LeaseKeepaliveAsync(endpoint, lease, ct);
+        public Task<Result<byte[]>> SnapshotSaveAsync(string endpoint, CancellationToken ct)
+            => inner.SnapshotSaveAsync(endpoint, ct);
+        public Task<Result<EtcdStatusPayload>> StatusAsync(string endpoint, CancellationToken ct)
+            => inner.StatusAsync(endpoint, ct);
+        public Task<Result<IReadOnlyList<EtcdMember>>> MemberListAsync(string endpoint, CancellationToken ct)
+            => inner.MemberListAsync(endpoint, ct);
+        public Task<Result<EtcdMember>> MemberAddAsync(
+            string endpoint, IReadOnlyList<string> peerUrls, bool isLearner, string? name, CancellationToken ct)
+            => inner.MemberAddAsync(endpoint, peerUrls, isLearner, name, ct);
+        public Task<Result> MemberRemoveAsync(string endpoint, ulong memberId, CancellationToken ct)
+            => inner.MemberRemoveAsync(endpoint, memberId, ct);
+        public Task<Result> MemberPromoteAsync(string endpoint, ulong memberId, CancellationToken ct)
+            => inner.MemberPromoteAsync(endpoint, memberId, ct);
+        public Task<Result<IReadOnlyList<EtcdAlarm>>> AlarmAsync(string endpoint, CancellationToken ct)
+            => inner.AlarmAsync(endpoint, ct);
+        public Task<Result> CompactAsync(string endpoint, long revision, CancellationToken ct)
+            => inner.CompactAsync(endpoint, revision, ct);
+        public Task<Result> DefragmentAsync(string endpoint, CancellationToken ct)
+            => inner.DefragmentAsync(endpoint, ct);
     }
 }

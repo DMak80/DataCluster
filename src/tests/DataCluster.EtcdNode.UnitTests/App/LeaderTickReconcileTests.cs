@@ -6,9 +6,10 @@ using Microsoft.Extensions.Logging.Abstractions;
 
 namespace DataCluster.EtcdNode.UnitTests.App;
 
-// Подключение процесса I к лидерскому тику (arch/etcdnode/08-operability.md §1,
-// processes/i-worker-reconcile.md §1/§3): фаза Workers перед Coordination,
-// общий бюджет на membership-фазу и процесс I, cancellation-гвард до Coordination.
+// Подключение процесса I и фазы cert-rotation к лидерскому тику
+// (arch/etcdnode/08-operability.md §1, processes/i-worker-reconcile.md §1/§3):
+// фазы Workers → cert-rotation → Coordination, общий бюджет на membership-фазу,
+// процесс I и ротацию сертов, cancellation-гвард до Coordination.
 public class LeaderTickReconcileTests
 {
     private static LeaderFacts Facts() => new([], [], []);
@@ -162,5 +163,97 @@ public class LeaderTickReconcileTests
         (await act.Should().ThrowAsync<OperationCanceledException>())
             .Which.Message.Should().Be("workers canceled");
         coordinationCalled.Should().BeFalse();
+    }
+
+    [Fact]
+    public async Task LeaderTick_CertRotationRunsAfterWorkersBeforeCoordination_OnlyWhenBudgetFree()
+    {
+        var budget = new WorkerReconcileBudget();
+        string? structuralOp = null;
+        var order = new List<string>();
+        var rotationStarts = 0;
+        var tick = new LeaderTick(
+            new LeaderTickPhases(
+                _ =>
+                {
+                    order.Add("facts");
+                    return Task.FromResult(Result<LeaderFacts>.Success(Facts()));
+                },
+                (_, _) =>
+                {
+                    order.Add("membership");
+                    return Task.FromResult(Result.Success());
+                },
+                (_, _) =>
+                {
+                    order.Add("supervisor");
+                    return Task.FromResult(Result.Success());
+                },
+                (_, _) =>
+                {
+                    order.Add("password");
+                    return Task.FromResult(Result.Success());
+                },
+                _ =>
+                {
+                    order.Add("api-tls");
+                    return Task.FromResult(Result.Success());
+                },
+                _ =>
+                {
+                    order.Add("services");
+                    return Task.FromResult(Result.Success());
+                },
+                _ =>
+                {
+                    order.Add("workers");
+                    return Task.FromResult(Result.Success());
+                },
+                _ =>
+                {
+                    order.Add("coordination");
+                    return Task.FromResult(Result.Success());
+                })
+            {
+                CertRotation = _ =>
+                {
+                    order.Add("cert-rotation");
+                    if (!budget.TryConsume("etcdnode"))
+                        return Task.FromResult(Result.Success());
+                    rotationStarts++;
+                    return Task.FromResult(Result.Success());
+                },
+            },
+            NullLogger<LeaderTick>.Instance,
+            budget: budget,
+            structuralOpProbe: () => structuralOp);
+
+        // Свободный бюджет: ротация после workers и до coordination.
+        var free = await tick.RunAsync(CancellationToken.None);
+
+        free.IsSuccess.Should().BeTrue(free.Error?.Message);
+        order.Should().Equal(
+            "facts", "membership", "supervisor", "password", "api-tls", "services",
+            "workers", "cert-rotation", "coordination");
+        rotationStarts.Should().Be(1);
+
+        // Бюджет etcdnode потреблён membership-фазой: новая ротация не начинается.
+        structuralOp = "etcdnode";
+        order.Clear();
+        var busy = await tick.RunAsync(CancellationToken.None);
+
+        busy.IsSuccess.Should().BeTrue(busy.Error?.Message);
+        order.Should().Equal(
+            "facts", "membership", "supervisor", "password", "api-tls", "services",
+            "workers", "cert-rotation", "coordination");
+        rotationStarts.Should().Be(1);
+
+        // Следующий тик со свободным бюджетом снова допускает одну ротацию.
+        structuralOp = null;
+        order.Clear();
+        var next = await tick.RunAsync(CancellationToken.None);
+
+        next.IsSuccess.Should().BeTrue(next.Error?.Message);
+        rotationStarts.Should().Be(2);
     }
 }

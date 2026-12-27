@@ -35,6 +35,15 @@ public class MembershipProcessLeaderEndpointTests
     // чтобы красная фаза на базовом коммите была ассертом, а не ошибкой компиляции.
     private const string NodeCertPrefix = "/workers/api_tls/servers/etcdnode/";
 
+    // Серт узла для имитации активации постоянного серта агентом после promote
+    // (a-membership.md:144–146, 01-agent.md §4).
+    private static readonly Lazy<(string CertPem, string Thumbprint)> AgentCert = new(() =>
+    {
+        var (caPem, caKeyPem) = TestPki.GenerateCa("leader-endpoint-unit-ca");
+        var (certPem, _) = TestPki.IssueCertificate(caPem, caKeyPem, Name(1));
+        return (certPem, ApiTlsValidator.Thumbprint(certPem));
+    });
+
     private static string NodeId(int k) => k.ToString("x16", CultureInfo.InvariantCulture);
     private static string Name(int k) => EtcdNodeName.Format(Install, (ulong)k);
 
@@ -141,6 +150,7 @@ public class MembershipProcessLeaderEndpointTests
         public Func<string, ulong, Result>? MemberRemoveOverride { get; set; }
         public Func<string, IReadOnlyList<string>, bool, string?, Result<EtcdMember>>? MemberAddOverride { get; set; }
         public Func<string, Result<EtcdStatusPayload>>? StatusOverride { get; set; }
+        public bool SimulateAgentFactsAfterPromote { get; set; }
 
         public RecordingGateway()
         {
@@ -265,7 +275,18 @@ public class MembershipProcessLeaderEndpointTests
             var index = Members.FindIndex(m => m.Id == memberId);
             if (index >= 0)
                 Members[index] = Members[index] with { IsLearner = false };
+            if (SimulateAgentFactsAfterPromote && index >= 0 && Members[index].Name is { Length: > 0 } name)
+                SeedAgentCanonicalFacts(name);
             return Task.FromResult(Result.Success());
+        }
+
+        private void SeedAgentCanonicalFacts(string name)
+        {
+            Store[EtcdDomainKeys.NodeServerCertKey(name)] = ApiTlsJson.SerializeWorkerServer(
+                new ApiTlsWorkerServerMaterial(AgentCert.Value.CertPem, "unit-key", 1, "etcdnode"));
+            Store[EtcdDomainKeys.InstancesPrefix + name] = $"\"{name}\"";
+            Store[EtcdDomainKeys.ApiPrefix + name] =
+                $$"""{"url":"https://{{name}}:8080","instance":"{{name}}","since_unix":1,"cert_thumbprint":"{{AgentCert.Value.Thumbprint}}"}""";
         }
 
         public Task<Result<long>> LeaseGrantAsync(string endpoint, int ttlSec, CancellationToken ct)
@@ -293,6 +314,7 @@ public class MembershipProcessLeaderEndpointTests
         var options = Options();
         driver ??= new RunningDriver();
         driver.Operations = gateway.Operations;
+        gateway.SimulateAgentFactsAfterPromote = true;
         var provisioner = new EtcdNodeProvisioner(driver, gateway, options);
         var journal = new EtcdWorkJournal(gateway, [Endpoint]);
         var claims = new ClaimStore("/etcd", [Endpoint], gateway, TimeProvider.System, instanceId: "unit-rig");
