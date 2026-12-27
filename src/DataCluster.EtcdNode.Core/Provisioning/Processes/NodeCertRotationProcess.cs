@@ -298,6 +298,42 @@ public sealed class NodeCertRotationProcess(
             if (candidate is null)
                 return Result.Success();
 
+            // Кандидат-лидер: до начала замены передаём лидерство здоровому голосующему
+            // managed-узлу с минимальным CreatedRevision (l-etcdnode-server-cert.md §2,
+            // d-seed-lifecycle.md §2 TRANSFERRING_LEADER). A2/A3/A4 и guard
+            // ReplaceNamedAsync не ослабляются: замену бывшего лидера ведёт новый
+            // держатель /etcd/leader на следующем тике по факту ключей.
+            var members = await MemberListFailoverAsync(ct);
+            if (!members.IsSuccess)
+                return Result.Failed(members.Error!);
+            var candidateMember = members.Value.FirstOrDefault(
+                m => string.Equals(m.Name, candidate.Name, StringComparison.Ordinal));
+            if (candidateMember is not null && candidateMember.Id == status.Value.LeaderMemberId.Value)
+            {
+                var target = await PickHealthyLeaderTargetAsync(
+                    members.Value, used, nodeStates, status.Value.LeaderMemberId.Value, ct);
+                if (target is not null)
+                {
+                    var moved = await gateway.MoveLeaderAsync(
+                        EtcdDomainKeys.LocalEndpoint, target.Member.Id, ct);
+                    if (moved.IsSuccess)
+                    {
+                        logger.LogInformation(
+                            "cert-rotation: transferred etcd leader from {Node} to {Target}",
+                            candidate.Name, target.Name);
+                        return Result.Success();
+                    }
+
+                    // Причина без секретов; transient-отказ — повтор на следующем тике.
+                    logger.LogWarning(
+                        "cert-rotation: move-leader from {Node} to {Target} failed (reason: move-leader-failed)",
+                        candidate.Name, target.Name);
+                }
+
+                // Нет здорового адресата или неудача move-leader: без мутаций, повтор тиком.
+                return Result.Success();
+            }
+
             var reason = ReasonWithoutSecrets(nodeStates, discoveryThumbprints, certThumbprints, candidate.Name);
             var started = await journal.WriteAsync(Op, "start", instance, reason, ct);
             if (!started.IsSuccess)
@@ -310,6 +346,33 @@ public sealed class NodeCertRotationProcess(
         {
             return Result.Failed(e);
         }
+    }
+
+    /// <summary>Цель move-leader: детерминированный минимальный CreatedRevision среди
+    /// здоровых голосующих managed-узлов (<c>state=RUNNING</c>, не learner, отвечает
+    /// <c>/v3/maintenance/status</c>), отличных от текущего лидера; без отдельного
+    /// предпочтения узлам с совпадающим отпечатком (l-etcdnode-server-cert.md §2).</summary>
+    private async Task<ManagedMember?> PickHealthyLeaderTargetAsync(
+        IReadOnlyList<EtcdMember> members,
+        IReadOnlyList<EtcdNodesParser.UsedName> used,
+        IReadOnlyDictionary<string, string?> nodeStates,
+        ulong leaderId,
+        CancellationToken ct)
+    {
+        var (managed, _) = EtcdContourMembers.Build(members, used, options.InstallationId);
+        foreach (var m in managed
+                     .Where(x => x.Member.Id != leaderId)
+                     .OrderBy(x => x.CreatedRevision)
+                     .ThenBy(x => x.Name, StringComparer.Ordinal))
+        {
+            if (m.Member.IsLearner) continue;
+            if (!string.Equals(nodeStates.GetValueOrDefault(m.Name),
+                    ManagedNodeStates.Running, StringComparison.Ordinal)) continue;
+            var probe = await gateway.StatusAsync($"http://{m.Name}:2379", ct);
+            if (probe.IsSuccess) return m;
+        }
+
+        return null;
     }
 
     private static bool ApiDiscoveryThumbprintMatches(

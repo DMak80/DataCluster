@@ -35,7 +35,7 @@ public class StartupOrchestratorTests
         // создание движка fake-фасадом (arch/startup-panel/01-module.md §3).
         var orchestrator = new StartupOrchestrator(
             new StartupParametersStore(), state, _ => docker, clock,
-            (_, _) => client);
+            (_, _) => client, FakeStartupTlsAssets.Next);
         return (docker, orchestrator, state, client);
     }
 
@@ -105,7 +105,8 @@ public class StartupOrchestratorTests
             },
         };
         var orchestrator = new StartupOrchestrator(
-            store, state, _ => docker, bootstrapClientFactory: (_, _) => fakeApi);
+            store, state, _ => docker, bootstrapClientFactory: (_, _) => fakeApi,
+            tlsAssetsFactory: FakeStartupTlsAssets.Next);
 
         orchestrator.TryStart(Valid()).Should().BeTrue();
         await WaitFinishedAsync(orchestrator);
@@ -188,7 +189,7 @@ public class StartupOrchestratorTests
                 return Task.FromResult(BootstrapPasswordResult.Success());
             },
         };
-        var (_, orchestrator, state, _) = BuildWithApi(docker, api: api);
+        var (_, orchestrator, state, _) = BuildWithApi(docker, clock: new TestTimeProvider(), api: api);
 
         orchestrator.TryStart(Valid()).Should().BeTrue();
         await WaitFinishedAsync(orchestrator);
@@ -426,7 +427,8 @@ public class StartupOrchestratorTests
         var state = new StartupRunState();
         var orchestrator = new StartupOrchestrator(
             new StartupParametersStore(), state,
-            _ => throw new ApplicationException("ssh tunnel failed"));
+            _ => throw new ApplicationException("ssh tunnel failed"),
+            tlsAssetsFactory: FakeStartupTlsAssets.Next);
 
         orchestrator.TryStart(Valid()).Should().BeTrue();
         await WaitFinishedAsync(orchestrator);

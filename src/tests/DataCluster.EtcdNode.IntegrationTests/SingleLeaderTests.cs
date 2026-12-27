@@ -91,10 +91,16 @@ public sealed class SingleLeaderTests(EtcdNodeLiveLeaderEnvironment env)
             }
 
             // Один клейм /etcd/leader; его держатель — агент одного из узлов
-            // контура; статус слепков пишет тот же лидер (один процесс на узел).
+            // контура (внешний или managed); статус слепков пишет тот же лидер
+            // (один процесс на узел).
             var leaderKv = (await env.GetAsync(EtcdDomainKeys.LeaderKey)).Value;
             leaderKv.Should().NotBeNull();
-            leaderKv!.Value.Should().Contain("\"instance\":\"node");
+            leaderKv!.Value.Should().Contain("\"instance\":\"");
+            var claimHolders = new[] { env.NodeName(1), env.NodeName(2), env.NodeName(3) }
+                .Concat(managedNames).ToArray();
+            claimHolders.Should().Contain(n =>
+                    leaderKv.Value.Contains($"\"instance\":\"{n}\"", StringComparison.Ordinal),
+                "the single /etcd/leader claim holder must be an agent of this contour");
             var statusDeadline = DateTimeOffset.UtcNow.AddSeconds(30); // N13: ≤ 30 с на ожидание
             EtcdSnapshotStatus? status = null;
             while (DateTimeOffset.UtcNow < statusDeadline)

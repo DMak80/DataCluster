@@ -40,8 +40,28 @@
 | `VALID` | Ключ парсится, не истёк, EKU `serverAuth`, подпись совпадает с `client_ca_pem`, SAN покрывает `<name>` + служебные имена | Действий нет | `VALID`; при невалидности → `REISSUE_PENDING`; после переключения агента на этот серт → `APPLIED` |
 | `REISSUE_PENDING` | Существующий ключ невалиден (битый PEM / истёк / EKU / чужой CA / SAN) | Перевыпустить с новым `updated_unix`, `updated_by:"etcdnode"` | `VALID` либо `ISSUE_FAILED` |
 | `APPLIED` | Агент прочитал постоянный серт, переключился на него и его `cert_thumbprint` в `/etcd/api/<id>` совпадает с отпечатком ключа узла | Действий нет | `APPLIED`; при расхождении → `CERT_MISMATCH`; при удалении ключа ноды → `DELETED` |
-| `CERT_MISMATCH` | Отпечаток агента в `/etcd/api/<id>` отсутствует или не совпадает с отпечатком ключа узла | Узел становится кандидатом на ротацию; панель/алерты этапа 3 показывают «ошибка серта» ([../08-operability.md](../08-operability.md) §6) | `DELETED` после полной замены и полного восстановления ([../08-operability.md](../08-operability.md) §1); новый узел проходит `ABSENT` → `VALID` → `APPLIED` (отпечаток совпал после полного восстановления) |
+| `CERT_MISMATCH` | Отпечаток агента в `/etcd/api/<id>` отсутствует или не совпадает с отпечатком ключа узла | Узел становится кандидатом на ротацию; панель/алерты этапа 3 показывают «ошибка серта» ([../08-operability.md](../08-operability.md) §6); если отобранный по `CreatedRevision` кандидат — текущий лидер etcd, до начала замены выполняется передача лидерства (правило ниже) | `DELETED` после полной замены и полного восстановления ([../08-operability.md](../08-operability.md) §1); новый узел проходит `ABSENT` → `VALID` → `APPLIED` (отпечаток совпал после полного восстановления); при кандидате-лидере — передача лидерства и завершение тика без замены, замену бывшего лидера ведёт новый держатель `/etcd/leader` на следующем тике по факту |
 | `DELETED` | Ключи ноды удалены в точках A4 (`keepTombstone:false`), A6 и `CleanupOrphanKeysAsync` | Удалить `/workers/api_tls/servers/etcdnode/<name>` в той же точке ([A](a-membership.md) A4/A6, [../00-etcd-contract.md](../00-etcd-contract.md) §2); при tombstone `REMOVING` (`keepTombstone:true`) серт не удаляется (§4) | Конечное состояние |
+
+### Кандидат на ротацию — текущий лидер etcd
+
+- Отбор кандидатов на ротацию идёт по `CreatedRevision` (`Kv.ModRevision`
+  записи `/etcd/nodes/used/<name>`). Если отобранный кандидат — текущий лидер
+  etcd (`LeaderMemberId` равен member id кандидата), лидер до начала замены
+  выполняет move-leader etcd по образцу
+  [d-seed-lifecycle.md](d-seed-lifecycle.md) §2 `TRANSFERRING_LEADER`: цель —
+  детерминированный минимальный `CreatedRevision` среди здоровых голосующих
+  managed-узлов (`state=RUNNING`, не learner, отвечает `/v3/maintenance/status`),
+  отличных от текущего лидера; без отдельного предпочтения узлам с совпадающим
+  отпечатком.
+- При успешной передаче текущий тик завершается без `cert-rotation/start` и без
+  замены; замену бывшего лидера выполняет новый держатель `/etcd/leader` на
+  следующем тике по факту ключей (потеря лидерства прерывает текущее действие
+  cancellation-гвардом, §1).
+- При отсутствии здорового адресата или неудаче move-leader замена не
+  начинается, `cert-rotation/start` не пишется, повтор на следующем тике;
+  гвард «лидер не заменяется» в [a-membership.md](a-membership.md) A2/A3/A4
+  сохраняется без изменений.
 
 ### Связь с процессами A, B и I
 
@@ -93,6 +113,13 @@
   `CleanupOrphanKeysAsync`; при tombstone `REMOVING` (`keepTombstone:true`)
   серт не удаляется ([a-membership.md](a-membership.md) A4/A6,
   [../00-etcd-contract.md](../00-etcd-contract.md) §2).
+- Повторы move-leader при отсутствии здорового адресата или transient-отказе
+  не меняют ключи и не начинают замену (`cert-rotation/start` не пишется);
+  приоритет в цикле лидера — [../08-operability.md](../08-operability.md) §1.
+  Новых статус-ключей, клеймов, бюджетов, фаз `/etcd/work` и ручных
+  runbook-команд нет (используются только существующие `cert-rotation/start`,
+  `replacing`, `done`); гвард «лидер не заменяется» в
+  [a-membership.md](a-membership.md) A2/A3/A4 сохраняется без изменений.
 
 ## 5. Итог этапа 2
 
