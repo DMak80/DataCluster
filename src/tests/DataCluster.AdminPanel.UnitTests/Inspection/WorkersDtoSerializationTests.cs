@@ -11,10 +11,17 @@ public class WorkersDtoSerializationTests
     {
         var snapshot = TestSnapshots.Healthy(DateTimeOffset.UtcNow) with
         {
+            WorkerEndpoints =
+            [
+                new WorkerEndpoint("etcd-node-00a3-1", "https://n1:8080", 1, "old"),
+            ],
             WorkerCerts =
             [
                 new WorkerCertEntry("etcdnode",
                     new WorkerApiCert("aa", "CN=etcdnode", "CN=ca", ["etcdnode"],
+                        DateTimeOffset.UtcNow.AddDays(-1), DateTimeOffset.UtcNow.AddDays(1), 1, "etcdnode")),
+                new WorkerCertEntry("etcd-node-00a3-1",
+                    new WorkerApiCert("aa", "CN=etcd-node-00a3-1", "CN=ca", ["etcd-node-00a3-1"],
                         DateTimeOffset.UtcNow.AddDays(-1), DateTimeOffset.UtcNow.AddDays(1), 1, "etcdnode")),
             ],
             ServerClientCaPem = "-----BEGIN CERTIFICATE-----\nsecret\n-----END CERTIFICATE-----",
@@ -34,5 +41,8 @@ public class WorkersDtoSerializationTests
             json.Should().NotContain("OwnClientKeyPem");
             json.Should().NotContain("BEGIN CERTIFICATE");
         }
+
+        workers.Should().Contain("\"cert-error\"");
+        workers.Should().Contain("\"targetCertThumbprint\"");
     }
 }

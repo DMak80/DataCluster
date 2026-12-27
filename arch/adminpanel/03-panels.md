@@ -21,8 +21,8 @@
 | `GET /api/workers/etcdnode/effective-config` | read-only прокси: агент — `GET /api/admin-panel/config` | 200 / 503 |
 | `PUT /api/workers/{type}/count` | задать число воркеров типа; прокси канала 1 — `PUT /api/admin-panel/workers/{type}/count` ([../etcdnode/07-api.md](../etcdnode/07-api.md) §2) | 200 / 400 / 404 / 409 / 503 |
 | `GET /api/workers/{type}` | адреса и статус воркеров типа; прокси канала 1 — `GET /api/admin-panel/workers/{type}` ([../etcdnode/07-api.md](../etcdnode/07-api.md) §2) | 200 / 404 / 503 |
-| `POST /api/workers/{type}/server-cert` | генерация серверных сертов воркеров по контейнерам; прокси канала 1 — `POST /api/admin-panel/workers/{type}/server-cert` ([../etcdnode/07-api.md](../etcdnode/07-api.md) §2) | 200 / 404 / 503 |
-| `GET /api/workers/{type}/server-cert` | проверка серверных сертов воркеров по контейнерам; прокси канала 1 — `GET /api/admin-panel/workers/{type}/server-cert` ([../etcdnode/07-api.md](../etcdnode/07-api.md) §2) | 200 / 404 / 503 |
+| `POST /api/workers/{type}/server-cert` | генерация серверных сертов воркеров по контейнерам; прокси канала 1 — `POST /api/admin-panel/workers/{type}/server-cert`; для `type=etcdnode` → 404 (процесс K для `etcdnode` не применяется, [../etcdnode/07-api.md](../etcdnode/07-api.md) §2) | 404 (`etcdnode`); 200 / 404 / 503 (`s3worker`) |
+| `GET /api/workers/{type}/server-cert` | проверка серверных сертов воркеров по контейнерам; прокси канала 1 — `GET /api/admin-panel/workers/{type}/server-cert`; для `type=etcdnode` → 404 (процесс K для `etcdnode` не применяется, [../etcdnode/07-api.md](../etcdnode/07-api.md) §2) | 404 (`etcdnode`); 200 / 404 / 503 (`s3worker`) |
 | `GET /api/workers/{type}/active-addresses` | только `ACTIVE` для канала 2; прокси канала 1 — `GET /api/admin-panel/workers/{type}` ([../etcdnode/07-api.md](../etcdnode/07-api.md) §2) | 200 / 404 / 503 |
 
 Все эндпоинты, кроме `login` и `healthz`, требуют cookie-сессию и без неё
@@ -40,6 +40,7 @@
 | `EtcdSnapshotExportInfo` | state, lastUploadedUnix, lastObject, lastSha256, sizeBytes, intervalMin, error |
 | `WorkerApiCert` | subject, issuer, SAN, notBefore, notAfter, thumbprint, updatedUnix, updatedBy, validity; PEM не отдаётся |
 | `WorkerEndpoint` | url, instance, sinceUnix, certThumbprint |
+| `WorkerInstanceDto` | instance, url, sinceUnix, health, certThumbprint, `targetCertThumbprint`, `applyStatus` (`applied` \| `cert-error` \| `unknown`; таблица всех значений — §3) |
 | `WorkerHealth` | instanceId, healthy, error, checkedUnix |
 | `Alert` | kind, severity, target, message, details, sinceUnix, remedy |
 | `WorkerCountResponse` | `type`, `count` |
@@ -71,20 +72,45 @@
   останова/подъёма узла;
 - блок «Серты»: серверный `/workers/api_tls/etcdnode` плюс все сервисы
   `api-client=true` из `/settings/services/**`; статус зелёный/красный;
-  кнопок «Загрузить», «Убрать сертификат» нет; выпуск серверных сертов
-  воркеров по контейнерам из панели («Сгенерировать» через канал 1);
-  закрытый ключ и главный CA не отдаются.
+  кнопок «Загрузить», «Убрать сертификат» нет; закрытый ключ и главный CA
+  не отдаются; выпуск серверных сертов по контейнерам через канал 1 —
+  только для `s3worker`, см. «Секция «Управление воркерами»» ниже.
+
+Статус применения серта инстанса (`applyStatus`) — единственная таблица всех
+значений:
+
+| `applyStatus` | Отображение | Условие |
+|---|---|---|
+| `applied` | «применён» (зелёный) | отпечаток инстанса есть и совпадает с отпечатком целевого серта |
+| `cert-error` | «ошибка серта» (красный) | отпечаток инстанса есть, но целевой серт отсутствует либо отпечатки не совпадают |
+| `unknown` | «—» (серый) | отпечаток инстанса отсутствует (нет данных discovery) |
+
+Целевой серт инстанса: `/workers/api_tls/servers/etcdnode/<instance>` при
+`<instance>` в `EtcdDomainInfo.UsedNames`, иначе `/workers/api_tls/etcdnode`
+(реестр managed-имён — [02-etcd-contract.md](02-etcd-contract.md) §2, §4).
+
+Статус ожидания рестарта, кнопка ручной замены и маршрут рестарта отсутствуют:
+ротация автоматическая ([../etcdnode/08-operability.md](../etcdnode/08-operability.md) §1).
+При наличии хотя бы одного `cert-error` показывается цветное предупреждение
+со списком затронутых инстансов и пояснением, что выполняется/ожидается
+автоматическая замена узла; предупреждение видно на всё время расхождения.
+Предупреждение `mutationGate` не меняется.
 
 ### Секция «Управление воркерами» (страница «Воркеры»)
 
 - Для каждого типа (`etcdnode`, `s3worker`): поле количества и кнопка
   «Задать количество» (`PUT /api/workers/{type}/count`), таблица
   `instance`/`address`/`status`/`leader`/`last_seen_unix`
-  (`GET /api/workers/{type}`), кнопки «Проверить серты»
-  (`GET /api/workers/{type}/server-cert`) и «Сгенерировать серты»
-  (`POST /api/workers/{type}/server-cert`), таблица по-контейнерных фактов
-  `instance`/`generated`/`updated_unix`, выбор адреса для канала 2
+  (`GET /api/workers/{type}`), выбор адреса для канала 2
   (`GET /api/workers/{type}/active-addresses`).
+- Для `etcdnode` кнопки «Проверить серты»/«Сгенерировать серты» и таблица
+  по-контейнерных фактов не отображаются: `GET`/`POST .../etcdnode/server-cert`
+  → 404.
+- Для `s3worker` раздел проверки/генерации сертов и таблица по-контейнерных
+  фактов `instance`/`generated`/`updated_unix` сохраняются без изменений;
+  кнопки «Проверить серты» (`GET /api/workers/s3worker/server-cert`) и
+  «Сгенерировать серты» (`POST /api/workers/s3worker/server-cert`) —
+  [processes/n-worker-server-cert-ui.md](processes/n-worker-server-cert-ui.md).
 - Закрытый ключ и главный CA не отдаются: ни в API, ни в UI, ни в логи панели.
 - Выбор адреса живого воркера с failover —
   [processes/m-worker-address-failover.md](processes/m-worker-address-failover.md).
@@ -107,6 +133,12 @@
 
 Каждый алерт несёт `remedy`: автоматика/оператор через API/оператор в
 runbook; тексты — в `message`/`details`. Других правил в этом контуре нет.
+
+Тревога расхождения серта managed-узла `etcdnode` (`R8`,
+`etcdnode-cert-mismatch`) определена в
+[../etcdnode/08-operability.md](../etcdnode/08-operability.md) §3, §6;
+в интерфейсе панели она отражается предупреждением страницы «Воркеров» (§3).
+Новых правил каталога алертов, счётчиков и изменений бюджетов нет.
 
 ## 5. UI
 

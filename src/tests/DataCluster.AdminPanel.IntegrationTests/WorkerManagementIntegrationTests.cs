@@ -185,6 +185,12 @@ public class WorkerManagementIntegrationTests(EtcdContainerFixture fixture)
             (await client.PostAsync("/api/workers/s3worker/server-cert", null, ct)).StatusCode
                 .Should().Be(HttpStatusCode.ServiceUnavailable);
 
+            (await client.GetAsync("/api/workers/etcdnode/server-cert", ct)).StatusCode
+                .Should().Be(HttpStatusCode.NotFound);
+            (await client.PostAsync("/api/workers/etcdnode/server-cert", null, ct)).StatusCode
+                .Should().Be(HttpStatusCode.NotFound);
+            agent.AdminPanel.WorkerRoutes.Should().NotContain(r => r.Contains("/etcdnode/server-cert", StringComparison.Ordinal));
+
             (await client.GetAsync("/api/workers/unknown/server-cert", ct)).StatusCode
                 .Should().Be(HttpStatusCode.NotFound);
         }

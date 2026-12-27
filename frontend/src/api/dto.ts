@@ -98,6 +98,7 @@ export interface WorkerInstanceDto {
   health: string | null;
   certThumbprint: string | null;
   applyStatus: string;
+  targetCertThumbprint: string | null;
 }
 
 export interface WorkerCertDto {

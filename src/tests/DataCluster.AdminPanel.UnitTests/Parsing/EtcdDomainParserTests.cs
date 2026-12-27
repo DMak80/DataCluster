@@ -61,5 +61,20 @@ public class EtcdDomainParserTests
 
         errors.Should().BeEmpty();
         domain!.Nodes.Should().BeEmpty();
+        domain!.UsedNames.Should().Contain("etcd-node-00a3-7f3c9a21b4e60d58");
+    }
+
+    [Fact]
+    public void Parses_UsedNames_AsManagedRegistry()
+    {
+        var (domain, errors) = EtcdDomainParser.Parse(null,
+        [
+            new PanelKey("/etcd/nodes/used/etcd-node-00a3-1", "", 1),
+            new PanelKey("/etcd/nodes/used/etcd-node-00a3-2", "", 2),
+        ]);
+
+        errors.Should().BeEmpty();
+        domain!.Nodes.Should().BeEmpty();
+        domain.UsedNames.Should().BeEquivalentTo(["etcd-node-00a3-1", "etcd-node-00a3-2"]);
     }
 }
