@@ -456,9 +456,7 @@ if (managedCertReady is null)
 }
 else
 {
-    builder.Services.AddHostedService(sp => new DeferredHostedService(managedCertReady.Task, () => sp.GetRequiredService<KeepaliveLoop>()));
-    builder.Services.AddHostedService(sp => new DeferredHostedService(managedCertReady.Task, () => sp.GetRequiredService<ReconcileLoop>()));
-    builder.Services.AddHostedService(sp => new DeferredHostedService(managedCertReady.Task, () => sp.GetRequiredService<SnapshotLoop>()));
+    AddManagedDeferredLoops(builder.Services, managedCertReady.Task);
 }
 builder.Services.AddSingleton<EtcdNodeLoopsVitality>();
 builder.Services.AddSingleton<ILoopsVitality>(sp => sp.GetRequiredService<EtcdNodeLoopsVitality>());
@@ -602,13 +600,29 @@ await app.StartAsync();
 
 await app.WaitForShutdownAsync();
 
-public partial class Program;
+public partial class Program
+{
+    // Три регистрации IHostedService с РАЗНЫМИ типами реализации: TryAddEnumerable
+    // дедуплицирует по паре (ServiceType, ImplementationType), поэтому обобщённая
+    // обёртка сохраняет все три цикла managed-узла (arch/etcdnode/01-agent.md §4,
+    // arch/etcdnode/08-operability.md §1).
+    internal static void AddManagedDeferredLoops(IServiceCollection services, Task ready)
+    {
+        services.AddHostedService<DeferredHostedService<KeepaliveLoop>>(
+            sp => new(ready, () => sp.GetRequiredService<KeepaliveLoop>()));
+        services.AddHostedService<DeferredHostedService<ReconcileLoop>>(
+            sp => new(ready, () => sp.GetRequiredService<ReconcileLoop>()));
+        services.AddHostedService<DeferredHostedService<SnapshotLoop>>(
+            sp => new(ready, () => sp.GetRequiredService<SnapshotLoop>()));
+    }
+}
 
 // Отложенный старт циклов managed-узла: старт KeepaliveLoop (владельца
 // ClaimStore.StartAsync) и циклов отложен до managedCertReady;
 // /etcd/api/<id>, /etcd/instances/<id> и статус RUNNING не декларируются;
 // отпечаток обновляется через ClaimStore.SetCertThumbprint до старта.
-internal sealed class DeferredHostedService(Task ready, Func<IHostedService> factory) : IHostedService
+internal sealed class DeferredHostedService<TLoop>(Task ready, Func<TLoop> factory) : IHostedService
+    where TLoop : IHostedService
 {
     private readonly CancellationTokenSource _stopCts = new();
     private IHostedService? _inner;

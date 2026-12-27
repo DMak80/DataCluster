@@ -11,7 +11,7 @@ using DataCluster.EtcdNode.Core.Workers;
 using DataCluster.EtcdNode.IntegrationTests.Api;
 using DataCluster.Shared.Core;
 using DataCluster.Shared.Etcd.Client;
-using Microsoft.Extensions.Logging.Abstractions;
+using Microsoft.Extensions.Logging;
 
 namespace DataCluster.EtcdNode.UnitTests.Provisioning;
 
@@ -370,6 +370,123 @@ public class NodeCertRotationProcessTests
         }
     }
 
+    [Fact]
+    public async Task LeaderCandidate_TransfersLeaderToMinCreatedRevision_WithoutReplacing()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        using var rig = NewRecoveredRig();
+        // Managed Name(1) (member id 2, CreatedRevision 10) — текущий лидер etcd и первый кандидат.
+        rig.Gateway.LeaderId = 2;
+        rig.Gateway.Store[EtcdDomainKeys.ApiPrefix + SingleActionRig.Name(1)] =
+            ApiJson(SingleActionRig.Name(1), "0000deadbeef");
+        var phases = new List<(string Op, string Phase)>();
+        rig.Journal.PhaseWritten += e => phases.Add((e.Op, e.Phase));
+
+        var tick = await rig.Rotation.TickAsync(ct);
+
+        tick.IsSuccess.Should().BeTrue(tick.Error?.Message);
+        // Цель — здоровый голосующий managed-узел с минимальным CreatedRevision (Name(2), id 3), не лидер.
+        rig.Gateway.MoveLeaderCalls.Should().ContainSingle()
+            .Which.Should().Be((EtcdDomainKeys.LocalEndpoint, 3UL));
+        rig.Gateway.MemberRemoveCalls.Should().BeEmpty();
+        rig.Driver.Removed.Should().BeEmpty();
+        phases.Should().BeEmpty("move-leader must finish the tick without cert-rotation/start");
+        rig.Gateway.Store.ContainsKey(EtcdWorkJournal.Key).Should().BeFalse();
+    }
+
+    [Fact]
+    public async Task LeaderCandidate_NoHealthyTarget_RetriesWithoutMutation()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        using var rig = NewRecoveredRig();
+        rig.Gateway.LeaderId = 2;
+        rig.Gateway.Store[EtcdDomainKeys.ApiPrefix + SingleActionRig.Name(1)] =
+            ApiJson(SingleActionRig.Name(1), "0000deadbeef");
+        // Оба голосующих RUNNING managed-узла не отвечают на /v3/maintenance/status:
+        // отказ пробы адресата, а не отсев по state/learner/активной замене.
+        rig.Gateway.FailedStatusEndpoints.Add($"http://{SingleActionRig.Name(2)}:2379");
+        rig.Gateway.FailedStatusEndpoints.Add($"http://{SingleActionRig.Name(3)}:2379");
+        var phases = new List<(string Op, string Phase)>();
+        rig.Journal.PhaseWritten += e => phases.Add((e.Op, e.Phase));
+
+        var tick = await rig.Rotation.TickAsync(ct);
+
+        tick.IsSuccess.Should().BeTrue(tick.Error?.Message);
+        rig.Gateway.StatusProbeCalls.Should().Contain($"http://{SingleActionRig.Name(2)}:2379",
+            "a voting RUNNING candidate must actually be probed via /v3/maintenance/status");
+        rig.Gateway.StatusProbeCalls.Should().Contain($"http://{SingleActionRig.Name(3)}:2379",
+            "the next candidate must also be probed after the first probe fails");
+        rig.Gateway.MoveLeaderCalls.Should().BeEmpty();
+        rig.Gateway.MemberRemoveCalls.Should().BeEmpty();
+        rig.Driver.Removed.Should().BeEmpty();
+        phases.Should().BeEmpty();
+        rig.Gateway.Store.ContainsKey(EtcdWorkJournal.Key).Should().BeFalse();
+
+        // Повтор на следующем тике после появления здорового адресата (Name(2)):
+        // Name(3) по-прежнему не отвечает на пробу и не выбирается.
+        rig.Gateway.FailedStatusEndpoints.Remove($"http://{SingleActionRig.Name(2)}:2379");
+        rig.Budget.Reset();
+        var retry = await rig.Rotation.TickAsync(ct);
+        retry.IsSuccess.Should().BeTrue(retry.Error?.Message);
+        rig.Gateway.StatusProbeCalls.Should().Contain($"http://{SingleActionRig.Name(3)}:2379");
+        rig.Gateway.MoveLeaderCalls.Should().ContainSingle()
+            .Which.Should().Be((EtcdDomainKeys.LocalEndpoint, 3UL));
+        rig.Gateway.MemberRemoveCalls.Should().BeEmpty();
+        phases.Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task LeaderCandidate_MoveLeaderFails_NoReplacement()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        using var rig = NewRecoveredRig();
+        rig.Gateway.LeaderId = 2;
+        rig.Gateway.Store[EtcdDomainKeys.ApiPrefix + SingleActionRig.Name(1)] =
+            ApiJson(SingleActionRig.Name(1), "0000deadbeef");
+        rig.Gateway.OnMoveLeader = (_, _, _) => Task.FromResult(
+            Result.Failed(new IOException("move-leader transient failure client_ca_key_pem=SECRET")));
+        var phases = new List<(string Op, string Phase)>();
+        rig.Journal.PhaseWritten += e => phases.Add((e.Op, e.Phase));
+
+        var tick = await rig.Rotation.TickAsync(ct);
+
+        tick.IsSuccess.Should().BeTrue(tick.Error?.Message);
+        tick.Error.Should().BeNull("move-leader failure is retried without failing the tick");
+        rig.Logger.Entries.Should().OnlyContain(e => e.Exception == null,
+            "the exception text must not be passed to the logger");
+        rig.Logger.Entries.Select(e => e.Message).Should().Contain(m => m.Contains("move-leader-failed"),
+            "the fixed reason without exception text must be logged");
+        rig.Logger.Entries.Select(e => e.Message).Should().NotContain(m =>
+                m.Contains("SECRET", StringComparison.Ordinal)
+                || m.Contains("client_ca_key_pem", StringComparison.Ordinal),
+            "secret material from the exception must never reach the log");
+        rig.Gateway.MoveLeaderCalls.Should().ContainSingle()
+            .Which.Should().Be((EtcdDomainKeys.LocalEndpoint, 3UL));
+        rig.Gateway.MemberRemoveCalls.Should().BeEmpty();
+        rig.Driver.Removed.Should().BeEmpty();
+        phases.Should().BeEmpty();
+        rig.Gateway.Store.ContainsKey(EtcdWorkJournal.Key).Should().BeFalse();
+    }
+
+    [Fact]
+    public async Task NonLeaderCandidate_ReplacesWithoutMoveLeader()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        using var rig = NewRecoveredRig();
+        rig.Gateway.Store[EtcdDomainKeys.ApiPrefix + SingleActionRig.Name(2)] =
+            ApiJson(SingleActionRig.Name(2), "0000deadbeef");
+        var phases = new List<(string Op, string Phase)>();
+        rig.Journal.PhaseWritten += e => phases.Add((e.Op, e.Phase));
+
+        var tick = await rig.Rotation.TickAsync(ct);
+
+        tick.IsSuccess.Should().BeTrue(tick.Error?.Message);
+        rig.Gateway.MoveLeaderCalls.Should().BeEmpty();
+        rig.Gateway.MemberRemoveCalls.Should().ContainSingle()
+            .Which.Should().Be((SingleActionRig.LeaderUrl, 3UL));
+        phases.Should().ContainSingle(p => p.Op == "cert-rotation" && p.Phase == "start");
+    }
+
     private static RotationRig NewRecoveredRig(int managedCount = 3, bool includeExternal = true)
     {
         var gateway = new RotationEtcdGateway();
@@ -407,10 +524,11 @@ public class NodeCertRotationProcessTests
             gateway, [SingleActionRig.Endpoint], membershipJournal, driver, provisioner,
             claims, options, new SingleActionPasswordDelivery());
         var budget = new WorkerReconcileBudget();
+        var logger = new CapturingRotationLogger();
         var rotation = new NodeCertRotationProcess(
             gateway, [SingleActionRig.Endpoint], options, driver, neighbor, membership,
-            journal, budget, NullLogger<NodeCertRotationProcess>.Instance);
-        return new RotationRig(gateway, driver, health, neighbor, membership, journal, budget, rotation);
+            journal, budget, logger);
+        return new RotationRig(gateway, driver, health, neighbor, membership, journal, budget, rotation, logger);
     }
 
     private static async Task AssertNotRecoveredAsync(
@@ -436,9 +554,24 @@ public class NodeCertRotationProcessTests
         MembershipProcess Membership,
         EtcdWorkJournal Journal,
         WorkerReconcileBudget Budget,
-        NodeCertRotationProcess Rotation) : IDisposable
+        NodeCertRotationProcess Rotation,
+        CapturingRotationLogger Logger) : IDisposable
     {
         public void Dispose() => Neighbor.Dispose();
+    }
+
+    // Перехватчик логов процесса ротации: проверяет, что текст исключений
+    // с секретным материалом не попадает ни в сообщение, ни в исключение лога.
+    private sealed class CapturingRotationLogger : ILogger<NodeCertRotationProcess>
+    {
+        public List<(string Message, Exception? Exception)> Entries { get; } = [];
+
+        public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
+        public bool IsEnabled(LogLevel logLevel) => true;
+
+        public void Log<TState>(LogLevel logLevel, EventId eventId, TState state,
+            Exception? exception, Func<TState, Exception?, string> formatter)
+            => Entries.Add((formatter(state, exception), exception));
     }
 
     private sealed class RotationHealthHandler : HttpMessageHandler
@@ -475,6 +608,10 @@ public class NodeCertRotationProcessTests
         public List<(string Endpoint, ulong MemberId)> MemberRemoveCalls => _inner.MemberRemoveCalls;
         public Dictionary<string, ulong> ModRevisions { get; } = [];
         public HashSet<string> FailedPrefixes { get; } = [];
+        public List<(string Endpoint, ulong MemberId)> MoveLeaderCalls { get; } = [];
+        public Func<string, ulong, CancellationToken, Task<Result>>? OnMoveLeader { get; set; }
+        public HashSet<string> FailedStatusEndpoints { get; } = [];
+        public List<string> StatusProbeCalls { get; } = [];
 
         public Task<Result<IReadOnlyList<Kv>>> RangeAsync(string endpoint, string prefix, CancellationToken ct)
             => FailedPrefixes.Contains(prefix)
@@ -503,7 +640,12 @@ public class NodeCertRotationProcessTests
         public Task<Result<byte[]>> SnapshotSaveAsync(string endpoint, CancellationToken ct)
             => _inner.SnapshotSaveAsync(endpoint, ct);
         public Task<Result<EtcdStatusPayload>> StatusAsync(string endpoint, CancellationToken ct)
-            => _inner.StatusAsync(endpoint, ct);
+        {
+            StatusProbeCalls.Add(endpoint);
+            return FailedStatusEndpoints.Contains(endpoint)
+                ? Task.FromResult(Result<EtcdStatusPayload>.Failed(new IOException("etcd status unavailable")))
+                : _inner.StatusAsync(endpoint, ct);
+        }
         public Task<Result<IReadOnlyList<EtcdMember>>> MemberListAsync(string endpoint, CancellationToken ct)
             => _inner.MemberListAsync(endpoint, ct);
         public Task<Result<EtcdMember>> MemberAddAsync(
@@ -519,6 +661,14 @@ public class NodeCertRotationProcessTests
             => _inner.CompactAsync(endpoint, revision, ct);
         public Task<Result> DefragmentAsync(string endpoint, CancellationToken ct)
             => _inner.DefragmentAsync(endpoint, ct);
+
+        public async Task<Result> MoveLeaderAsync(string endpoint, ulong targetMemberId, CancellationToken ct)
+        {
+            MoveLeaderCalls.Add((endpoint, targetMemberId));
+            return OnMoveLeader is not null
+                ? await OnMoveLeader(endpoint, targetMemberId, ct)
+                : Result.Success();
+        }
     }
 
     private sealed class RotationEtcdNodeDriver : IEtcdNodeDriver

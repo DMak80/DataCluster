@@ -19,7 +19,8 @@ public class AdminPanelRepairTests
                 new FakeStartupDocker.ContainerRecord(FakeStartupDocker.ManagedName(k), "running", ["dc-net"]);
         var state = new StartupRunState();
         var orchestrator = new StartupOrchestrator(
-            new StartupParametersStore(), state, _ => docker, clock);
+            new StartupParametersStore(), state, _ => docker, clock,
+            tlsAssetsFactory: FakeStartupTlsAssets.Next);
         return (docker, orchestrator, state);
     }
 
@@ -291,7 +292,8 @@ public class AdminPanelRepairTests
                     FakeStartupDocker.ManagedName(k, "beef"), "running", ["dc-net"]);
         var state = new StartupRunState();
         var orchestrator = new StartupOrchestrator(
-            new StartupParametersStore(), state, _ => docker);
+            new StartupParametersStore(), state, _ => docker,
+            tlsAssetsFactory: FakeStartupTlsAssets.Next);
 
         orchestrator.TryStart(Valid()).Should().BeTrue();
         await WaitFinishedAsync(orchestrator);

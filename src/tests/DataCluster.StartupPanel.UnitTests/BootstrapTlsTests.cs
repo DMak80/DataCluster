@@ -25,7 +25,9 @@ public class BootstrapTlsTests
 
     private static (StartupOrchestrator Orchestrator, FakeBootstrapPasswordClient Api, StartupRunState State)
         Create(StartupParametersStore store, FakeStartupDocker docker,
-            Action? onAccepted = null, TestTimeProvider? clock = null)
+            Action? onAccepted = null, TestTimeProvider? clock = null,
+            Func<string, string, (TlsPackage Tls, BootstrapTlsPackage Bootstrap)>? tlsAssetsFactory = null,
+            bool useProductionTlsAssets = false)
     {
         var state = new StartupRunState();
         var api = new FakeBootstrapPasswordClient();
@@ -36,7 +38,8 @@ public class BootstrapTlsTests
             return Task.FromResult(BootstrapPasswordResult.Success());
         };
         var orchestrator = new StartupOrchestrator(
-            store, state, _ => docker, clock, (_, _) => api);
+            store, state, _ => docker, clock, (_, _) => api,
+            useProductionTlsAssets ? null : tlsAssetsFactory ?? FakeStartupTlsAssets.Next);
         return (orchestrator, api, state);
     }
 
@@ -72,9 +75,11 @@ public class BootstrapTlsTests
     [Fact]
     public async Task EachStart_GeneratesFreshBootstrapTls()
     {
+        var pair = FakeStartupTlsAssets.DistinctPair();
         var store1 = new StartupParametersStore();
         BootstrapTlsPackage? captured1 = null;
-        var (first, api1, state1) = Create(store1, NewDocker(), () => captured1 = store1.Bootstrap);
+        var (first, api1, state1) = Create(store1, NewDocker(), () => captured1 = store1.Bootstrap,
+            tlsAssetsFactory: pair);
         first.TryStart(Valid()).Should().BeTrue();
         await WaitFinishedAsync(first);
         store1.Bootstrap.Should().BeNull();
@@ -84,7 +89,8 @@ public class BootstrapTlsTests
 
         var store2 = new StartupParametersStore();
         BootstrapTlsPackage? captured2 = null;
-        var (second, api2, state2) = Create(store2, NewDocker(), () => captured2 = store2.Bootstrap);
+        var (second, api2, state2) = Create(store2, NewDocker(), () => captured2 = store2.Bootstrap,
+            tlsAssetsFactory: pair);
         second.TryStart(Valid()).Should().BeTrue();
         await WaitFinishedAsync(second);
         store2.Bootstrap.Should().BeNull();
@@ -142,12 +148,13 @@ public class BootstrapTlsTests
     public async Task TlsSettings_ImportMode_StillGeneratesFreshBootstrap()
     {
         var store = new StartupParametersStore();
-        var imported = TlsGenerator.Generate();
+        var imported = FakeStartupTlsAssets.ImportedTls();
         store.SetTls(imported);
         var parameters = Valid();
         parameters.TlsMode = StartupTlsMode.Import;
         BootstrapTlsPackage? captured = null;
-        var (orchestrator, api, state) = Create(store, NewDocker(), () => captured = store.Bootstrap);
+        var (orchestrator, api, state) = Create(store, NewDocker(), () => captured = store.Bootstrap,
+            useProductionTlsAssets: true);
 
         orchestrator.TryStart(parameters).Should().BeTrue();
         await WaitFinishedAsync(orchestrator);

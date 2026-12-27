@@ -916,6 +916,204 @@ public sealed class PerNodeCertRotationAfterCompositionTests(EtcdNodeLiveLeaderE
     }
 }
 
+[CollectionDefinition(PerNodeCertLeaderTransferCollection.Name, DisableParallelization = true)]
+public sealed class PerNodeCertLeaderTransferCollection : ICollectionFixture<EtcdNodeLiveLeaderEnvironment>
+{
+    public const string Name = "pernode-cert-rotation-leader-transfer";
+}
+
+// Ротация трёх managed-узлов в состоянии CERT_MISMATCH при удалении всех
+// персональных ключей серта (arch/etcdnode/processes/l-etcdnode-server-cert.md §2, §4,
+// spec.md §4.1–§4.2, a-membership.md A2/A3/A4, plan.md:110): исходные факты для
+// cert-error и R8, передача лидерства от внешнего лидера к managed, подтверждение
+// move-leader до замены, три последовательные замены с 5 условиями полного
+// восстановления после каждой, 3/3 applied и 0 осиротевших сертов.
+[Collection(PerNodeCertLeaderTransferCollection.Name)]
+public sealed class PerNodeCertLeaderTransferTests(EtcdNodeLiveLeaderEnvironment env)
+    : PerNodeCertLiveTestBase(env)
+{
+    [Fact]
+    public async Task Rotation_MissingAllThreeNodeCertKeys_ReplacesOneAtATime_UntilFullRecovery()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        using var sampler = new WorkTrailSampler(Env);
+        var trail = new List<WorkPhase>();
+        try
+        {
+            await DeclareAsync(3);
+            var initial = await WaitForConvergedManagedAsync(3,
+                "3 managed nodes RUNNING with matching cert thumbprints", ct);
+            var initialNames = initial.Select(f => f.Name).ToHashSet(StringComparer.Ordinal);
+            var ordered = initial
+                .OrderBy(f => f.ModRevision).ThenBy(f => f.Name, StringComparer.Ordinal)
+                .ToList();
+
+            var status = await Env.Gateway.StatusAsync(Env.Endpoint, ct);
+            status.IsSuccess.Should().BeTrue(status.Error?.Message);
+            status.Value.LeaderMemberId.Should().NotBeNull("etcd leader must be known");
+            var members = await Env.Gateway.MemberListAsync(Env.Endpoint, ct);
+            members.IsSuccess.Should().BeTrue(members.Error?.Message);
+            var leader = members.Value.Single(m => m.Id == status.Value.LeaderMemberId!.Value);
+            var leaderName = leader.Name!;
+            var externalNames = new[] { Env.NodeName(1), Env.NodeName(2), Env.NodeName(3) }
+                .ToHashSet(StringComparer.Ordinal);
+            externalNames.Should().Contain(leaderName,
+                "initially the etcd leader and /etcd/leader claim holder is one of the external agents");
+
+            // Передача лидерства от внешнего лидера к самому старому managed-узлу
+            // (минимальный CreatedRevision): после исправления регистрации его
+            // ReconcileLoop и SnapshotLoop стартуют и захватывают /etcd/leader.
+            var moveToManaged = await Env.Gateway.MoveLeaderAsync(
+                Env.EndpointOf(leaderName), ordered[0].MemberId, ct);
+            moveToManaged.IsSuccess.Should().BeTrue(moveToManaged.Error?.Message);
+            await WaitUntilAsync(async () =>
+            {
+                await sampler.RecordAsync(trail, ct);
+                var s = await Env.Gateway.StatusAsync(Env.Endpoint, ct);
+                var claim = await GetNoneAsync(EtcdDomainKeys.LeaderKey);
+                return s.IsSuccess && s.Value.LeaderMemberId == ordered[0].MemberId
+                    && claim.Value?.Value?.Contains(
+                        $"\"instance\":\"{ordered[0].Name}\"", StringComparison.Ordinal) == true;
+            }, ConvergenceBudgetSec, "etcd leader and /etcd/leader claim on the oldest managed node", ct);
+            // Ассерт работы ReconcileLoop и SnapshotLoop на managed: в логах
+            // managed-лидера идут тики кворум-гейта/состава и снятие слепка.
+            await WaitUntilAsync(async () =>
+            {
+                await sampler.RecordAsync(trail, ct);
+                var logs = await DockerBestEffortAsync($"logs --tail 5000 {ordered[0].Name}");
+                return logs.Contains("/v3/maintenance/status", StringComparison.Ordinal)
+                    && logs.Contains("/v3/cluster/member/list", StringComparison.Ordinal)
+                    && logs.Contains("etcd snapshot taken:", StringComparison.Ordinal);
+            }, ProbeBudgetSec, "ReconcileLoop and SnapshotLoop ticks on the managed leader", ct);
+
+            await sampler.InitializeAsync(ct);
+            await sampler.RecordAsync(trail, ct);
+            trail.Should().NotContain(w => w.Op == "cert-rotation" && w.Phase == "start",
+                "no rotation may start while all three node cert keys match");
+
+            // Исходные факты расхождения для условий cert-error и R8: персональные
+            // ключи всех трёх managed-узлов отсутствуют при наличии отпечатков
+            // /etcd/api/<name>; pending-restart нет (агенты работают на серте в памяти).
+            foreach (var f in ordered)
+            {
+                var del = await Env.Gateway.DeleteAsync(Env.Endpoint,
+                    EtcdDomainKeys.NodeServerCertKey(f.Name), prefix: false, ct);
+                del.IsSuccess.Should().BeTrue(del.Error?.Message);
+            }
+            var certKeysBefore = await Env.Gateway.RangeAsync(
+                Env.Endpoint, EtcdDomainKeys.EtcdNodeServerCertsPrefix, ct);
+            certKeysBefore.IsSuccess.Should().BeTrue(certKeysBefore.Error?.Message);
+            (certKeysBefore.Value ?? []).Should().BeEmpty(
+                "all three personal cert keys are absent (cert-error and R8 preconditions)");
+            foreach (var f in ordered)
+            {
+                f.RuntimeThumbprint.Should().NotBeNullOrEmpty(
+                    $"/etcd/api/{f.Name} still publishes the running cert thumbprint");
+                var (up, _, _) = await ProbeHealthAsync(Env.NodeName(1), f.Name);
+                up.Should().BeTrue($"{f.Name} remains healthy, no pending-restart");
+            }
+
+            // Подтверждение move-leader: отобранный по CreatedRevision кандидат
+            // (самый старый managed) — текущий лидер etcd → до начала замены
+            // передаёт лидерство здоровому голосующему managed с минимальным
+            // CreatedRevision, отличным от текущего лидера
+            // (arch/etcdnode/processes/l-etcdnode-server-cert.md §2).
+            var moveTarget = ordered[1];
+            await WaitUntilAsync(async () =>
+            {
+                await sampler.RecordAsync(trail, ct);
+                var s = await Env.Gateway.StatusAsync(Env.Endpoint, ct);
+                var claim = await GetNoneAsync(EtcdDomainKeys.LeaderKey);
+                var logs = await DockerBestEffortAsync($"logs --tail 5000 {ordered[0].Name}");
+                return s.IsSuccess && s.Value.LeaderMemberId == moveTarget.MemberId
+                    && claim.Value?.Value?.Contains(
+                        $"\"instance\":\"{moveTarget.Name}\"", StringComparison.Ordinal) == true
+                    && logs.Contains(
+                        $"cert-rotation: transferred etcd leader from {ordered[0].Name} to {moveTarget.Name}",
+                        StringComparison.Ordinal);
+            }, ConvergenceBudgetSec,
+                "move-leader from the oldest managed candidate to the next minimal CreatedRevision managed node", ct);
+            trail.Count(w => w.Op == "cert-rotation" && w.Phase == "start").Should().Be(0,
+                "no replacement may start before the leader candidate transfers etcd leadership");
+
+            // Три последовательные замены: после каждой — все 5 условий полного
+            // восстановления до старта следующей (spec.md §4.2, 08-operability.md §1).
+            var replacementNames = new HashSet<string>(StringComparer.Ordinal);
+            for (var step = 1; step <= 3; step++)
+            {
+                var oldFact = ordered[step - 1];
+                string? newName = null;
+                await WaitUntilAsync(async () =>
+                {
+                    await sampler.RecordAsync(trail, ct);
+                    trail.Count(w => w.Op == "cert-rotation" && w.Phase == "start")
+                        .Should().BeLessThanOrEqualTo(step, "only one replacement may start at a time");
+                    var used = await OwnUsedNamesAsync(ct);
+                    newName = used
+                        .Where(u => !initialNames.Contains(u.Name) && !replacementNames.Contains(u.Name))
+                        .OrderBy(u => u.ModRevision).ThenBy(u => u.Name, StringComparer.Ordinal)
+                        .Select(u => u.Name).FirstOrDefault();
+                    return newName is not null;
+                }, ConvergenceBudgetSec, $"start of replacement #{step} ({oldFact.Name})", ct);
+                replacementNames.Add(newName!);
+
+                ReplacementRecovery? recovery = null;
+                await WaitUntilAsync(async () =>
+                {
+                    await sampler.RecordAsync(trail, ct);
+                    recovery = await ReadReplacementRecoveryAsync(
+                        initialNames, [oldFact], 3, newName, ct);
+                    if (!recovery.Recovered)
+                        trail.Count(w => w.Op == "cert-rotation" && w.Phase == "start")
+                            .Should().BeLessThanOrEqualTo(step,
+                                "the next replacement must not start before the previous one recovers");
+                    return recovery.Recovered;
+                }, ConvergenceBudgetSec,
+                    $"all five recovery conditions of replacement #{step} ({oldFact.Name} -> {newName})", ct);
+                recovery!.StateRunning.Should().BeTrue("(1) new member is promoted and RUNNING");
+                recovery.HealthOk.Should().BeTrue("(2) /healthz of the new node returns 200");
+                recovery.ThumbprintOk.Should().BeTrue("(3) /etcd/api/<new> matches the new node cert key thumbprint");
+                recovery.QuorumOk.Should().BeTrue("(4) etcd leader is known and quorum/composition are healthy");
+                recovery.OldRemoved.Should().BeTrue("(5) old container, volumes, node keys and cert are deleted");
+                recovery.NewName.Should().Be(newName);
+            }
+
+            // 3/3 applied и 0 осиротевших сертов: ровно три ключа живых managed-узлов.
+            var final = await WaitForConvergedManagedAsync(3,
+                "3/3 applied managed nodes after missing-cert-key rotation", ct);
+            final.Should().NotContain(f => initialNames.Contains(f.Name),
+                "all three original nodes must be replaced");
+            var finalCerts = await Env.Gateway.RangeAsync(
+                Env.Endpoint, EtcdDomainKeys.EtcdNodeServerCertsPrefix, ct);
+            finalCerts.IsSuccess.Should().BeTrue(finalCerts.Error?.Message);
+            (finalCerts.Value ?? []).Select(kv =>
+                    kv.Key[EtcdDomainKeys.EtcdNodeServerCertsPrefix.Length..])
+                .Should().BeEquivalentTo(final.Select(f => f.Name),
+                    "exactly 3 personal cert keys for the live managed nodes and no orphan certs");
+            trail.Count(w => w.Op == "cert-rotation" && w.Phase == "start")
+                .Should().BeGreaterThanOrEqualTo(3, "each of the three nodes must start one replacement");
+        }
+        catch
+        {
+            _failed = true;
+            Env.MarkFailed();
+            throw;
+        }
+        finally
+        {
+            try
+            {
+                await CaptureTelemetryAsync("rotation-missing-all-cert-keys");
+            }
+            finally
+            {
+                if (!_failed)
+                    await CleanupOwnContourAsync(CancellationToken.None);
+            }
+        }
+    }
+}
+
 // Общие примитивы live-leader сценариев: все хелперы работают только с
 // окружением своего тестового класса (своя сеть, RunTag, InstallationId).
 public abstract partial class PerNodeCertLiveTestBase
@@ -1417,6 +1615,50 @@ public abstract partial class PerNodeCertLiveTestBase
                 using var response = await _http.SendAsync(request, ct);
                 if (!response.IsSuccessStatusCode)
                 {
+                    // Компактификация ревизий etcd не должна навсегда блокировать
+                    // сэмплер: фиксируем факт и переходим к самой старой доступной
+                    // ревизии; прочие отказы повторяем на следующем шаге.
+                    var errorBody = await response.Content.ReadAsStringAsync(ct);
+                    if (response.StatusCode == HttpStatusCode.BadRequest
+                        && errorBody.Contains("required revision has been compacted", StringComparison.Ordinal))
+                    {
+                        var compacted = 0UL;
+                        using (var err = JsonDocument.Parse(errorBody))
+                        {
+                            if (err.RootElement.TryGetProperty("compact_revision", out var cr)
+                                && ulong.TryParse(cr.GetString(), out var parsed))
+                                compacted = parsed;
+                        }
+
+                        // Etcd не возвращает compact_revision в ошибке range:
+                        // читаем фактическую границу компактификации из status.
+                        if (compacted == 0)
+                        {
+                            using var statusRequest = new HttpRequestMessage(
+                                HttpMethod.Post, env.Endpoint + "/v3/maintenance/status")
+                            {
+                                Content = new StringContent("{}"),
+                            };
+                            if (_token is not null)
+                                statusRequest.Headers.TryAddWithoutValidation("Authorization", _token);
+                            using var statusResponse = await _http.SendAsync(statusRequest, ct);
+                            if (statusResponse.IsSuccessStatusCode)
+                            {
+                                using var st = JsonDocument.Parse(await statusResponse.Content.ReadAsStringAsync(ct));
+                                if (st.RootElement.TryGetProperty("compactRevision", out var cr)
+                                    && ulong.TryParse(cr.GetString(), out var parsed))
+                                    compacted = parsed;
+                            }
+                        }
+
+                        var telemetryDir = $"/tmp/datacluster-pernode-cert-{env.RunTag}";
+                        Directory.CreateDirectory(telemetryDir);
+                        await File.AppendAllTextAsync($"{telemetryDir}/work-trail-compacted.txt",
+                            $"from={rev} head={head} compact_revision={compacted} error={errorBody}\n", ct);
+                        _lastRevision = compacted > 0 ? Math.Max(rev - 1, compacted) : head;
+                        break;
+                    }
+
                     // Транзиентный отказ: не пропускаем ревизию, повторим на следующем шаге.
                     _lastRevision = rev - 1;
                     return;
