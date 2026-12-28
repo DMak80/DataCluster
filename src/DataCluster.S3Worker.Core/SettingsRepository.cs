@@ -149,6 +149,15 @@ public sealed class SettingsRepository
         ClusterIssuedPki? pkiOrchestrator = null;
         string? endpoints = null, configError = null, secretsError = null, endpointsError = null;
         string? pkiCaError = null, pkiOrchestratorError = null;
+        IReadOnlyList<LinkPair>? links = null;
+        string? linksError = null;
+        IReadOnlyList<string>? denylist = null;
+        string? denylistError = null;
+        ConnectivityStatus? connectivity = null;
+        string? connectivityError = null;
+        SyncStatus? sync = null;
+        string? syncError = null;
+        RequestStamp? probeRequest = null, rotationRequest = null;
 
         foreach (var (key, item) in raw)
         {
@@ -193,8 +202,25 @@ public sealed class SettingsRepository
                             endpointsError = parsedEndpoints.Error;
                             break;
                         case "links":
+                            var parsedLinks = DecodeAndParse(item, DomainValidation.TryParseLinks);
+                            links = parsedLinks.Value;
+                            linksError = parsedLinks.Error;
+                            break;
                         case "denylist":
-                            break; // ключи этапа 11: читаются, семантика там
+                            var parsedDenylist = DecodeAndParse(item, DomainValidation.TryParseDenylist);
+                            denylist = parsedDenylist.Value;
+                            denylistError = parsedDenylist.Error;
+                            break;
+                        case "connectivity":
+                            var parsedConnectivity = DecodeAndParse(item, DomainValidation.TryParseConnectivity);
+                            connectivity = parsedConnectivity.Value;
+                            connectivityError = parsedConnectivity.Error;
+                            break;
+                        case "sync":
+                            var parsedSync = DecodeAndParse(item, DomainValidation.TryParseSyncStatus);
+                            sync = parsedSync.Value;
+                            syncError = parsedSync.Error;
+                            break;
                         case "pki/ca":
                             var parsedCa = DecodeAndParse(item, DomainValidation.TryParseCa);
                             pkiCa = parsedCa.Value;
@@ -214,6 +240,10 @@ public sealed class SettingsRepository
             else if (IsWorkerKeyForCluster(key, cluster))
             {
                 items[key] = item;
+                if (string.Equals(key, $"/s3worker/probes/{cluster}", StringComparison.Ordinal))
+                    (probeRequest, _) = DecodeAndParse(item, DomainValidation.TryParseRequestStamp);
+                else if (string.Equals(key, $"/s3worker/rotations/{cluster}", StringComparison.Ordinal))
+                    (rotationRequest, _) = DecodeAndParse(item, DomainValidation.TryParseRequestStamp);
             }
         }
 
@@ -233,6 +263,16 @@ public sealed class SettingsRepository
             EndpointsItem = endpointsItem,
             Endpoints = endpoints,
             EndpointsError = endpointsError,
+            Links = links,
+            LinksError = linksError,
+            Denylist = denylist,
+            DenylistError = denylistError,
+            Connectivity = connectivity,
+            ConnectivityError = connectivityError,
+            Sync = sync,
+            SyncError = syncError,
+            ProbeRequest = probeRequest,
+            RotationRequest = rotationRequest,
             Nodes = nodes.ToDictionary(
                 kv => kv.Key,
                 kv => new NodeDomainState

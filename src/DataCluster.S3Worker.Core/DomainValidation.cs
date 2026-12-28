@@ -190,6 +190,51 @@ public static partial class DomainValidation
     public static Result<string> TryParseString(string value)
         => DomainJson.TryParse<string>(value);
 
+    // Толерантные парсеры этапа 11: граф репликации, denylist (массив имён),
+    // статусы наблюдения и метки заявок (arch/s3-clusters/02-keys.md §1–§2,
+    // 03-observation-statuses.md §1–§2, 08-coordination.md §1).
+    public static Result<IReadOnlyList<LinkPair>> TryParseLinks(string value)
+        => DomainJson.TryParse<IReadOnlyList<LinkPair>>(value);
+
+    public static Result<IReadOnlyList<string>> TryParseDenylist(string value)
+        => DomainJson.TryParse<IReadOnlyList<string>>(value);
+
+    public static Result<ConnectivityStatus> TryParseConnectivity(string value)
+        => DomainJson.TryParse<ConnectivityStatus>(value);
+
+    public static Result<SyncStatus> TryParseSyncStatus(string value)
+        => DomainJson.TryParse<SyncStatus>(value);
+
+    public static Result<RequestStamp> TryParseRequestStamp(string value)
+        => DomainJson.TryParse<RequestStamp>(value);
+
+    // Валидация графа: оба имени существуют, a≠b, пары уникальны как
+    // неупорядоченные (Ordinal) — arch/s3worker/07-api.md §3,
+    // arch/s3-clusters/02-keys.md §1.
+    public static bool IsValidLinks(
+        IReadOnlyList<LinkPair> links, IReadOnlyCollection<string> nodeNames)
+    {
+        if (links is null)
+            return false;
+        var nodes = new HashSet<string>(nodeNames ?? [], StringComparer.Ordinal);
+        var seen = new HashSet<(string, string)>();
+        foreach (var link in links)
+        {
+            if (link?.A is null || link.B is null
+                || string.Equals(link.A, link.B, StringComparison.Ordinal)
+                || !nodes.Contains(link.A) || !nodes.Contains(link.B))
+                return false;
+
+            var pair = string.CompareOrdinal(link.A, link.B) <= 0
+                ? (link.A, link.B)
+                : (link.B, link.A);
+            if (!seen.Add(pair))
+                return false;
+        }
+
+        return true;
+    }
+
     // Заявка создания: 200 при успехе, 400 / 409 / 422 при отказе
     // (arch/s3worker/07-api.md §1, §3). existingConfigItems — прочитанные
     // каналом 3 ключи /s3/clusters/<C>/config с Version и ModRevision.
