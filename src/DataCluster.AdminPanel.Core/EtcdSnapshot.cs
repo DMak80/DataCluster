@@ -18,7 +18,16 @@ public sealed record EtcdSnapshot(
     IReadOnlyList<WorkerEndpoint> WorkerEndpoints,
     IReadOnlyList<WorkerHealth> WorkerHealth,
     IReadOnlyList<Alert> Alerts,
-    IReadOnlyList<KeyParseError> ParseErrors);
+    IReadOnlyList<KeyParseError> ParseErrors,
+    IReadOnlyList<S3ClusterInfo> S3Clusters = null!,
+    IReadOnlyList<ActiveWorkerAddress> S3WorkerActiveAddresses = null!,
+    bool S3WorkerAddressesKnown = false)
+{
+    // Позиционные параметры по умолчанию нормализуются в пустые списки.
+    public IReadOnlyList<S3ClusterInfo> S3Clusters { get; init; } = S3Clusters ?? [];
+    public IReadOnlyList<ActiveWorkerAddress> S3WorkerActiveAddresses { get; init; } =
+        S3WorkerActiveAddresses ?? [];
+}
 
 /// <summary>Серт из etcd-контракта вместе с каноническим именем ключа.</summary>
 public sealed record WorkerCertEntry(string Name, WorkerApiCert Cert, byte[]? RawData = null);
