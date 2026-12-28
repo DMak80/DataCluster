@@ -213,11 +213,11 @@ export function S3ClustersPage() {
                   onChange={(event) => updateInstance(index, { dockerHost: event.currentTarget.value })} />
                 <TextInput label="cpu" value={instance.cpu} placeholder="2"
                   onChange={(event) => updateInstance(index, { cpu: event.currentTarget.value })} />
-                <NumberInput label="memGi" min={1} value={instance.memGi}
+                <NumberInput label="memGi" min={1} max={65536} allowDecimal={false} value={instance.memGi}
                   onChange={(value) => updateInstance(index, {
                     memGi: typeof value === 'number' && Number.isFinite(value) ? value : '',
                   })} />
-                <NumberInput label="diskGi" min={1} value={instance.diskGi}
+                <NumberInput label="diskGi" min={1} max={65536} allowDecimal={false} value={instance.diskGi}
                   onChange={(value) => updateInstance(index, {
                     diskGi: typeof value === 'number' && Number.isFinite(value) ? value : '',
                   })} />

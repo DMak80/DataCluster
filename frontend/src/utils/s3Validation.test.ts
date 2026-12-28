@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import type { CreateS3ClusterPanelRequest, S3UsageDto } from '../api/dto';
+import type { CreateS3ClusterPanelRequest, CreateS3InstancePanelRequest, S3UsageDto } from '../api/dto';
 import { clusterState, diskUsagePercent, validateCreateRequest } from './s3Validation';
 
 describe('s3Validation', () => {
@@ -27,9 +27,32 @@ describe('s3Validation', () => {
     expect(validateCreateRequest(full)).toBeNull();
   });
 
-  it('validateCreateRequest отклоняет пустое и невалидное имя кластера', () => {
+  it('validateCreateRequest отклоняет невалидные имена и ресурсы вне границ канона', () => {
     for (const name of ['', 'A', '1backups', 'a-b', 'a'.repeat(64)]) {
       expect(validateCreateRequest({ name, instances: [] })).not.toBeNull();
+    }
+
+    const instance = (resources: CreateS3InstancePanelRequest['resources']) => ({
+      name: 'east1',
+      placement: { dockerHost: 'h1' },
+      resources,
+    });
+    expect(validateCreateRequest({ name: 'backups', instances: [instance({ cpu: '0.01', memGi: 1, diskGi: 65536 })] })).toBeNull();
+    expect(validateCreateRequest({ name: 'backups', instances: [instance({ cpu: '64' })] })).toBeNull();
+
+    for (const resources of [
+      { cpu: '0.009' },
+      { cpu: '64.01' },
+      { cpu: 'abc' },
+      { cpu: '' },
+      { memGi: 0 },
+      { memGi: 65537 },
+      { memGi: 4.5 },
+      { diskGi: 0 },
+      { diskGi: 65537 },
+      { diskGi: 2.5 },
+    ]) {
+      expect(validateCreateRequest({ name: 'backups', instances: [instance(resources)] })).not.toBeNull();
     }
   });
 

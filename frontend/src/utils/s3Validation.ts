@@ -1,9 +1,34 @@
 // Чистые функции валидации и состояния S3-раздела; зеркало arch/s3worker/07-api.md §3.
-import type { CreateS3ClusterPanelRequest, S3UsageDto } from '../api/dto';
+import type { CreateS3ClusterPanelRequest, CreateS3InstancePanelRequest, S3UsageDto } from '../api/dto';
 
 export type S3ClusterStateName = 'ACTIVE' | 'NOT_INITIALIZED' | 'TO_REMOVE';
 
 const NAME_PATTERN = /^[a-z][a-z0-9_]{0,62}$/;
+const CPU_PATTERN = /^\d+(\.\d+)?$/;
+
+function validateResources(
+  resources: CreateS3InstancePanelRequest['resources'],
+  instanceName: string,
+): string | null {
+  if (!resources) return null;
+  if (resources.cpu != null) {
+    const cpu = resources.cpu.trim();
+    if (!CPU_PATTERN.test(cpu)) {
+      return `Некорректное значение cpu у инстанса «${instanceName}»`;
+    }
+    const value = Number(cpu);
+    if (!Number.isFinite(value) || value < 0.01 || value > 64) {
+      return `cpu инстанса «${instanceName}» должно быть в диапазоне 0.01..64`;
+    }
+  }
+  for (const [label, value] of [['memGi', resources.memGi], ['diskGi', resources.diskGi]] as const) {
+    if (value == null) continue;
+    if (!Number.isInteger(value) || value < 1 || value > 65536) {
+      return `${label} инстанса «${instanceName}» должно быть целым числом в диапазоне 1..65536 GiB`;
+    }
+  }
+  return null;
+}
 
 // Отсутствие state в config означает Active (arch/s3-clusters/02-keys.md §1).
 export function clusterState(state?: string | null): S3ClusterStateName {
@@ -34,6 +59,8 @@ export function validateCreateRequest(request: CreateS3ClusterPanelRequest): str
     if (!hasPlacement) {
       return `У инстанса «${instance.name}» не задан placement`;
     }
+    const resourceError = validateResources(instance.resources, instance.name);
+    if (resourceError) return resourceError;
   }
   return null;
 }
