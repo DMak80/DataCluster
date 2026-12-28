@@ -25,6 +25,7 @@ export interface OverviewDto {
   leader: string | null;
   snapshots: EtcdSnapshotExportDto | null;
   workers: OverviewWorkerDto[];
+  s3: OverviewS3Dto;
   snapshotAgeMs: number;
   stale: boolean;
   intervalSeconds: number;
@@ -172,4 +173,130 @@ export interface ActiveWorkerAddressItemDto {
 
 export interface ActiveWorkerAddressesResponseDto {
   items: ActiveWorkerAddressItemDto[];
+}
+
+// S3-раздел: проекция домена и REST /api/s3/* (arch/adminpanel/03-panels.md §2).
+export interface S3PlacementDto {
+  dockerHost?: string | null;
+  swarmNode?: string | null;
+  swarmLabels?: Record<string, string> | null;
+}
+
+export interface S3ResourcesDto {
+  cpu?: string | null;
+  memGi?: number | null;
+  diskGi?: number | null;
+}
+
+export interface S3UsageDto {
+  usedBytes: number;
+  totalBytes: number;
+  updatedUnix: number;
+}
+
+export interface S3NodeDto {
+  name: string;
+  state: string;
+  placedOn: string | null;
+  placement?: S3PlacementDto | null;
+  resources?: S3ResourcesDto | null;
+  usage?: S3UsageDto | null;
+  denied: boolean;
+}
+
+export interface S3AccessKeyMetaDto {
+  name: string;
+  policy: string;
+}
+
+export interface S3ReplicationLinkDto {
+  a: string;
+  b: string;
+}
+
+export interface S3ConnectivityDto {
+  state: string;
+  checkedUnix: number;
+  links: Record<string, Record<string, string>>;
+  probeError?: string | null;
+}
+
+export interface S3SyncPairDto {
+  from: string;
+  to: string;
+  missing: number;
+  extra: number;
+  lagBytes?: number | null;
+  lagObjects?: number | null;
+}
+
+export interface S3SyncDto {
+  state: string;
+  checkedUnix: number;
+  pairs: S3SyncPairDto[];
+  lastError?: string | null;
+}
+
+export interface S3ClusterSummaryDto {
+  name: string;
+  state: string;
+  nodesTotal: number;
+  nodesRunning: number;
+  endpoints: string | null;
+  connectivityState: string | null;
+  syncState: string | null;
+  etcdBackup: boolean;
+}
+
+export interface S3ClusterDto {
+  name: string;
+  state: string;
+  platform: string;
+  nodesDeclared: number;
+  etcdBackup: boolean;
+  rootUser?: string | null;
+  accessKeys?: S3AccessKeyMetaDto[] | null;
+  createdUnix: number;
+  endpoints: string | null;
+  nodes: S3NodeDto[];
+  links: S3ReplicationLinkDto[];
+  denylist: string[];
+  connectivity?: S3ConnectivityDto | null;
+  sync?: S3SyncDto | null;
+}
+
+export interface OverviewS3Dto {
+  clustersTotal: number;
+  nodesRunning: number;
+  nodesTotal: number;
+  alertsCritical: number;
+  alertsWarning: number;
+}
+
+export interface CreateS3InstancePanelRequest {
+  name: string;
+  placement: S3PlacementDto;
+  resources?: S3ResourcesDto;
+}
+
+export interface CreateS3ClusterPanelRequest {
+  name: string;
+  etcdBackup?: boolean;
+  instances: CreateS3InstancePanelRequest[];
+}
+
+export interface AddS3NodePanelRequest {
+  name: string;
+  placement: S3PlacementDto;
+  resources: S3ResourcesDto;
+}
+
+export interface UpdateS3ResourcesPanelRequest {
+  cpu?: string;
+  memGi?: number;
+  diskGi?: number;
+}
+
+export interface PutS3LinksPanelRequest {
+  links: S3ReplicationLinkDto[];
 }
