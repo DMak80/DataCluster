@@ -1,8 +1,10 @@
 using System.Net;
 using System.Net.Http.Json;
 using System.Text.Json;
+using DataCluster.AdminPanel.Etcd.Settings;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc.Testing;
+using Microsoft.Extensions.DependencyInjection;
 
 namespace DataCluster.AdminPanel.IntegrationTests;
 
@@ -346,8 +348,9 @@ public class S3SectionIntegrationTests(EtcdContainerFixture fixture)
         try
         {
             var ct = TestContext.Current.CancellationToken;
-            var (_, worker, factory, client) = await StartAsync(
+            var (agent, worker, factory, client) = await StartAsync(
                 S3Keys(nodeState: "NOT_INITIALIZED", connectivityState: "DEGRADED"), ct);
+            await using (agent)
             await using (worker)
             await using (factory)
             using (client)
@@ -379,6 +382,51 @@ public class S3SectionIntegrationTests(EtcdContainerFixture fixture)
                 var matching = filteredJson.RootElement.EnumerateArray().ToArray();
                 matching.Should().ContainSingle()
                     .Which.GetProperty("id").GetString().Should().Be("s3-node-not-running:backups");
+            }
+        }
+        catch
+        {
+            fixture.MarkFailed();
+            throw;
+        }
+    }
+
+    [Fact]
+    public async Task S3GetEndpoints_Return503_BeforeFirstSnapshot()
+    {
+        try
+        {
+            var ct = TestContext.Current.CancellationToken;
+            var backend = new FakeAdminPanelBackend(S3Keys());
+            var agent = await FakeEtcdNodeAgent.StartAsync(
+                fixture.ServerCertPem, fixture.ServerKeyPem, fixture.CaPem, backend);
+            var (workerCert, workerKey) = TestPki.Issue(
+                fixture.CaPem, fixture.CaKeyPem, "s3worker-a", TestPki.ServerAuth);
+            var worker = await FakeS3Worker.StartAsync(workerCert, workerKey, fixture.CaPem, backend);
+            await using (agent)
+            await using (worker)
+            {
+                var factory = new PanelFactory(agent.Url, fixture);
+                await using (factory)
+                {
+                    // Загружаем только настройки для логина; тик снапшота НЕ запускаем.
+                    _ = factory.CreateClient();
+                    (await factory.Services.GetRequiredService<PanelSettingsRefresher>()
+                        .RefreshOnceAsync(ct)).IsSuccess.Should().BeTrue();
+                    using var client = factory.CreateClient(new WebApplicationFactoryClientOptions
+                    {
+                        AllowAutoRedirect = false,
+                        HandleCookies = true,
+                    });
+                    (await client.PostAsJsonAsync("/api/auth/login", new { password = fixture.Password }, ct))
+                        .StatusCode.Should().Be(HttpStatusCode.NoContent);
+
+                    (await client.GetAsync("/api/s3/clusters", ct)).StatusCode
+                        .Should().Be(HttpStatusCode.ServiceUnavailable);
+                    (await client.GetAsync("/api/s3/clusters/backups", ct)).StatusCode
+                        .Should().Be(HttpStatusCode.ServiceUnavailable);
+                    backend.S3WorkerRoutes.Should().BeEmpty();
+                }
             }
         }
         catch

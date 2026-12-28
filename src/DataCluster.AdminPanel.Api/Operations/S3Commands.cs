@@ -27,14 +27,18 @@ public sealed class S3Commands(IChannel2S3WorkerClient channel2, ISnapshotStore 
 
     public Result<IReadOnlyList<S3ClusterSummaryDto>> ListAsync()
     {
-        var snapshot = RequireSnapshot();
+        var snapshot = store.Current;
+        if (snapshot is null)
+            return Result<IReadOnlyList<S3ClusterSummaryDto>>.Failed(new S3SnapshotNotReadyException());
         return Result<IReadOnlyList<S3ClusterSummaryDto>>.Success(
             [.. snapshot.S3Clusters.Select(S3Dtos.ToSummary)]);
     }
 
     public Result<S3ClusterDto> GetAsync(string cluster)
     {
-        var snapshot = RequireSnapshot();
+        var snapshot = store.Current;
+        if (snapshot is null)
+            return Result<S3ClusterDto>.Failed(new S3SnapshotNotReadyException());
         var found = snapshot.S3Clusters.FirstOrDefault(
             c => string.Equals(c.Name, cluster, StringComparison.Ordinal));
         return found is null
@@ -120,9 +124,6 @@ public sealed class S3Commands(IChannel2S3WorkerClient channel2, ISnapshotStore 
 
     public ValueTask<Result<WorkerApiResult>> SyncProbeAsync(string cluster, CancellationToken ct)
         => SendAsync(HttpMethod.Post, $"{ClustersPath}/{Escape(cluster)}/sync-probe", null, ct);
-
-    private EtcdSnapshot RequireSnapshot()
-        => store.Current ?? throw new S3SnapshotNotReadyException();
 
     private static ValueTask<Result<WorkerApiResult>> Invalid(string message)
         => ValueTask.FromResult(Result<WorkerApiResult>.Failed(new S3InvalidRequestException(message)));
