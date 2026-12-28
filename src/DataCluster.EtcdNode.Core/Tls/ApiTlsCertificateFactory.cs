@@ -87,8 +87,17 @@ public static class ApiTlsCertificateFactory
         var notAfter = now.AddDays(3650);
         if (issuer.NotAfter < notAfter)
             notAfter = issuer.NotAfter;
-        using var cert = request.Create(
-            issuer, now.AddMinutes(-5), notAfter, Guid.NewGuid().ToByteArray());
+        // created_unix сида может быть раньше startDate издателя (дата-зависимый
+        // отказ): зажимаем notBefore в диапазон валидности issuer, не меняя
+        // updated_unix декларации; при инверсии окна — fail-fast.
+        var issuerNotBefore = issuer.NotBefore;
+        var notBefore = now.AddMinutes(-5) < issuerNotBefore
+            ? issuerNotBefore
+            : now.AddMinutes(-5);
+        if (notAfter < notBefore)
+            throw new ArgumentException(
+                "certificate validity window is empty after clamping to issuer validity", nameof(now));
+        using var cert = request.Create(issuer, notBefore, notAfter, Guid.NewGuid().ToByteArray());
         return (NormalizePem(cert.ExportCertificatePem()), NormalizePem(rsa.ExportPkcs8PrivateKeyPem()));
     }
 

@@ -275,10 +275,13 @@ builder.Services.AddSingleton<IManagedServiceDocker>(sp =>
         provider,
         docker =>
         {
+            if (docker.Hosts.Length == 0)
+                return new UnconfiguredDockerEngine(
+                    loggerFactory.CreateLogger<UnconfiguredDockerEngine>());
             var factory = new DockerEngineFactory(
                 docker.Tls, docker.Ssh,
                 loggerFactory.CreateLogger<DockerEngineFactory>(), loggerFactory);
-            var host = docker.Hosts.First();
+            var host = docker.Hosts[0];
             return new ManagedServiceDockerAdapter((DockerEngine)factory.Create(host.Endpoint, host.Name));
         },
         loggerFactory.CreateLogger<SettingsAwareServiceDocker>());
@@ -286,23 +289,10 @@ builder.Services.AddSingleton<IManagedServiceDocker>(sp =>
 // Процесс K (arch/etcdnode/processes/k-worker-server-cert.md §1–§3):
 // перечисление атрибутированных контейнеров по docker-факту, выпуск/проверка
 // серверных сертов и панельный обработчик под /etcd/leader.
-builder.Services.AddSingleton(sp =>
-{
-    var provider = sp.GetRequiredService<EtcdNodeOptionsProvider>();
-    var loggerFactory = sp.GetRequiredService<ILoggerFactory>();
-    var docker = provider.Current.Docker;
-    var factory = new DockerEngineFactory(
-        docker.Tls, docker.Ssh,
-        loggerFactory.CreateLogger<DockerEngineFactory>(), loggerFactory);
-    var host = docker.Hosts.First();
-    return new WorkerContainerLister(
-        (DockerEngine)factory.Create(host.Endpoint, host.Name),
-        docker.Network,
-        loggerFactory.CreateLogger<WorkerContainerLister>());
-});
+builder.Services.AddSingleton<SettingsAwareWorkerContainerLister>();
 builder.Services.AddSingleton(sp => new WorkerServerCertIssuer(
     sp.GetRequiredService<IEtcdGateway>(), localEndpoints,
-    sp.GetRequiredService<WorkerContainerLister>().ListByTypeAsync,
+    sp.GetRequiredService<SettingsAwareWorkerContainerLister>().ListByTypeAsync,
     sp.GetRequiredService<TimeProvider>(),
     sp.GetRequiredService<ILoggerFactory>().CreateLogger<WorkerServerCertIssuer>()));
 builder.Services.AddSingleton(sp => new WorkerServerCertHandler(
@@ -352,22 +342,14 @@ builder.Services.AddSingleton(sp => new EtcdNodeWorkerImplementer(
         sp.GetRequiredService<EtcdNodeOptionsProvider>().Current.Workers.UnreachableSec),
     sp.GetRequiredService<TimeProvider>(),
     sp.GetRequiredService<ILoggerFactory>().CreateLogger<EtcdNodeWorkerImplementer>()));
-// Процесс I (arch/etcdnode/processes/i-worker-reconcile.md §1–§3): один DockerEngine
-// на все три интерфейса инспекции и имплементер s3worker с тегом по M §1.
-builder.Services.AddSingleton(sp =>
-{
-    var provider = sp.GetRequiredService<EtcdNodeOptionsProvider>();
-    var loggerFactory = sp.GetRequiredService<ILoggerFactory>();
-    var docker = provider.Current.Docker;
-    var factory = new DockerEngineFactory(
-        docker.Tls, docker.Ssh,
-        loggerFactory.CreateLogger<DockerEngineFactory>(), loggerFactory);
-    var host = docker.Hosts.First();
-    return (DockerEngine)factory.Create(host.Endpoint, host.Name);
-});
-builder.Services.AddSingleton<IDockerEngine>(sp => sp.GetRequiredService<DockerEngine>());
-builder.Services.AddSingleton<IDockerVolumeInspector>(sp => sp.GetRequiredService<DockerEngine>());
-builder.Services.AddSingleton<IDockerImageInspector>(sp => sp.GetRequiredService<DockerEngine>());
+// Процесс I (arch/etcdnode/processes/i-worker-reconcile.md §1–§3): общий
+// settings-aware DockerEngine на все три интерфейса инспекции и имплементер
+// s3worker с тегом по M §1; до подхвата /settings/docker/** операции
+// возвращают отказ «docker hosts not configured yet» без падения DI/healthz.
+builder.Services.AddSingleton<SettingsAwareDockerEngine>();
+builder.Services.AddSingleton<IDockerEngine>(sp => sp.GetRequiredService<SettingsAwareDockerEngine>());
+builder.Services.AddSingleton<IDockerVolumeInspector>(sp => sp.GetRequiredService<SettingsAwareDockerEngine>());
+builder.Services.AddSingleton<IDockerImageInspector>(sp => sp.GetRequiredService<SettingsAwareDockerEngine>());
 builder.Services.AddSingleton(sp => new S3WorkerImplementer(
     sp.GetRequiredService<IEtcdGateway>(), localEndpoints,
     sp.GetRequiredService<IDockerEngine>(), sp.GetRequiredService<IDockerVolumeInspector>(),

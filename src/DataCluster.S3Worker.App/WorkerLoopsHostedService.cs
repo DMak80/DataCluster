@@ -4,17 +4,19 @@ using Microsoft.Extensions.Logging;
 
 namespace DataCluster.S3Worker.App;
 
-// Фоновый цикл воркера (Task 4, arch/s3worker/processes/j-worker-leader-election.md §1):
-// тик 5 с на TimeProvider, выбор лидерства через канал 3 и координационная отметка
-// heartbeat; отмена CancellationToken доходит до HTTP-вызовов. Лидерство воркеров
-// не привязано к лидерству etcd.
+// Фоновый цикл воркера (arch/s3worker/processes/j-worker-leader-election.md §1,
+// arch/s3worker/08-operability.md §1): тик 5 с на TimeProvider, выбор лидерства
+// через канал 3, координационная отметка heartbeat и запуск тика реконсиляции
+// после координационного тика; отмена CancellationToken доходит до HTTP-вызовов.
+// Лидерство воркеров не привязано к лидерству etcd.
 public sealed class WorkerLoopsHostedService(
     S3WorkerOptions options,
     HttpClient channel3,
     HealthState health,
     WorkerMetrics metrics,
     TimeProvider clock,
-    ILogger<WorkerLoopsHostedService> logger) : BackgroundService
+    ILogger<WorkerLoopsHostedService> logger,
+    ReconcileLoop? reconcile = null) : BackgroundService
 {
     public static readonly TimeSpan TickInterval = TimeSpan.FromSeconds(5);
 
@@ -81,6 +83,8 @@ public sealed class WorkerLoopsHostedService(
         _previousDecision = decision;
         var heartbeatOk = await SendHeartbeatAsync(baseUrl, leaderClaim, nowUnix, ct);
         health.MarkTick(decision, heartbeatOk);
+        if (reconcile is not null)
+            await reconcile.TickAsync(ct);
     }
 
     private async Task<bool> SendHeartbeatAsync(

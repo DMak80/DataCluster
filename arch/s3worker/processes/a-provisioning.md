@@ -52,6 +52,12 @@ P2 ensure per-cluster secrets (put-if-absent, [04-security.md](../04-security.md
    S3W_ETCD_BACKUP_* через /api/s3worker/settings) — выполняется и для
    0-инстансовых кластеров (операция домена); отказ, включая неполноту
    спец-пары env, → journal-отказ ensure-secrets (rejected, ретрай тиком);
+   Ensuring per-cluster secrets идёт через шов `IClusterSecretsProvider.EnsureAsync`
+   (put-if-absent); до подключения `ClusterSecretsStore` (этап 10) stage-9
+   реализация возвращает `Success(null)` + journal-диагностику `secrets-deferred`
+   без записи ключа `secrets`, P2 продолжает и P5 публикует `endpoints`;
+   этап 10 подключает `Ensure` без правки автомата A (источник контракта
+   `ClusterSecretsStore` — [04-security.md](../04-security.md) §1);
    далее на каждый инстанс: ленивый выпуск PKI (put-if-absent: pki/ca +
    pki/orchestrator, затем nodes/<I>/pki, [04-security.md](../04-security.md) §2),
    volume данных s3w-<C>-<I>-data → /data (OWNS3_DATA_DIR=/data),

@@ -67,7 +67,10 @@ internal sealed class LeaderTick(LeaderTickPhases phases, ILogger<LeaderTick> lo
                 "membership",
                 ct => phases.Membership(availableFacts.Value, ct),
                 ct, errors);
-            if (structuralOpProbe?.Invoke() is { } consumedType) budget?.TryConsume(consumedType);
+            if (structuralOpProbe?.Invoke() is { } consumedType
+                && budget?.TryConsume(consumedType) == true)
+                logger.LogInformation(
+                    "leader membership structural op consumed reconcile budget for {Type}", consumedType);
             ThrowIfCancellation(ct);
             await RunPhaseAsync("supervisor", phases.Supervisor, ct, errors, availableFacts.Value);
             ThrowIfCancellation(ct);

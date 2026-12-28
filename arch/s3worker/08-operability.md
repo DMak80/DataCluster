@@ -156,9 +156,13 @@ journal-before-manipulations (`/s3worker/work/<C>`).
 S3Worker:Bucket                                    # имя per-install bucket; создаётся оркестратором
                                                    #   на каждом инстансе ownS3 ([02-cluster-lifecycle.md](02-cluster-lifecycle.md) §5)
 S3Worker:Docker { Mode: Plain|Swarm, Hosts[{Name,Endpoint}], SwarmManager,
-                  Images{OwnS3="owns3:dev"}, ContourNetwork }
-                                                   # docker-транспорт через docker.sock ([01-placement.md](01-placement.md) §1, §5);
-                                                   #   ContourNetwork — имя единой сети контура /settings/docker/network
+                  Images{OwnS3="owns3:dev"}, ContourNetwork,
+                  TestLabelKey="", TestLabelValue="" }
+                                                    # docker-транспорт через docker.sock ([01-placement.md](01-placement.md) §1, §5);
+                                                    #   ContourNetwork — имя единой сети контура /settings/docker/network;
+                                                    #   два последних ключа — необязательные ключи тестовой атрибуции
+                                                    #   docker-объектов для GUID-изоляции интеграционных прогонов,
+                                                    #   по умолчанию пустые; в прод-контуре не задаются
 S3Worker:Loops { ScanIntervalSec=5, KeepaliveSec=5, ErrorDelayMs=2000,
                  SnapshotIntervalMin=360,
                  Watchdog { Enabled=true, Multiplier=2, CheckIntervalSec=15, StopDelaySec=1 } }
