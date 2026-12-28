@@ -291,4 +291,21 @@ public class EtcdNodeEnvTests
             k.StartsWith("ETCDNODE_DOCKER__PORT_RANGE", StringComparison.Ordinal));
         env.Should().NotContainKey("ETCDNODE_DOCKER__ADVERTISED_HOST");
     }
+
+    [Fact]
+    public void BuildSeedSettings_GeneratesS3WorkerEtcdBackupPair()
+    {
+        var logger = new CapturingLogger<EtcdNodeEnvTests>();
+        var settings = EtcdNodeEnv.BuildSeedSettings(
+            EtcdNodeEnv.Load(Reader(Base())), declaredNodes: 3, logger);
+
+        var access = settings[SettingsKeys.S3WorkerEtcdBackupAccessKey];
+        var secret = settings[SettingsKeys.S3WorkerEtcdBackupSecretKey];
+        access.Should().MatchRegex("^[0-9a-f]{32}$");
+        secret.Should().MatchRegex("^[0-9a-f]{32}$");
+        access.Should().NotBe(secret, "два независимых 16-байтовых CSPRNG-секрета");
+        logger.Messages.Should().NotContain(m =>
+            m.Contains(access, StringComparison.Ordinal)
+            || m.Contains(secret, StringComparison.Ordinal));
+    }
 }

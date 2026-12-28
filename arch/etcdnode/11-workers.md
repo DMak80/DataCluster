@@ -59,7 +59,13 @@
 атрибутированные объекты данного типа ([processes/i-worker-reconcile.md](processes/i-worker-reconcile.md) §2).
 Разовая потеря отметки в `/workers/coordination/**` не влечёт удаление
 контейнера: фактическое число определяется по docker-факту атрибутированных
-контейнеров, а не по числу отметок.
+контейнеров, а не по числу отметок. Docker-факт числа воркеров считается
+только в сети своего контура (`/settings/docker/network`) и, для типа
+`etcdnode`, для контейнеров с `<i>` своего installation ID в имени
+контейнера или метке `datacluster.worker.instance`
+([04-placement.md](04-placement.md) §2.1,
+[processes/a-membership.md](processes/a-membership.md) A6): контейнеры
+других сетей и чужих `<i>` в фактическое число не входят.
 
 ## 4. Имплементер `etcdnode`
 
@@ -67,7 +73,9 @@
   `/workers/counts/etcdnode` → `/etcd/config` —
   [00-etcd-contract.md](00-etcd-contract.md) §6.2).
 - Имя контейнера `<name>` и правила генерации `<n>` —
-  [04-placement.md](04-placement.md) §2.1; образ — `datacluster/etcdnode:dev`;
+  [04-placement.md](04-placement.md) §2.1; образ — `datacluster/etcdnode` с
+  тегом `DC_IMAGE_TAG` (дефолт `:dev` при отсутствии env,
+  [processes/m-branch-image-tag.md](processes/m-branch-image-tag.md) §1);
   Docker-политика перезапуска не ставится.
 - Удаление/добавление — полная замена managed-члена через
   [processes/a-membership.md](processes/a-membership.md) и

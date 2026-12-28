@@ -63,13 +63,13 @@ public class WorkerServerCertRouteTests
     }
 
     private static WorkerServerCertHandler CreateHandler(
-        FakeEtcdGateway gateway, IReadOnlyList<WorkerContainerInfo> containers, bool isLeader = true)
+        FakeEtcdGateway gateway, IReadOnlyList<WorkerContainerInfo> containers)
     {
         var issuer = new WorkerServerCertIssuer(
             gateway, [Follower],
             (_, _) => Task.FromResult(Result<IReadOnlyList<WorkerContainerInfo>>.Success(containers)),
             new FakeTimeProvider(Now), NullLogger<WorkerServerCertIssuer>.Instance);
-        return new WorkerServerCertHandler(issuer, () => isLeader, ["etcdnode", "s3worker"]);
+        return new WorkerServerCertHandler(issuer, ["etcdnode", "s3worker"]);
     }
 
     private static async Task<Host> StartHostAsync(
@@ -165,12 +165,15 @@ public class WorkerServerCertRouteTests
         body.Should().NotContain(Ca.CaKeyPem);
         body.Should().NotContain("BEGIN");
         host.Measurements.Should().Contain(("admin-post-worker-server-cert", "200"));
+        gateway.TxnEndpoints.Should().NotBeEmpty().And.OnlyContain(e => e == Leader);
+        gateway.PutEndpoints.Should().BeEmpty("мутация адресуется лидеру etcd условным txn");
     }
 
-    // 2. POST: неизвестный тип → 404; не-лидер и другая ошибка → 503,
-    // без PEM/ключей в тексте ошибки; метрики с фактическими кодами.
+    // 2. POST: неизвестный тип → 404; неопределённый лидер etcd и другая ошибка →
+    // 503 (не по признаку «агент не лидер»), без PEM/ключей в тексте ошибки;
+    // метрики с фактическими кодами.
     [Fact]
-    public async Task PostServerCert_UnknownType404_AndNotLeader503_TrackMetrics()
+    public async Task PostServerCert_UnknownType404_AndEtcdLeaderUnknown503_TrackMetrics()
     {
         var ct = TestContext.Current.CancellationToken;
         var gateway = CreateGateway();
@@ -188,20 +191,22 @@ public class WorkerServerCertRouteTests
         unknownBody.Should().NotContain("BEGIN");
         host.Measurements.Should().Contain(("admin-post-worker-server-cert", "404"));
 
-        var nonLeaderGateway = CreateGateway();
-        var nonLeaderHost = await StartHostAsync(
-            nonLeaderGateway, CreateHandler(nonLeaderGateway, containers, isLeader: false), ct);
-        using var _nonLeaderApp = nonLeaderHost.App;
-        using var _nonLeaderListener = nonLeaderHost.Listener;
-        using var nonLeaderClient = new HttpClient { BaseAddress = new Uri(nonLeaderHost.App.Urls.First()) };
+        var noLeaderGateway = CreateGateway();
+        noLeaderGateway.StatusHandler = _ => Result<EtcdStatusPayload>.Success(new(null, null, null, null, null, null));
+        var noLeaderHost = await StartHostAsync(
+            noLeaderGateway, CreateHandler(noLeaderGateway, containers), ct);
+        using var _noLeaderApp = noLeaderHost.App;
+        using var _noLeaderListener = noLeaderHost.Listener;
+        using var noLeaderClient = new HttpClient { BaseAddress = new Uri(noLeaderHost.App.Urls.First()) };
 
-        using var nonLeader = await nonLeaderClient.PostAsync(
+        using var noLeader = await noLeaderClient.PostAsync(
             "/api/admin-panel/workers/s3worker/server-cert", null, ct);
-        var nonLeaderBody = await nonLeader.Content.ReadAsStringAsync(ct);
-        nonLeader.StatusCode.Should().Be(HttpStatusCode.ServiceUnavailable);
-        nonLeaderBody.Should().NotContain(Ca.CaKeyPem);
-        nonLeaderBody.Should().NotContain("BEGIN");
-        nonLeaderHost.Measurements.Should().Contain(("admin-post-worker-server-cert", "503"));
+        var noLeaderBody = await noLeader.Content.ReadAsStringAsync(ct);
+        noLeader.StatusCode.Should().Be(HttpStatusCode.ServiceUnavailable);
+        noLeaderBody.Should().NotContain(Ca.CaKeyPem);
+        noLeaderBody.Should().NotContain("BEGIN");
+        noLeaderBody.Should().NotContain("/etcd/leader");
+        noLeaderHost.Measurements.Should().Contain(("admin-post-worker-server-cert", "503"));
 
         var etcdErrorGateway = CreateGateway();
         etcdErrorGateway.GetError = new EtcdUnreachableException("etcd down");

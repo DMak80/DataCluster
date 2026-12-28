@@ -45,6 +45,9 @@ public class WorkerServerCertIssuerTests
         batch.Generated.Should().BeTrue();
         batch.Items.Select(i => i.Instance).Should().Equal(InstanceA, InstanceB);
         batch.Items.Should().OnlyContain(i => i.Generated && i.UpdatedUnix > 0);
+        gateway.TxnCalls.Should().NotBeEmpty();
+        gateway.TxnCalls.Should().OnlyContain(c => c.Endpoint == Leader);
+        gateway.TxnCalls.Should().OnlyContain(c => c.Request.Compare.All(x => x.Target == TxnTarget.Version));
 
         using var ca = X509Certificate2.CreateFromPem(Ca.CaPem);
         var expected = new Dictionary<string, string> { [InstanceA] = DnsA, [InstanceB] = DnsB };
@@ -128,10 +131,26 @@ public class WorkerServerCertIssuerTests
 
         // Отказ записи второго ключа не меняет существующую запись и возвращает Failed.
         gateway.Store[keyB] = foreignJson;
-        gateway.FailPutKeys.Add(keyB);
+        gateway.TxnHandler = (_, _, _) => Result<TxnResult>.Failed(new ApplicationException("txn failed"));
         var failed = await issuer.GenerateAsync(Type, CancellationToken.None);
         failed.IsSuccess.Should().BeFalse();
         gateway.Store[keyB].Should().Be(foreignJson);
+    }
+
+    [Fact]
+    public async Task GenerateAsync_EtcdLeaderUnknown_FailsWithoutTxn()
+    {
+        var gateway = CreateGateway();
+        gateway.StatusHandler = _ => Result<EtcdStatusPayload>.Success(new(null, null, null, null, null, null));
+        using var logger = new CapturingLogger<WorkerServerCertIssuer>();
+        var issuer = CreateIssuer(gateway, logger, Containers);
+
+        var result = await issuer.GenerateAsync(Type, CancellationToken.None);
+
+        result.IsSuccess.Should().BeFalse();
+        result.Error!.Message.Should().Contain("etcd has no leader");
+        gateway.TxnCalls.Should().BeEmpty();
+        gateway.Store.Keys.Should().NotContain(EtcdDomainKeys.WorkerServerCertKey(Type, InstanceA));
     }
 
     [Fact]
