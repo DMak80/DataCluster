@@ -7,7 +7,7 @@ using DataCluster.S3Worker.Core;
 
 namespace DataCluster.S3Worker.IntegrationTests;
 
-// Живые docker-сценарии жизненного цикла кластера этапа 9 (plan.md §4 Task 7):
+// Живые docker-сценарии жизненного цикла кластера этапа 10 (plan.md §4 Task 6):
 // GUID-изоляция, own-only зачистка, телеметрия, канал 3 через in-process EtcdNode.
 public sealed class S3WorkerLifecycleIntegrationTests
 {
@@ -128,11 +128,26 @@ public sealed class S3WorkerLifecycleIntegrationTests
             env.Fake.JournalPhases(cluster).Should().Contain(
                 new[] { "started", "planned", "node-e1-ready", "done" });
 
-            // Домен: размещение, portalloc, отсутствие сгенерированных секретов этапа 9.
+            // Домен: размещение, portalloc, канонические secrets и пер-кластерное PKI.
             Value(env, $"/s3/clusters/{cluster}/nodes/e1/placed_on").Should().Be("\"local\"");
             Value(env, "/s3worker/portalloc/" + cluster).Should().Be(
                 "{\"e1\":{\"dns\":\"" + dns + "\",\"s3\":9000}}");
-            env.Fake.Settings.Should().NotContainKey($"/s3/clusters/{cluster}/secrets");
+            var secrets = S3WorkerIntegrationEnvironment.ParseCanonicalSecrets(
+                Value(env, $"/s3/clusters/{cluster}/secrets"), cluster);
+            secrets.RootPassword.Should().MatchRegex("^[A-Za-z0-9]{32}$");
+            var ca = S3WorkerIntegrationEnvironment.ParseClusterCa(
+                Value(env, $"/s3/clusters/{cluster}/pki/ca"), cluster);
+            S3WorkerIntegrationEnvironment.ParseIssuedPki(
+                Value(env, $"/s3/clusters/{cluster}/pki/orchestrator"), "orchestrator", ca);
+            S3WorkerIntegrationEnvironment.ParseIssuedPki(
+                Value(env, $"/s3/clusters/{cluster}/nodes/e1/pki"), "e1", ca);
+            var containerEnv = await DockerInspectAsync(
+                "{{range .Config.Env}}{{println .}}{{end}}", dns);
+            containerEnv.Should().Contain("OWNS3_ROOT_USER=" + secrets.RootUser)
+                .And.Contain("OWNS3_ROOT_PASSWORD=" + secrets.RootPassword)
+                .And.Contain("OWNS3_REPLICATION_CERT=")
+                .And.Contain("OWNS3_REPLICATION_PRIVATE_KEY=")
+                .And.Contain("OWNS3_REPLICATION_TRUST_CA=");
 
             await WaitUntilAsync(
                 () => Task.FromResult(Value(env, $"/s3/clusters/{cluster}/nodes/e1/state") == "\"RUNNING\""),
@@ -142,7 +157,7 @@ public sealed class S3WorkerLifecycleIntegrationTests
             // в GUID-сети и том с канонической меткой s3worker=<C>.
             (await DockerInspectAsync("{{.State.Running}}", dns)).Should().Be("true");
             (await DockerInspectAsync("{{.Config.Image}}", dns))
-                .Should().Be(S3WorkerIntegrationEnvironment.OwnS3TestImage);
+                .Should().Be(S3WorkerIntegrationEnvironment.OwnS3BaseImage);
             (await DockerInspectAsync("{{.HostConfig.NetworkMode}}", dns)).Should().Be(env.NetworkName);
             (await DockerInspectAsync("{{.HostConfig.PortBindings}}", dns)).Should().Be("map[]");
             (await DockerInspectAsync("{{index .Config.Labels \"s3worker\"}}", dns)).Should().Be(cluster);
@@ -369,99 +384,58 @@ public sealed class S3WorkerLifecycleIntegrationTests
             var dns = $"s3w-{cluster}-e1";
             var volume = dns + "-data";
             var secretsKey = $"/s3/clusters/{cluster}/secrets";
-            var seeded = DomainJson.Canonical(new ClusterSecrets("stage9root", "stage9root-password", []));
 
-            // Засеять валидный secrets в фейковом домене (этап 9 не генерирует секреты).
-            using (var fake = env.CreateFakeClient(env.ClientCertPem, env.ClientKeyPem))
-            {
-                (await SettingsClient.WriteBatchAsync(fake, env.Fake!.LocalUrl, [(secretsKey, seeded)], ct))
-                    .Throw().Value.Should().Be(1);
-            }
             (await CreateAsync(env, CreateBody(cluster, ("e1", "1", "1Gi", "10Gi")), ct))
                 .Should().Be(HttpStatusCode.Created);
             await WaitActiveAsync(env, cluster, $"{dns}:9000", ct);
+            var stateKey = $"/s3/clusters/{cluster}/nodes/e1/state";
             await WaitUntilAsync(
-                () => Task.FromResult(Value(env, $"/s3/clusters/{cluster}/nodes/e1/state") == "\"RUNNING\""),
+                () => Task.FromResult(Value(env, stateKey) == "\"RUNNING\""),
                 30, "node state RUNNING before removal", ct);
 
+            var secretsRaw = Value(env, secretsKey);
+            var pkiCaRaw = Value(env, $"/s3/clusters/{cluster}/pki/ca");
+            var nodePkiRaw = Value(env, $"/s3/clusters/{cluster}/nodes/e1/pki");
+            secretsRaw.Should().NotBeEmpty();
+            pkiCaRaw.Should().NotBeEmpty();
+            nodePkiRaw.Should().NotBeEmpty();
             var oldContainerId = await DockerInspectAsync("{{.Id}}", dns);
             var volumeId = await DockerVolumeInspectAsync("{{.Id}}", volume);
             var placedOn = Value(env, $"/s3/clusters/{cluster}/nodes/e1/placed_on");
             placedOn.Should().Be("\"local\"");
 
             // Маркер на томе: доказательство сохранения данных volume после пересоздания.
-            await S3WorkerIntegrationEnvironment.DockerAsync(false, "run", "--rm", "--entrypoint", "sh",
-                "-v", $"{volume}:/data", S3WorkerIntegrationEnvironment.OwnS3TestImage,
-                "-c", "echo stage9-marker > /data/stage9-preserve-marker");
+            await S3WorkerIntegrationEnvironment.DockerAsync(false, "run", "--rm", "--network", "none", "--entrypoint", "sh",
+                "-v", $"{volume}:/data", S3WorkerIntegrationEnvironment.OwnS3BaseImage,
+                "-c", "echo stage10-marker > /data/stage10-preserve-marker");
             await S3WorkerIntegrationEnvironment.DockerAsync(false, "rm", "-f", dns);
 
-            // Штатный отложенный провайдер воркера (Success(null) + secrets-deferred)
-            // пересоздание откладывает даже при наличии засеянного ключа.
-            await WaitUntilAsync(
-                () => Task.FromResult(JournalPhase(env, cluster) == "secrets-deferred"),
-                30, "worker's deferred secrets diagnostic", ct);
-
-            // Композиция реального NodeSupervisor над реальным Docker и каналом 3 с
-            // тестовой реализацией шва IClusterSecretsProvider, читающей засеянный ключ
-            // (подмена живёт только в этом сценарии, производственный код не меняется).
-            var dockerOptions = new S3WorkerDockerOptions
+            // Пересоздание выполняет собственный надзор воркера с реальными
+            // IClusterSecretsProvider и IInstanceEnvComposer из производственного кода.
+            await WaitUntilAsync(async () =>
             {
-                Mode = "Plain",
-                Hosts = [new S3WorkerDockerHost { Name = "local", Endpoint = "unix:///var/run/docker.sock" }],
-                Images = new S3WorkerDockerImages { OwnS3 = S3WorkerIntegrationEnvironment.OwnS3TestImage },
-                ContourNetwork = env.NetworkName,
-                TestLabelKey = S3WorkerIntegrationEnvironment.LabelKey,
-                TestLabelValue = env.RunTag,
-            };
-            await using var gateway = new DockerNodeGateway(
-                dockerOptions, new DockerEngineFactory(), new BaseInstanceEnvComposer());
-            using var channel3 = env.CreateFakeClient(env.ClientCertPem, env.ClientKeyPem);
-            var repo = new SettingsRepository(channel3, env.Fake!.FakeUrl);
-            var claims = new ClusterClaims(repo);
-            var portAlloc = new PortAlloc(repo, env.ContainerName, claims);
-            var supervisor = new NodeSupervisor(
-                repo, claims, gateway, portAlloc, new SeededSecretsProvider(repo),
-                new S3WorkerThresholds(100, 90, 15, 60, 20), env.ContainerName);
-
-            var stateKey = $"/s3/clusters/{cluster}/nodes/e1/state";
-            var stateBefore = await repo.ReadModRevisionAsync(stateKey, ct);
-            // Разделить клэйм с воркером (тот же instance): он отпускается в конце
-            // каждого тика, поэтому надзор в тесте должен подтвердить владение сам.
-            var claim = await claims.AcquireAsync(
-                cluster, env.ContainerName, DateTimeOffset.UtcNow.ToUnixTimeSeconds(), ct);
-            claim.IsSuccess.Should().BeTrue();
-            claim.Value.Should().BeOneOf(LeaderDecision.Acquired, LeaderDecision.Renewed);
-            var supervised = await supervisor.RunAsync(cluster, ct);
-            supervised.IsSuccess.Should().BeTrue(supervised.Error?.Message);
-
-            var stateAfter = await repo.ReadModRevisionAsync(stateKey, ct);
-            stateAfter.IsSuccess.Should().BeTrue();
-            stateAfter.Value.Should().NotBeNull();
-            stateAfter.Value!.ModRevision.Should().BeGreaterThan(stateBefore.Value!.ModRevision);
-            Value(env, stateKey).Should().Be("\"PROVISIONING\"");
-            env.Fake.JournalPhases(cluster).Should().Contain("recreating-e1");
-            supervisor.PhaseCounts.GetValueOrDefault("recreated").Should().Be(1,
-                "only one recreation per tick");
+                var raw = await S3WorkerIntegrationEnvironment.DockerAsync(true, "inspect", "--format", "{{.Id}}", dns);
+                return raw.Trim().Length > 0 && raw.Trim() != oldContainerId;
+            }, 60, "worker recreates removed instance with real secrets and PKI", ct);
 
             var newContainerId = await DockerInspectAsync("{{.Id}}", dns);
             newContainerId.Should().NotBe(oldContainerId);
             (await DockerInspectAsync("{{.State.Running}}", dns)).Should().Be("true");
             (await DockerInspectAsync("{{.Config.Image}}", dns))
-                .Should().Be(S3WorkerIntegrationEnvironment.OwnS3TestImage);
+                .Should().Be(S3WorkerIntegrationEnvironment.OwnS3BaseImage);
             (await DockerInspectAsync("{{.HostConfig.NetworkMode}}", dns)).Should().Be(env.NetworkName);
             (await DockerInspectAsync("{{.HostConfig.PortBindings}}", dns)).Should().Be("map[]");
             (await DockerInspectAsync($"{{{{index .Config.Labels \"{S3WorkerIntegrationEnvironment.LabelKey}\"}}}}", dns))
                 .Should().Be(env.RunTag);
             (await DockerVolumeInspectAsync("{{.Id}}", volume)).Should().Be(volumeId);
-            await S3WorkerIntegrationEnvironment.DockerAsync(false, "run", "--rm", "--entrypoint", "sh",
-                "-v", $"{volume}:/data", S3WorkerIntegrationEnvironment.OwnS3TestImage,
-                "-c", "test -f /data/stage9-preserve-marker");
+            await S3WorkerIntegrationEnvironment.DockerAsync(false, "run", "--rm", "--network", "none", "--entrypoint", "sh",
+                "-v", $"{volume}:/data", S3WorkerIntegrationEnvironment.OwnS3BaseImage,
+                "-c", "test -f /data/stage10-preserve-marker");
             Value(env, $"/s3/clusters/{cluster}/nodes/e1/placed_on").Should().Be(placedOn);
-
-            // Повторный тик того же надзора не пересоздаёт контейнер.
-            (await supervisor.RunAsync(cluster, ct)).IsSuccess.Should().BeTrue();
-            supervisor.PhaseCounts.GetValueOrDefault("recreated").Should().Be(1);
-            (await DockerInspectAsync("{{.Id}}", dns)).Should().Be(newContainerId);
+            Value(env, secretsKey).Should().Be(secretsRaw, "secrets must not be regenerated on recreate");
+            Value(env, $"/s3/clusters/{cluster}/pki/ca").Should().Be(pkiCaRaw);
+            Value(env, $"/s3/clusters/{cluster}/nodes/e1/pki").Should().Be(nodePkiRaw);
+            env.Fake!.JournalPhases(cluster).Should().Contain("recreating-e1");
 
             // Собственный надзор воркера по зрячей health-пробе переводит инстанс в RUNNING.
             await WaitUntilAsync(
@@ -539,32 +513,4 @@ public sealed class S3WorkerLifecycleIntegrationTests
         }
     }
 
-    // Тестовая реализация шва IClusterSecretsProvider: читает только засеянный
-    // валидный ключ /s3/clusters/<C>/secrets через канал 3, секреты не генерирует.
-    private sealed class SeededSecretsProvider(SettingsRepository repository) : IClusterSecretsProvider
-    {
-        public ValueTask<Result<ClusterSecrets?>> EnsureAsync(string cluster, CancellationToken ct)
-            => TryReadAsync(cluster, ct);
-
-        public async ValueTask<Result<ClusterSecrets?>> TryReadAsync(string cluster, CancellationToken ct)
-        {
-            var item = await repository.ReadModRevisionAsync($"/s3/clusters/{cluster}/secrets", ct);
-            if (!item.IsSuccess)
-                return Result<ClusterSecrets?>.Failed(item.Error!);
-            if (item.Value is null)
-                return Result<ClusterSecrets?>.Success(null);
-            try
-            {
-                var parsed = DomainValidation.TryParseSecrets(DomainJson.Decode(item.Value.ValueB64));
-                return parsed.IsSuccess
-                    ? Result<ClusterSecrets?>.Success(parsed.Value)
-                    : Result<ClusterSecrets?>.Failed(parsed.Error!);
-            }
-            catch (FormatException e)
-            {
-                return Result<ClusterSecrets?>.Failed(
-                    new ApplicationException("secrets value_b64 is invalid", e));
-            }
-        }
-    }
 }

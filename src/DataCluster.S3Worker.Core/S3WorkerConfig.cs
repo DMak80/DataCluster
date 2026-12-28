@@ -83,6 +83,18 @@ public sealed record ClusterSecrets(
     [property: JsonPropertyName("root_password")] string RootPassword,
     [property: JsonPropertyName("access_keys")] IReadOnlyList<ClusterAccessKey>? AccessKeys = null);
 
+// Материал CA кластера и выданная пара инстанса/оркестратора
+// (arch/s3-clusters/02-keys.md §1–§2). Приватные ключи доступны только воркеру.
+public sealed record ClusterCaMaterial(string Name, string PublicKeyPem, string CaPrivateKeyPem);
+
+public sealed record ClusterIssuedPki(string CertificateJson, string PrivateKeyPem);
+
+// Настройки репликации ownS3 (arch/s3worker/08-operability.md §5).
+public sealed class S3WorkerOwnS3Options
+{
+    public int ReplicationReconcileIntervalSec { get; set; }
+}
+
 // Запись /s3worker/portalloc/<C> = {"<I>":{"dns":"s3w-<C>-<I>","s3":9000}}.
 public sealed record PortAllocRecord(
     [property: JsonPropertyName("dns")] string Dns,
@@ -117,6 +129,8 @@ public sealed record NodeDomainState
     public SettingsReadItem? PkiItem { get; init; }
     public string? Pki { get; init; }
     public string? PkiError { get; init; }
+    public ClusterIssuedPki? PkiIssued { get; init; }
+    public string? PkiIssuedError { get; init; }
 }
 
 // Проекция домена одного кластера: ключи /s3/clusters/<C>/ и связанные
@@ -130,6 +144,10 @@ public sealed record ClusterDomainState
     public SettingsReadItem? SecretsItem { get; init; }
     public ClusterSecrets? Secrets { get; init; }
     public string? SecretsError { get; init; }
+    public ClusterCaMaterial? PkiCa { get; init; }
+    public string? PkiCaError { get; init; }
+    public ClusterIssuedPki? PkiOrchestrator { get; init; }
+    public string? PkiOrchestratorError { get; init; }
     public SettingsReadItem? EndpointsItem { get; init; }
     public string? Endpoints { get; init; }
     public string? EndpointsError { get; init; }

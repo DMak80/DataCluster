@@ -4,4 +4,7 @@
         <ProjectReference Include="..\DataCluster.Shared.Docker\DataCluster.Shared.Docker.csproj" />
         <ProjectReference Include="..\DataCluster.Shared.Tls\DataCluster.Shared.Tls.csproj" />
     </ItemGroup>
+    <ItemGroup>
+        <PackageReference Include="AWSSDK.S3" />
+    </ItemGroup>
 </Project>

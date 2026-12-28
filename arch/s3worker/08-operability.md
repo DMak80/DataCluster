@@ -153,8 +153,13 @@ journal-before-manipulations (`/s3worker/work/<C>`).
 ## 5. Конфигурация (appsettings + env)
 
 ```
-S3Worker:Bucket                                    # имя per-install bucket; создаётся оркестратором
-                                                   #   на каждом инстансе ownS3 ([02-cluster-lifecycle.md](02-cluster-lifecycle.md) §5)
+S3Worker:Bucket                                    # обязательный ключ конфигурации установки
+                                                    #   (переопределение env `S3Worker__Bucket`), без дефолта;
+                                                    #   fail-fast старта при отсутствии или невалидном имени
+                                                    #   по паттерну S3-бакета (3–63 `[a-z0-9-]`, края — буква/цифра);
+                                                    #   одно имя на всех инстансах и кластерах установки;
+                                                    #   per-install bucket создаётся оркестратором
+                                                    #   на каждом инстансе ownS3 ([02-cluster-lifecycle.md](02-cluster-lifecycle.md) §5)
 S3Worker:Docker { Mode: Plain|Swarm, Hosts[{Name,Endpoint}], SwarmManager,
                   Images{OwnS3="owns3:dev"}, ContourNetwork,
                   TestLabelKey="", TestLabelValue="" }
@@ -198,7 +203,8 @@ S3Worker:Api { EnableSeedEndpoint=false, Tls{...},
 ```
 
 Fail-fast валидации старта — неполные секретные пары (в т. ч. полупара
-`S3W_ETCD_BACKUP_*`), отрицательные пороги, невыполнение watchdog-условия;
+`S3W_ETCD_BACKUP_*`), отсутствие/невалидное имя `S3Worker:Bucket`, отрицательные
+пороги, невыполнение watchdog-условия;
 `EnableSeedEndpoint` — default `false` ([07-api.md](07-api.md) §1). Конфигурация
 прямого подключения к etcd и etcd-креды у воркера отсутствуют; хостовые
 публикации и внешний advertised-host не переносятся — адресация строится на

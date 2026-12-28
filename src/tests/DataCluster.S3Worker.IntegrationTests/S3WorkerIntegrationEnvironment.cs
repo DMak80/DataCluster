@@ -1,6 +1,8 @@
 using System.Diagnostics;
 using System.Net;
+using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
+using System.Text.Json;
 using DataCluster.EtcdNode.IntegrationTests.Api;
 using DataCluster.Shared.Tls;
 using DataCluster.S3Worker.Core;
@@ -20,24 +22,37 @@ public sealed class S3WorkerIntegrationEnvironment : IAsyncDisposable
     public const string LabelKey = "datacluster.test.run";
     public const string OwnS3BaseImage = "owns3:dev";
 
-    /// <summary>
-    /// Производный тестовый образ во /tmp с дефолтными OWNS3_ROOT_USER/PASSWORD:
-    /// этап 9 намеренно не подставляет root-креды (приходят из secrets в этапе 10),
-    /// а перетегировать общий owns3:dev на хосте нельзя.
-    /// </summary>
-    public const string OwnS3TestImage = "owns3:dev-stage9it";
+    /// <summary>Общие на серию исходники и publish-артефакт S3-зонда во /tmp.</summary>
+    public const string ProbeBuildDir = "/tmp/datacluster-s3probe-build";
+    public const string ProbePublishDir = ProbeBuildDir + "/publish";
+    public const string ProbePublishLog = "/tmp/datacluster-stage10-checks/t6-s3probe-publish.log";
+
+    private static readonly SemaphoreSlim ProbePublishGate = new(1, 1);
+    private static bool _probePublished;
+    private int _probeSeq;
 
     public string RunTag { get; } = Guid.NewGuid().ToString("N")[..8];
     public string ClusterName => "it" + RunTag;
     public string ContainerName => $"s3worker-{RunTag}";
     public string NetworkName => $"dc-s3w-it-{RunTag}";
     public string TelemetryDir => $"/tmp/datacluster-s3worker-it-{RunTag}";
+    public string ProbeConfigDir => $"/tmp/datacluster-s3probe-{RunTag}";
+    public string BucketName => "s3w-it-" + RunTag[..6];
 
     /// <summary>При падении теста контейнер/том/сеть сохраняются для разбора логов.</summary>
     public bool PreserveOnFailure { get; set; }
 
     /// <summary>Отключить спец-пару etcd-backup в env воркера (для проверки 422).</summary>
     public bool EnableEtcdBackupSpecialPair { get; set; } = true;
+
+    public string EtcdBackupSpecialAccessValue { get; set; } = "test";
+    public string EtcdBackupSpecialSecretValue { get; set; } = "test";
+
+    /// <summary>
+    /// Задать только одну переменную спец-пары ("access" или "secret") для проверки
+    /// fail-fast старта до :8080; отключает ожидание /healthz.
+    /// </summary>
+    public string? HalfEtcdBackupSpecialPair { get; set; }
 
     public FakeEtcdNodeMtlsServer? Fake { get; private set; }
     public string Endpoint { get; private set; } = "";
@@ -86,14 +101,25 @@ public sealed class S3WorkerIntegrationEnvironment : IAsyncDisposable
             (S3WorkerEnv.AdvertiseUrlEnv, $"https://{ContainerName}:8080"),
             ("S3WORKER_DOCKER__HOSTS__0__NAME", "local"),
             ("S3WORKER_DOCKER__CONTOURNETWORK", NetworkName),
-            ("S3WORKER_DOCKER__IMAGES__OWNS3", OwnS3TestImage),
+            ("S3WORKER_DOCKER__IMAGES__OWNS3", OwnS3BaseImage),
             ("S3WORKER_DOCKER__TESTLABELKEY", LabelKey),
             ("S3WORKER_DOCKER__TESTLABELVALUE", RunTag),
+            ("S3Worker__Bucket", BucketName),
+            ("S3WORKER_OWNS3__REPLICATIONRECONCILEINTERVALSEC", "0"),
         };
-        if (EnableEtcdBackupSpecialPair)
+        if (HalfEtcdBackupSpecialPair is not null)
         {
-            env.Add((S3WorkerEnv.EtcdBackupAccessKeyEnv, "test"));
-            env.Add((S3WorkerEnv.EtcdBackupSecretKeyEnv, "test"));
+            if (HalfEtcdBackupSpecialPair == "access")
+                env.Add((S3WorkerEnv.EtcdBackupAccessKeyEnv, EtcdBackupSpecialAccessValue));
+            else if (HalfEtcdBackupSpecialPair == "secret")
+                env.Add((S3WorkerEnv.EtcdBackupSecretKeyEnv, EtcdBackupSpecialSecretValue));
+            else
+                throw new ArgumentException("HalfEtcdBackupSpecialPair must be 'access' or 'secret'");
+        }
+        else if (EnableEtcdBackupSpecialPair)
+        {
+            env.Add((S3WorkerEnv.EtcdBackupAccessKeyEnv, EtcdBackupSpecialAccessValue));
+            env.Add((S3WorkerEnv.EtcdBackupSecretKeyEnv, EtcdBackupSpecialSecretValue));
         }
         var args = new List<string>
         {
@@ -115,9 +141,304 @@ public sealed class S3WorkerIntegrationEnvironment : IAsyncDisposable
         if (_containerId.Length == 0)
             throw new ApplicationException($"docker run for {ContainerName} returned empty container id");
 
+        // Полупара спец-пары: воркер обязан умереть до привязки :8080,
+        // поэтому healthz не ждём (сценарий проверяет код выхода и диагностику).
+        if (HalfEtcdBackupSpecialPair is not null)
+            return;
         HostPort = await ReadMappedPortAsync();
         Endpoint = $"https://localhost:{HostPort}";
         await WaitHealthzAsync(ct);
+    }
+
+    /// <summary>Ждать завершения контейнера воркера (для проверки fail-fast старта).</summary>
+    public async Task WaitContainerExitAsync(int seconds, CancellationToken ct)
+    {
+        var deadline = DateTimeOffset.UtcNow.AddSeconds(seconds);
+        while (DateTimeOffset.UtcNow < deadline)
+        {
+            var status = (await DockerAsync(true, "inspect", "--format", "{{.State.Status}}", ContainerName)).Trim();
+            if (status is "exited" or "dead")
+                return;
+            await Task.Delay(200, ct);
+        }
+        throw new TimeoutException($"S3Worker {ContainerName} did not exit within {seconds} s");
+    }
+
+    /// <summary>Логи контейнера: stdout и stderr (CLR-диагностика fail-fast пишется в stderr).</summary>
+    public Task<string> ContainerLogsAsync() => DockerLogsCombinedAsync(ContainerName);
+
+    private static async Task<string> DockerLogsCombinedAsync(string target)
+    {
+        var psi = new ProcessStartInfo("docker")
+        {
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+        };
+        foreach (var arg in new[] { "logs", "--tail", "20000", target })
+            psi.ArgumentList.Add(arg);
+        using var process = Process.Start(psi)!;
+        var stdout = process.StandardOutput.ReadToEndAsync(CancellationToken.None);
+        var stderr = process.StandardError.ReadToEndAsync(CancellationToken.None);
+        await process.WaitForExitAsync(CancellationToken.None);
+        return (await stdout) + (await stderr);
+    }
+
+    /// <summary>Разбор и проверка канонического secrets из домена (без утечки значений).</summary>
+    public static ClusterSecrets ParseCanonicalSecrets(string raw, string cluster)
+    {
+        var parsed = DomainValidation.TryParseSecrets(raw);
+        parsed.IsSuccess.Should().BeTrue("secrets must be readable JSON");
+        DomainValidation.IsCanonicalSecrets(parsed.Value).Should().BeTrue("secrets must be canonical");
+        parsed.Value.RootUser.Should().Be($"s3w-{cluster}-root");
+        return parsed.Value;
+    }
+
+    /// <summary>Разбор и проверка pki/ca кластера.</summary>
+    public static ClusterCaMaterial ParseClusterCa(string raw, string cluster)
+    {
+        var parsed = DomainValidation.TryParseCa(raw);
+        parsed.IsSuccess.Should().BeTrue("pki/ca must be valid");
+        parsed.Value.Name.Should().Be(cluster);
+        return parsed.Value;
+    }
+
+    /// <summary>Разбор и проверка подписи/ключа выданного PeerCertificate.</summary>
+    public static OwnS3PeerPki.PeerCertificate ParseIssuedPki(
+        string raw, string expectedName, ClusterCaMaterial ca)
+    {
+        var parsed = DomainValidation.TryParseIssuedPki(raw);
+        parsed.IsSuccess.Should().BeTrue("issued pki must be valid");
+        var cert = OwnS3PeerPki.PeerCertificate.FromJson(parsed.Value.CertificateJson);
+        cert.Name.Should().Be(expectedName);
+        cert.CaName.Should().Be(ca.Name);
+        cert.ExpiresAtUnixMs.Should().Be(0, "peer certificates are perpetual");
+        OwnS3PeerPki.Verify(
+            cert, new OwnS3PeerPki.PeerTrustAnchor(ca.Name, ca.PublicKeyPem), DateTimeOffset.UtcNow)
+            .Should().BeTrue("certificate signature must verify against cluster CA");
+        KeyPairsMatch(cert.PublicKeyPem, parsed.Value.PrivateKeyPem)
+            .Should().BeTrue("issued private key must match certificate public key");
+        return cert;
+    }
+
+    private static bool KeyPairsMatch(string publicPem, string privatePem)
+    {
+        using var pub = ECDsa.Create();
+        using var priv = ECDsa.Create();
+        pub.ImportFromPem(publicPem);
+        priv.ImportFromPem(privatePem);
+        return pub.ExportSubjectPublicKeyInfo().AsSpan()
+            .SequenceEqual(priv.ExportSubjectPublicKeyInfo());
+    }
+
+    /// <summary>Результат S3-зонда изнутри GUID-сети (без кредов в полях).</summary>
+    public sealed record ProbeResult(int ExitCode, string Stdout, string Stderr);
+
+    /// <summary>
+    /// Проверить наличие бакетов root-кредом из secrets через sidecar-зонд
+    /// образа owns3:dev изнутри env.NetworkName. Конфигурация с кредами —
+    /// смонтированный файл 0600, не env и не аргументы командной строки.
+    /// </summary>
+    public async Task<ProbeResult> ProbeBucketsAsync(
+        string endpoint, string rootUser, string rootPassword,
+        IReadOnlyList<string> buckets, CancellationToken ct)
+    {
+        await EnsureS3ProbePublishedAsync(ct);
+        Directory.CreateDirectory(ProbeConfigDir);
+        var configPath = Path.Combine(ProbeConfigDir, "probe.json");
+        // Файл создаётся сразу с правами 0600: окно, в котором root-креды
+        // читаемы другими локальными пользователями /tmp, исключено.
+        if (File.Exists(configPath)) File.Delete(configPath);
+        var streamOptions = new FileStreamOptions
+        {
+            Mode = FileMode.CreateNew,
+            Access = FileAccess.Write,
+        };
+        if (!OperatingSystem.IsWindows())
+            streamOptions.UnixCreateMode = UnixFileMode.UserRead | UnixFileMode.UserWrite;
+        await using (var configStream = new FileStream(configPath, streamOptions))
+            await JsonSerializer.SerializeAsync(configStream, new
+            {
+                endpoint,
+                root_user = rootUser,
+                root_password = rootPassword,
+                buckets,
+            }, cancellationToken: ct);
+
+        // Без --rm: остановленный sidecar остаётся с меткой RunTag до DisposeAsync,
+        // чтобы телеметрия сняла docker logs/inspect до удаления.
+        var name = $"s3probe-{RunTag}-{Interlocked.Increment(ref _probeSeq)}";
+        string[] args =
+        [
+            "run", "--network", NetworkName,
+            "--name", name,
+            "--label", $"{LabelKey}={RunTag}",
+            "--entrypoint", "dotnet",
+            "-v", $"{ProbePublishDir}:/probe:ro",
+            "-v", $"{configPath}:/probe-config/probe.json:ro",
+            OwnS3BaseImage,
+            "/probe/S3Probe.dll", "/probe-config/probe.json",
+        ];
+        var psi = new ProcessStartInfo("docker")
+        {
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+        };
+        foreach (var arg in args) psi.ArgumentList.Add(arg);
+        using var process = Process.Start(psi)!;
+        var stdout = await process.StandardOutput.ReadToEndAsync(ct);
+        var stderr = await process.StandardError.ReadToEndAsync(ct);
+        await process.WaitForExitAsync(ct);
+        return new ProbeResult(process.ExitCode, stdout.Trim(), stderr.Trim());
+    }
+
+    /// <summary>
+    /// Однократная публикация S3-зонда на хосте до прогона серии:
+    /// исходник и publish-артефакт общие на всю серию, вне репозитория.
+    /// </summary>
+    public static async Task EnsureS3ProbePublishedAsync(CancellationToken ct = default)
+    {
+        var dll = Path.Combine(ProbePublishDir, "S3Probe.dll");
+        if (_probePublished && File.Exists(dll)) return;
+        await ProbePublishGate.WaitAsync(ct);
+        try
+        {
+            if (File.Exists(dll))
+            {
+                _probePublished = true;
+                return;
+            }
+            var srcDir = Path.Combine(ProbeBuildDir, "src");
+            Directory.CreateDirectory(srcDir);
+            var csproj = Path.Combine(srcDir, "S3Probe.csproj");
+            if (!File.Exists(csproj))
+                await File.WriteAllTextAsync(csproj,
+                    """
+                    <Project Sdk="Microsoft.NET.Sdk">
+
+                      <PropertyGroup>
+                        <OutputType>Exe</OutputType>
+                        <TargetFramework>net11.0</TargetFramework>
+                        <Nullable>enable</Nullable>
+                        <ImplicitUsings>enable</ImplicitUsings>
+                        <ManagePackageVersionsCentrally>false</ManagePackageVersionsCentrally>
+                      </PropertyGroup>
+
+                      <ItemGroup>
+                        <PackageReference Include="AWSSDK.S3" Version="3.7.511.8" />
+                      </ItemGroup>
+
+                    </Project>
+                    """, ct);
+            var program = Path.Combine(srcDir, "Program.cs");
+            if (!File.Exists(program))
+                await File.WriteAllTextAsync(program,
+                    """
+                    using System.Net;
+                    using System.Text.Json;
+                    using System.Text.Json.Serialization;
+                    using Amazon.Runtime;
+                    using Amazon.S3;
+                    using Amazon.S3.Model;
+
+                    // Зонд бакетов изнутри GUID-сети: конфигурация передаётся
+                    // смонтированным файлом 0600, не env и не аргументами.
+                    internal sealed record ProbeConfig(
+                        string Endpoint,
+                        [property: JsonPropertyName("root_user")] string RootUser,
+                        [property: JsonPropertyName("root_password")] string RootPassword,
+                        IReadOnlyList<string> Buckets);
+
+                    internal static class Program
+                    {
+                        private static async Task<int> Main(string[] args)
+                        {
+                            if (args.Length < 1)
+                            {
+                                Console.Error.WriteLine("probe-error:config path argument is required");
+                                return 2;
+                            }
+
+                            ProbeConfig cfg;
+                            try
+                            {
+                                cfg = JsonSerializer.Deserialize<ProbeConfig>(
+                                    File.ReadAllText(args[0]),
+                                    new JsonSerializerOptions(JsonSerializerDefaults.Web))
+                                    ?? throw new InvalidOperationException("config is null");
+                                if (string.IsNullOrWhiteSpace(cfg.Endpoint)
+                                    || string.IsNullOrWhiteSpace(cfg.RootUser)
+                                    || string.IsNullOrWhiteSpace(cfg.RootPassword)
+                                    || cfg.Buckets is null || cfg.Buckets.Count == 0)
+                                    throw new InvalidOperationException("config fields are missing");
+                            }
+                            catch (Exception e)
+                            {
+                                Console.Error.WriteLine($"probe-error:invalid config ({e.GetType().Name})");
+                                return 2;
+                            }
+
+                            try
+                            {
+                                using var client = new AmazonS3Client(
+                                    new BasicAWSCredentials(cfg.RootUser, cfg.RootPassword),
+                                    new AmazonS3Config
+                                    {
+                                        ServiceURL = cfg.Endpoint,
+                                        ForcePathStyle = true,
+                                        Timeout = TimeSpan.FromSeconds(10),
+                                    });
+                                foreach (var bucket in cfg.Buckets)
+                                {
+                                    try
+                                    {
+                                        await client.HeadBucketAsync(new HeadBucketRequest { BucketName = bucket });
+                                    }
+                                    catch (AmazonS3Exception e) when (e.StatusCode == HttpStatusCode.NotFound
+                                                                      || e.ErrorCode is "NoSuchBucket" or "NotFound")
+                                    {
+                                        Console.Error.WriteLine($"bucket-missing:{bucket}");
+                                        return 1;
+                                    }
+                                }
+                                Console.WriteLine($"buckets-ok:{string.Join(',', cfg.Buckets)}");
+                                return 0;
+                            }
+                            catch (Exception e)
+                            {
+                                Console.Error.WriteLine($"probe-error:{e.GetType().Name}");
+                                return 2;
+                            }
+                        }
+                    }
+                    """, ct);
+
+            var psi = new ProcessStartInfo("dotnet")
+            {
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+            };
+            foreach (var arg in new[]
+                     {
+                         "publish", csproj, "-c", "Release", "--nologo",
+                         "-p:NuGetAudit=false", "-o", ProbePublishDir,
+                     })
+                psi.ArgumentList.Add(arg);
+            using var process = Process.Start(psi)!;
+            var stdout = await process.StandardOutput.ReadToEndAsync(ct);
+            var stderr = await process.StandardError.ReadToEndAsync(ct);
+            await process.WaitForExitAsync(ct);
+            Directory.CreateDirectory(Path.GetDirectoryName(ProbePublishLog)!);
+            await File.WriteAllTextAsync(ProbePublishLog,
+                stdout + stderr + $"EXIT={process.ExitCode}\n", ct);
+            if (process.ExitCode != 0 || !File.Exists(dll))
+                throw new ApplicationException(
+                    $"S3Probe publish failed (EXIT={process.ExitCode}); see {ProbePublishLog}");
+            _probePublished = true;
+        }
+        finally
+        {
+            ProbePublishGate.Release();
+        }
     }
 
     private async Task<int> ReadMappedPortAsync()
@@ -239,19 +560,23 @@ public sealed class S3WorkerIntegrationEnvironment : IAsyncDisposable
             throw new ApplicationException(
                 $"{OwnS3BaseImage} image is missing — build it with ../OwnS3/deploy/build-image.sh");
         }
-        try
-        {
-            await DockerAsync(false, "image", "inspect", OwnS3TestImage);
-        }
-        catch (ApplicationException)
-        {
-            throw new ApplicationException(
-                $"{OwnS3TestImage} derived test image is missing — build it in /tmp "
-                + $"from {OwnS3BaseImage} with OWNS3_ROOT_USER/OWNS3_ROOT_PASSWORD defaults");
-        }
     }
 
     public async ValueTask DisposeAsync()
+    {
+        try
+        {
+            await DisposeCoreAsync();
+        }
+        finally
+        {
+            // probe.json содержит root-креды: удаляется после сценария при любом исходе.
+            if (Directory.Exists(ProbeConfigDir))
+                Directory.Delete(ProbeConfigDir, recursive: true);
+        }
+    }
+
+    private async ValueTask DisposeCoreAsync()
     {
         var containerIds = Array.Empty<string>();
         var containerNames = Array.Empty<string>();
@@ -278,7 +603,7 @@ public sealed class S3WorkerIntegrationEnvironment : IAsyncDisposable
             {
                 var id = containerIds[i];
                 await File.WriteAllTextAsync(Path.Combine(TelemetryDir, $"container-{id}.log"),
-                    await DockerAsync(true, "logs", "--tail", "20000", id));
+                    await DockerLogsCombinedAsync(id));
                 await File.WriteAllTextAsync(Path.Combine(TelemetryDir, $"container-{id}.inspect.json"),
                     await DockerAsync(true, "inspect", id));
             }
@@ -320,7 +645,7 @@ public sealed class S3WorkerIntegrationEnvironment : IAsyncDisposable
         {
             var diagnostics = $"runTag={RunTag} telemetryErrors={telemetryErrors.Count}\n"
                               + string.Join("\n---\n", telemetryErrors) + "\n";
-            var diagnosticsPath = $"/tmp/datacluster-stage9-checks/t7-telemetry-errors-{RunTag}.log";
+            var diagnosticsPath = $"/tmp/datacluster-stage10-checks/t6-telemetry-errors-{RunTag}.log";
             await File.WriteAllTextAsync(diagnosticsPath, diagnostics);
             Console.Error.WriteLine(diagnostics);
         }
@@ -394,9 +719,12 @@ public sealed class S3WorkerIntegrationEnvironment : IAsyncDisposable
     private bool IsOwnContainerName(string name)
     {
         var prefix = "/s3w-" + ClusterName + "-";
+        var probePrefix = "/s3probe-" + RunTag + "-";
         return name == "/" + ContainerName
                || (name.StartsWith(prefix, StringComparison.Ordinal)
-                   && DomainValidation.IsValidName(name[prefix.Length..]));
+                   && DomainValidation.IsValidName(name[prefix.Length..]))
+               || (name.StartsWith(probePrefix, StringComparison.Ordinal)
+                   && name[probePrefix.Length..].All(char.IsAsciiDigit));
     }
 
     private bool IsOwnVolumeName(string name)
