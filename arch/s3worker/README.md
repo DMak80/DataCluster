@@ -79,7 +79,7 @@ DataCluster — агент EtcdNode `EtcdBackupTargetResolver` (файл
 | Модель размещения и инстансы | docker-транспорт `docker.sock`, контейнер ownS3 `s3w-<C>-<I>` и volume данных, контейнерный S3-порт `9000`, placement-селекторы, единая сеть и DNS-адресация, инстансы воркера под управлением EtcdNode | [01-placement.md](01-placement.md) |
 | Жизненный цикл кластера | состояния кластера и инстанса, создание (A), демонтаж (B), надзор инстансов (C), bucket'ы `S3Worker:Bucket` и `etcd-backups`, запись и удаление домена через `/api/s3worker/*` | [02-cluster-lifecycle.md](02-cluster-lifecycle.md) |
 | Масштабирование состава | добавление (D) и вывод (E) инстанса, гварды, применение ресурсов, актуализация `endpoints` и `config.nodes` | [03-node-scaling.md](03-node-scaling.md) |
-| Безопасность и ротации | креды клиентской грани, спец-пара `S3W_ETCD_BACKUP_*`, репликационный PKI, env-доставка, mTLS с сертом из env и по-контейнерным серверным сертом, ротация кредов (H) | [04-security.md](04-security.md) |
+| Безопасность и ротации | креды клиентской грани, спец-пара `S3W_ETCD_BACKUP_*`, репликационный PKI, env-доставка, mTLS с клиентским сертом из env и по-контейнерным серверным сертом, ротация кредов (H) | [04-security.md](04-security.md) |
 | Доводка mesh | приведение графа репликации `links` и deny-list инстансов к декларации (G), изоляция deny-инстанса | [05-mesh-governance.md](05-mesh-governance.md) |
 | Зонд связности и синхронности | периодические и внеплановые пробы (F), статусы `connectivity` и `sync`, заявки зонда | [06-sync-probes.md](06-sync-probes.md) |
 | Внешний HTTP API | приём мутаций панели и сида в секции `/api/admin-panel/*`, mTLS CN `adminpanel`, валидация, дискавери через канал 1, `GET /api/config` | [07-api.md](07-api.md) |

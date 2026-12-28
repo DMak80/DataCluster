@@ -36,6 +36,10 @@ var bucketName = builder.Configuration["S3Worker:Bucket"] ?? "";
 if (!DomainValidation.IsValidBucketName(bucketName))
     throw new InvalidOperationException(
         "S3Worker:Bucket is required (env S3Worker__Bucket) and must match S3 bucket name pattern");
+var defaultResources = builder.Configuration.GetSection("S3Worker:DefaultResources").Get<NodeResources>();
+if (!DomainValidation.IsValidResources(defaultResources))
+    throw new InvalidOperationException(
+        "S3Worker:DefaultResources is required (appsettings.json) and must be valid resources");
 var ownS3Options = builder.Configuration.GetSection("S3Worker:OwnS3").Get<S3WorkerOwnS3Options>()
     ?? new S3WorkerOwnS3Options();
 
@@ -59,7 +63,8 @@ var secretsProvider = new ClusterSecretsStore(
     repository, (options.EtcdBackupAccessKey, options.EtcdBackupSecretKey));
 var envComposer = new InstanceEnvComposer(repository, secretsProvider, pkiStore, ownS3Options);
 var buckets = new BucketProvisioner(bucketName);
-var mesh = new DeferredMeshGovernor(claims, options.Instance, TimeProvider.System);
+var admin = new OwnS3AdminClient();
+var mesh = new MeshGovernor(repository, claims, pkiStore, admin, options.Instance, TimeProvider.System);
 var gateway = new DockerNodeGateway(dockerOptions, dockerFactory, envComposer);
 builder.Services.AddSingleton(gateway);
 builder.Services.AddSingleton<IInstanceEnvComposer>(envComposer);
@@ -67,7 +72,21 @@ builder.Services.AddSingleton(pkiStore);
 builder.Services.AddSingleton<IClusterSecretsProvider>(secretsProvider);
 builder.Services.AddSingleton<IBucketProvisioner>(buckets);
 builder.Services.AddSingleton<IMeshGovernor>(mesh);
+builder.Services.AddSingleton<IOwnS3AdminClient>(admin);
 var placement = new PlacementResolver(dockerOptions, gateway);
+builder.Services.AddSingleton(new AddNodeProcess(
+    repository, claims, gateway, placement, portAlloc, pkiStore, secretsProvider,
+    envComposer, buckets, thresholds, options.Instance, TimeProvider.System));
+builder.Services.AddSingleton(new RemoveNodeProcess(
+    repository, claims, gateway, portAlloc, options.Instance, TimeProvider.System));
+builder.Services.AddSingleton(new CredentialsRotator(
+    repository, claims, gateway, portAlloc, pkiStore, secretsProvider,
+    options.Instance, TimeProvider.System));
+var health = new HealthState(TimeProvider.System);
+builder.Services.AddSingleton(health);
+builder.Services.AddSingleton(new SyncProbeProcess(
+    repository, claims, admin, bucketName, thresholds, options.Instance,
+    TimeProvider.System, SyncProbePulse.Create(health), WorkerLoopsHostedService.TickInterval));
 builder.Services.AddSingleton(new ProvisioningProcess(
     repository, claims, gateway, placement, portAlloc,
     secretsProvider, buckets, mesh, thresholds, options.Instance));
@@ -84,10 +103,14 @@ builder.Services.AddSingleton(sp => ReconcileLoop.Create(
     sp.GetRequiredService<NodeSupervisor>(),
     options.Instance,
     TimeProvider.System,
-    sp.GetRequiredService<ILogger<ReconcileLoop>>(),
-    sp.GetRequiredService<WorkerMetrics>(),
-    sp.GetRequiredService<HealthState>()));
-builder.Services.AddSingleton<HealthState>();
+     sp.GetRequiredService<ILogger<ReconcileLoop>>(),
+     sp.GetRequiredService<WorkerMetrics>(),
+     health,
+     mesh: mesh,
+     rotate: sp.GetRequiredService<CredentialsRotator>(),
+     addNode: sp.GetRequiredService<AddNodeProcess>(),
+     removeNode: sp.GetRequiredService<RemoveNodeProcess>(),
+     probe: sp.GetRequiredService<SyncProbeProcess>()));
 builder.Services.AddSingleton<WorkerMetrics>();
 builder.Services.AddHostedService<WorkerLoopsHostedService>();
 builder.WebHost.ConfigureKestrel(kestrel => kestrel.ListenAnyIP(8080, listen =>
@@ -138,6 +161,30 @@ app.MapPost("/api/s3/clusters", async (CreateClusterRequest request, SettingsRep
         request, repo, (options.EtcdBackupAccessKey, options.EtcdBackupSecretKey), ct)).ToResult());
 app.MapDelete("/api/s3/clusters/{c}", async (string c, SettingsRepository repo, CancellationToken ct)
     => (await ClusterApiRoutes.DeleteAsync(c, repo, ct)).ToResult());
+app.MapPost("/api/s3/clusters/{c}/nodes",
+    async (string c, CreateInstanceRequest request, SettingsRepository repo, CancellationToken ct)
+    => (await ClusterApiRoutes.AddNodeAsync(c, request, repo, ct, defaultResources)).ToResult());
+app.MapDelete("/api/s3/clusters/{c}/nodes/{n}",
+    async (string c, string n, SettingsRepository repo, CancellationToken ct)
+    => (await ClusterApiRoutes.RemoveNodeAsync(c, n, repo, ct)).ToResult());
+app.MapPut("/api/s3/clusters/{c}/nodes/{n}/resources",
+    async (string c, string n, NodeResources resources, SettingsRepository repo, CancellationToken ct)
+    => (await ClusterApiRoutes.UpdateResourcesAsync(c, n, resources, repo, ct, defaultResources)).ToResult());
+app.MapPut("/api/s3/clusters/{c}/links",
+    async (string c, LinksRequest request, SettingsRepository repo, CancellationToken ct)
+    => (await ClusterApiRoutes.PutLinksAsync(c, request, repo, ct)).ToResult());
+app.MapPost("/api/s3/clusters/{c}/nodes/{n}/deny",
+    async (string c, string n, SettingsRepository repo, CancellationToken ct)
+    => (await ClusterApiRoutes.DenyAsync(c, n, repo, ct)).ToResult());
+app.MapPost("/api/s3/clusters/{c}/nodes/{n}/allow",
+    async (string c, string n, SettingsRepository repo, CancellationToken ct)
+    => (await ClusterApiRoutes.AllowAsync(c, n, repo, ct)).ToResult());
+app.MapPost("/api/s3/clusters/{c}/rotations",
+    async (string c, SettingsRepository repo, CancellationToken ct)
+    => (await ClusterApiRoutes.RotateAsync(c, repo, ct)).ToResult());
+app.MapPost("/api/s3/clusters/{c}/sync-probe",
+    async (string c, SettingsRepository repo, CancellationToken ct)
+    => (await ClusterApiRoutes.ProbeAsync(c, repo, ct)).ToResult());
 app.MapPost("/api/seed/demo", async (SettingsRepository repo, IConfiguration cfg, CancellationToken ct) =>
 {
     if (!cfg.GetValue<bool>("S3Worker:Api:EnableSeedEndpoint"))

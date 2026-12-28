@@ -86,6 +86,85 @@ public sealed class ClusterSecretsStore : IClusterSecretsProvider
         return ParseSecrets(item.Value, secretsKey);
     }
 
+    // Ротация (arch/s3worker/04-security.md §1, processes/h-credentials-rotator.md H3):
+    // однократный перевыпуск root_password и обоих access keys по mod_revision,
+    // замена ключа целиком одной батч-записью и послезаписная сверка.
+    // Отсутствие/битость/неполнота existing-ключа — отказ без тихой перегенерации;
+    // проигрыш RMW — waiting-secrets (ретрай тиком). Диагностика без значений.
+    public async ValueTask<Result<ClusterSecrets?>> RotateAsync(string cluster, CancellationToken ct)
+    {
+        var secretsKey = SecretsKey(cluster);
+        var existing = await _repository.ReadModRevisionAsync(secretsKey, ct);
+        if (!existing.IsSuccess)
+            return existing.Error!;
+        if (existing.Value is null)
+            return Fail<ClusterSecrets?>($"{secretsKey} is absent, secrets are not regenerated");
+        var current = ParseSecrets(existing.Value, secretsKey);
+        if (!current.IsSuccess)
+            return current.Error!;
+
+        // config обязателен: без него нельзя определить etcd_backup и,
+        // значит, нельзя решить, подставлять ли спец-пару вместо генерации backups.
+        var configKey = ConfigKey(cluster);
+        var configItem = await _repository.ReadModRevisionAsync(configKey, ct);
+        if (!configItem.IsSuccess)
+            return configItem.Error!;
+        if (configItem.Value is null)
+            return Fail<ClusterSecrets?>($"{configKey} is absent, secrets are not rotated");
+        var decoded = Decode(configItem.Value, configKey);
+        if (!decoded.IsSuccess)
+            return decoded.Error!;
+        var config = DomainValidation.TryParseConfig(decoded.Value);
+        if (!config.IsSuccess || !HasText(config.Value.Platform))
+            return Fail<ClusterSecrets?>($"{configKey} is invalid");
+        var etcdBackup = config.Value.EtcdBackup == true;
+
+        var special = EffectiveSpecialPair();
+        if (etcdBackup && (!HasText(special.AccessKey) || !HasText(special.SecretKey)))
+        {
+            return Fail<ClusterSecrets?>(
+                $"etcd-backup cluster requires full {S3WorkerEnv.EtcdBackupAccessKeyEnv}/" +
+                $"{S3WorkerEnv.EtcdBackupSecretKeyEnv} pair");
+        }
+
+        // Канал 3 не поддерживает условную запись: сверка mod_revision непосредственно
+        // перед заменой и послезаписная сверка закрывают окно конкурентной записи.
+        var fresh = await _repository.ReadModRevisionAsync(secretsKey, ct);
+        if (!fresh.IsSuccess)
+            return fresh.Error!;
+        if (fresh.Value is null || fresh.Value.ModRevision != existing.Value.ModRevision)
+            return Fail<ClusterSecrets?>("waiting-secrets: secrets mod_revision changed, retry next tick");
+        var freshParsed = ParseSecrets(fresh.Value, secretsKey);
+        if (!freshParsed.IsSuccess)
+            return freshParsed.Error!;
+
+        var generated = Generate(cluster, etcdBackup, special);
+        var ownJson = DomainJson.Canonical(generated);
+        var written = await _repository.WriteObjectsAsync([(secretsKey, generated)], ct);
+        if (!written.IsSuccess)
+            return Fail<ClusterSecrets?>("waiting-secrets: secrets write failed, retry next tick");
+
+        // Послезаписная сверка: чужой writer, перекрывший нашу запись, остаётся
+        // источником правды (проигрыш RMW → waiting-secrets, ретрай тиком).
+        var after = await _repository.ReadModRevisionAsync(secretsKey, ct);
+        if (!after.IsSuccess)
+            return after.Error!;
+        if (after.Value is null || after.Value.ModRevision == existing.Value.ModRevision)
+            return Fail<ClusterSecrets?>("waiting-secrets: secrets write did not persist, retry next tick");
+        string afterJson;
+        try
+        {
+            afterJson = DomainJson.Decode(after.Value.ValueB64);
+        }
+        catch (FormatException)
+        {
+            return Fail<ClusterSecrets?>($"{secretsKey} value_b64 is invalid, retry next tick");
+        }
+        if (!string.Equals(afterJson, ownJson, StringComparison.Ordinal))
+            return Fail<ClusterSecrets?>("waiting-secrets: secrets were changed by another writer, retry next tick");
+        return ParseSecrets(after.Value, secretsKey);
+    }
+
     // Отсутствие/битость/неполнота ключа существующего кластера — отказ без
     // тихой перегенерации (живые инстансы разошлись бы с ключом в etcd).
     private static Result<ClusterSecrets?> ParseSecrets(SettingsReadItem item, string key)

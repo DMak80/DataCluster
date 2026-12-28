@@ -151,6 +151,16 @@ public sealed record ClusterDomainState
     public SettingsReadItem? EndpointsItem { get; init; }
     public string? Endpoints { get; init; }
     public string? EndpointsError { get; init; }
+    public IReadOnlyList<LinkPair>? Links { get; init; }
+    public string? LinksError { get; init; }
+    public IReadOnlyList<string>? Denylist { get; init; }
+    public string? DenylistError { get; init; }
+    public ConnectivityStatus? Connectivity { get; init; }
+    public string? ConnectivityError { get; init; }
+    public SyncStatus? Sync { get; init; }
+    public string? SyncError { get; init; }
+    public RequestStamp? ProbeRequest { get; init; }
+    public RequestStamp? RotationRequest { get; init; }
     public IReadOnlyDictionary<string, NodeDomainState> Nodes { get; init; }
         = new Dictionary<string, NodeDomainState>(StringComparer.Ordinal);
     public IReadOnlyDictionary<string, SettingsReadItem> Items { get; init; }

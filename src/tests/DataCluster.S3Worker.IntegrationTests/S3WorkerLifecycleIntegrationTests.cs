@@ -242,24 +242,50 @@ public sealed class S3WorkerLifecycleIntegrationTests
                 response.StatusCode.Should().Be(HttpStatusCode.ServiceUnavailable);
             env.Fake.SetRejectAllWrites(false);
 
-            // Операции этапов 10–11 — 404 ПОСЛЕ проверки CN.
-            string[] futureRoutes =
-            [
-                $"/api/s3/clusters/{cluster}/nodes",
-                $"/api/s3/clusters/{cluster}/resources",
-                $"/api/s3/clusters/{cluster}/links",
-                $"/api/s3/clusters/{cluster}/rotations",
-                $"/api/s3/clusters/{cluster}/sync-probe",
-                "/api/seed/demo",
-                "/api/admin-panel/anything",
-            ];
-            foreach (var route in futureRoutes)
+            // Нереализованные маршруты — 404 ПОСЛЕ проверки CN; прикладные маршруты
+            // этапа 11 смонтированы (arch/s3worker/07-api.md §1) и на кластере вне
+            // Active-ветки (NOT_INITIALIZED из-за отказа канала 3) дают 409.
+            foreach (var route in new[] { "/api/seed/demo", "/api/admin-panel/anything",
+                         $"/api/s3/clusters/{cluster}/resources" })
             {
                 using var response = await admin.PostAsync(route, JsonBody("{}"), ct);
                 response.StatusCode.Should().Be(HttpStatusCode.NotFound, route);
             }
-            using (var response = await admin.DeleteAsync($"/api/s3/clusters/{cluster}/nodes/e1", ct))
-                response.StatusCode.Should().Be(HttpStatusCode.NotFound);
+            (HttpMethod Method, string Path, string? Body)[] stage11Routes =
+            [
+                (HttpMethod.Post, $"/api/s3/clusters/{cluster}/nodes", """{"name":"e2","placement":{"docker_host":"local"}}"""),
+                (HttpMethod.Delete, $"/api/s3/clusters/{cluster}/nodes/e1", null),
+                (HttpMethod.Put, $"/api/s3/clusters/{cluster}/nodes/e1/resources", """{"cpu":"2"}"""),
+                (HttpMethod.Put, $"/api/s3/clusters/{cluster}/links", """{"links":[]}"""),
+                (HttpMethod.Post, $"/api/s3/clusters/{cluster}/nodes/e1/deny", null),
+                (HttpMethod.Post, $"/api/s3/clusters/{cluster}/nodes/e1/allow", null),
+                (HttpMethod.Post, $"/api/s3/clusters/{cluster}/rotations", null),
+                (HttpMethod.Post, $"/api/s3/clusters/{cluster}/sync-probe", null),
+            ];
+            foreach (var (method, path, body) in stage11Routes)
+            {
+                using var request = new HttpRequestMessage(method, path);
+                if (body is not null) request.Content = JsonBody(body);
+                using var response = await admin.SendAsync(request, ct);
+                response.StatusCode.Should().Be(HttpStatusCode.Conflict, $"{method} {path}");
+            }
+            // Проверка CN сохраняется для всех прикладных маршрутов этапа 11.
+            using (var anonymous = env.CreateWorkerHttpClient())
+            using (var intruder = env.CreateWorkerHttpClient(env.IntruderCertPem, env.IntruderKeyPem))
+            {
+                foreach (var (method, path, body) in stage11Routes)
+                {
+                    using var noCert = new HttpRequestMessage(method, path);
+                    if (body is not null) noCert.Content = JsonBody(body);
+                    using var anonymousResponse = await anonymous.SendAsync(noCert, ct);
+                    anonymousResponse.StatusCode.Should().Be(HttpStatusCode.Unauthorized, $"{method} {path}");
+
+                    using var foreign = new HttpRequestMessage(method, path);
+                    if (body is not null) foreign.Content = JsonBody(body);
+                    using var intruderResponse = await intruder.SendAsync(foreign, ct);
+                    intruderResponse.StatusCode.Should().Be(HttpStatusCode.Forbidden, $"{method} {path}");
+                }
+            }
         }
         catch
         {
@@ -284,7 +310,10 @@ public sealed class S3WorkerLifecycleIntegrationTests
             (await DockerInspectAsync("{{.State.Running}}", dns)).Should().Be("true");
 
             var prefix = $"/s3/clusters/{cluster}/";
-            var foreignKey = $"/s3/clusters/{cluster}_other/config";
+            // Имя чужого кластера не пересекается по префиксу с <C>:
+            // claim/work чужого кластера пересоздаются тиком и не должны попадать
+            // под точные префиксы удаления /s3worker/claims/<C>, /s3worker/work/<C>.
+            var foreignKey = $"/s3/clusters/x{env.RunTag}/config";
             using (var fake = env.CreateFakeClient(env.ClientCertPem, env.ClientKeyPem))
             {
                 (await SettingsClient.WriteBatchAsync(fake, env.Fake!.LocalUrl,

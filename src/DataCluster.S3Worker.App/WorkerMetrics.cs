@@ -2,10 +2,11 @@ using System.Globalization;
 
 namespace DataCluster.S3Worker.App;
 
-// Счётчики /metrics воркера (arch/s3worker/08-operability.md §4, Task 5):
-// s3worker_api_operations_total, s3worker_leader_transitions_total, s3worker_up
-// и счётчики цикла реконсиляции s3worker_reconcile_* (тики, ветки, клэймы,
-// фазы надзора). Потокобезопасный пассивный наблюдатель; секреты не логируются.
+// Счётчики /metrics воркера (arch/s3worker/08-operability.md §4, Tasks 5 и 7):
+// s3worker_api_operations_total, s3worker_leader_transitions_total, s3worker_up,
+// счётчики цикла реконсиляции s3worker_reconcile_* (тики, ветки, клэймы, фазы),
+// а также mesh_* и sync_probe_*. Потокобезопасный пассивный наблюдатель;
+// секреты не логируются.
 public sealed class WorkerMetrics
 {
     private static readonly string[] Branches = ["provision", "deprovision", "supervise", "skip"];
@@ -14,7 +15,13 @@ public sealed class WorkerMetrics
     [
         "recreated", "recreate-deferred", "unreachable", "running", "silence",
         "blind", "secrets-deferred", "usage", "usage-warning", "address-recovery",
-        "address-recovery-failed",
+        "address-recovery-failed", "rotate",
+    ];
+    private static readonly string[] MeshResults = ["accepted", "conflict", "cleaned"];
+    private static readonly string[] SyncProbeResults =
+    [
+        "runs-ok", "runs-failed", "links-ok", "links-offline",
+        "pairs-synced", "pairs-lagging", "pairs-diverged",
     ];
 
     private readonly object _sync = new();
@@ -27,6 +34,8 @@ public sealed class WorkerMetrics
     private readonly Dictionary<string, long> _branches = new(StringComparer.Ordinal);
     private readonly Dictionary<string, long> _claims = new(StringComparer.Ordinal);
     private readonly Dictionary<string, long> _phases = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, long> _mesh = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, long> _syncProbe = new(StringComparer.Ordinal);
 
     public long ApiOperationsOkTotal { get { lock (_sync) return _apiOperationsOk; } }
     public long ApiOperationsErrorTotal { get { lock (_sync) return _apiOperationsError; } }
@@ -99,6 +108,49 @@ public sealed class WorkerMetrics
         }
     }
 
+    public void ReconcilePhase(string phase)
+        => ReconcilePhases(new Dictionary<string, long>(StringComparer.Ordinal) { [phase] = 1 });
+
+    public void MeshOperation(string result)
+    {
+        if (!MeshResults.Contains(result, StringComparer.Ordinal))
+            return;
+        lock (_sync)
+            _mesh[result] = _mesh.GetValueOrDefault(result) + 1;
+    }
+
+    public void MeshOperations(IReadOnlyDictionary<string, long> counts)
+    {
+        lock (_sync)
+        {
+            foreach (var (result, count) in counts)
+            {
+                if (MeshResults.Contains(result, StringComparer.Ordinal) && count > 0)
+                    _mesh[result] = Math.Max(_mesh.GetValueOrDefault(result), count);
+            }
+        }
+    }
+
+    public void SyncProbe(string result)
+    {
+        if (!SyncProbeResults.Contains(result, StringComparer.Ordinal))
+            return;
+        lock (_sync)
+            _syncProbe[result] = _syncProbe.GetValueOrDefault(result) + 1;
+    }
+
+    public void SyncProbeOperations(IReadOnlyDictionary<string, long> counts)
+    {
+        lock (_sync)
+        {
+            foreach (var (result, count) in counts)
+            {
+                if (SyncProbeResults.Contains(result, StringComparer.Ordinal) && count > 0)
+                    _syncProbe[result] = Math.Max(_syncProbe.GetValueOrDefault(result), count);
+            }
+        }
+    }
+
     public string Render()
     {
         lock (_sync)
@@ -129,6 +181,14 @@ public sealed class WorkerMetrics
             foreach (var phase in KnownPhases)
                 sb.Append("s3worker_reconcile_phases_total{phase=\"").Append(phase)
                   .Append("\"} ").Append(N(_phases.GetValueOrDefault(phase))).Append('\n');
+            sb.Append("# TYPE s3worker_mesh_operations_total counter\n");
+            foreach (var result in MeshResults)
+                sb.Append("s3worker_mesh_operations_total{result=\"").Append(result)
+                  .Append("\"} ").Append(N(_mesh.GetValueOrDefault(result))).Append('\n');
+            sb.Append("# TYPE s3worker_sync_probe_total counter\n");
+            foreach (var result in SyncProbeResults)
+                sb.Append("s3worker_sync_probe_total{result=\"").Append(result)
+                  .Append("\"} ").Append(N(_syncProbe.GetValueOrDefault(result))).Append('\n');
             return sb.ToString();
         }
     }

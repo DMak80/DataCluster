@@ -106,6 +106,10 @@ public sealed class S3WorkerIntegrationEnvironment : IAsyncDisposable
             ("S3WORKER_DOCKER__TESTLABELVALUE", RunTag),
             ("S3Worker__Bucket", BucketName),
             ("S3WORKER_OWNS3__REPLICATIONRECONCILEINTERVALSEC", "0"),
+            // Тестовый env: budgets кода не меняются, интервал зонда ускорен
+            // только для этого интеграционного контура (plan.md §4 Task 9).
+            ("S3WORKER_THRESHOLDS__SYNCINTERVALSEC", "2"),
+            ("S3WORKER_THRESHOLDS__SYNCMAXPAGES", "20"),
         };
         if (HalfEtcdBackupSpecialPair is not null)
         {
@@ -234,13 +238,20 @@ public sealed class S3WorkerIntegrationEnvironment : IAsyncDisposable
     public sealed record ProbeResult(int ExitCode, string Stdout, string Stderr);
 
     /// <summary>
+    /// Опциональная проверка фактических target-записей админ-грани ownS3
+    /// изнутри GUID-сети (SigV4 root-кредом, без кредов в env и аргументах).
+    /// </summary>
+    public sealed record AdminStatusCheck(string Dns, IReadOnlyList<string> ExpectedNeighbors);
+
+    /// <summary>
     /// Проверить наличие бакетов root-кредом из secrets через sidecar-зонд
     /// образа owns3:dev изнутри env.NetworkName. Конфигурация с кредами —
     /// смонтированный файл 0600, не env и не аргументы командной строки.
     /// </summary>
     public async Task<ProbeResult> ProbeBucketsAsync(
         string endpoint, string rootUser, string rootPassword,
-        IReadOnlyList<string> buckets, CancellationToken ct)
+        IReadOnlyList<string> buckets, CancellationToken ct,
+        AdminStatusCheck? adminStatus = null)
     {
         await EnsureS3ProbePublishedAsync(ct);
         Directory.CreateDirectory(ProbeConfigDir);
@@ -262,6 +273,13 @@ public sealed class S3WorkerIntegrationEnvironment : IAsyncDisposable
                 root_user = rootUser,
                 root_password = rootPassword,
                 buckets,
+                admin_status = adminStatus is null
+                    ? null
+                    : new
+                    {
+                        dns = adminStatus.Dns,
+                        expected_neighbors = adminStatus.ExpectedNeighbors,
+                    },
             }, cancellationToken: ct);
 
         // Без --rm: остановленный sidecar остаётся с меткой RunTag до DisposeAsync,
@@ -333,23 +351,37 @@ public sealed class S3WorkerIntegrationEnvironment : IAsyncDisposable
             if (!File.Exists(program))
                 await File.WriteAllTextAsync(program,
                     """
+                    using System.Globalization;
                     using System.Net;
+                    using System.Security.Cryptography;
+                    using System.Text;
                     using System.Text.Json;
                     using System.Text.Json.Serialization;
                     using Amazon.Runtime;
                     using Amazon.S3;
                     using Amazon.S3.Model;
 
-                    // Зонд бакетов изнутри GUID-сети: конфигурация передаётся
-                    // смонтированным файлом 0600, не env и не аргументами.
+                    // Зонд изнутри GUID-сети: конфигурация передаётся смонтированным
+                    // файлом 0600, не env и не аргументами. Опциональный admin_status
+                    // сверяет фактические target-записи админ-грани ownS3 SigV4.
+                    internal sealed record AdminStatusCheck(
+                        [property: JsonPropertyName("dns")] string Dns,
+                        [property: JsonPropertyName("expected_neighbors")] IReadOnlyList<string> ExpectedNeighbors);
+
                     internal sealed record ProbeConfig(
                         string Endpoint,
                         [property: JsonPropertyName("root_user")] string RootUser,
                         [property: JsonPropertyName("root_password")] string RootPassword,
-                        IReadOnlyList<string> Buckets);
+                        IReadOnlyList<string> Buckets,
+                        [property: JsonPropertyName("admin_status")] AdminStatusCheck? AdminStatus = null);
 
                     internal static class Program
                     {
+                        private const string Region = "us-east-1";
+                        private const string Service = "s3";
+                        private const string Algorithm = "AWS4-HMAC-SHA256";
+                        private const string SignedHeaders = "host;x-amz-content-sha256;x-amz-date";
+
                         private static async Task<int> Main(string[] args)
                         {
                             if (args.Length < 1)
@@ -368,7 +400,10 @@ public sealed class S3WorkerIntegrationEnvironment : IAsyncDisposable
                                 if (string.IsNullOrWhiteSpace(cfg.Endpoint)
                                     || string.IsNullOrWhiteSpace(cfg.RootUser)
                                     || string.IsNullOrWhiteSpace(cfg.RootPassword)
-                                    || cfg.Buckets is null || cfg.Buckets.Count == 0)
+                                    || cfg.Buckets is null || cfg.Buckets.Count == 0
+                                    || (cfg.AdminStatus is not null
+                                        && (string.IsNullOrWhiteSpace(cfg.AdminStatus.Dns)
+                                            || cfg.AdminStatus.ExpectedNeighbors is null)))
                                     throw new InvalidOperationException("config fields are missing");
                             }
                             catch (Exception e)
@@ -401,6 +436,8 @@ public sealed class S3WorkerIntegrationEnvironment : IAsyncDisposable
                                     }
                                 }
                                 Console.WriteLine($"buckets-ok:{string.Join(',', cfg.Buckets)}");
+                                if (cfg.AdminStatus is not null)
+                                    return await CheckAdminStatusAsync(cfg.AdminStatus, cfg);
                                 return 0;
                             }
                             catch (Exception e)
@@ -409,6 +446,66 @@ public sealed class S3WorkerIntegrationEnvironment : IAsyncDisposable
                                 return 2;
                             }
                         }
+
+                        // SigV4 GET /admin/replication/status root-кредом из probe.json
+                        // (OwnS3.Protocol/Auth/SigV4HeaderVerifier.cs, arch/owns3/03 §1).
+                        private static async Task<int> CheckAdminStatusAsync(AdminStatusCheck check, ProbeConfig cfg)
+                        {
+                            var host = $"{check.Dns}:9000";
+                            const string path = "/admin/replication/status";
+                            var payloadHex = HexSha256([]);
+                            var amzDate = DateTimeOffset.UtcNow.ToString("yyyyMMdd'T'HHmmss'Z'", CultureInfo.InvariantCulture);
+                            var canonicalHeaders =
+                                $"host:{host}\nx-amz-content-sha256:{payloadHex}\nx-amz-date:{amzDate}\n";
+                            var canonical = $"GET\n{path}\n\n{canonicalHeaders}\n{SignedHeaders}\n{payloadHex}";
+                            var scope = $"{amzDate[..8]}/{Region}/{Service}/aws4_request";
+                            var toSign = $"{Algorithm}\n{amzDate}\n{scope}\n{HexSha256(Encoding.UTF8.GetBytes(canonical))}";
+                            var signature = Convert.ToHexString(
+                                Hmac(SigningKey(cfg.RootPassword, amzDate), Encoding.UTF8.GetBytes(toSign)))
+                                .ToLowerInvariant();
+
+                            using var client = new HttpClient { Timeout = TimeSpan.FromSeconds(10) };
+                            using var request = new HttpRequestMessage(HttpMethod.Get, $"http://{host}{path}");
+                            request.Headers.TryAddWithoutValidation("Host", host);
+                            request.Headers.TryAddWithoutValidation("x-amz-date", amzDate);
+                            request.Headers.TryAddWithoutValidation("x-amz-content-sha256", payloadHex);
+                            request.Headers.TryAddWithoutValidation("Authorization",
+                                $"{Algorithm} Credential={cfg.RootUser}/{scope}, SignedHeaders={SignedHeaders}, Signature={signature}");
+                            using var response = await client.SendAsync(request);
+                            if (!response.IsSuccessStatusCode)
+                            {
+                                Console.Error.WriteLine($"admin-status-http:{(int)response.StatusCode}");
+                                return 3;
+                            }
+
+                            using var doc = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
+                            var actual = doc.RootElement.TryGetProperty("neighbors", out var neighbors)
+                                ? neighbors.EnumerateArray()
+                                    .Select(n => n.TryGetProperty("name", out var name) ? name.GetString() ?? "" : "")
+                                    .OrderBy(n => n, StringComparer.Ordinal).ToArray()
+                                : [];
+                            var expected = check.ExpectedNeighbors.OrderBy(n => n, StringComparer.Ordinal).ToArray();
+                            if (!actual.SequenceEqual(expected, StringComparer.Ordinal))
+                            {
+                                Console.Error.WriteLine(
+                                    $"admin-status-mismatch:expected={string.Join(',', expected)};actual={string.Join(',', actual)}");
+                                return 3;
+                            }
+                            Console.WriteLine($"admin-status-ok:{string.Join(',', actual)}");
+                            return 0;
+                        }
+
+                        private static byte[] SigningKey(string secret, string amzDate)
+                        {
+                            var key = Hmac(Encoding.UTF8.GetBytes("AWS4" + secret), Encoding.UTF8.GetBytes(amzDate[..8]));
+                            key = Hmac(key, Encoding.UTF8.GetBytes(Region));
+                            key = Hmac(key, Encoding.UTF8.GetBytes(Service));
+                            return Hmac(key, Encoding.UTF8.GetBytes("aws4_request"));
+                        }
+
+                        private static byte[] Hmac(byte[] key, byte[] data) => HMACSHA256.HashData(key, data);
+
+                        private static string HexSha256(byte[] data) => Convert.ToHexString(SHA256.HashData(data)).ToLowerInvariant();
                     }
                     """, ct);
 

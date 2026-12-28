@@ -32,9 +32,9 @@ CN `adminpanel` (по образцу EtcdNode); пути операций сох
 |---|---|---|
 | `POST /api/s3/clusters` | создание кластера: клэйм-проверка `version(config)==0` + пакет записи `config` (`nodes=len(instances)`) и `instances × {placement, resources, state=NOT_INITIALIZED}` (0 инстансов — только `config`) через одну атомарную батч-операцию `POST /api/s3worker/settings` (сбой не оставляет частичного состояния, компенсация не требуется); валидация §3 | 201 / 400 / 409 / 422 / 503 |
 | `DELETE /api/s3/clusters/{c}` | перевод `config.state=TO_REMOVE` (read-modify-write через `POST /api/s3worker/settings/read` + `POST /api/s3worker/settings`; already → 204 без записи) | 202 / 204 / 404 / 503 |
-| `POST /api/s3/clusters/{c}/nodes` | добавление инстанса с заданным именем (тело `{name, placement, resources}`): клэйм-проверка `version(nodes/<I>/state)==0`, запись `placement`/`resources`/`state=NOT_INITIALIZED` через `POST /api/s3worker/settings` | 201 / 400 / 404 / 409 / 503 |
+| `POST /api/s3/clusters/{c}/nodes` | добавление инстанса с заданным именем (тело `{name, placement, resources}`, где `resources` и его поля опциональны): клэйм-проверка `version(nodes/<I>/state)==0`, запись `placement`/`resources`/`state=NOT_INITIALIZED` через `POST /api/s3worker/settings`; при отсутствии `resources` или его полей недостающие значения берутся из настроек приложения S3Worker (§3) и записываются полным набором в ключ `/s3/clusters/<C>/nodes/<I>/resources` той же записью канала 3 | 201 / 400 / 404 / 409 / 503 |
 | `DELETE /api/s3/clusters/{c}/nodes/{n}` | маркер демонтажа инстанса `nodes/<n>/state=TO_REMOVE` (one-way; гварды: не последний инстанс кластера — 0 инстансов валиден только декларацией при создании, вывод последнего → 409; путь к кластеру без инстансов — снос кластера целиком) | 202 / 204 / 404 / 409 / 503 |
-| `PUT /api/s3/clusters/{c}/nodes/{n}/resources` | мутация ресурсов инстанса (`cpu`/`mem` — rolling-пересоздание надзором C, `disk` — декларация/наблюдение); запись `nodes/<n>/resources` через `POST /api/s3worker/settings` ([03-node-scaling.md](03-node-scaling.md) §3) | 200 / 400 / 404 / 503 |
+| `PUT /api/s3/clusters/{c}/nodes/{n}/resources` | мутация ресурсов инстанса (тело `{cpu?, mem?, disk?}`; `cpu`/`mem` — rolling-пересоздание надзором C, `disk` — декларация/наблюдение); отсутствующие поля дополняются из текущего значения узла в etcd по RMW (`mod_revision`), при отсутствии сохранённого значения — из настроек приложения S3Worker (§3); полный результат записывается в тот же ключ `/s3/clusters/<C>/nodes/<I>/resources` через `POST /api/s3worker/settings` ([03-node-scaling.md](03-node-scaling.md) §3) | 200 / 400 / 404 / 503 |
 | `PUT /api/s3/clusters/{c}/links` | замена графа репликации целиком (тело `{links:[{a,b}…]}`, валидация §3); запись `links` через `POST /api/s3worker/settings`, применяет доводка G ([05-mesh-governance.md](05-mesh-governance.md)) | 202 / 400 / 404 / 503 |
 | `POST /api/s3/clusters/{c}/nodes/{n}/deny` | отзыв ключа инстанса: добавление имени в `denylist` кластера через `POST /api/s3worker/settings` (доводка G: полная перезапись `PUT /replication/denylist` всем инстансам, связи с ним сносятся) | 202 / 204 / 404 / 409 / 503 |
 | `POST /api/s3/clusters/{c}/nodes/{n}/allow` | снятие отзыва: удаление имени из `denylist` через `POST /api/s3worker/settings` | 202 / 204 / 404 / 409 / 503 |
@@ -93,7 +93,16 @@ CN `adminpanel` (по образцу EtcdNode); пути операций сох
   `deny`/`allow` — имя инстанса существует (404);
 - `placement` — обязательный валидный селектор для каждого инстанса (400,
   [../s3-clusters/04-placement.md](../s3-clusters/04-placement.md));
-  `resources` — `cpu` 0.01..64, `mem`/`disk` 1..65536 GiB (400);
+  `resources` — `cpu` 0.01..64, `mem`/`disk` 1..65536 GiB (400); источник
+  дефолтов — настройки приложения S3Worker (`S3Worker:DefaultResources` в
+  `appsettings.json`: `cpu="2"`, `mem="2Gi"`, `disk="20Gi"` в пределах тех же
+  диапазонов), а не константы кода и не отдельная запись в etcd: при добавлении
+  инстанса без `resources` или с частичным набором недостающие значения
+  берутся из этой настройки и материализуются полным набором в
+  `/s3/clusters/<C>/nodes/<I>/resources` через канал 3; при частичном
+  `PUT .../resources` отсутствующие поля дополняются из текущего значения узла
+  в etcd по RMW (`mod_revision`), а при отсутствии сохранённого значения — из
+  той же настройки; указанные поля валидируются по диапазонам (400);
 - `etcdBackup` — опциональный bool (default `false`); при `true` гварды:
   **единственность `etcd_backup=true`** в `/s3/clusters/` (чтение существующих
   `config` перед записью → **409**), признак фиксируется при создании навсегда и

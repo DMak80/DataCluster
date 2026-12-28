@@ -47,6 +47,7 @@ public sealed class FakeEtcdNodeMtlsServer : IAsyncDisposable
         public int SettingsDeletes;
         public int DeniedCalls;
         public bool RejectAllWrites;
+        public string? RejectWritePrefix;
         public string? PauseReadPrefix;
         public TaskCompletionSource? PauseReadGate;
         public bool PauseEngaged;
@@ -97,6 +98,12 @@ public sealed class FakeEtcdNodeMtlsServer : IAsyncDisposable
     public void SetRejectAllWrites(bool value)
     {
         lock (_state.Sync) _state.RejectAllWrites = value;
+    }
+
+    /// <summary>Аварийное внедрение: отклонять записи настроек по префиксу ключа кодом 503.</summary>
+    public void SetRejectWritePrefix(string? prefix)
+    {
+        lock (_state.Sync) _state.RejectWritePrefix = prefix;
     }
 
     /// <summary>Однократная пауза чтения настроек из контейнера воркера (не с хоста),
@@ -265,7 +272,9 @@ public sealed class FakeEtcdNodeMtlsServer : IAsyncDisposable
                     return Results.StatusCode(StatusCodes.Status400BadRequest);
                 lock (state.Sync)
                 {
-                    if (state.RejectAllWrites)
+                    if (state.RejectAllWrites
+                        || (state.RejectWritePrefix is { Length: > 0 } rejectPrefix
+                            && items.Any(i => i.Key.StartsWith(rejectPrefix, StringComparison.Ordinal))))
                         return Results.StatusCode(StatusCodes.Status503ServiceUnavailable);
                     foreach (var (key, valueB64) in items)
                     {
