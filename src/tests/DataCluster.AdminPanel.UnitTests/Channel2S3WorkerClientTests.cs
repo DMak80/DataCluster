@@ -223,4 +223,49 @@ public class Channel2S3WorkerClientTests
             handler.Calls.Should().BeEmpty();
         }
     }
+
+    [Fact]
+    public async Task Send_FailsOverToNextActive_OnTaskCanceledException()
+    {
+        var channel1 = new FakeChannel1
+        {
+            Items =
+            [
+                Item("s3worker-a", "https://s3worker-a:8080", WorkerAddressStatus.Active),
+                Item("s3worker-b", "https://s3worker-b:8080", WorkerAddressStatus.Active),
+            ],
+        };
+        var (client, handler) = Make(
+            channel1,
+            StubHandler.Throw(new TaskCanceledException("timeout")),
+            StubHandler.Status(201, """{"created":true}"""));
+
+        var result = await client.SendAsync(HttpMethod.Post, "/api/s3/clusters", null, CancellationToken.None);
+
+        result.StatusCode.Should().Be(201);
+        handler.Calls.Select(call => call.Uri.Host).Should().Equal("s3worker-a", "s3worker-b");
+    }
+
+    [Fact]
+    public async Task Send_ThrowsWorkerApiUnavailable_WhenAllActiveAddressesExhausted()
+    {
+        var channel1 = new FakeChannel1
+        {
+            Items =
+            [
+                Item("s3worker-a", "https://s3worker-a:8080", WorkerAddressStatus.Active),
+                Item("s3worker-b", "https://s3worker-b:8080", WorkerAddressStatus.Active),
+            ],
+        };
+        var (client, handler) = Make(
+            channel1,
+            StubHandler.Throw(new HttpRequestException("connection refused")),
+            StubHandler.Status(403, "secret-detail-body"));
+
+        var act = () => client.SendAsync(HttpMethod.Post, "/api/s3/clusters", null, CancellationToken.None);
+
+        var error = await act.Should().ThrowAsync<WorkerApiUnavailableException>();
+        error.Which.Message.Should().NotContain("secret-detail-body").And.NotContain("connection refused");
+        handler.Calls.Select(call => call.Uri.Host).Should().Equal("s3worker-a", "s3worker-b");
+    }
 }
