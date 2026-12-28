@@ -5,10 +5,16 @@ using Microsoft.Extensions.Logging;
 namespace DataCluster.S3Worker.App;
 
 // Набор веток тика реконсиляции (инъекция для юнит-проверки классификации).
+// Трёхаргументный конструктор этапов 9–10 сохраняется: новые ветки необязательны.
 public sealed record ReconcileLoopActions(
     Func<string, CancellationToken, ValueTask<Result>> Provision,
     Func<string, CancellationToken, ValueTask<Result>> Deprovision,
-    Func<string, ClusterDomainState?, CancellationToken, ValueTask<Result>> Supervise);
+    Func<string, ClusterDomainState?, CancellationToken, ValueTask<Result>> Supervise,
+    Func<string, CancellationToken, ValueTask<Result>>? Rotate = null,
+    Func<string, CancellationToken, ValueTask<Result>>? AddNode = null,
+    Func<string, CancellationToken, ValueTask<Result>>? RemoveNode = null,
+    Func<string, CancellationToken, ValueTask<Result>>? MeshGovernance = null,
+    Func<string, CancellationToken, ValueTask<Result>>? SyncProbe = null);
 
 // Тик 5 с (WorkerLoopsHostedService.TickInterval): опросный кэш домена без watch,
 // классификация по config.state (arch/s3worker/08-operability.md §1), владение
@@ -36,7 +42,12 @@ public sealed class ReconcileLoop(
         TimeProvider clock,
         ILogger<ReconcileLoop> logger,
         WorkerMetrics? metrics = null,
-        HealthState? health = null)
+        HealthState? health = null,
+        MeshGovernor? mesh = null,
+        CredentialsRotator? rotate = null,
+        AddNodeProcess? addNode = null,
+        RemoveNodeProcess? removeNode = null,
+        SyncProbeProcess? probe = null)
     {
         var wired = new ReconcileLoopActions(
             provisioning.RunAsync,
@@ -45,7 +56,12 @@ public sealed class ReconcileLoop(
             {
                 var result = supervisor.RunAsync(cluster, domain, ct);
                 return DrainPhasesAsync(result, supervisor, metrics);
-            });
+            },
+            rotate is null ? null : rotate.RunAsync,
+            addNode is null ? null : addNode.RunAsync,
+            removeNode is null ? null : removeNode.RunAsync,
+            mesh is null ? null : ((cluster, ct) => DrainMeshAsync(mesh.ConvergeActiveAsync(cluster, ct), mesh, metrics)),
+            probe is null ? null : ((cluster, ct) => DrainProbeAsync(probe.RunAsync(cluster, ct), probe, metrics)));
         return new ReconcileLoop(repository, claims, workerInstance, clock, logger,
             wired, metrics, health, gateway);
     }
@@ -92,7 +108,6 @@ public sealed class ReconcileLoop(
                     break;
 
                 default:
-                    metrics?.ReconcileBranch("supervise");
                     var acquired = await claims.AcquireAsync(cluster, workerInstance,
                         clock.GetUtcNow().ToUnixTimeSeconds(), ct);
                     if (!acquired.IsSuccess)
@@ -123,8 +138,7 @@ public sealed class ReconcileLoop(
                             continue;
                         }
                         claimsActive++;
-                        await RunBranchAsync(cluster, "supervise",
-                            () => actions.Supervise(cluster, state, ct), ct);
+                        await RunActiveBranchAsync(cluster, state, ct);
                     }
                     finally
                     {
@@ -139,23 +153,58 @@ public sealed class ReconcileLoop(
         return Result.Success();
     }
 
-    private async ValueTask RunBranchAsync(
+    private async ValueTask RunActiveBranchAsync(
+        string cluster, ClusterDomainState state, CancellationToken ct)
+    {
+        metrics?.ReconcileBranch("supervise");
+        var rotationKey = $"/s3worker/rotations/{cluster}";
+        // Живая заявка ротации — эксклюзивная ветка H (arch/s3worker/08-operability.md §1).
+        if (state.RotationRequest is not null || state.Items.ContainsKey(rotationKey))
+        {
+            metrics?.ReconcilePhase("rotate");
+            await RunBranchAsync(cluster, "rotate",
+                () => RunOptionalAsync(actions.Rotate, cluster, ct), ct);
+            return;
+        }
+
+        // Без заявки: C → D → E → G → F; ошибка G прерывает ветку до зонда.
+        await RunBranchAsync(cluster, "supervise",
+            () => actions.Supervise(cluster, state, ct), ct);
+        await RunBranchAsync(cluster, "add-node",
+            () => RunOptionalAsync(actions.AddNode, cluster, ct), ct);
+        await RunBranchAsync(cluster, "remove-node",
+            () => RunOptionalAsync(actions.RemoveNode, cluster, ct), ct);
+        var mesh = await RunBranchAsync(cluster, "mesh-governance",
+            () => RunOptionalAsync(actions.MeshGovernance, cluster, ct), ct);
+        if (mesh.IsSuccess)
+        {
+            await RunBranchAsync(cluster, "sync-probe",
+                () => RunOptionalAsync(actions.SyncProbe, cluster, ct), ct);
+        }
+    }
+
+    private static ValueTask<Result> RunOptionalAsync(
+        Func<string, CancellationToken, ValueTask<Result>>? action, string cluster, CancellationToken ct)
+        => action is null ? ValueTask.FromResult(Result.Success()) : action(cluster, ct);
+
+    private async ValueTask<Result> RunBranchAsync(
         string cluster, string branch, Func<ValueTask<Result>> run, CancellationToken ct)
     {
         try
         {
             var result = await run();
-            if (!result.IsSuccess)
-            {
-                metrics?.ReconcileError();
-                logger.LogWarning("S3Worker {Cluster} {Branch} failed: {Error}",
-                    cluster, branch, result.Error!.Message);
-            }
+            if (result.IsSuccess)
+                return Result.Success();
+            metrics?.ReconcileError();
+            logger.LogWarning("S3Worker {Cluster} {Branch} failed: {Error}",
+                cluster, branch, result.Error!.Message);
+            return result.Error!;
         }
         catch (Exception e) when (e is not OperationCanceledException || !ct.IsCancellationRequested)
         {
             metrics?.ReconcileError();
             logger.LogWarning(e, "S3Worker {Cluster} {Branch} threw", cluster, branch);
+            return Result.Failed(e);
         }
     }
 
@@ -194,6 +243,24 @@ public sealed class ReconcileLoop(
         var result = await run;
         if (metrics is not null)
             metrics.ReconcilePhases(supervisor.DrainPhaseCounts());
+        return result;
+    }
+
+    private static async ValueTask<Result> DrainMeshAsync(
+        ValueTask<Result> run, MeshGovernor mesh, WorkerMetrics? metrics)
+    {
+        var result = await run;
+        if (metrics is not null)
+            metrics.MeshOperations(mesh.DrainCounts());
+        return result;
+    }
+
+    private static async ValueTask<Result> DrainProbeAsync(
+        ValueTask<Result> run, SyncProbeProcess probe, WorkerMetrics? metrics)
+    {
+        var result = await run;
+        if (metrics is not null)
+            metrics.SyncProbeOperations(probe.DrainCounts());
         return result;
     }
 }

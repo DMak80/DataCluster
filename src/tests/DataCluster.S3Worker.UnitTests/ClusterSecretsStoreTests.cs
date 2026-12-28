@@ -47,6 +47,8 @@ public sealed class ClusterSecretsStoreTests
 
         public string? Snapshot(string key) => _items.TryGetValue(key, out var item) ? item.Value : null;
 
+        public void Remove(string key) => _items.Remove(key);
+
         protected override async Task<HttpResponseMessage> SendAsync(
             HttpRequestMessage request, CancellationToken cancellationToken)
         {
@@ -402,5 +404,131 @@ public sealed class ClusterSecretsStoreTests
             .And.Contain(S3WorkerEnv.EtcdBackupSecretKeyEnv)
             .And.Contain(SecretsKey)
             .And.Contain("value_b64 is invalid");
+    }
+
+    [Fact]
+    public async Task Rotate_ReissuesRootPasswordAndAccessKeysKeepingRootUser()
+    {
+        using var fixture = new Fixture(etcdBackup: false);
+        var before = (await fixture.Store.EnsureAsync("demo", CancellationToken.None)).Throw().Value!;
+        var beforeValues = GeneratedValues(before);
+        var rawBefore = fixture.Handler.Snapshot(SecretsKey);
+        var writesBefore = fixture.Handler.WriteCount;
+
+        var rotated = (await fixture.Store.RotateAsync("demo", CancellationToken.None)).Throw().Value;
+
+        rotated.Should().NotBeNull();
+        DomainValidation.IsCanonicalSecrets(rotated).Should().BeTrue();
+        rotated!.RootUser.Should().Be("s3w-demo-root");
+        rotated.AccessKeys.Should().HaveCount(2);
+        rotated.AccessKeys![0].Name.Should().Be("backups");
+        rotated.AccessKeys[0].Policy.Should().Be("read-write");
+        rotated.AccessKeys[1].Name.Should().Be("panel");
+        rotated.AccessKeys[1].Policy.Should().Be("read-only");
+        var afterValues = GeneratedValues(rotated);
+        afterValues.Should().OnlyContain(v => Regex.IsMatch(v, Alnum32));
+        afterValues.Should().NotIntersectWith(beforeValues);
+        fixture.Handler.Snapshot(SecretsKey).Should().Be(DomainJson.Canonical(rotated));
+        fixture.Handler.Snapshot(SecretsKey).Should().NotBe(rawBefore);
+        (fixture.Handler.WriteCount - writesBefore).Should().Be(1);
+
+        // Отсутствие/битость/неканоничность ключа — отказ без тихой перегенерации.
+        using var absent = new Fixture(etcdBackup: false);
+        var absentResult = await absent.Store.RotateAsync("demo", CancellationToken.None);
+        absentResult.IsSuccess.Should().BeFalse();
+        absentResult.Error!.Message.Should().Contain(SecretsKey);
+        absent.Handler.Snapshot(SecretsKey).Should().BeNull();
+        absent.Handler.WriteCount.Should().Be(0);
+
+        using var broken = new Fixture(etcdBackup: false);
+        broken.Handler.SetValue(SecretsKey,
+            """{"root_user":"s3w-demo-root","root_password":"ROTATE_BROKEN_SECRET_SENTINEL"}""");
+        var brokenResult = await broken.Store.RotateAsync("demo", CancellationToken.None);
+        brokenResult.IsSuccess.Should().BeFalse();
+        brokenResult.Error!.Message.Should().Contain(SecretsKey)
+            .And.NotContain("ROTATE_BROKEN_SECRET_SENTINEL");
+        broken.Handler.Snapshot(SecretsKey).Should().Contain("ROTATE_BROKEN_SECRET_SENTINEL");
+        broken.Handler.WriteCount.Should().Be(0);
+
+        // Без config нельзя определить etcd_backup: отказ вместо генерации backups.
+        using var noConfig = new Fixture(etcdBackup: false);
+        noConfig.Handler.SetValue(SecretsKey, DomainJson.Canonical(before));
+        noConfig.Handler.Remove(ConfigKey);
+        var noConfigResult = await noConfig.Store.RotateAsync("demo", CancellationToken.None);
+        noConfigResult.IsSuccess.Should().BeFalse();
+        noConfigResult.Error!.Message.Should().Contain(ConfigKey);
+        noConfig.Handler.Snapshot(SecretsKey).Should().Be(DomainJson.Canonical(before));
+        noConfig.Handler.WriteCount.Should().Be(0);
+
+        // Чужой writer перекрыл нашу запись: послезаписная сверка отдаёт waiting-secrets.
+        const string foreignSentinel = "FOREIGN_WRITER_ROOT_SENTINEL_012345678";
+        using var raced = new Fixture(etcdBackup: false);
+        raced.Handler.SetValue(SecretsKey, DomainJson.Canonical(before));
+        var foreign = Canonical("s3w-demo-root", foreignSentinel,
+            "ForeignBackupAccess0000000000000000", "ForeignBackupSecret0000000000000000",
+            "ForeignPanelAccess00000000000000000", "ForeignPanelSecret00000000000000000");
+        raced.Handler.OverrideValue = (key, _) =>
+            string.Equals(key, SecretsKey, StringComparison.Ordinal) ? DomainJson.Canonical(foreign) : null;
+        var foreignResult = await raced.Store.RotateAsync("demo", CancellationToken.None);
+        foreignResult.IsSuccess.Should().BeFalse();
+        foreignResult.Error!.Message.Should().Contain("waiting-secrets")
+            .And.NotContain(foreignSentinel);
+        raced.Handler.Snapshot(SecretsKey).Should().Be(DomainJson.Canonical(foreign));
+        raced.Handler.WriteCount.Should().Be(1);
+    }
+
+    [Fact]
+    public async Task Rotate_EtcdBackupReusesSpecialPairAndRejectsHalfPair()
+    {
+        using var fixture = new Fixture(specialPair: SpecialPair, etcdBackup: true);
+        var before = (await fixture.Store.EnsureAsync("demo", CancellationToken.None)).Throw().Value!;
+        var writesBefore = fixture.Handler.WriteCount;
+
+        var rotated = (await fixture.Store.RotateAsync("demo", CancellationToken.None)).Throw().Value!;
+
+        DomainValidation.IsCanonicalSecrets(rotated).Should().BeTrue();
+        rotated.RootUser.Should().Be("s3w-demo-root");
+        rotated.RootPassword.Should().MatchRegex(Alnum32)
+            .And.NotBe(before.RootPassword);
+        rotated.AccessKeys![0].Name.Should().Be("backups");
+        rotated.AccessKeys[0].Policy.Should().Be("read-write");
+        rotated.AccessKeys[0].AccessKey.Should().Be(SpecialPair.AccessKey);
+        rotated.AccessKeys[0].SecretKey.Should().Be(SpecialPair.SecretKey);
+        rotated.AccessKeys[1].Name.Should().Be("panel");
+        rotated.AccessKeys[1].Policy.Should().Be("read-only");
+        rotated.AccessKeys[1].AccessKey.Should().MatchRegex(Alnum32);
+        rotated.AccessKeys[1].SecretKey.Should().MatchRegex(Alnum32);
+        new[] { rotated.RootPassword, rotated.AccessKeys[1].AccessKey, rotated.AccessKeys[1].SecretKey }
+            .Should().OnlyContain(v => Regex.IsMatch(v, Alnum32))
+            .And.NotContain(SpecialPair.AccessKey).And.NotContain(SpecialPair.SecretKey);
+        (fixture.Handler.WriteCount - writesBefore).Should().Be(1);
+
+        const string sentinelAccess = "ROTATE_HALF_ACCESS_SENTINEL_01234567890";
+        const string sentinelSecret = "ROTATE_HALF_SECRET_SENTINEL_01234567890";
+        using var half = new Fixture(specialPair: (sentinelAccess, ""), etcdBackup: true);
+        half.Handler.SetValue(SecretsKey, DomainJson.Canonical(Canonical(
+            "s3w-demo-root", "ExistingRootPassword0000000000000000",
+            "ExistingBackupAccess0000000000000000", "ExistingBackupSecret0000000000000000",
+            "ExistingPanelAccess00000000000000000", "ExistingPanelSecret00000000000000000")));
+        var halfResult = await half.Store.RotateAsync("demo", CancellationToken.None);
+        halfResult.IsSuccess.Should().BeFalse();
+        halfResult.Error!.Message.Should().Contain(S3WorkerEnv.EtcdBackupAccessKeyEnv)
+            .And.Contain(S3WorkerEnv.EtcdBackupSecretKeyEnv)
+            .And.NotContain(sentinelAccess).And.NotContain(sentinelSecret);
+        half.Handler.Snapshot(SecretsKey).Should().NotBeNull();
+        half.Handler.WriteCount.Should().Be(0);
+
+        // Полупара в env при пустой явной паре также отвергается.
+        using var envHalf = new Fixture(
+            specialPair: ("", ""),
+            getenv: name => name == S3WorkerEnv.EtcdBackupAccessKeyEnv ? sentinelAccess : null,
+            etcdBackup: true);
+        envHalf.Handler.SetValue(SecretsKey, half.Handler.Snapshot(SecretsKey)!);
+        var envHalfResult = await envHalf.Store.RotateAsync("demo", CancellationToken.None);
+        envHalfResult.IsSuccess.Should().BeFalse();
+        envHalfResult.Error!.Message.Should().Contain(S3WorkerEnv.EtcdBackupAccessKeyEnv)
+            .And.Contain(S3WorkerEnv.EtcdBackupSecretKeyEnv)
+            .And.NotContain(sentinelAccess);
+        envHalf.Handler.WriteCount.Should().Be(0);
     }
 }

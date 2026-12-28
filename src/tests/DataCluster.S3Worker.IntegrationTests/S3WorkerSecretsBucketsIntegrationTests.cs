@@ -437,7 +437,10 @@ public sealed class S3WorkerSecretsBucketsIntegrationTests
             var orchKey = $"/s3/clusters/{cluster}/pki/orchestrator";
             var nodePkiKey = $"/s3/clusters/{cluster}/nodes/e1/pki";
             var configKey = $"/s3/clusters/{cluster}/config";
-            var foreignKey = $"/s3/clusters/{cluster}_other/config";
+            // Имя чужого кластера не пересекается по префиксу с <C>:
+            // claim/work чужого кластера пересоздаются тиком и не должны попадать
+            // под точные префиксы удаления /s3worker/claims/<C>, /s3worker/work/<C>.
+            var foreignKey = $"/s3/clusters/x{env.RunTag}/config";
             using (var fake = env.CreateFakeClient(env.ClientCertPem, env.ClientKeyPem))
             {
                 (await SettingsClient.WriteBatchAsync(fake, env.Fake!.LocalUrl,
