@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using Microsoft.AspNetCore.Http;
 
 namespace DataCluster.AdminPanel.IntegrationTests;
 
@@ -36,6 +37,10 @@ public sealed class FakeAdminPanelBackend
     public string ServerCertGetJson { get; set; } = """{"type":"s3worker","generated":true,"items":[]}""";
     public int ServerCertStatus { get; set; } = 200;
     public int CountPutStatus { get; set; } = 200;
+    public int S3WorkerStatus { get; set; } = StatusCodes.Status201Created;
+    public string S3WorkerBody { get; set; } = """{"status":"accepted"}""";
+    public ConcurrentBag<string> S3WorkerRoutes { get; } = new();
+    public ConcurrentBag<string> S3WorkerBodies { get; } = new();
     public ConcurrentBag<string[]> KeyRequests { get; } = new();
     public ConcurrentBag<string> Routes { get; } = new();
     public ConcurrentBag<string> WorkerCountBodies { get; } = new();

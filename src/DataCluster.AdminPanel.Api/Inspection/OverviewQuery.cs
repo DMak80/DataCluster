@@ -15,11 +15,19 @@ public sealed record OverviewDto(
     string? Leader,
     EtcdSnapshotExportDto? Snapshots,
     IReadOnlyList<OverviewWorkerDto> Workers,
+    OverviewS3Dto S3,
     long SnapshotAgeMs,
     bool Stale,
     long IntervalSeconds);
 
 public sealed record OverviewEtcdDto(bool Reachable, int EndpointsOk, int EndpointsTotal, bool QuorumSuspected);
+
+public sealed record OverviewS3Dto(
+    int ClustersTotal,
+    int NodesRunning,
+    int NodesTotal,
+    int AlertsCritical,
+    int AlertsWarning);
 
 public sealed record OverviewWorkerDto(string Instance, string Url, string Health);
 
@@ -41,6 +49,8 @@ public static class OverviewMapper
         var leader = snapshot.EtcdStatus.Endpoints
             .FirstOrDefault(e => e.Reachable && e.LeaderMemberId is > 0)?.LeaderMemberId
             ?? snapshot.EtcdStatus.Endpoints.FirstOrDefault(e => e.LeaderMemberId is > 0)?.LeaderMemberId;
+        var s3Alerts = snapshot.Alerts.Where(a =>
+            a.Kind.StartsWith("s3-", StringComparison.Ordinal) || a.Target == "s3worker").ToArray();
         return new OverviewDto(
             snapshot.Alerts.Count(a => a.Severity == AlertSeverity.Critical),
             snapshot.Alerts.Count(a => a.Severity == AlertSeverity.Warning),
@@ -57,6 +67,13 @@ public static class OverviewMapper
                 e.InstanceId, e.Url,
                 (snapshot.WorkerHealth?.FirstOrDefault(h => h.InstanceId == e.InstanceId)?.Status
                     ?? WorkerHealthStatus.Unreachable).ToString().ToLowerInvariant()))],
+            new OverviewS3Dto(
+                snapshot.S3Clusters.Count,
+                snapshot.S3Clusters.Sum(c => c.Nodes.Count(n =>
+                    string.Equals(n.State, "RUNNING", StringComparison.Ordinal))),
+                snapshot.S3Clusters.Sum(c => c.Nodes.Count),
+                s3Alerts.Count(a => a.Severity == AlertSeverity.Critical),
+                s3Alerts.Count(a => a.Severity == AlertSeverity.Warning)),
             Math.Max(0L, (long)Math.Round(age.TotalMilliseconds)),
             age > TimeSpan.FromSeconds(SnapshotStaleRule.Multiplier * refreshIntervalSeconds),
             (long)Math.Round(refreshIntervalSeconds));
