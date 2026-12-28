@@ -32,6 +32,12 @@ var loops = (loopsSection.Get<S3WorkerLoops>()
     with { Watchdog = loopsSection.GetSection("Watchdog").Get<S3WorkerWatchdog>() ?? watchdog };
 var parallelism = builder.Configuration.GetSection("S3Worker:Parallelism").Get<S3WorkerParallelism>()
     ?? new S3WorkerParallelism(4);
+var bucketName = builder.Configuration["S3Worker:Bucket"] ?? "";
+if (!DomainValidation.IsValidBucketName(bucketName))
+    throw new InvalidOperationException(
+        "S3Worker:Bucket is required (env S3Worker__Bucket) and must match S3 bucket name pattern");
+var ownS3Options = builder.Configuration.GetSection("S3Worker:OwnS3").Get<S3WorkerOwnS3Options>()
+    ?? new S3WorkerOwnS3Options();
 
 builder.Services.AddSingleton(new ClientCertAuthOptions(true, clientCa));
 builder.Services.AddSingleton(TimeProvider.System);
@@ -48,12 +54,16 @@ var portAlloc = new PortAlloc(repository, options.Instance, claims);
 builder.Services.AddSingleton(portAlloc);
 var dockerFactory = new DockerEngineFactory();
 builder.Services.AddSingleton(dockerFactory);
-var gateway = new DockerNodeGateway(dockerOptions, dockerFactory, new BaseInstanceEnvComposer());
-builder.Services.AddSingleton(gateway);
-var secretsProvider = new DeferredSecretsProvider(claims, options.Instance, NodeSupervisor.Op,
-    TimeProvider.System, repository);
-var buckets = new DeferredBucketProvisioner(claims, options.Instance, TimeProvider.System);
+var pkiStore = new PkiStore(repository);
+var secretsProvider = new ClusterSecretsStore(
+    repository, (options.EtcdBackupAccessKey, options.EtcdBackupSecretKey));
+var envComposer = new InstanceEnvComposer(repository, secretsProvider, pkiStore, ownS3Options);
+var buckets = new BucketProvisioner(bucketName);
 var mesh = new DeferredMeshGovernor(claims, options.Instance, TimeProvider.System);
+var gateway = new DockerNodeGateway(dockerOptions, dockerFactory, envComposer);
+builder.Services.AddSingleton(gateway);
+builder.Services.AddSingleton<IInstanceEnvComposer>(envComposer);
+builder.Services.AddSingleton(pkiStore);
 builder.Services.AddSingleton<IClusterSecretsProvider>(secretsProvider);
 builder.Services.AddSingleton<IBucketProvisioner>(buckets);
 builder.Services.AddSingleton<IMeshGovernor>(mesh);

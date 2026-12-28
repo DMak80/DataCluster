@@ -1,4 +1,6 @@
 using System.Globalization;
+using System.Security.Cryptography;
+using System.Text.Json;
 using System.Text.RegularExpressions;
 using DataCluster.Shared.Core;
 
@@ -19,11 +21,19 @@ public static partial class DomainValidation
     [GeneratedRegex("^[a-z][a-z0-9_]{0,62}\\z", RegexOptions.CultureInvariant)]
     private static partial Regex NameRegex();
 
+    // Имя бакета: 3–63 символа [a-z0-9-], края — буква/цифра
+    // (OwnS3/arch/owns3/03-protocol.md §6, arch/s3worker/08-operability.md §5).
+    [GeneratedRegex("^[a-z0-9][a-z0-9-]{1,61}[a-z0-9]\\z", RegexOptions.CultureInvariant)]
+    private static partial Regex BucketNameRegex();
+
     [GeneratedRegex("^([1-9][0-9]*)Gi\\z", RegexOptions.CultureInvariant)]
     private static partial Regex GiBRegex();
 
     public static bool IsValidName(string? name)
         => name is not null && NameRegex().IsMatch(name);
+
+    public static bool IsValidBucketName(string? name)
+        => name is not null && BucketNameRegex().IsMatch(name);
 
     public static bool IsActive(ClusterConfig? config) => config is not null && config.State is null;
 
@@ -76,6 +86,100 @@ public static partial class DomainValidation
 
     public static Result<ClusterSecrets> TryParseSecrets(string value)
         => DomainJson.TryParse<ClusterSecrets>(value);
+
+    // Чистая проверка каноничности secrets: root-пара и обязательные access keys
+    // backups(read-write) + panel(read-only). Толерантный TryParseSecrets не меняется
+    // (arch/s3-clusters/02-keys.md §2–§3).
+    public static bool IsCanonicalSecrets(ClusterSecrets? secrets)
+    {
+        if (secrets is null || !HasText(secrets.RootUser) || !HasText(secrets.RootPassword))
+            return false;
+        var keys = secrets.AccessKeys;
+        if (keys is null)
+            return false;
+
+        return keys.Any(k => k is not null && k.Name == "backups" && k.Policy == "read-write"
+                && HasText(k.AccessKey) && HasText(k.SecretKey))
+            && keys.Any(k => k is not null && k.Name == "panel" && k.Policy == "read-only"
+                && HasText(k.AccessKey) && HasText(k.SecretKey));
+    }
+
+    // pki/ca: {"name","publicKeyPem","private_key_pem"} с проверкой соответствия
+    // приватного ключа публичному (arch/s3-clusters/02-keys.md §1–§2).
+    // Диагностика не содержит PEM и значений полей.
+    public static Result<ClusterCaMaterial> TryParseCa(string value)
+    {
+        try
+        {
+            using var doc = JsonDocument.Parse(value);
+            if (doc.RootElement.ValueKind != JsonValueKind.Object)
+                return Result<ClusterCaMaterial>.Failed(new ApplicationException("pki/ca JSON is not an object"));
+
+            var name = FindProperty(doc.RootElement, "name");
+            var publicPem = FindProperty(doc.RootElement, "publicKeyPem");
+            var privatePem = FindProperty(doc.RootElement, "private_key_pem", "caPrivateKeyPem");
+            if (name is null || publicPem is null || privatePem is null
+                || name.Value.ValueKind != JsonValueKind.String
+                || publicPem.Value.ValueKind != JsonValueKind.String
+                || privatePem.Value.ValueKind != JsonValueKind.String)
+            {
+                return Result<ClusterCaMaterial>.Failed(
+                    new ApplicationException("pki/ca fields are missing or invalid"));
+            }
+
+            var caName = name.Value.GetString();
+            var pub = NormalizePem(publicPem.Value.GetString());
+            var priv = NormalizePem(privatePem.Value.GetString());
+            if (!HasText(caName) || !HasText(pub) || !HasText(priv))
+                return Result<ClusterCaMaterial>.Failed(new ApplicationException("pki/ca fields are empty"));
+
+            if (!KeyPairsMatch(pub, priv))
+            {
+                return Result<ClusterCaMaterial>.Failed(
+                    new ApplicationException("pki/ca private key does not match publicKeyPem"));
+            }
+
+            return Result<ClusterCaMaterial>.Success(new ClusterCaMaterial(caName!, pub, priv));
+        }
+        catch (Exception e) when (e is JsonException or ArgumentException or CryptographicException or NotSupportedException)
+        {
+            return Result<ClusterCaMaterial>.Failed(new ApplicationException("pki/ca is invalid"));
+        }
+    }
+
+    // pki/orchestrator и nodes/<I>/pki: {"certificate","private_key_pem"},
+    // где certificate — экранированная JSON-строка PeerCertificate.
+    // Семантику сертификата проверяет PkiStore, парсер домена остаётся толерантным.
+    public static Result<ClusterIssuedPki> TryParseIssuedPki(string value)
+    {
+        try
+        {
+            using var doc = JsonDocument.Parse(value);
+            if (doc.RootElement.ValueKind != JsonValueKind.Object)
+                return Result<ClusterIssuedPki>.Failed(new ApplicationException("issued pki JSON is not an object"));
+
+            var certificate = FindProperty(doc.RootElement, "certificate");
+            var privatePem = FindProperty(doc.RootElement, "private_key_pem", "privateKeyPem");
+            if (certificate is null || certificate.Value.ValueKind != JsonValueKind.String
+                || privatePem is null || privatePem.Value.ValueKind != JsonValueKind.String)
+            {
+                return Result<ClusterIssuedPki>.Failed(
+                    new ApplicationException("issued pki fields are missing or invalid"));
+            }
+
+            var certificateJson = certificate.Value.GetString();
+            var privateKeyPem = NormalizePem(privatePem.Value.GetString());
+            if (!HasText(certificateJson) || !HasText(privateKeyPem))
+                return Result<ClusterIssuedPki>.Failed(new ApplicationException("issued pki fields are empty"));
+
+            return Result<ClusterIssuedPki>.Success(
+                new ClusterIssuedPki(certificateJson!, privateKeyPem));
+        }
+        catch (JsonException)
+        {
+            return Result<ClusterIssuedPki>.Failed(new ApplicationException("issued pki JSON is invalid"));
+        }
+    }
 
     public static Result<IReadOnlyDictionary<string, PortAllocRecord>> TryParsePortAlloc(string value)
         => DomainJson.TryParse<IReadOnlyDictionary<string, PortAllocRecord>>(value);
@@ -178,4 +282,30 @@ public static partial class DomainValidation
     }
 
     private static bool HasText(string? value) => !string.IsNullOrWhiteSpace(value);
+
+    private static JsonElement? FindProperty(JsonElement obj, params string[] names)
+    {
+        foreach (var property in obj.EnumerateObject())
+        {
+            foreach (var name in names)
+            {
+                if (string.Equals(property.Name, name, StringComparison.OrdinalIgnoreCase))
+                    return property.Value;
+            }
+        }
+        return null;
+    }
+
+    private static string NormalizePem(string? pem)
+        => pem is null ? string.Empty : pem.Replace("\r\n", "\n", StringComparison.Ordinal);
+
+    private static bool KeyPairsMatch(string publicPem, string privatePem)
+    {
+        using var publicKey = ECDsa.Create();
+        using var privateKey = ECDsa.Create();
+        publicKey.ImportFromPem(publicPem);
+        privateKey.ImportFromPem(privatePem);
+        return publicKey.ExportSubjectPublicKeyInfo().AsSpan()
+            .SequenceEqual(privateKey.ExportSubjectPublicKeyInfo());
+    }
 }

@@ -145,7 +145,10 @@ public sealed class SettingsRepository
         SettingsReadItem? configItem = null, secretsItem = null, endpointsItem = null;
         ClusterConfig? config = null;
         ClusterSecrets? secrets = null;
+        ClusterCaMaterial? pkiCa = null;
+        ClusterIssuedPki? pkiOrchestrator = null;
         string? endpoints = null, configError = null, secretsError = null, endpointsError = null;
+        string? pkiCaError = null, pkiOrchestratorError = null;
 
         foreach (var (key, item) in raw)
         {
@@ -191,9 +194,17 @@ public sealed class SettingsRepository
                             break;
                         case "links":
                         case "denylist":
+                            break; // ключи этапа 11: читаются, семантика там
                         case "pki/ca":
+                            var parsedCa = DecodeAndParse(item, DomainValidation.TryParseCa);
+                            pkiCa = parsedCa.Value;
+                            pkiCaError = parsedCa.Error;
+                            break;
                         case "pki/orchestrator":
-                            break; // ключи этапов 10–11: читаются, семантика там
+                            var parsedOrchestrator = DecodeAndParse(item, DomainValidation.TryParseIssuedPki);
+                            pkiOrchestrator = parsedOrchestrator.Value;
+                            pkiOrchestratorError = parsedOrchestrator.Error;
+                            break;
                         default:
                             unknown.Add(key);
                             break;
@@ -215,6 +226,10 @@ public sealed class SettingsRepository
             SecretsItem = secretsItem,
             Secrets = secrets,
             SecretsError = secretsError,
+            PkiCa = pkiCa,
+            PkiCaError = pkiCaError,
+            PkiOrchestrator = pkiOrchestrator,
+            PkiOrchestratorError = pkiOrchestratorError,
             EndpointsItem = endpointsItem,
             Endpoints = endpoints,
             EndpointsError = endpointsError,
@@ -240,6 +255,8 @@ public sealed class SettingsRepository
                     PkiItem = kv.Value.PkiItem,
                     Pki = kv.Value.Pki,
                     PkiError = kv.Value.PkiError,
+                    PkiIssued = kv.Value.PkiIssued,
+                    PkiIssuedError = kv.Value.PkiIssuedError,
                 },
                 StringComparer.Ordinal),
             Items = items,
@@ -346,6 +363,8 @@ public sealed class SettingsRepository
             case "pki":
                 node.PkiItem = item;
                 (node.Pki, node.PkiError) = DecodeAndValidatePki(item);
+                (node.PkiIssued, node.PkiIssuedError) =
+                    DecodeAndParse(item, DomainValidation.TryParseIssuedPki);
                 break;
         }
     }
@@ -384,5 +403,7 @@ public sealed class SettingsRepository
         public SettingsReadItem? PkiItem { get; set; }
         public string? Pki { get; set; }
         public string? PkiError { get; set; }
+        public ClusterIssuedPki? PkiIssued { get; set; }
+        public string? PkiIssuedError { get; set; }
     }
 }
