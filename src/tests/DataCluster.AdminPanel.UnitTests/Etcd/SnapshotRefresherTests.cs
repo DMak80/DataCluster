@@ -260,6 +260,48 @@ public class SnapshotRefresherTests
     }
 
     [Fact]
+    public async Task FailTick_KeepsPreviousS3Projection_AndS3WorkerAddresses()
+    {
+        var data = new StubAdminPanelDataGateway(new Dictionary<string, string>
+        {
+            ["/etcd/config"] = """{"nodes":1}""",
+            ["/s3/clusters/backups/config"] = """{"platform":"owns3","nodes":2,"created_unix":100}""",
+            ["/s3/clusters/backups/secrets"] = """{"root_user":"s3w-backups-root"}""",
+        });
+        var store = new SnapshotStore();
+        var channel1 = new StubChannel1WorkerClient(
+        [
+            new WorkerAddressStatusItem("s3worker-a", "https://s3worker-a:8080", WorkerAddressStatus.Active, false, 100),
+            new WorkerAddressStatusItem("s3worker-b", "https://s3worker-b:8080", WorkerAddressStatus.Stale, false, 100),
+        ]);
+        var refresher = new SnapshotRefresher(
+            data,
+            new AlertEngine([new S3WorkerApiUnreachableRule()]),
+            store, new EtcdNodeHealthStore(), new DiscoveryStore(),
+            Options.Create(new EtcdOptions { RefreshIntervalSeconds = 1 }),
+            new FixedTimeProvider(), NullLogger<SnapshotRefresher>.Instance,
+            channel1, new WorkerAddressSelector());
+
+        (await refresher.RefreshOnceAsync(CancellationToken.None)).IsSuccess.Should().BeTrue();
+        var before = store.Current!;
+        before.S3Clusters.Should().ContainSingle(c => c.Name == "backups" && c.RootUser == "s3w-backups-root");
+        before.S3WorkerActiveAddresses.Should().Equal(
+            new ActiveWorkerAddress("s3worker-a", "https://s3worker-a:8080"));
+        before.S3WorkerAddressesKnown.Should().BeTrue();
+
+        data.FailKeys = true;
+        var result = await refresher.RefreshOnceAsync(CancellationToken.None);
+
+        result.IsSuccess.Should().BeFalse();
+        var after = store.Current!;
+        after.EtcdStatus.Reachable.Should().BeFalse();
+        after.S3Clusters.Should().BeSameAs(before.S3Clusters);
+        after.S3WorkerActiveAddresses.Should().Equal(before.S3WorkerActiveAddresses);
+        after.S3WorkerAddressesKnown.Should().BeTrue();
+        after.Alerts.Should().NotContain(a => a.Id == "worker-api-unreachable:s3worker");
+    }
+
+    [Fact]
     public async Task MembersFailure_KeepsTickSuccess_AddsMetaError()
     {
         var data = new StubAdminPanelDataGateway(new Dictionary<string, string>
