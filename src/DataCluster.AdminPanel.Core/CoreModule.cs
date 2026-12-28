@@ -9,7 +9,7 @@ public static class CoreModule
 {
     public static IServiceCollection AddAdminPanelCore(this IServiceCollection services)
     {
-        services.AddOptions<S3AlertsOptions>();
+        services.AddOptions<S3AlertsOptions>().BindConfiguration("AdminPanel:S3Alerts");
         services.AddSingleton<IAlertEngine, AlertEngine>();
         services.AddSingleton<IAlertRule, EtcdUnreachableRule>();
         services.AddSingleton<IAlertRule, EtcdNoQuorumRule>();

@@ -165,6 +165,7 @@ public class S3AlertRulesTests
         var stale = Snapshot([Cluster(
             nodes: [Node()],
             sync: new S3SyncInfo("SYNCED", NowUnix - 301, [], null))]);
+        var missing = Snapshot([Cluster(nodes: [Node()])]);
         var fresh = Snapshot([Cluster(
             nodes: [Node()],
             sync: new S3SyncInfo("SYNCED", NowUnix - 100, [], null))]);
@@ -175,6 +176,9 @@ public class S3AlertRulesTests
 
         AssertCanonical(
             new S3SyncStaleRule().Evaluate(stale, Context).Single(),
+            "s3-sync-stale", "backups", AlertSeverity.Warning);
+        AssertCanonical(
+            new S3SyncStaleRule().Evaluate(missing, Context).Single(),
             "s3-sync-stale", "backups", AlertSeverity.Warning);
         new S3SyncStaleRule().Evaluate(fresh, Context).Should().BeEmpty();
 
