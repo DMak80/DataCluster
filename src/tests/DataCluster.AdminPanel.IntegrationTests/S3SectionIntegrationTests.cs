@@ -33,7 +33,7 @@ public class S3SectionIntegrationTests(EtcdContainerFixture fixture)
                 "{\"state\":\"" + connectivityState
                 + "\",\"checked_unix\":1000,\"links\":{\"east1\":{\"east1\":\"offline\"}}}",
             ["/s3/clusters/backups/sync"] =
-                """{"state":"OK","checked_unix":1000,"pairs":[{"from":"east1","to":"east1","missing":0,"extra":0}]}""",
+                """{"state":"SYNCED","checked_unix":1000,"pairs":[{"from":"east1","to":"east1","missing":0,"extra":0}]}""",
             ["/s3/clusters/backups/pki/ca_key_pem"] = "PRIVATE-PKI-KEY-SECRET",
         };
 
@@ -82,7 +82,7 @@ public class S3SectionIntegrationTests(EtcdContainerFixture fixture)
                     items[0].GetProperty("nodesTotal").GetInt32().Should().Be(1);
                     items[0].GetProperty("nodesRunning").GetInt32().Should().Be(1);
                     items[0].GetProperty("connectivityState").GetString().Should().Be("DEGRADED");
-                    items[0].GetProperty("syncState").GetString().Should().Be("OK");
+                    items[0].GetProperty("syncState").GetString().Should().Be("SYNCED");
                 }
 
                 var details = await client.GetAsync("/api/s3/clusters/backups", ct);
