@@ -321,4 +321,62 @@ public class SeedBootstrapProcessTests
         public Task<Result> CompactAsync(string endpoint, long revision, CancellationToken ct) => throw Ns();
         public Task<Result> DefragmentAsync(string endpoint, CancellationToken ct) => throw Ns();
     }
+
+    // d-seed-lifecycle.md §0 / g-etcd-auth.md §2/§4: seed генерирует и пишет
+    // спец-пару /settings/s3worker/etcd-backup/{accesskey,secretkey} txn NotExists
+    // (2 × 16 байт CSPRNG = 32 строчных hex, независимые значения, без логов).
+    [Fact]
+    public async Task WriteMissing_GeneratesEtcdBackupPair_32LowerHex_NoOverwriteAndNoLogs()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var gateway = new FakeSeedGateway { Members = [Seed()] };
+        var logger = new CapturingLogger<SeedBootstrapProcess>();
+        var process = new SeedBootstrapProcess(
+            gateway, Endpoint, Settings(), apiCertJson: null, declaredNodes: null, 1756500000,
+            logger: logger);
+
+        var first = await process.WriteMissingAsync(ct);
+        first.IsSuccess.Should().BeTrue(first.Error?.Message);
+        var access = gateway.Store[SettingsKeys.S3WorkerEtcdBackupAccessKey];
+        var secret = gateway.Store[SettingsKeys.S3WorkerEtcdBackupSecretKey];
+        access.Should().MatchRegex("^[0-9a-f]{32}$");
+        secret.Should().MatchRegex("^[0-9a-f]{32}$");
+        access.Should().NotBe(secret, "два независимых CSPRNG-секрета");
+        foreach (var key in new[]
+                 {
+                     SettingsKeys.S3WorkerEtcdBackupAccessKey,
+                     SettingsKeys.S3WorkerEtcdBackupSecretKey,
+                 })
+            gateway.TxnRequests.Should().Contain(r =>
+                r.Compare.Count == 1
+                && r.Compare[0].Target == TxnTarget.Version
+                && r.Compare[0].Pred == TxnPredicate.Equal
+                && r.Compare[0].Num == 0
+                && r.Compare[0].Key == key
+                && r.Success.OfType<TxnOp.Put>().Any(p => p.Key == key));
+        logger.Messages.Should().NotContain(m =>
+            m.Contains(access, StringComparison.Ordinal)
+            || m.Contains(secret, StringComparison.Ordinal));
+
+        var second = await process.WriteMissingAsync(ct);
+        second.IsSuccess.Should().BeTrue(second.Error?.Message);
+        gateway.Store[SettingsKeys.S3WorkerEtcdBackupAccessKey].Should().Be(access);
+        gateway.Store[SettingsKeys.S3WorkerEtcdBackupSecretKey].Should().Be(secret);
+    }
+
+    [Fact]
+    public async Task WriteMissing_ExistingEtcdBackupPair_NeverOverwritten()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var gateway = new FakeSeedGateway { Members = [Seed()] };
+        gateway.Store[SettingsKeys.S3WorkerEtcdBackupAccessKey] = "operator-access";
+        gateway.Store[SettingsKeys.S3WorkerEtcdBackupSecretKey] = "operator-secret";
+        var process = NewProcess(gateway);
+
+        var result = await process.WriteMissingAsync(ct);
+
+        result.IsSuccess.Should().BeTrue(result.Error?.Message);
+        gateway.Store[SettingsKeys.S3WorkerEtcdBackupAccessKey].Should().Be("operator-access");
+        gateway.Store[SettingsKeys.S3WorkerEtcdBackupSecretKey].Should().Be("operator-secret");
+    }
 }

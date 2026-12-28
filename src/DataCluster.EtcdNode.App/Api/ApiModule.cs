@@ -247,7 +247,7 @@ public static class ApiModule
         // POST /api/admin-panel/workers/{type}/server-cert — идемпотентный
         // выпуск недостающих сертов для всех атрибутированных контейнеров типа
         // (07-api.md §2, k-worker-server-cert.md §1–§3): 200 / 404 (неизвестный
-        // тип) / 503 (не-лидер, нет CA, ошибка etcd/docker); метрика
+        // тип) / 503 (нет CA, лидер etcd не определён/недоступен, ошибка etcd/docker); метрика
         // admin-post-worker-server-cert с фактическим кодом.
         endpoints.MapPost("/api/admin-panel/workers/{type}/server-cert", async (
             string type, [FromServices] WorkerServerCertHandler handler, CancellationToken ct) =>

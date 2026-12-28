@@ -737,6 +737,25 @@ public class SettingsFromEtcdTests
     }
 
     [Fact]
+    public void BuildSeedSettings_EtcdBackupPair_IsFreshIndependentHex()
+    {
+        var first = EtcdNodeEnv.BuildSeedSettings(
+            EtcdNodeEnv.Load(k => Env().TryGetValue(k, out var v) ? v : null));
+        var second = EtcdNodeEnv.BuildSeedSettings(
+            EtcdNodeEnv.Load(k => Env().TryGetValue(k, out var v) ? v : null));
+
+        foreach (var settings in new[] { first, second })
+        {
+            settings[SettingsKeys.S3WorkerEtcdBackupAccessKey].Should().MatchRegex("^[0-9a-f]{32}$");
+            settings[SettingsKeys.S3WorkerEtcdBackupSecretKey].Should().MatchRegex("^[0-9a-f]{32}$");
+            settings[SettingsKeys.S3WorkerEtcdBackupAccessKey]
+                .Should().NotBe(settings[SettingsKeys.S3WorkerEtcdBackupSecretKey]);
+        }
+        first[SettingsKeys.S3WorkerEtcdBackupAccessKey]
+            .Should().NotBe(second[SettingsKeys.S3WorkerEtcdBackupAccessKey]);
+    }
+
+    [Fact]
     public void BuildApiCertJson_OptionalClientCa()
     {
         var env = Env();

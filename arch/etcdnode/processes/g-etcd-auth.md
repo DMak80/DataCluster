@@ -41,7 +41,7 @@
 | `ETCD_AUTH_REJECTED` | etcd отверг сохранённый пароль | ожидание пароля (пароль задаётся один раз, `10` §5/§7) | повтор того же (сохранённого) пароля → `ETCD_AUTH_VERIFYING` (проверяется сохранённый); другой пароль отвергается 409 без изменения стора и состояния; иначе остаётся |
 | `MEMBER_CHECK` | seed, auth подтверждена | чтение member list ДО любых записей | другие члены есть → `GRACEFUL_STOP`; seed один и auth был выключен → `BOOTSTRAP_AUTH`; seed один, auth уже включён и bootstrap-ключи не записаны → `BOOTSTRAP_WRITE`; seed один, auth включён и bootstrap-ключи записаны — процесс завершён (штатная работа); etcd нечитаем — остаётся |
 | `BOOTSTRAP_AUTH` | seed один, auth выключен | создать учётку `root` (пароль оператора), выдать роль `root`, включить auth, переключить клиента на креды ([../10-etcd-auth.md](../10-etcd-auth.md) §6) | успех → `BOOTSTRAP_WRITE`; ошибка — остаётся |
-| `BOOTSTRAP_WRITE` | auth включён | записать ТОЛЬКО отсутствующие ключи (`/settings/**`, `/workers/api_tls/etcdnode`, `/workers/api_tls/clients/etcdnode`, `/etcd/config`; txn-условие отсутствия на ключ, частичный успех допустим); bootstrap-фазы помечаются исполненными в этом запуске | после записей (успешно или частично) → `ETCD_AUTHENTICATED` (seed дальше штатно, в `MEMBER_CHECK` не возвращается); ошибка — остаётся |
+| `BOOTSTRAP_WRITE` | auth включён | записать ТОЛЬКО отсутствующие ключи (`/settings/**`, включая спец-пару `/settings/s3worker/etcd-backup/{accesskey,secretkey}` ([D](d-seed-lifecycle.md) §0), `/workers/api_tls/etcdnode`, `/workers/api_tls/clients/etcdnode`, `/etcd/config`; txn-условие отсутствия на ключ, частичный успех допустим); bootstrap-фазы помечаются исполненными в этом запуске | после записей (успешно или частично) → `ETCD_AUTHENTICATED` (seed дальше штатно, в `MEMBER_CHECK` не возвращается); ошибка — остаётся |
 | `GRACEFUL_STOP` | в member list есть другие члены (seed не первичный) | штатная остановка своего контейнера через docker API (docker-stop-примитив — [H](h-node-stop.md) §5, HTTP-операция не используется); НЕ пишется ничего | останов принят → процесс завершён (`STOPPED` в [H](h-node-stop.md) §2); ошибка — остаётся |
 
 Цикла `ETCD_AUTHENTICATED` → `MEMBER_CHECK` → `BOOTSTRAP_WRITE` →
@@ -96,9 +96,11 @@
    `root` (пароль оператора), выдача роли `root`, включение auth,
    переключение клиента на креды;
 4. `BOOTSTRAP_WRITE`: запись ТОЛЬКО отсутствующих ключей —
-   `/settings/**`, `/workers/api_tls/etcdnode`,
-   `/workers/api_tls/clients/etcdnode`, `/etcd/config` (txn-условие
-   отсутствия на ключ; существующие ключи не перезаписываются);
+    `/settings/**` (включая спец-пару
+    `/settings/s3worker/etcd-backup/{accesskey,secretkey}`, генерацию и
+    правила см. [D](d-seed-lifecycle.md) §0), `/workers/api_tls/etcdnode`,
+    `/workers/api_tls/clients/etcdnode`, `/etcd/config` (txn-условие
+    отсутствия на ключ; существующие ключи не перезаписываются);
 5. переключение доверия API с временного CA на CA контура; временный CA
    больше не принимается. Если seed стартует с сохранёнными данными etcd и
    auth уже включён (`AUTH_PROBE` → `ETCD_AUTH_ENABLED`), доверие

@@ -7,6 +7,7 @@ using DataCluster.EtcdNode.Core.Provisioning.Processes;
 using DataCluster.EtcdNode.Core.Workers;
 using DataCluster.EtcdNode.UnitTests.Fakes;
 using DataCluster.EtcdNode.UnitTests.Provisioning;
+using DataCluster.EtcdNode.UnitTests.Workers;
 using DataCluster.Shared.Core;
 using DataCluster.Shared.Docker;
 using DataCluster.Shared.Etcd.Client;
@@ -295,6 +296,75 @@ public class EtcdNodeWorkerImplementerTests
         gateway.MemberAddCalls.Should().BeEmpty();
         gateway.MemberRemoveCalls.Should().BeEmpty();
         gateway.DeleteCalls.Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task CompareDesiredWithFact_CountsOnlyOwnInstallationIdAndNetwork()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        const ushort installationId = 0x00a3;
+        const string network = "contour-own";
+        var gateway = SingleActionRig.NewGateway();
+        gateway.Store[EtcdDomainKeys.ConfigKey] = EtcdConfigJson.Serialize(2, 1);
+
+        var docker = new FakeS3WorkerDockerEngine();
+        DockerContainer Item(string name, IReadOnlyDictionary<string, string> labels, string net)
+        {
+            var container = new DockerContainer("id-" + name, ["/" + name], "running",
+                "datacluster/etcdnode:dev", labels);
+            docker.Containers.Add(container);
+            docker.Inspects[container.Id] = new DockerContainerInspect(
+                container.Id, name, [name], [], [], Running: true, Networks: [net]);
+            return container;
+        }
+
+        var own = EtcdNodeName.Format(installationId, 1);
+        var ownLegacy = EtcdNodeName.Format(installationId, 2);
+        var foreignId = EtcdNodeName.Format(0xbeef, 3);
+        var foreignNet = EtcdNodeName.Format(installationId, 4);
+        var foreignLegacy = EtcdNodeName.Format(0xbeef, 5);
+        Item(own, Canonical(own), network);
+        Item(ownLegacy, new Dictionary<string, string> { ["etcdnode"] = "member" }, network);
+        Item(foreignId, Canonical(foreignId), network);
+        Item(foreignNet, Canonical(foreignNet), "contour-other");
+        Item(foreignLegacy, new Dictionary<string, string> { ["etcdnode"] = "member" }, network);
+
+        var impl = new EtcdNodeWorkerImplementer(
+            gateway, [Endpoint], docker, SingleActionRig.NewMembership((SingleActionEtcdGateway)gateway),
+            new WorkerReconcileBudget(), new WorkerCoordinationStore(gateway),
+            () => (30, 90), new FakeTimeProvider(DateTimeOffset.FromUnixTimeSeconds(1000)),
+            NullLogger<EtcdNodeWorkerImplementer>.Instance,
+            installationId: () => installationId, network: () => network);
+
+        var decision = await impl.CompareDesiredWithFactAsync(ct);
+
+        decision.IsSuccess.Should().BeTrue(decision.Error?.Message);
+        decision.Value.Should().Be(new WorkerReconcileDecision(2, 2, WorkerReconcileState.InSync));
+    }
+
+    [Fact]
+    public async Task StartOneAsync_And_StopOneAsync_NoMutation_DoesNotConsumeBudget()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var gateway = SingleActionRig.NewGateway();
+        gateway.LeaderId = 1;
+        gateway.Members.Add(SingleActionRig.ExternalSeed());
+        for (var k = 1; k <= 3; k++)
+            SingleActionRig.SeedRunningManaged(gateway, k, (ulong)(k + 1));
+        gateway.Store[EtcdDomainKeys.ConfigKey] = EtcdConfigJson.Serialize(3, 1);
+        var budget = new WorkerReconcileBudget();
+        var membership = SingleActionRig.NewMembership(gateway);
+        var impl = NewImplementer(gateway, new SingleActionDocker(), budget, membership);
+
+        var start = await impl.StartOneAsync(ct);
+        start.IsSuccess.Should().BeTrue(start.Error?.Message);
+        membership.LastStructuralOp.Should().BeNull();
+        budget.IsConsumed("etcdnode").Should().BeFalse("AddOneAsync не произвёл мутации");
+
+        var stop = await impl.StopOneAsync(ct);
+        stop.IsSuccess.Should().BeTrue(stop.Error?.Message);
+        membership.LastStructuralOp.Should().BeNull();
+        budget.IsConsumed("etcdnode").Should().BeFalse("RemoveOneAsync не произвёл мутации");
     }
 
     private static MembershipProcess NewMembership(IEtcdGateway gateway)

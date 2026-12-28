@@ -35,11 +35,20 @@ lease, держит API и пытается перехватить лидерс�
 etcd-кластера ([08-operability.md](08-operability.md) §1). Координация,
 lease/клеймы, чтения, слепок/статус/бэкап — к своему узлу
 `http://localhost:2379`; member-мутации — на клиентский URL лидера etcd
-напрямую ([05-membership.md](05-membership.md) §6), клиентские
-API-мутации (txn записи `/etcd/config`) — туда же
+напрямую ([05-membership.md](05-membership.md) §6); все пять клиентских
+API-мутаций (`PUT /api/etcd/config`, `PUT /api/admin-panel/config`,
+`PUT /api/admin-panel/workers/{type}/count`,
+`POST /api/admin-panel/workers/{type}/server-cert`,
+`POST /api/s3worker/server-cert`) принимает обработчик ЛЮБОГО живого агента,
+который сам адресует условный txn клиентскому URL лидера etcd
 ([07-api.md](07-api.md) §2 «Декларация состава»); при
-неопределённости/недоступности лидера — без fallback на localhost
-(transient/503 по своей операции). Списка endpoints в конфиге агента нет.
+неопределённости/недоступности лидера etcd — без fallback на localhost
+(transient/503 по своей операции). `/etcd/leader` — внутренний клейм
+лидерских циклов EtcdNode, но не гейт клиентских запросов: клиент (AdminPanel,
+S3Worker) не знает, кто лидер etcd, не читает `/etcd/leader` и не ретраит по
+503 «не-лидер». Обычные KV-записи (`/api/s3worker/settings`,
+`/settings/delete`, `/heartbeat`) идут на локальный etcd без
+`/etcd/leader`-гейта. Списка endpoints в конфиге агента нет.
 
 **Граница бутстрапа**: контур поднимается с ОДНОГО seed-контейнера
 `etcdNode` в режиме seed (имя `etcd-seed`, `ETCDNODE_ROLE=seed`,
@@ -58,8 +67,11 @@ managed-узлы не создаются; внешние узлы автомат
   [10-etcd-auth.md](10-etcd-auth.md) §2); панель и прочие клиенты — только
   через HTTP API по своей секции
   ([09-api-sections.md](09-api-sections.md) §2); панель etcd не читает.
-   Ветку `/workers/api_tls/**` пишут seed (bootstrap) и лидер EtcdNode;
-   панель её не пишет. Ветки `/workers/counts/**`,
+   Клиентские мутации принимает любой живой агент, сам адресуя условный txn
+   клиентскому URL лидера etcd ([07-api.md](07-api.md) §2 «Декларация состава»);
+   клиент не знает лидера etcd и `/etcd/leader` не читает. Ветку
+   `/workers/api_tls/**` пишут seed (bootstrap) и лидер EtcdNode; панель её не
+   пишет. Ветки `/workers/counts/**`,
    `/workers/coordination/**`, `/workers/api_tls/servers/**` пишет EtcdNode;
    `/settings/services/**` сопровождает только сервисы, не переведённые на
    воркеров (`adminpanel`); главный CA (`client_ca_pem` +

@@ -19,8 +19,9 @@ using Microsoft.Extensions.Logging.Abstractions;
 namespace DataCluster.EtcdNode.IntegrationTests.Services;
 
 // Живые интеграции процесса K (arch/etcdnode/processes/k-worker-server-cert.md
-// §1–§4): атрибутированный контейнер в сети контура → панельный POST на лидере
-// под /etcd/leader → отдельный серверный серт контейнера → главный CA и
+// §1–§4): атрибутированный контейнер в сети контура → панельный POST на любом
+// живом агенте (условный txn адресуется лидеру etcd) → отдельный серверный
+// серт контейнера → главный CA и
 // mTLS-доверие к существующему клиентскому серту панели. Каждый сценарий
 // создаёт и удаляет ТОЛЬКО свой GUID-контейнер и точный ключ etcd; сеть
 // фикстуры env.NetworkName не трогается.
@@ -55,9 +56,10 @@ public sealed class WorkerServerCertLiveTests(EtcdNodeServicesEnvironment env)
         read.Value.Should().BeNull($"{key} must be removed by scenario teardown");
     }
 
-    // Панельный POST (07-api.md §2) выполняется лидером под /etcd/leader:
-    // discovery фактически опубликованных API-портов через docker inspect и
-    // ретрай по ним до 200 в рамках бюджета ≤ 30 с, без фиксированного sleep.
+    // Панельный POST (07-api.md §2) принимает любой живой агент; агент сам
+    // адресует условный txn клиентскому URL лидера etcd. Discovery
+    // фактически опубликованных API-портов через docker inspect и ретрай по
+    // ним до 200 в рамках бюджета ≤ 30 с, без фиксированного sleep.
     private async Task<string> PostPanelServerCertAsync(
         string adminCertPem, string adminKeyPem, CancellationToken ct)
     {
@@ -103,7 +105,7 @@ public sealed class WorkerServerCertLiveTests(EtcdNodeServicesEnvironment env)
                         break;
                     }
 
-                    // 503 на не-лидере — штатный ответ; иные статусы не рвут цикл ретрая.
+                    // 503 (лидер etcd не определён или transient-ошибка) — повтор по следующему порту.
                     attempts.Add($"{port}: {(int)resp.StatusCode} {SafeDetail(content)}");
                 }
                 catch (Exception e) when (!ct.IsCancellationRequested
@@ -116,7 +118,7 @@ public sealed class WorkerServerCertLiveTests(EtcdNodeServicesEnvironment env)
         }
 
         body.Should().NotBeNull(
-            $"leader under /etcd/leader must answer POST within 30 s; ports=[{string.Join(",", ports)}]; "
+            $"a live EtcdNode agent must answer POST within 30 s; ports=[{string.Join(",", ports)}]; "
             + $"last attempts=[{string.Join("; ", attempts.TakeLast(12))}]");
         return body!;
     }
@@ -266,7 +268,7 @@ public sealed class WorkerServerCertLiveTests(EtcdNodeServicesEnvironment env)
             ExceptionDispatchInfo.Capture(failure).Throw();
     }
 
-    // 5. Панельный POST на лидере выпускает отдельный серт атрибутированного
+    // 5. Панельный POST на любом живом агенте выпускает отдельный серт атрибутированного
     // контейнера из главного CA; IssueForWorkerAsync отдаёт ca_pem без закрытого
     // CA-материала и тот же серт, прочитанный из etcd.
     [Fact]

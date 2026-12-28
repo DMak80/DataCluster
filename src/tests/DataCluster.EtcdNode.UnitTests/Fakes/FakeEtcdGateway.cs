@@ -58,6 +58,8 @@ internal sealed class FakeEtcdGateway(IReadOnlyDictionary<string, string> kv) : 
     // динамического host-порта: NotExists-запись и повтор после отказа etcd).
     public Exception? TxnError { get; set; }
     public int TxnCalls { get; private set; }
+    public List<string> TxnEndpoints { get; } = [];
+    public List<string> PutEndpoints { get; } = [];
 
     // Число фактических чтений GetAsync (регрессия: не-api-client сервис
     // не читает etcd).
@@ -89,6 +91,7 @@ internal sealed class FakeEtcdGateway(IReadOnlyDictionary<string, string> kv) : 
 
     public Task<Result> PutAsync(string endpoint, string key, string value, long? lease, CancellationToken ct)
     {
+        PutEndpoints.Add(endpoint);
         // Управляемый отказ записи: ключ в FailPutKeys — Failed без записи.
         if (FailPutKeys.Contains(key))
             return Task.FromResult(Result.Failed(new ApplicationException($"etcd put {key}: injected failure")));
@@ -112,6 +115,7 @@ internal sealed class FakeEtcdGateway(IReadOnlyDictionary<string, string> kv) : 
     public Task<Result<TxnResult>> TxnAsync(string endpoint, TxnRequest req, CancellationToken ct)
     {
         TxnCalls++;
+        TxnEndpoints.Add(endpoint);
         if (TxnError is { } error)
             return Task.FromResult(Result<TxnResult>.Failed(error));
         // Compare по словарю — как в FakeCoordinationGateway.

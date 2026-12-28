@@ -629,6 +629,11 @@ public static class EtcdNodeEnv
             [S.SnapshotsMaintenanceIntervalMin] = o.Snapshots.MaintenanceIntervalMin.ToString(),
             [S.WorkersActiveSec] = o.Workers.ActiveSec.ToString(),
             [S.WorkersUnreachableSec] = o.Workers.UnreachableSec.ToString(),
+            // Спец-пара etcd-backup кластера S3Worker (d-seed-lifecycle.md §0):
+            // два независимых 16-байтовых CSPRNG-секрета в hex по 32 символа;
+            // WriteMissingAsync пишет только отсутствующие ключи, без логов.
+            [S.S3WorkerEtcdBackupAccessKey] = GenerateHexSecret(),
+            [S.S3WorkerEtcdBackupSecretKey] = GenerateHexSecret(),
         };
         for (var i = 0; i < o.Docker.Hosts.Length; i++)
         {
@@ -685,6 +690,10 @@ public static class EtcdNodeEnv
 
     private static string JsonString(string value)
         => System.Text.Json.JsonSerializer.Serialize(value);
+
+    /// <summary>16 байт CSPRNG → 32 строчных hex (d-seed-lifecycle.md §0).</summary>
+    private static string GenerateHexSecret()
+        => Convert.ToHexString(RandomNumberGenerator.GetBytes(16)).ToLowerInvariant();
 
     /// <summary>Декларация N для bootstrap-записи /etcd/config: env
     /// ETCDNODE_NODES (0..7); переменная не задана — декларация не пишется

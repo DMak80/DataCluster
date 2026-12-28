@@ -3,6 +3,7 @@ using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 using DataCluster.EtcdNode.Core.Etcd;
+using DataCluster.EtcdNode.IntegrationTests.Api;
 using Xunit;
 
 namespace DataCluster.EtcdNode.IntegrationTests.Bootstrap;
@@ -87,6 +88,34 @@ public sealed class BootstrapPasswordLiveTests(BootstrapSeedEnvironment env)
             (await ValueAsync(SettingsKeys.AdminPanelPasswordHash, ct))
                 .Should().Be(env.PanelPasswordHash);
             (await ValueAsync(SettingsKeys.DockerNetwork, ct)).Should().Be(env.NetworkName);
+            var accessKey = await ValueAsync(SettingsKeys.S3WorkerEtcdBackupAccessKey, ct);
+            var secretKey = await ValueAsync(SettingsKeys.S3WorkerEtcdBackupSecretKey, ct);
+            accessKey.Should().MatchRegex(new Regex("^[0-9a-f]{32}$"));
+            secretKey.Should().MatchRegex(new Regex("^[0-9a-f]{32}$"));
+            accessKey.Should().NotBe(secretKey, "два независимых 16-байтовых CSPRNG-секрета");
+
+            // Ответ панели /api/admin-panel/keys не раскрывает спец-пару.
+            var (panelCertPem, panelKeyPem) =
+                TestPki.IssueCertificate(env.ApiCaPem, env.ApiCaKeyPem, "adminpanel");
+            using (var panel = env.CreateApiClientWithCert(panelCertPem, panelKeyPem))
+            using (var panelResponse = await panel.PostAsync(
+                "/api/admin-panel/keys",
+                new StringContent("""{"prefixes":["/settings/s3worker/etcd-backup/"]}""",
+                    Encoding.UTF8, "application/json"), ct))
+            {
+                panelResponse.StatusCode.Should().Be(HttpStatusCode.OK);
+                var panelBody = await panelResponse.Content.ReadAsStringAsync(ct);
+                panelBody.Should().NotContain(accessKey);
+                panelBody.Should().NotContain(secretKey);
+                using var panelDoc = JsonDocument.Parse(panelBody);
+                var items = panelDoc.RootElement.GetProperty("items").EnumerateArray().ToArray();
+                items.Should().HaveCount(2);
+                foreach (var item in items)
+                {
+                    item.TryGetProperty("value_b64", out _).Should().BeFalse("спец-пара маскируется полностью");
+                    item.TryGetProperty("error", out _).Should().BeTrue();
+                }
+            }
 
             // Лидер перевыпускает серверный серт на первом тике после открытия
             // EtcdAuthGate (TestPki не ставит EKU serverAuth / IP-SAN 127.0.0.1),
@@ -185,6 +214,8 @@ public sealed class BootstrapPasswordLiveTests(BootstrapSeedEnvironment env)
             logs.Should().NotContain(BootstrapSeedEnvironment.TestPassword);
             logs.Should().NotContain(BootstrapSeedEnvironment.PanelPassword);
             logs.Should().NotContain("PRIVATE KEY");
+            logs.Should().NotContain(accessKey);
+            logs.Should().NotContain(secretKey);
         }
         catch
         {
