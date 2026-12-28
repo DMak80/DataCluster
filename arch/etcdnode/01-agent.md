@@ -64,6 +64,16 @@ supervisord, роли узла, env-конфигурация, API и адрес�
 
 - **API поднимает каждый агент** на порту `:8080` — одна и та же mTLS-грань:
   `/api/*`, `/healthz`, `/metrics` (контракт — [07-api.md](07-api.md) §1–§2).
+  Клиентскую мутацию принимает обработчик ЛЮБОГО живого агента: агент сам
+  резолвит клиентский URL лидера etcd и адресует ему условную мутацию
+  (txn `NotExists` / `ModRevisionEqual` / `version==0`), чтения — к локальному
+  etcd, лидер не определён/недоступен — transient 503 без fallback на localhost
+  ([07-api.md](07-api.md) §2 «Декларация состава»). `/etcd/leader` — внутренний
+  клейм лидерских циклов EtcdNode, не гейт клиентских запросов; клиент
+  (AdminPanel, S3Worker) не знает лидера etcd, не читает `/etcd/leader` и не
+  ретраит по 503 «не-лидер». Обычные KV-записи (`/api/s3worker/settings`,
+  `/settings/delete`, `/heartbeat`) идут на локальный etcd без
+  `/etcd/leader`-гейта.
   Серверный серт — по роли ([07-api.md](07-api.md) §3,
   [00-etcd-contract.md](00-etcd-contract.md) §1): `managed` — временный серт
   из env, затем постоянный серт

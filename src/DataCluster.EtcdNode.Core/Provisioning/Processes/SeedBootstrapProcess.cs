@@ -1,3 +1,4 @@
+using System.Security.Cryptography;
 using System.Text.Json;
 using DataCluster.EtcdNode.Core.Etcd;
 using DataCluster.EtcdNode.Core.Membership;
@@ -15,7 +16,8 @@ public sealed record SeedMemberCheckResult(bool OthersPresent);
 /// <summary>Bootstrap-запись конфигурации seed'ом ДО автомата вывода
 /// (d-seed-lifecycle §0): ETCD_STARTING → MEMBER_CHECK → BOOTSTRAP_WRITE.
 /// Member check строго до любых записей; запись — только ОТСУТСТВУЮЩИХ
-/// ключей /settings/** (SettingsStore), /workers/api_tls/etcdnode,
+/// ключей /settings/** (SettingsStore), /settings/s3worker/etcd-backup/{accesskey,secretkey}
+/// (d-seed-lifecycle.md §0), /workers/api_tls/etcdnode,
 /// /workers/api_tls/clients/etcdnode (внутренний клиентский серт —
 /// 00-etcd-contract.md §1/§5, 09-api-sections.md §3) и /etcd/config (гард
 /// version==0). Существующие ключи не перезаписываются; частичный успех
@@ -118,7 +120,42 @@ public sealed class SeedBootstrapProcess(
                 return Result<int>.Failed(cfgTxn.Error!);
         }
 
+        // Спец-пара etcd-backup кластера S3Worker (d-seed-lifecycle.md §0):
+        // два независимых 16-байтовых CSPRNG-секрета в hex, txn NotExists,
+        // без перезаписи и без логов. Если значения пришли в settings
+        // (BuildSeedSettings), они уже записаны SettingsStore тем же условием.
+        var pair = await WriteMissingEtcdBackupPairAsync(ct);
+        if (!pair.IsSuccess)
+            return Result<int>.Failed(pair.Error!);
+
         return written;
+    }
+
+    /// <summary>Генерация и txn-запись по отсутствию двух ключей спец-пары
+    /// /settings/s3worker/etcd-backup/{accesskey,secretkey} (d §0).</summary>
+    private async Task<Result> WriteMissingEtcdBackupPairAsync(CancellationToken ct)
+    {
+        string[] keys =
+        [
+            SettingsKeys.S3WorkerEtcdBackupAccessKey,
+            SettingsKeys.S3WorkerEtcdBackupSecretKey,
+        ];
+        foreach (var key in keys)
+        {
+            var value = settings.TryGetValue(key, out var preset)
+                ? preset
+                : Convert.ToHexString(RandomNumberGenerator.GetBytes(16)).ToLowerInvariant();
+            var txn = await gateway.TxnAsync(
+                endpoint,
+                TxnRequest.Of(
+                    [TxnCompare.NotExists(key)],
+                    [new TxnOp.Put(key, value, null)]),
+                ct);
+            if (!txn.IsSuccess)
+                return Result.Failed(txn.Error!);
+        }
+
+        return Result.Success();
     }
 
     /// <summary>Запись внутреннего клиентского серта

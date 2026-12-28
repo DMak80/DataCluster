@@ -36,4 +36,43 @@ public class OverviewMapperTests
         dto.Stale.Should().BeTrue();
         dto.IntervalSeconds.Should().Be(3);
     }
+
+    [Fact]
+    public void Map_IncludesS3Summary()
+    {
+        var at = DateTimeOffset.UtcNow;
+        var snapshot = TestSnapshots.Healthy(at) with
+        {
+            S3Clusters =
+            [
+                Cluster("backups", ("east1", "RUNNING"), ("west1", "RUNNING")),
+                Cluster("media", ("east1", "PROVISIONING")),
+            ],
+            Alerts =
+            [
+                new Alert("s3-node-not-running:media", AlertSeverity.Critical, "s3-node-not-running", "media",
+                    "m", null, null, "h", AlertRemedy.OperatorRunbook, "a"),
+                new Alert("s3-connectivity-degraded:backups", AlertSeverity.Warning, "s3-connectivity-degraded", "backups",
+                    "m", null, null, "h", AlertRemedy.OperatorRunbook, "a"),
+                new Alert("worker-api-unreachable:s3worker", AlertSeverity.Critical, "worker-api-unreachable", "s3worker",
+                    "m", null, null, "h", AlertRemedy.OperatorRunbook, "a"),
+                new Alert("worker-api-unreachable:etcdnode", AlertSeverity.Critical, "worker-api-unreachable", "etcdnode",
+                    "m", null, null, "h", AlertRemedy.OperatorRunbook, "a"),
+            ],
+        };
+
+        var dto = OverviewMapper.Map(snapshot, at, 3);
+
+        dto.S3.ClustersTotal.Should().Be(2);
+        dto.S3.NodesTotal.Should().Be(3);
+        dto.S3.NodesRunning.Should().Be(2);
+        dto.S3.AlertsCritical.Should().Be(2);
+        dto.S3.AlertsWarning.Should().Be(1);
+    }
+
+    private static S3ClusterInfo Cluster(string name, params (string Name, string State)[] nodes)
+        => new(
+            name, "ACTIVE", "owns3", nodes.Length, false, null, [], 1000, null,
+            [.. nodes.Select(n => new S3NodeInfo(n.Name, n.State, null, null, null, null, false))],
+            [], [], null, null, 0);
 }

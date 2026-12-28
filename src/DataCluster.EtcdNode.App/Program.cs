@@ -288,7 +288,8 @@ builder.Services.AddSingleton<IManagedServiceDocker>(sp =>
 });
 // Процесс K (arch/etcdnode/processes/k-worker-server-cert.md §1–§3):
 // перечисление атрибутированных контейнеров по docker-факту, выпуск/проверка
-// серверных сертов и панельный обработчик под /etcd/leader.
+// серверных сертов и панельный обработчик любого живого агента (условный txn
+// адресуется клиентскому URL лидера etcd; /etcd/leader не гейт клиентских запросов).
 builder.Services.AddSingleton<SettingsAwareWorkerContainerLister>();
 builder.Services.AddSingleton(sp => new WorkerServerCertIssuer(
     sp.GetRequiredService<IEtcdGateway>(), localEndpoints,
@@ -297,9 +298,8 @@ builder.Services.AddSingleton(sp => new WorkerServerCertIssuer(
     sp.GetRequiredService<ILoggerFactory>().CreateLogger<WorkerServerCertIssuer>()));
 builder.Services.AddSingleton(sp => new WorkerServerCertHandler(
     sp.GetRequiredService<WorkerServerCertIssuer>(),
-    () => sp.GetRequiredService<ClaimStore>().IsLeader,
     // Для type=etcdnode серт на тип не выпускается: POST/GET .../workers/etcdnode/server-cert
-    // возвращают 404 от маршрутизации без проверки /etcd/leader, серты managed-узлов
+    // возвращают 404 от маршрутизации без гейта лидерства, серты managed-узлов
     // выпускает только процесс L (arch/etcdnode/07-api.md §2, processes/enums.md §13).
     ["s3worker"]));
 
@@ -341,7 +341,9 @@ builder.Services.AddSingleton(sp => new EtcdNodeWorkerImplementer(
     () => (sp.GetRequiredService<EtcdNodeOptionsProvider>().Current.Workers.ActiveSec,
         sp.GetRequiredService<EtcdNodeOptionsProvider>().Current.Workers.UnreachableSec),
     sp.GetRequiredService<TimeProvider>(),
-    sp.GetRequiredService<ILoggerFactory>().CreateLogger<EtcdNodeWorkerImplementer>()));
+    sp.GetRequiredService<ILoggerFactory>().CreateLogger<EtcdNodeWorkerImplementer>(),
+    () => sp.GetRequiredService<EtcdNodeOptionsProvider>().Current.InstallationId,
+    () => sp.GetRequiredService<EtcdNodeOptionsProvider>().Current.Docker.Network));
 // Процесс I (arch/etcdnode/processes/i-worker-reconcile.md §1–§3): общий
 // settings-aware DockerEngine на все три интерфейса инспекции и имплементер
 // s3worker с тегом по M §1; до подхвата /settings/docker/** операции
@@ -359,7 +361,8 @@ builder.Services.AddSingleton(sp => new S3WorkerImplementer(
         sp.GetRequiredService<EtcdNodeOptionsProvider>().Current.Workers.UnreachableSec),
     sp.GetRequiredService<TimeProvider>(),
     sp.GetRequiredService<ILoggerFactory>().CreateLogger<S3WorkerImplementer>(),
-    image: S3WorkerSpecBuilder.ResolveImage(BranchImageName.Tag)));
+    image: S3WorkerSpecBuilder.ResolveImage(BranchImageName.Tag),
+    network: () => sp.GetRequiredService<EtcdNodeOptionsProvider>().Current.Docker.Network));
 builder.Services.AddSingleton<IReadOnlyDictionary<string, IWorkerImplementer>>(sp =>
     new Dictionary<string, IWorkerImplementer>(StringComparer.Ordinal)
     {

@@ -11,8 +11,9 @@ using DataCluster.Shared.Etcd.Client;
 namespace DataCluster.EtcdNode.UnitTests.App;
 
 // Обработчик панельных POST/GET .../server-cert (arch/etcdnode/07-api.md §2,
-// processes/k-worker-server-cert.md §1–§3): проверка типа и лидерства,
-// делегирование ядру issuance, ответ только с фактами по контейнерам.
+// processes/k-worker-server-cert.md §1–§3): проверка типа, делегирование ядру
+// issuance (агент сам адресует условный txn лидеру etcd), ответ только с
+// фактами по контейнерам; клейм /etcd/leader не гейт запроса.
 public class WorkerServerCertHandlerTests
 {
     private const string Type = "s3worker";
@@ -21,6 +22,7 @@ public class WorkerServerCertHandlerTests
     private const string DnsA = "s3worker-0123456789abcdef";
     private const string DnsB = "s3worker-fedcba9876543210";
     private const string Endpoint = "http://local:2379";
+    private const string Leader = "http://leader:2379";
     private const long StoredUpdatedUnix = 100;
 
     private static readonly DateTimeOffset Now = DateTimeOffset.UtcNow;
@@ -36,6 +38,8 @@ public class WorkerServerCertHandlerTests
                 new ApiTlsServerMaterial(
                     Ca.CaPem, Ca.CaPem, Ca.CaPem, Ca.CaKeyPem, Now.ToUnixTimeSeconds(), "test")),
         });
+        gateway.StatusHandler = _ => Result<EtcdStatusPayload>.Success(new(null, null, 42, null, null, null));
+        gateway.Members.Add(new EtcdMember(42, "leader", [], [Leader]));
         return gateway;
     }
 
@@ -49,7 +53,6 @@ public class WorkerServerCertHandlerTests
 
     private static WorkerServerCertHandler CreateHandler(
         FakeEtcdGateway gateway,
-        Func<bool> isLeader,
         IReadOnlyList<WorkerContainerInfo> containers,
         out Func<int> containerCalls,
         out CapturingLogger<WorkerServerCertIssuer> logger)
@@ -68,7 +71,7 @@ public class WorkerServerCertHandlerTests
             },
             new FixedTimeProvider(Now),
             logger);
-        return new WorkerServerCertHandler(issuer, isLeader, RegisteredTypes);
+        return new WorkerServerCertHandler(issuer, RegisteredTypes);
     }
 
     private static string[] FieldNames(JsonElement element)
@@ -79,7 +82,7 @@ public class WorkerServerCertHandlerTests
     {
         var ct = TestContext.Current.CancellationToken;
         var gateway = CreateGateway();
-        var handler = CreateHandler(gateway, () => true, [new(InstanceA, DnsA)],
+        var handler = CreateHandler(gateway, [new(InstanceA, DnsA)],
             out var containerCalls, out _);
 
         var result = await handler.GenerateAsync("unknown", ct);
@@ -91,18 +94,35 @@ public class WorkerServerCertHandlerTests
     }
 
     [Fact]
-    public async Task GenerateAsync_NonLeader_ReturnsNotLeaderException()
+    public async Task GenerateAsync_WithoutLeaderClaim_ResolvesEtcdLeaderAndWritesTxnThere()
     {
         var ct = TestContext.Current.CancellationToken;
         var gateway = CreateGateway();
-        var handler = CreateHandler(gateway, () => false, [new(InstanceA, DnsA)],
+        var handler = CreateHandler(gateway, [new(InstanceA, DnsA)],
+            out _, out _);
+
+        var result = await handler.GenerateAsync(Type, ct);
+
+        result.IsSuccess.Should().BeTrue(result.Error?.Message);
+        result.Value.Generated.Should().BeTrue();
+        gateway.TxnEndpoints.Should().NotBeEmpty().And.OnlyContain(e => e == Leader);
+        gateway.PutEndpoints.Should().BeEmpty("все мутации идут условным txn на лидер etcd");
+    }
+
+    [Fact]
+    public async Task GenerateAsync_EtcdLeaderUnknown_ReturnsFailedNotNonLeader()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var gateway = CreateGateway();
+        gateway.StatusHandler = _ => Result<EtcdStatusPayload>.Success(new(null, null, null, null, null, null));
+        var handler = CreateHandler(gateway, [new(InstanceA, DnsA)],
             out var containerCalls, out _);
 
         var result = await handler.GenerateAsync(Type, ct);
 
         result.IsSuccess.Should().BeFalse();
-        result.Error.Should().BeOfType<WorkerServerCertNotLeaderException>();
-        gateway.GetCalls.Should().Be(0);
+        result.Error!.Message.Should().Contain("etcd has no leader");
+        gateway.TxnEndpoints.Should().BeEmpty();
         containerCalls().Should().Be(0);
     }
 
@@ -113,7 +133,7 @@ public class WorkerServerCertHandlerTests
         var gateway = CreateGateway();
         StoreValidCert(gateway, InstanceB, DnsB, StoredUpdatedUnix);
         var expectedUnixA = Now.ToUnixTimeSeconds();
-        var handler = CreateHandler(gateway, () => true, [new(InstanceA, DnsA), new(InstanceB, DnsB)],
+        var handler = CreateHandler(gateway, [new(InstanceA, DnsA), new(InstanceB, DnsB)],
             out var containerCalls, out _);
 
         var result = await handler.GenerateAsync(Type, ct);
@@ -144,7 +164,7 @@ public class WorkerServerCertHandlerTests
     {
         var ct = TestContext.Current.CancellationToken;
         var gateway = CreateGateway();
-        var handler = CreateHandler(gateway, () => false, [new(InstanceA, DnsA)],
+        var handler = CreateHandler(gateway, [new(InstanceA, DnsA)],
             out _, out _);
 
         var result = await handler.GetAsync(Type, ct);
@@ -168,7 +188,7 @@ public class WorkerServerCertHandlerTests
     {
         var ct = TestContext.Current.CancellationToken;
         var gateway = CreateGateway();
-        var handler = CreateHandler(gateway, () => true, [new(InstanceA, DnsA)],
+        var handler = CreateHandler(gateway, [new(InstanceA, DnsA)],
             out var containerCalls, out _);
 
         var unknown = await handler.GetAsync("unknown", ct);
@@ -189,7 +209,7 @@ public class WorkerServerCertHandlerTests
     {
         var ct = TestContext.Current.CancellationToken;
         var gateway = CreateGateway();
-        var handler = CreateHandler(gateway, () => false, [], out _, out _);
+        var handler = CreateHandler(gateway, [], out _, out _);
 
         var result = await handler.GetAsync(Type, ct);
 

@@ -321,6 +321,22 @@ public sealed class NodeCertRotationProcess(
             var discoveryThumbprints = ParseDiscoveryThumbprints(apiRange.Value);
             var certThumbprints = ParseCertThumbprints(certRange.Value);
 
+            // Приоритет (2) над (3) на всей длительности операции состава
+            // (arch/etcdnode/08-operability.md §1): новая ротация не стартует,
+            // пока декларация не сошлась, есть PROVISIONING/REMOVING или
+            // незавершённая запись /etcd/work.
+            var composition = await HasPendingCompositionAsync(ct);
+            if (!composition.IsSuccess)
+            {
+                logger.LogWarning("cert-rotation: composition probe failed: {Reason}", composition.Error!.Message);
+                return Result.Failed(composition.Error!);
+            }
+            if (composition.Value)
+            {
+                logger.LogInformation("cert-rotation: deferred candidates — composition is in progress");
+                return Result.Success();
+            }
+
             var candidate = SelectCandidates(used, nodeStates, discoveryThumbprints, certThumbprints)
                 .FirstOrDefault();
             if (candidate is null)
@@ -429,6 +445,63 @@ public sealed class NodeCertRotationProcess(
         }
 
         return null;
+    }
+
+    /// <summary>Признак незавершённой операции состава (приоритет (2)):
+    /// config.Nodes != managed.Count, PROVISIONING/REMOVING в /etcd/nodes/ или
+    /// /etcd/work с op=membership и незавершённой фазой (не done и не
+    /// cleanup-orphans: последняя пишется A6 без последующего done, когда
+    /// состав уже сошёлся).</summary>
+    private async Task<Result<bool>> HasPendingCompositionAsync(CancellationToken ct)
+    {
+        var configKv = await GetFailoverAsync(EtcdDomainKeys.ConfigKey, ct);
+        if (!configKv.IsSuccess)
+            return Result<bool>.Failed(configKv.Error!);
+        var config = configKv.Value is { } kv ? EtcdConfigJson.Parse(kv.Value) : null;
+
+        var members = await MemberListFailoverAsync(ct);
+        if (!members.IsSuccess)
+            return Result<bool>.Failed(members.Error!);
+
+        var nodesRange = await RangeFailoverAsync(EtcdDomainKeys.NodesPrefix, ct);
+        if (!nodesRange.IsSuccess)
+            return Result<bool>.Failed(nodesRange.Error!);
+        var parsedNodes = EtcdNodesParser.Parse(nodesRange.Value);
+        var used = EtcdNodesParser.ParseUsed(nodesRange.Value);
+
+        var work = await GetFailoverAsync(EtcdWorkJournal.Key, ct);
+        if (!work.IsSuccess)
+            return Result<bool>.Failed(work.Error!);
+
+        var (managed, _) = EtcdContourMembers.Build(members.Value, used, options.InstallationId);
+        if (config is null || config.Nodes != managed.Count)
+            return Result<bool>.Success(true);
+        if (parsedNodes.Any(n => n.State is ManagedNodeStates.Provisioning or ManagedNodeStates.Removing))
+            return Result<bool>.Success(true);
+        return Result<bool>.Success(HasUnfinishedMembershipWork(work.Value?.Value));
+    }
+
+    private static bool HasUnfinishedMembershipWork(string? json)
+    {
+        if (string.IsNullOrWhiteSpace(json))
+            return false;
+        try
+        {
+            using var doc = JsonDocument.Parse(json);
+            return doc.RootElement.ValueKind == JsonValueKind.Object
+                   && doc.RootElement.TryGetProperty("op", out var op)
+                   && op.ValueKind == JsonValueKind.String
+                   && string.Equals(op.GetString(), "membership", StringComparison.Ordinal)
+                   && doc.RootElement.TryGetProperty("phase", out var phase)
+                   && phase.ValueKind == JsonValueKind.String
+                   && phase.GetString() is { } value
+                   && !string.Equals(value, "done", StringComparison.Ordinal)
+                   && !string.Equals(value, "cleanup-orphans", StringComparison.Ordinal);
+        }
+        catch (JsonException)
+        {
+            return false;
+        }
     }
 
     private static bool ApiDiscoveryThumbprintMatches(

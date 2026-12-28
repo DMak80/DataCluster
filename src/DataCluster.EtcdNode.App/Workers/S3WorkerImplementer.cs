@@ -10,7 +10,8 @@ namespace DataCluster.EtcdNode.App.Workers;
 
 /// <summary>Имплементер воркера типа <c>s3worker</c>
 /// (arch/etcdnode/11-workers.md §2/§3/§5, processes/i-worker-reconcile.md §2–§5):
-/// решение по свежему docker-факту и координационным отметкам, замена по дрифту
+/// решение по свежему docker-факту атрибутированных контейнеров СВОЕЙ сети
+/// контура и координационным отметкам, замена по дрифту
 /// спецификации, единственное списание бюджета на входе StartOneAsync/StopOneAsync,
 /// атрибутированная чистка томов и отметки удалённого экземпляра. Логи без секретов.</summary>
 public sealed class S3WorkerImplementer : WorkerImplementerBase
@@ -28,6 +29,7 @@ public sealed class S3WorkerImplementer : WorkerImplementerBase
     private readonly string _image;
     private readonly string _imageTag;
     private readonly Func<string, bool>? _nameExists;
+    private readonly Func<string>? _network;
 
     public S3WorkerImplementer(
         IEtcdGateway gateway, string[] endpoints, IDockerEngine docker,
@@ -35,7 +37,8 @@ public sealed class S3WorkerImplementer : WorkerImplementerBase
         WorkerReconcileBudget budget, WorkerCoordinationStore store,
         Func<(int ActiveSec, int UnreachableSec)> liveness, TimeProvider time,
         ILogger<S3WorkerImplementer> logger, string image,
-        Func<string, bool>? nameExists = null)
+        Func<string, bool>? nameExists = null,
+        Func<string>? network = null)
         : base(store, endpoints[0], liveness, time)
     {
         if (string.IsNullOrEmpty(image)
@@ -56,6 +59,7 @@ public sealed class S3WorkerImplementer : WorkerImplementerBase
         _image = image;
         _imageTag = image[ImagePrefix.Length..];
         _nameExists = nameExists;
+        _network = network;
     }
 
     public override string Type => "s3worker";
@@ -71,10 +75,7 @@ public sealed class S3WorkerImplementer : WorkerImplementerBase
         var listed = await _docker.ListContainersAsync("", all: true, ct);
         if (!listed.IsSuccess)
             return Result<WorkerReconcileDecision>.Failed(listed.Error!);
-        var attributed = listed.Value
-            .Where(c => WorkerAttribution.IsAttributed(c.Labels, Type))
-            .OrderBy(ContainerName, StringComparer.Ordinal)
-            .ToArray();
+        var attributed = await OwnAttributedAsync(listed.Value, ct);
         var actual = attributed.Length;
 
         if (!knownDesired)
@@ -127,10 +128,7 @@ public sealed class S3WorkerImplementer : WorkerImplementerBase
         if (!listed.IsSuccess)
             return Result.Failed(listed.Error!);
         var existingNames = listed.Value.Select(ContainerName).ToHashSet(StringComparer.Ordinal);
-        var attributed = listed.Value
-            .Where(c => WorkerAttribution.IsAttributed(c.Labels, Type))
-            .OrderBy(ContainerName, StringComparer.Ordinal)
-            .ToArray();
+        var attributed = await OwnAttributedAsync(listed.Value, ct);
 
         var material = await TryReadMaterialAsync(ct);
         if (!material.Ok)
@@ -214,10 +212,7 @@ public sealed class S3WorkerImplementer : WorkerImplementerBase
         var listed = await _docker.ListContainersAsync("", all: true, ct);
         if (!listed.IsSuccess)
             return Result.Failed(listed.Error!);
-        var target = listed.Value
-            .Where(c => WorkerAttribution.IsAttributed(c.Labels, Type))
-            .OrderBy(ContainerName, StringComparer.Ordinal)
-            .FirstOrDefault();
+        var target = (await OwnAttributedAsync(listed.Value, ct)).FirstOrDefault();
         if (target is null)
             return await DeleteOrphanHeartbeatAsync(ct);
 
@@ -386,4 +381,29 @@ public sealed class S3WorkerImplementer : WorkerImplementerBase
 
     private static string ContainerName(DockerContainer container)
         => container.Names.FirstOrDefault()?.TrimStart('/') ?? container.Id;
+
+    /// <summary>Атрибутированные контейнеры типа только в сети своего контура
+    /// (11-workers.md §3, i-worker-reconcile.md §2): чужие сети не учитываются
+    /// и не удаляются.</summary>
+    private async Task<DockerContainer[]> OwnAttributedAsync(
+        IReadOnlyList<DockerContainer> listed, CancellationToken ct)
+    {
+        var network = _network?.Invoke();
+        var result = new List<DockerContainer>();
+        foreach (var container in listed)
+        {
+            if (!WorkerAttribution.IsAttributed(container.Labels, Type))
+                continue;
+            if (!string.IsNullOrWhiteSpace(network))
+            {
+                var inspect = await _docker.InspectContainerAsync(container.Id, ct);
+                if (!inspect.IsSuccess
+                    || inspect.Value.Networks?.Contains(network, StringComparer.Ordinal) != true)
+                    continue;
+            }
+            result.Add(container);
+        }
+
+        return result.OrderBy(ContainerName, StringComparer.Ordinal).ToArray();
+    }
 }

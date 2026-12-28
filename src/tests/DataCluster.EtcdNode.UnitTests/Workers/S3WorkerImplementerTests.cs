@@ -76,14 +76,16 @@ public class S3WorkerImplementerTests
         FakeEtcdGateway gateway,
         FakeS3WorkerDockerEngine docker,
         WorkerReconcileBudget budget,
-        CapturingLogger<S3WorkerImplementer>? logger = null)
+        CapturingLogger<S3WorkerImplementer>? logger = null,
+        Func<string>? network = null)
         => new(
             gateway, [Endpoint], docker, docker, docker, budget,
             new WorkerCoordinationStore(gateway),
             () => (30, 90),
             new FakeTimeProvider(DateTimeOffset.FromUnixTimeSeconds(1000)),
             logger ?? new CapturingLogger<S3WorkerImplementer>(),
-            Image);
+            Image,
+            network: network);
 
     [Fact]
     public void Type_IsS3Worker()
@@ -92,6 +94,28 @@ public class S3WorkerImplementerTests
         var docker = new FakeS3WorkerDockerEngine();
 
         NewImplementer(gateway, docker, new WorkerReconcileBudget()).Type.Should().Be("s3worker");
+    }
+
+    [Fact]
+    public async Task CompareDesiredWithFact_CountsOnlyContainersInOwnNetwork()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var gateway = new FakeEtcdGateway(new Dictionary<string, string>());
+        SeedSpecMaterial(gateway);
+        gateway.Store[WorkerCountKeys.CountKey("s3worker")] = "1";
+        var docker = new FakeS3WorkerDockerEngine();
+        var own = Container(OldName, WorkerAttribution.LabelsFor("s3worker", OldName));
+        var foreign = Container(SecondName, WorkerAttribution.LabelsFor("s3worker", SecondName));
+        docker.Containers.AddRange([own, foreign]);
+        docker.Inspects[own.Id] = Inspect(OldName);
+        docker.Inspects[foreign.Id] = Inspect(SecondName) with { Networks = ["contour-other"] };
+
+        var impl = NewImplementer(gateway, docker, new WorkerReconcileBudget(), network: () => Network);
+
+        var decision = await impl.CompareDesiredWithFactAsync(ct);
+
+        decision.IsSuccess.Should().BeTrue(decision.Error?.Message);
+        decision.Value.Should().Be(new WorkerReconcileDecision(1, 1, WorkerReconcileState.InSync));
     }
 
     [Fact]
@@ -561,7 +585,7 @@ public class S3WorkerImplementerTests
 // Фейк Docker Engine: только методы, нужные имплементеру s3worker; прочие
 // методы выбрасывают NotSupportedException (юниты не обращаются к ним).
 internal sealed class FakeS3WorkerDockerEngine
-    : IDockerEngine, IDockerVolumeInspector, IDockerImageInspector
+    : IDockerEngine, IDockerVolumeInspector, IDockerImageInspector, DataCluster.EtcdNode.Core.Services.IManagedServiceDocker
 {
     public List<DockerContainer> Containers { get; set; } = [];
     public Dictionary<string, DockerContainerInspect> Inspects { get; } = new(StringComparer.Ordinal);
