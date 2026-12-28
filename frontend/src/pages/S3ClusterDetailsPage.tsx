@@ -153,18 +153,16 @@ export function S3ClusterDetailsPage() {
   }
 
   async function submitLinks() {
-    const links = linksText
+    const lines = linksText
       .split('\n')
       .map((line) => line.trim())
-      .filter((line) => line.length > 0)
-      .map((line) => {
-        const [a, b] = line.split(',').map((part) => part.trim());
-        return { a, b };
-      });
-    if (links.some((link) => !link.a || !link.b)) {
+      .filter((line) => line.length > 0);
+    const partsByLine = lines.map((line) => line.split(',').map((part) => part.trim()));
+    if (partsByLine.some((parts) => parts.length !== 2 || !parts[0] || !parts[1])) {
       setError('Каждая строка должна иметь вид «a,b»');
       return;
     }
+    const links = partsByLine.map(([a, b]) => ({ a, b }));
     const request: PutS3LinksPanelRequest = { links };
     await runMutation(async () => {
       await putS3Links(clusterName, request);
