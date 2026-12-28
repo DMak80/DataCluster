@@ -1,5 +1,6 @@
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
+using System.Text.Json;
 using DataCluster.AdminPanel.Core;
 using DataCluster.AdminPanel.Core.Alerting;
 using DataCluster.AdminPanel.Core.Alerting.Rules;
@@ -8,6 +9,7 @@ using DataCluster.AdminPanel.Etcd.Api;
 using DataCluster.AdminPanel.Etcd.Discovery;
 using DataCluster.AdminPanel.Etcd.Workers;
 using DataCluster.Shared.Core;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 
@@ -48,7 +50,7 @@ public class SnapshotRefresherTests
         result.IsSuccess.Should().BeTrue();
         PanelKeyPrefixes.All.Should().Equal(
             "/etcd/config", "/etcd/nodes/", "/etcd/snapshots", "/settings/services/",
-            "/settings/adminpanel/", "/settings/docker/network", "/workers/api_tls/");
+            "/settings/adminpanel/", "/settings/docker/network", "/workers/api_tls/", "/s3/clusters/");
         data.LastPrefixes.Should().Equal(PanelKeyPrefixes.All);
         var snapshot = store.Current!;
         snapshot.EtcdStatus.Reachable.Should().BeTrue();
@@ -652,6 +654,165 @@ public class SnapshotRefresherTests
             payload["client_ca_pem"] = caPem;
         return System.Text.Json.JsonSerializer.Serialize(payload);
     }
+
+    [Fact]
+    public async Task RefreshOnce_ReadsS3Prefix_AndPopulatesClusters()
+    {
+        var data = new StubAdminPanelDataGateway(new Dictionary<string, string>
+        {
+            ["/etcd/config"] = """{"nodes":1}""",
+            ["/s3/clusters/backups/config"] = """{"platform":"owns3","nodes":2,"created_unix":100}""",
+            ["/s3/clusters/backups/secrets"] =
+                """{"root_user":"s3w-backups-root","root_password":"do-not-expose","access_key":"it-access-key","secret_key":"it-secret-key"}""",
+        });
+        var store = new SnapshotStore();
+        var channel1 = new StubChannel1WorkerClient(
+        [
+            new WorkerAddressStatusItem("s3worker-a", "https://s3worker-a:8080", WorkerAddressStatus.Active, false, 100),
+            new WorkerAddressStatusItem("s3worker-b", "https://s3worker-b:8080", WorkerAddressStatus.Stale, false, 100),
+        ]);
+        var refresher = new SnapshotRefresher(
+            data, new AlertEngine([]), store, new EtcdNodeHealthStore(), new DiscoveryStore(),
+            Options.Create(new EtcdOptions { RefreshIntervalSeconds = 1 }),
+            new FixedTimeProvider(), NullLogger<SnapshotRefresher>.Instance,
+            channel1, new WorkerAddressSelector());
+
+        var result = await refresher.RefreshOnceAsync(CancellationToken.None);
+
+        result.IsSuccess.Should().BeTrue();
+        PanelKeyPrefixes.All.Should().Contain("/s3/clusters/");
+        data.LastPrefixes.Should().Contain("/s3/clusters/");
+        var snapshot = store.Current!;
+        var cluster = snapshot.S3Clusters.Should().ContainSingle(c => c.Name == "backups").Subject;
+        cluster.RootUser.Should().Be("s3w-backups-root");
+        cluster.Platform.Should().Be("owns3");
+        cluster.NodesDeclared.Should().Be(2);
+        cluster.CreatedUnix.Should().Be(100);
+        var serialized = JsonSerializer.Serialize(snapshot);
+        serialized.Should().NotContain("do-not-expose")
+            .And.NotContain("it-access-key")
+            .And.NotContain("it-secret-key");
+        snapshot.S3WorkerActiveAddresses.Should().Equal(
+            new ActiveWorkerAddress("s3worker-a", "https://s3worker-a:8080"));
+        snapshot.S3WorkerAddressesKnown.Should().BeTrue();
+    }
+
+    [Fact]
+    public async Task RefreshOnce_UpdatesS3WorkerAlertOnTickUnchanged()
+    {
+        var data = new StubAdminPanelDataGateway(new Dictionary<string, string>
+        {
+            ["/etcd/config"] = """{"nodes":1}""",
+            ["/s3/clusters/backups/config"] = """{"platform":"owns3","created_unix":100}""",
+        });
+        var store = new SnapshotStore();
+        var channel1 = new StubChannel1WorkerClient();
+        using var logger = new CapturingRefresherLogger();
+        var refresher = new SnapshotRefresher(
+            data,
+            new AlertEngine([new S3WorkerApiUnreachableRule()]),
+            store, new EtcdNodeHealthStore(), new DiscoveryStore(),
+            Options.Create(new EtcdOptions { RefreshIntervalSeconds = 1 }),
+            new FixedTimeProvider(), logger, channel1, new WorkerAddressSelector());
+        var active = new[]
+        {
+            new WorkerAddressStatusItem("s3worker-a", "https://s3worker-a:8080", WorkerAddressStatus.Active, false, 100),
+        };
+        var activeAddress = new ActiveWorkerAddress("s3worker-a", "https://s3worker-a:8080");
+
+        // Тик 0: отказ канала 1 при previous == null не поднимает алерт и не логирует тело.
+        channel1.Failure = new Channel1AgentException(503, "secret-body");
+        (await refresher.RefreshOnceAsync(CancellationToken.None)).IsSuccess.Should().BeTrue();
+        store.Current!.S3WorkerAddressesKnown.Should().BeFalse();
+        store.Current.S3WorkerActiveAddresses.Should().BeEmpty();
+        store.Current.Alerts.Should().NotContain(a => a.Id == "worker-api-unreachable:s3worker");
+
+        // Тик 1: успешный ответ канала 1 с ACTIVE-адресом.
+        channel1.Failure = null;
+        channel1.Items = active;
+        (await refresher.RefreshOnceAsync(CancellationToken.None)).IsSuccess.Should().BeTrue();
+        var tick1 = store.Current!;
+        tick1.S3WorkerAddressesKnown.Should().BeTrue();
+        tick1.S3WorkerActiveAddresses.Should().Equal(activeAddress);
+        tick1.Alerts.Should().NotContain(a => a.Id == "worker-api-unreachable:s3worker");
+
+        // Тик 2: KV не менялись (TickUnchanged), канал 1 успешно отдал пустой список.
+        channel1.Items = [];
+        (await refresher.RefreshOnceAsync(CancellationToken.None)).IsSuccess.Should().BeTrue();
+        var tick2 = store.Current!;
+        tick2.Domain.Should().BeSameAs(tick1.Domain);
+        tick2.S3WorkerAddressesKnown.Should().BeTrue();
+        tick2.S3WorkerActiveAddresses.Should().BeEmpty();
+        tick2.Alerts.Should().ContainSingle(a =>
+            a.Id == "worker-api-unreachable:s3worker" && a.Severity == AlertSeverity.Critical);
+
+        // Тик 3: ACTIVE-адрес вернулся, алерт снимается.
+        channel1.Items = active;
+        (await refresher.RefreshOnceAsync(CancellationToken.None)).IsSuccess.Should().BeTrue();
+        var tick3 = store.Current!;
+        tick3.S3WorkerActiveAddresses.Should().Equal(activeAddress);
+        tick3.Alerts.Should().NotContain(a => a.Id == "worker-api-unreachable:s3worker");
+
+        // Тик 4: отказ канала 1 сохраняет адреса, флаг и состояние алерта от тика 3.
+        channel1.Failure = new Channel1AgentException(503, "secret-body");
+        (await refresher.RefreshOnceAsync(CancellationToken.None)).IsSuccess.Should().BeTrue();
+        var tick4 = store.Current!;
+        tick4.S3WorkerAddressesKnown.Should().BeTrue();
+        tick4.S3WorkerActiveAddresses.Should().Equal(tick3.S3WorkerActiveAddresses);
+        tick4.Alerts.Should().NotContain(a => a.Id == "worker-api-unreachable:s3worker");
+        logger.Messages.Should().NotContain(m => m.Contains("secret-body", StringComparison.Ordinal));
+    }
+}
+
+/// <summary>Фейк канала 1 для проверки адресов s3worker в тике снапшота.</summary>
+internal sealed class StubChannel1WorkerClient(
+    IReadOnlyList<WorkerAddressStatusItem>? items = null) : IChannel1WorkerClient
+{
+    public IReadOnlyList<WorkerAddressStatusItem> Items { get; set; } = items ?? [];
+    public Exception? Failure { get; set; }
+    public int Calls { get; private set; }
+
+    public Task<IReadOnlyList<WorkerAddressStatusItem>> GetWorkersAsync(string type, CancellationToken ct)
+    {
+        Calls++;
+        type.Should().Be("s3worker");
+        return Failure is not null
+            ? Task.FromException<IReadOnlyList<WorkerAddressStatusItem>>(Failure)
+            : Task.FromResult(Items);
+    }
+
+    public Task<WorkerCountInfo> PutCountAsync(string type, long count, CancellationToken ct)
+        => throw new NotSupportedException();
+
+    public Task<WorkerServerCertBatch> PostServerCertAsync(string type, CancellationToken ct)
+        => throw new NotSupportedException();
+
+    public Task<WorkerServerCertBatch> GetServerCertAsync(string type, CancellationToken ct)
+        => throw new NotSupportedException();
+}
+
+/// <summary>Регистратор сообщений лога тика: проверяет, что тело отказа канала 1 не утекает.</summary>
+internal sealed class CapturingRefresherLogger : ILogger<SnapshotRefresher>, IDisposable
+{
+    private readonly List<string> _messages = [];
+    public IReadOnlyList<string> Messages
+    {
+        get { lock (_messages) return [.. _messages]; }
+    }
+
+    public IDisposable BeginScope<TState>(TState state) where TState : notnull => new Scope();
+    public bool IsEnabled(LogLevel logLevel) => true;
+
+    public void Log<TState>(
+        LogLevel logLevel, EventId eventId, TState state, Exception? exception,
+        Func<TState, Exception?, string> formatter)
+    {
+        lock (_messages)
+            _messages.Add(formatter(state, exception) + (exception is null ? "" : " " + exception.Message));
+    }
+
+    public void Dispose() { }
+    private sealed class Scope : IDisposable { public void Dispose() { } }
 }
 
 /// <summary>In-memory шлюз данных API панели для юнит-тестов тика.</summary>
