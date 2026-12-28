@@ -18,11 +18,18 @@
   `IWorkerApiGateway` → EtcdNode `/api/admin-panel/workers/{type}*`;
   `WorkerAddressSelector` (только `ACTIVE` из ответа канала 1) формирует
   список адресов для канала 2.
+- Канал 2: Browser → SPA → REST `/api/s3/*` → `S3Commands` →
+  `IChannel2S3WorkerClient` → S3Worker `/api/*` (mTLS CN `adminpanel`, адреса
+  из канала 1, failover); проекция S3-домена:
+  `SnapshotRefresher` → `POST /api/admin-panel/keys` (`"/s3/clusters/"`) →
+  `S3ProjectionParser` → `EtcdSnapshot.S3Clusters`.
 - API не ходит в EtcdNode API на каждый пользовательский запрос: только
   текущий снапшот; отказ API не роняет UI — кроме 5 эндпоинтов канала 1,
   которые обращаются к EtcdNode on-demand на каждый запрос; при отказе
   канала 1 эти эндпоинты отдают 503, cookie-сессия сохраняется, снапшот не
-  меняется.
+  меняется. `GET /api/s3/*` читают `EtcdSnapshot.S3Clusters` (503 без
+  снапшота); мутации `/api/s3/*` обращаются к S3Worker on-demand по каналам
+  1+2.
 
 ## 2. Проекты
 
@@ -32,6 +39,8 @@
 | `src/DataCluster.AdminPanel.Core` | модель снапшота, `AlertEngine`, команды/запросы |
 | `src/DataCluster.AdminPanel.Etcd` | клиент EtcdNode API (`keys`, `cluster/*`, config), discovery, `SnapshotRefresher`, `SnapshotStore`, mTLS-грань к агентам |
 | `Channel1WorkerClient`, парсер канала 1, `WorkerAddressSelector` (`src/DataCluster.AdminPanel.Etcd`) | роль: 4 операции канала 1 через `IWorkerApiGateway`, строгий разбор ответов, выбор адресов живого воркера из ответа канала 1 для канала 2 |
+| `Channel2S3WorkerClient` (`src/DataCluster.AdminPanel.Etcd`) | канал 2: прямые `/api/*` S3Worker по mTLS CN `adminpanel` на `ACTIVE`-адреса из канала 1 с failover; проброс статусов и тела без повтора после ответа |
+| `S3ProjectionParser` (`src/DataCluster.AdminPanel.Core`) | толерантный разбор проекции `/s3/clusters/**` в `EtcdSnapshot.S3Clusters`: `unknownKeys`, `parseError`, изоляция секретов и PKI |
 | `frontend/` | React/Vite/TypeScript, Mantine, TanStack Query; бандл в `wwwroot` |
 
 Зависимости: `Api → Core/Etcd`; `Etcd → Core`,
@@ -49,9 +58,19 @@
   в снапшот не читается.
 - Поток: refresher → store → API; все отображения и алерты — производные
   от снапшота.
+- `EtcdSnapshot.S3Clusters` не содержит секретов и адресов воркеров: из
+  `secrets` извлекаются только `root_user` и
+  `access_keys[].{name,policy}`, ключи `pki/**` и `nodes/<I>/pki` не
+  разбираются ([02-etcd-contract.md](02-etcd-contract.md) §2, §4).
 - `EtcdSnapshot` не содержит адресов и статуса воркеров: источник — канал 1
   (`GET /api/admin-panel/workers/{type}`), а не снапшот и не ключи etcd
-  ([02-etcd-contract.md](02-etcd-contract.md) §1, §6).
+  ([02-etcd-contract.md](02-etcd-contract.md) §1, §6). Единственное
+  исключение для алертов — `S3WorkerActiveAddresses` и флаг достоверности
+  `S3WorkerAddressesKnown`: только `ACTIVE`-адреса `s3worker` из канала 1 и
+  признак успешного опроса канала 1; не для маршрутизации (канал 2
+  маршрутизирует on-demand), а для алерта канала 2
+  ([02-etcd-contract.md](02-etcd-contract.md) §4, [03-panels.md](03-panels.md)
+  §4).
 
 ## 4. Авторизация
 
@@ -120,6 +139,10 @@
 | нет `client_ca_pem` (env) | mTLS-вызовы недоступны, красный статус проверки сертов |
 | отказ канала 1 | 5 эндпоинтов канала 1 отдают 503, cookie-сессия сохраняется, алерт `worker-api-unreachable` не меняется, снапшот не меняется |
 | битый JSON ключа | ключ не трогается, в снапшоте `ParseError` ([02-etcd-contract.md](02-etcd-contract.md) §7) |
+| нет `ACTIVE`-адресов `s3worker` при успешном ответе канала 1 | 503 мутаций канала 2 (`/api/s3/*`), cookie не гасится, critical-алерт `worker-api-unreachable` target `s3worker`; `GET /api/s3/*` из снапшота остаются доступны ([03-panels.md](03-panels.md) §4–§5) |
+| отказ канала 1 в тике | прежние `S3WorkerActiveAddresses` и `S3WorkerAddressesKnown` сохраняются, алерт `worker-api-unreachable:s3worker` не меняется, детали тела не логируются ([02-etcd-contract.md](02-etcd-contract.md) §5, §7) |
+| не-2xx ответ S3Worker (400/404/409/422/503) | код и тело пробрасываются без повтора; failover только на сетевой сбой/таймаут/401/403 ([03-panels.md](03-panels.md) §5) |
+| невалидный JSON проекции `/s3/clusters/**` | `parseError` в снапшоте без падения тика, значение не подменяется ([03-panels.md](03-panels.md) §5) |
 
 ## 8. Конфигурация
 
