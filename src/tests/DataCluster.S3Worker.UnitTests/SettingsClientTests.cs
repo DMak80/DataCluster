@@ -135,6 +135,25 @@ public sealed class SettingsClientTests
         var roots = await SettingsClient.ReadAsync(
             http, BaseUrl, ["/s3worker/", "/s3/clusters/"], CancellationToken.None);
         roots.IsSuccess.Should().BeTrue();
+        var bucket = await SettingsClient.ReadAsync(
+            http, BaseUrl, [SettingsClient.BucketKey], CancellationToken.None);
+        bucket.IsSuccess.Should().BeTrue();
+        handler.Calls.Should().Be(2);
+    }
+
+    [Fact]
+    public async Task BucketKey_IsReadableButNotWritableOrDeletable()
+    {
+        var handler = new CaptureHandler((_, _) => Respond("""{"items":[],"deleted":0,"written":0}"""));
+        using var http = new HttpClient(handler);
+
+        (await SettingsClient.ReadAsync(http, BaseUrl, [SettingsClient.BucketKey], CancellationToken.None))
+            .IsSuccess.Should().BeTrue();
+        (await SettingsClient.WriteBatchAsync(http, BaseUrl, [(SettingsClient.BucketKey, "etcd_ea29")], CancellationToken.None))
+            .IsSuccess.Should().BeFalse();
+        (await SettingsClient.DeleteAsync(http, BaseUrl, [SettingsClient.BucketKey], CancellationToken.None))
+            .IsSuccess.Should().BeFalse();
+
         handler.Calls.Should().Be(1);
     }
 

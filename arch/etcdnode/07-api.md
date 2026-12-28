@@ -268,7 +268,10 @@ managed-узлов (по одному за тик, [05-membership.md](05-members
   семантику значений определяет воркер, EtcdNode её не проверяет.
 - `POST /api/s3worker/settings/read`: тело
   `{"prefixes":["<префикс>",…]}`; непустой массив непустых строк с ведущим
-  `/` в пределах `/s3/clusters/` и `/s3worker/`; ответ
+  `/` в пределах `/s3/clusters/` и `/s3worker/`, а также точный ключ
+  `/settings/s3worker/bucket` (имя per-install бакета, записанное EtcdNode);
+  `/settings/s3worker/etcd-backup/**` и прочие `/settings/**` чтению запрещены;
+  ответ
   `{"items":[{"key":"<ключ>","value_b64":"<base64>","mod_revision":<int>,"version":<int>}]}`;
   порядок по ключу (`Ordinal`), пересечения не дублируются; пустой результат —
   200 `{"items":[]}`; невалидное тело/префикс — 400; ошибка etcd — 503.

@@ -1,12 +1,15 @@
+using DataCluster.Shared.Core.Docker;
 using DataCluster.Shared.Etcd.Client;
 
 namespace DataCluster.EtcdNode.Core.Membership;
 
 /// <summary>Спецификация managed-узла &lt;name&gt; (arch/etcdnode/04-placement.md §2):
-/// CMD образа — supervisord; ETCD_ARGS — флаги etcd; env — РОВНО 7 ключей
+/// CMD образа — supervisord; ETCD_ARGS — флаги etcd; env — РОВНО 8 ключей
 /// (arch/etcdnode/01-agent.md §3): ETCD_ARGS, ETCDNODE_ROLE, TLS-материал API
 /// (ETCDNODE_API_TLS_{CERT,KEY,CLIENT_CA,CLIENT_CERT,CLIENT_KEY} из
-/// options.ApiTlsMaterial, PutIf). Конфигурация агента — /settings/** в etcd.
+/// options.ApiTlsMaterial, PutIf) и DC_IMAGE_TAG (тег ветки из
+/// options.ImageTag, arch/etcdnode/processes/m-branch-image-tag.md §1).
+/// Конфигурация агента — /settings/** в etcd.
 /// Материал полностью отсутствует (все поля null) — HasMaterial=false: вызывающий
 /// (тик доводки) отклоняет тик с логом и повторяет следующим (ApiTlsProcess
 /// перевыпустит ключ).</summary>
@@ -36,8 +39,11 @@ public static class EtcdNodeSpecBuilder
             "--quota-backend-bytes=8589934592",
         ]);
 
-        // Env managed-узла (arch/etcdnode/01-agent.md §3): РОВНО 7 ключей при
-        // полном материале — ETCD_ARGS + ETCDNODE_ROLE=managed + TLS-материал API.
+        // Env managed-узла (arch/etcdnode/01-agent.md §3): РОВНО 8 ключей при
+        // полном материале — ETCD_ARGS + ETCDNODE_ROLE=managed + DC_IMAGE_TAG
+        // + TLS-материал API. Тег ветки передаётся seed/лидером, чтобы агент
+        // managed-узла поднимал datacluster/s3worker с тем же тегом
+        // (m-branch-image-tag.md §1, 11-workers.md §5).
         // Имя узла/advertise-URL агент вычисляет из hostname контейнера (спека —
         // ContainerSpec.Hostname = имени узла); остальная конфигурация —
         // /settings/** в etcd.
@@ -45,6 +51,7 @@ public static class EtcdNodeSpecBuilder
         {
             ["ETCD_ARGS"] = string.Join(' ', args),
             ["ETCDNODE_ROLE"] = "managed",
+            [BranchImageName.TagEnvVar] = BranchImageName.FromEnvironment(options.ImageTag),
         };
 
         // TLS-материал API (01 §3, 09-api-sections.md §3): PutIf — пустое/null

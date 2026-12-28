@@ -12,6 +12,40 @@ public static class WorkerStartup
 {
     public static readonly TimeSpan RetryInterval = TimeSpan.FromSeconds(5);
 
+    // Имя per-install бакета приходит из /settings/s3worker/bucket, записанного
+    // EtcdNode при создании воркера как etcd-<installationId>; канал 3
+    // (POST /api/s3worker/settings/read), прямого доступа к etcd нет
+    // (arch/s3worker/processes/i-worker-startup.md §1,
+    // arch/s3worker/08-operability.md §5).
+    public static async ValueTask<Result<string>> ReadBucketNameAsync(
+        S3WorkerOptions options, HttpClient http, CancellationToken ct)
+    {
+        var repository = new SettingsRepository(http, options.EtcdNodes);
+        var read = await repository.ReadRawAsync([SettingsClient.BucketKey], ct);
+        if (!read.IsSuccess)
+            return Result<string>.Failed(new ApplicationException(
+                "settings channel unavailable: /settings/s3worker/bucket"));
+        if (!read.Value.TryGetValue(SettingsClient.BucketKey, out var item))
+            return Result<string>.Failed(new ApplicationException(
+                "/settings/s3worker/bucket is not set by EtcdNode"));
+
+        string bucket;
+        try
+        {
+            bucket = DomainJson.Decode(item.ValueB64);
+        }
+        catch (FormatException)
+        {
+            return Result<string>.Failed(new ApplicationException(
+                "/settings/s3worker/bucket is invalid base64"));
+        }
+
+        return DomainValidation.IsValidBucketName(bucket)
+            ? Result<string>.Success(bucket)
+            : Result<string>.Failed(new ApplicationException(
+                "/settings/s3worker/bucket must match S3 bucket name pattern"));
+    }
+
     public static async ValueTask<Result<ServerCertPayload>> AcquireServerCertAsync(
         S3WorkerOptions options, HttpClient http, TimeProvider clock, CancellationToken ct)
     {

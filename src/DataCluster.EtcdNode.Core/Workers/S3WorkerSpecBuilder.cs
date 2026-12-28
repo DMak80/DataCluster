@@ -17,18 +17,23 @@ public sealed record S3WorkerContainerSpec(
 
 /// <summary>Чистое построение спецификации контейнера s3worker по
 /// arch/etcdnode/11-workers.md §5: тег ветки DC_IMAGE_TAG без фоллбека на
-/// фиксированный тег, 16 строчных hex CSPRNG, ровно 5 env, 3 метки атрибуции,
+/// фиксированный тег, 16 строчных hex CSPRNG, ровно 8 env (клиентский серт,
+/// спец-пара, адреса EtcdNode, instance/advertise), 3 метки атрибуции,
 /// docker.sock и явная политика перезапуска "no".</summary>
 public static class S3WorkerSpecBuilder
 {
     public const string ImageRepository = "datacluster/s3worker";
     public const string DockerSocketBind = "/var/run/docker.sock:/var/run/docker.sock";
+    public const int ApiPort = 8080;
 
     public const string ClientCertEnv = "S3WORKER_API__TLS__CLIENT_CERT";
     public const string ClientKeyEnv = "S3WORKER_API__TLS__CLIENT_KEY";
     public const string ClientCaPemEnv = "S3WORKER_API__TLS__CLIENT_CA_PEM";
     public const string AccessKeyEnv = "S3W_ETCD_BACKUP_ACCESSKEY";
     public const string SecretKeyEnv = "S3W_ETCD_BACKUP_SECRETKEY";
+    public const string EtcdNodesEnv = "S3WORKER_API__ETCD_NODES";
+    public const string InstanceEnv = "S3WORKER_API__INSTANCE";
+    public const string AdvertiseUrlEnv = "S3WORKER_API__ADVERTISE_URL";
 
     private const int MaxNameAttempts = 16;
 
@@ -54,6 +59,7 @@ public static class S3WorkerSpecBuilder
         string clientCertPem,
         string clientKeyPem,
         string clientCaPem,
+        string etcdNodes,
         Func<string, bool>? nameExists = null)
     {
         var image = ResolveImage(imageTag);
@@ -68,6 +74,10 @@ public static class S3WorkerSpecBuilder
         {
             throw new InvalidOperationException("s3worker client cert material is incomplete");
         }
+
+        var nodes = etcdNodes.Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        if (nodes.Length == 0 || nodes.Any(n => !IsHttpsUrl(n)))
+            throw new InvalidOperationException("current EtcdNode API URLs are required");
 
         string? name = null;
         for (var attempt = 0; attempt < MaxNameAttempts; attempt++)
@@ -90,6 +100,9 @@ public static class S3WorkerSpecBuilder
             [ClientCaPemEnv] = clientCaPem,
             [AccessKeyEnv] = accessKey,
             [SecretKeyEnv] = secretKey,
+            [EtcdNodesEnv] = string.Join(';', nodes),
+            [InstanceEnv] = name,
+            [AdvertiseUrlEnv] = $"https://{name}:{ApiPort}",
         };
 
         return new S3WorkerContainerSpec
@@ -104,4 +117,9 @@ public static class S3WorkerSpecBuilder
             RestartPolicy = "no",
         };
     }
+
+    private static bool IsHttpsUrl(string value)
+        => Uri.TryCreate(value, UriKind.Absolute, out var uri)
+           && uri.Scheme.Equals("https", StringComparison.OrdinalIgnoreCase)
+           && !string.IsNullOrEmpty(uri.Host);
 }

@@ -153,13 +153,18 @@ journal-before-manipulations (`/s3worker/work/<C>`).
 ## 5. Конфигурация (appsettings + env)
 
 ```
-S3Worker:Bucket                                    # обязательный ключ конфигурации установки
-                                                    #   (переопределение env `S3Worker__Bucket`), без дефолта;
-                                                    #   fail-fast старта при отсутствии или невалидном имени
-                                                    #   по паттерну S3-бакета (3–63 `[a-z0-9-]`, края — буква/цифра);
-                                                    #   одно имя на всех инстансах и кластерах установки;
-                                                    #   per-install bucket создаётся оркестратором
-                                                    #   на каждом инстансе ownS3 ([02-cluster-lifecycle.md](02-cluster-lifecycle.md) §5)
+S3Worker:Bucket                                    # логическое имя per-install бакета установки;
+                                                     #   источник значения — ключ /settings/s3worker/bucket
+                                                     #   (`etcd-<installationId>`), который EtcdNode пишет при
+                                                     #   создании воркера, а воркер читает через канал 3
+                                                     #   (`POST /api/s3worker/settings/read`) до bind :8080;
+                                                     #   appsettings.json/env НЕ задают имя и при пустом
+                                                     #   S3Worker:Bucket fail-fast НЕ вызывается;
+                                                     #   fail-fast — при отсутствии/невалидности ключа в etcd
+                                                     #   по паттерну S3-бакета (3–63 `[a-z0-9-]`, края — буква/цифра);
+                                                     #   одно имя на всех инстансах и кластерах установки;
+                                                     #   per-install bucket создаётся оркестратором
+                                                     #   на каждом инстансе ownS3 ([02-cluster-lifecycle.md](02-cluster-lifecycle.md) §5)
 S3Worker:Docker { Mode: Plain|Swarm, Hosts[{Name,Endpoint}], SwarmManager,
                   Images{OwnS3="owns3:dev"}, ContourNetwork,
                   TestLabelKey="", TestLabelValue="" }
@@ -184,11 +189,15 @@ S3Worker:Parallelism { MaxClusters=4 }
 S3Worker:Snapshots { Dir="/snapshots", RetentionFiles=10, MaintenanceIntervalMin=60 }
 S3Worker:Api { EnableSeedEndpoint=false, Tls{...},
                Instance="<hostname>", AdvertiseUrl="https://<hostname>:8080",
-               EtcdNodes="https://etcd-seed:8080" }
-                                                    # HTTPS-грань :8080, mTLS обязателен на /api/* ([07-api.md](07-api.md) §2);
-                                                    #   Instance/AdvertiseUrl/EtcdNodes — env S3WORKER_API__INSTANCE (по умолчанию
-                                                    #   hostname контейнера), S3WORKER_API__ADVERTISE_URL (https://<hostname>:8080),
-                                                    #   S3WORKER_API__ETCD_NODES (стартовые URL EtcdNode для GET /api/discovery/nodes)
+               EtcdNodes="<текущие URL EtcdNode через ';'>" }
+                                                     # HTTPS-грань :8080, mTLS обязателен на /api/* ([07-api.md](07-api.md) §2);
+                                                     #   Instance/AdvertiseUrl/EtcdNodes — env S3WORKER_API__INSTANCE
+                                                     #   (= s3worker-<n>), S3WORKER_API__ADVERTISE_URL
+                                                     #   (https://s3worker-<n>:8080), S3WORKER_API__ETCD_NODES
+                                                     #   (все текущие URL EtcdNode из /etcd/api/<id> для
+                                                     #   GET /api/discovery/nodes), инжектируются EtcdNode;
+                                                     #   дефолта https://etcd-seed:8080 нет (seed удаляется
+                                                     #   шагом seed-remove), при отсутствии env — fail-fast
 #   образ воркера datacluster/s3worker с тегом DC_IMAGE_TAG (дефолт :dev при отсутствии env,
 #   arch/etcdnode/processes/m-branch-image-tag.md §1, именем файла в тексте без ссылки)
 # env-секреты и доставка сертов:
@@ -203,7 +212,8 @@ S3Worker:Api { EnableSeedEndpoint=false, Tls{...},
 ```
 
 Fail-fast валидации старта — неполные секретные пары (в т. ч. полупара
-`S3W_ETCD_BACKUP_*`), отсутствие/невалидное имя `S3Worker:Bucket`, отрицательные
+`S3W_ETCD_BACKUP_*`), отсутствие/невалидность `S3WORKER_API__ETCD_NODES`,
+отсутствие/невалидное имя бакета из `/settings/s3worker/bucket`, отрицательные
 пороги, невыполнение watchdog-условия;
 `EnableSeedEndpoint` — default `false` ([07-api.md](07-api.md) §1). Конфигурация
 прямого подключения к etcd и etcd-креды у воркера отсутствуют; хостовые

@@ -62,7 +62,7 @@ public sealed class Stage11ApiRoutesTests
 
         public void Node(string cluster = "demo", string node = "e1", string state = "RUNNING")
         {
-            Put($"/s3/clusters/{cluster}/nodes/{node}/state", DomainJson.Canonical(state));
+            Put($"/s3/clusters/{cluster}/nodes/{node}/state", state);
             Put($"/s3/clusters/{cluster}/nodes/{node}/placement", """{"docker_host":"local"}""");
             Put($"/s3/clusters/{cluster}/nodes/{node}/resources", """{"cpu":"1","mem":"1Gi","disk":"10Gi"}""");
         }
@@ -97,7 +97,7 @@ public sealed class Stage11ApiRoutesTests
 
         response.StatusCode.Should().Be(201);
         rig.Store.Writes.Should().Be(1, "вся заявка пишется одной батч-операцией");
-        rig.Value("/s3/clusters/demo/nodes/e2/state").Should().Be("\"NOT_INITIALIZED\"");
+        rig.Value("/s3/clusters/demo/nodes/e2/state").Should().Be("NOT_INITIALIZED");
         rig.Value("/s3/clusters/demo/nodes/e2/placement").Should().Be("""{"docker_host":"local"}""");
         rig.Value("/s3/clusters/demo/nodes/e2/resources")
             .Should().Be("""{"cpu":"1","mem":"1Gi","disk":"10Gi"}""");
@@ -201,7 +201,7 @@ public sealed class Stage11ApiRoutesTests
 
         var accepted = await ClusterApiRoutes.RemoveNodeAsync("demo", "e2", rig.Repo, CancellationToken.None);
         accepted.StatusCode.Should().Be(202);
-        rig.Value("/s3/clusters/demo/nodes/e2/state").Should().Be("\"TO_REMOVE\"");
+        rig.Value("/s3/clusters/demo/nodes/e2/state").Should().Be("TO_REMOVE");
         rig.Store.Writes.Should().Be(1);
 
         using var last = new Rig();
@@ -209,7 +209,7 @@ public sealed class Stage11ApiRoutesTests
         last.Node(node: "e1");
         var rejected = await ClusterApiRoutes.RemoveNodeAsync("demo", "e1", last.Repo, CancellationToken.None);
         rejected.StatusCode.Should().Be(409, "вывод последнего инстанса запрещён");
-        last.Value("/s3/clusters/demo/nodes/e1/state").Should().Be("\"RUNNING\"");
+        last.Value("/s3/clusters/demo/nodes/e1/state").Should().Be("RUNNING");
         last.Store.Writes.Should().Be(0);
     }
 
@@ -294,7 +294,7 @@ public sealed class Stage11ApiRoutesTests
         // Отсутствие сохранённых ресурсов — дефолты на недостающие поля.
         using var noStored = new Rig();
         noStored.Cluster(nodes: 1);
-        noStored.Put("/s3/clusters/demo/nodes/e1/state", DomainJson.Canonical("RUNNING"));
+        noStored.Put("/s3/clusters/demo/nodes/e1/state", "RUNNING");
         (await ClusterApiRoutes.UpdateResourcesAsync(
             "demo", "e1", DomainJson.TryParse<NodeResources>("""{"cpu":"3"}""").Throw().Value,
             noStored.Repo, CancellationToken.None, Defaults)).StatusCode.Should().Be(200);

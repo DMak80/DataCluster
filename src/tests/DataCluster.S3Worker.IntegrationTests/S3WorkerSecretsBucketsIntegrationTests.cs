@@ -60,7 +60,7 @@ public sealed class S3WorkerSecretsBucketsIntegrationTests
     private static async Task WaitActiveAsync(
         S3WorkerIntegrationEnvironment env, string cluster, string? expectedEndpoints, CancellationToken ct)
     {
-        var expectedRaw = expectedEndpoints is null ? null : DomainJson.Canonical(expectedEndpoints);
+        var expectedRaw = expectedEndpoints is null ? null : expectedEndpoints;
         await WaitUntilAsync(async () =>
         {
             var config = Value(env, $"/s3/clusters/{cluster}/config");
@@ -123,7 +123,7 @@ public sealed class S3WorkerSecretsBucketsIntegrationTests
                 .Should().Be(HttpStatusCode.Created);
             await WaitActiveAsync(env, cluster, $"{dns}:9000", ct);
             await WaitUntilAsync(
-                () => Task.FromResult(Value(env, $"/s3/clusters/{cluster}/nodes/e1/state") == "\"RUNNING\""),
+                () => Task.FromResult(Value(env, $"/s3/clusters/{cluster}/nodes/e1/state") == "RUNNING"),
                 30, "node state RUNNING", ct);
 
             var secrets = S3WorkerIntegrationEnvironment.ParseCanonicalSecrets(
@@ -230,14 +230,14 @@ public sealed class S3WorkerSecretsBucketsIntegrationTests
                 .Should().Be(HttpStatusCode.Created);
             await WaitActiveAsync(env, cluster, $"{dns}:9000", ct);
             await WaitUntilAsync(
-                () => Task.FromResult(Value(env, $"/s3/clusters/{cluster}/nodes/e1/state") == "\"RUNNING\""),
+                () => Task.FromResult(Value(env, $"/s3/clusters/{cluster}/nodes/e1/state") == "RUNNING"),
                 30, "node state RUNNING", ct);
 
             // config / endpoints / secrets совместимы с EtcdBackupTargetResolver:
             // единственный etcd_backup=true, DNS:9000 и ключ backups specialized pair.
             using (var configDoc = JsonDocument.Parse(Value(env, $"/s3/clusters/{cluster}/config")))
                 configDoc.RootElement.GetProperty("etcd_backup").GetBoolean().Should().BeTrue();
-            Value(env, $"/s3/clusters/{cluster}/endpoints").Should().Be(DomainJson.Canonical($"{dns}:9000"));
+            Value(env, $"/s3/clusters/{cluster}/endpoints").Should().Be($"{dns}:9000");
             var secrets = S3WorkerIntegrationEnvironment.ParseCanonicalSecrets(
                 Value(env, $"/s3/clusters/{cluster}/secrets"), cluster);
             var backups = FindKey(secrets, "backups");
@@ -343,7 +343,8 @@ public sealed class S3WorkerSecretsBucketsIntegrationTests
                 .Should().BeFalse("fail-fast diagnostic must not contain special pair values");
             (await S3WorkerIntegrationEnvironment.DockerAsync(true, "port", env.ContainerName, "8080/tcp"))
                 .Trim().Should().BeEmpty("worker must not bind :8080 on half special pair");
-            env.Fake!.Settings.Should().BeEmpty();
+            env.Fake!.Settings.Keys.Should().ContainSingle().Which.Should().Be("/settings/s3worker/bucket",
+                "до валидации полупары воркер не пишет настройки, в фейке только засеянный EtcdNode ключ бакета");
         }
         catch
         {
@@ -368,7 +369,7 @@ public sealed class S3WorkerSecretsBucketsIntegrationTests
             await WaitActiveAsync(env, cluster, $"{dns}:9000", ct);
             var stateKey = $"/s3/clusters/{cluster}/nodes/e1/state";
             await WaitUntilAsync(
-                () => Task.FromResult(Value(env, stateKey) == "\"RUNNING\""),
+                () => Task.FromResult(Value(env, stateKey) == "RUNNING"),
                 30, "node state RUNNING before removal", ct);
 
             var secretsKey = $"/s3/clusters/{cluster}/secrets";
@@ -408,7 +409,7 @@ public sealed class S3WorkerSecretsBucketsIntegrationTests
                 "recreated instance must receive the exact same canonical env");
             env.Fake!.JournalPhases(cluster).Should().Contain("recreating-e1");
             await WaitUntilAsync(
-                () => Task.FromResult(Value(env, stateKey) == "\"RUNNING\""),
+                () => Task.FromResult(Value(env, stateKey) == "RUNNING"),
                 30, "worker promotes recreated node to RUNNING", ct);
         }
         catch

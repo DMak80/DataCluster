@@ -30,6 +30,7 @@ public sealed class S3WorkerImplementer : WorkerImplementerBase
     private readonly string _imageTag;
     private readonly Func<string, bool>? _nameExists;
     private readonly Func<string>? _network;
+    private readonly Func<ushort?>? _installationId;
 
     public S3WorkerImplementer(
         IEtcdGateway gateway, string[] endpoints, IDockerEngine docker,
@@ -38,7 +39,8 @@ public sealed class S3WorkerImplementer : WorkerImplementerBase
         Func<(int ActiveSec, int UnreachableSec)> liveness, TimeProvider time,
         ILogger<S3WorkerImplementer> logger, string image,
         Func<string, bool>? nameExists = null,
-        Func<string>? network = null)
+        Func<string>? network = null,
+        Func<ushort?>? installationId = null)
         : base(store, endpoints[0], liveness, time)
     {
         if (string.IsNullOrEmpty(image)
@@ -60,6 +62,7 @@ public sealed class S3WorkerImplementer : WorkerImplementerBase
         _imageTag = image[ImagePrefix.Length..];
         _nameExists = nameExists;
         _network = network;
+        _installationId = installationId;
     }
 
     public override string Type => "s3worker";
@@ -138,6 +141,16 @@ public sealed class S3WorkerImplementer : WorkerImplementerBase
             return Result.Failed(new ApplicationException("s3worker spec material unavailable"));
         }
 
+        // Источник имени per-install бакета — EtcdNode: «ключа нет» записывает
+        // etcd_<installationId> до создания контейнера (arch/etcdnode/11-workers.md §5).
+        var bucket = await EnsureBucketSettingAsync(ct);
+        if (!bucket.IsSuccess)
+        {
+            _logger.LogWarning("worker reconcile start failed: type={Type}, reason={Reason}",
+                Type, "bucket setting unavailable");
+            return Result.Failed(bucket.Error!);
+        }
+
         var countRead = await TryReadAsync(WorkerCountKeys.CountKey(Type), ct);
         var desired = 0;
         var knownDesired = countRead.Ok
@@ -180,6 +193,7 @@ public sealed class S3WorkerImplementer : WorkerImplementerBase
                 material.Env[S3WorkerSpecBuilder.ClientCertEnv],
                 material.Env[S3WorkerSpecBuilder.ClientKeyEnv],
                 material.Env[S3WorkerSpecBuilder.ClientCaPemEnv],
+                material.Env[S3WorkerSpecBuilder.EtcdNodesEnv],
                 name => existingNames.Contains(name) || _nameExists?.Invoke(name) == true);
             var containerSpec = new ContainerSpec(
                 spec.Image, Ports: [], spec.Hostname, spec.Env,
@@ -353,7 +367,9 @@ public sealed class S3WorkerImplementer : WorkerImplementerBase
         var serverRead = await TryReadAsync(EtcdDomainKeys.CertKey, ct);
         var accessRead = await TryReadAsync(SettingsKeys.S3WorkerEtcdBackupAccessKey, ct);
         var secretRead = await TryReadAsync(SettingsKeys.S3WorkerEtcdBackupSecretKey, ct);
-        if (!networkRead.Ok || !clientRead.Ok || !serverRead.Ok || !accessRead.Ok || !secretRead.Ok)
+        var nodesRead = await WorkerEtcdNodeUrls.ReadAsync(_gateway, _endpoints, ct);
+        if (!networkRead.Ok || !clientRead.Ok || !serverRead.Ok || !accessRead.Ok
+            || !secretRead.Ok || !nodesRead.IsSuccess)
             return empty;
 
         var network = networkRead.Value?.Value ?? "";
@@ -361,6 +377,7 @@ public sealed class S3WorkerImplementer : WorkerImplementerBase
         var server = serverRead.Value?.Value is { } serverRaw ? ApiTlsJson.ParseServer(serverRaw) : null;
         var accessKey = accessRead.Value?.Value ?? "";
         var secretKey = secretRead.Value?.Value ?? "";
+        var etcdNodes = WorkerEtcdNodeUrls.Join(nodesRead.Value);
         if (string.IsNullOrWhiteSpace(network)
             || client is null || string.IsNullOrEmpty(client.CertPem) || string.IsNullOrEmpty(client.KeyPem)
             || server is null || string.IsNullOrEmpty(server.ClientCaPem)
@@ -375,8 +392,32 @@ public sealed class S3WorkerImplementer : WorkerImplementerBase
             [S3WorkerSpecBuilder.ClientCaPemEnv] = server.ClientCaPem,
             [S3WorkerSpecBuilder.AccessKeyEnv] = accessKey,
             [S3WorkerSpecBuilder.SecretKeyEnv] = secretKey,
+            [S3WorkerSpecBuilder.EtcdNodesEnv] = etcdNodes,
         };
         return (true, network, env);
+    }
+
+    private async Task<Result> EnsureBucketSettingAsync(CancellationToken ct)
+    {
+        if (_installationId?.Invoke() is not { } installationId)
+            return Result.Failed(new ApplicationException(
+                "installationId is required for /settings/s3worker/bucket"));
+
+        var value = "etcd-" + installationId.ToString("x4", System.Globalization.CultureInfo.InvariantCulture);
+        var txn = TxnRequest.Of(
+            [TxnCompare.NotExists(SettingsKeys.S3WorkerBucket)],
+            [new TxnOp.Put(SettingsKeys.S3WorkerBucket, value, null)]);
+        Exception? last = null;
+        foreach (var endpoint in _endpoints)
+        {
+            var written = await _gateway.TxnAsync(endpoint, txn, ct);
+            // Проигранная гонка NotExists означает, что ключ уже прописан другим агентом.
+            if (written.IsSuccess)
+                return Result.Success();
+            last = written.Error;
+        }
+
+        return Result.Failed(new ApplicationException("failed to write /settings/s3worker/bucket", last));
     }
 
     private static string ContainerName(DockerContainer container)

@@ -362,7 +362,8 @@ builder.Services.AddSingleton(sp => new S3WorkerImplementer(
     sp.GetRequiredService<TimeProvider>(),
     sp.GetRequiredService<ILoggerFactory>().CreateLogger<S3WorkerImplementer>(),
     image: S3WorkerSpecBuilder.ResolveImage(BranchImageName.Tag),
-    network: () => sp.GetRequiredService<EtcdNodeOptionsProvider>().Current.Docker.Network));
+    network: () => sp.GetRequiredService<EtcdNodeOptionsProvider>().Current.Docker.Network,
+    installationId: () => sp.GetRequiredService<EtcdNodeOptionsProvider>().Current.InstallationId));
 builder.Services.AddSingleton<IReadOnlyDictionary<string, IWorkerImplementer>>(sp =>
     new Dictionary<string, IWorkerImplementer>(StringComparer.Ordinal)
     {
@@ -399,7 +400,8 @@ builder.Services.AddSingleton(new EtcdProvisioningOptions(
     // для исходящих вызовов (EtcdNodeNeighborClient); из EtcdNodeOptions.Api.Tls.
     new ApiTlsMaterial(
         options.Api.Tls.ServerCertPem, options.Api.Tls.ServerKeyPem,
-        options.Api.Tls.ClientCaPem, options.Api.Tls.ClientCertPem, options.Api.Tls.ClientKeyPem)));
+        options.Api.Tls.ClientCaPem, options.Api.Tls.ClientCertPem, options.Api.Tls.ClientKeyPem),
+    imageTag: options.ImageTag));
 builder.Services.AddSingleton(sp => new EtcdNodeProvisioner(
     sp.GetRequiredService<IEtcdNodeDriver>(), sp.GetRequiredService<IEtcdGateway>(),
     sp.GetRequiredService<EtcdProvisioningOptions>(), sp.GetRequiredService<ILoopProgress>()));

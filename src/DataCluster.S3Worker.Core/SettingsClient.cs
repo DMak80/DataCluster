@@ -23,6 +23,7 @@ public static class SettingsClient
 {
     public const string ClustersPrefix = "/s3/clusters/";
     public const string WorkerPrefix = "/s3worker/";
+    public const string BucketKey = "/settings/s3worker/bucket";
 
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
 
@@ -30,8 +31,15 @@ public static class SettingsClient
     public static bool IsDomainKey(string? key)
         => key is not null && InDomain(key, out var prefix) && key.Length > prefix.Length;
 
-    // Префикс чтения/удаления: ведущий '/', внутри домена, корень допустим.
+    // Префикс чтения: ведущий '/', внутри домена (корень допустим), либо точный
+    // ключ /settings/s3worker/bucket, записанный EtcdNode при создании воркера.
     public static bool IsDomainPrefix(string? prefix)
+        => prefix is not null
+           && (InDomain(prefix, out _)
+               || string.Equals(prefix, BucketKey, StringComparison.Ordinal));
+
+    // Префикс удаления: только домены воркера, /settings/** не затрагивается.
+    public static bool IsDeletePrefix(string? prefix)
         => prefix is not null && InDomain(prefix, out _);
 
     public static async ValueTask<Result<int>> WriteBatchAsync(
@@ -100,7 +108,7 @@ public static class SettingsClient
     public static async ValueTask<Result<int>> DeleteAsync(
         HttpClient http, string baseUrl, IReadOnlyList<string> prefixes, CancellationToken ct)
     {
-        if (prefixes.Count == 0 || prefixes.Any(p => !IsDomainPrefix(p)))
+        if (prefixes.Count == 0 || prefixes.Any(p => !IsDeletePrefix(p)))
             return Result<int>.Failed(new ArgumentException("settings delete has empty or out-of-domain prefixes"));
 
         return await PostAsync(

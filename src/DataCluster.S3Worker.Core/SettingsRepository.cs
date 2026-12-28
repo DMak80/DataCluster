@@ -32,9 +32,15 @@ public sealed class SettingsRepository
         IReadOnlyList<(string Key, string Value)> items, CancellationToken ct)
         => CallAsync(baseUrl => SettingsClient.WriteBatchAsync(_http, baseUrl, items, ct), ct);
 
+    // Скалярные ключи домена (endpoints, nodes/<I>/state, nodes/<I>/placed_on)
+    // пишутся plain-строками без JSON-квотирования; структурные значения —
+    // каноническим JSON (arch/s3-clusters/02-keys.md §1–§2).
     public ValueTask<Result<int>> WriteObjectsAsync(
         IReadOnlyList<(string Key, object? Value)> items, CancellationToken ct)
-        => WriteBatchAsync(items.Select(item => (item.Key, DomainJson.Canonical(item.Value))).ToArray(), ct);
+        => WriteBatchAsync(
+            items.Select(item => (item.Key, item.Value is string plain
+                ? plain
+                : DomainJson.Canonical(item.Value))).ToArray(), ct);
 
     public ValueTask<Result<int>> DeleteAsync(
         IReadOnlyList<string> prefixes, CancellationToken ct)

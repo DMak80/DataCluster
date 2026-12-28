@@ -304,7 +304,9 @@ public sealed class DomainValidationTests
         DomainValidation.TryParseUsage("{not-json").IsSuccess.Should().BeFalse();
         DomainValidation.TryParsePortAlloc("{not-json").IsSuccess.Should().BeFalse();
         DomainValidation.TryParseWorkJournal("{not-json").IsSuccess.Should().BeFalse();
-        DomainValidation.TryParseString("{not-json").IsSuccess.Should().BeFalse();
+        // Скалярные ключи — plain-строки, поэтому "{not-json" валиден как plain;
+        // невалидно только пустое значение.
+        DomainValidation.TryParseString("").IsSuccess.Should().BeFalse();
 
         var existing = Configs(
             ("/s3/clusters/broken/config", "{not-json", 1),

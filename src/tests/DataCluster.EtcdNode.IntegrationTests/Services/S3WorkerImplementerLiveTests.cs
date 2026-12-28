@@ -123,7 +123,8 @@ public sealed class S3WorkerImplementerLiveTests(EtcdNodeServicesEnvironment env
             new WorkerCoordinationStore(env.Gateway),
             () => (30, 90), TimeProvider.System,
             NullLogger<S3WorkerImplementer>.Instance,
-            BranchImageTag.Image("datacluster/s3worker"));
+            BranchImageTag.Image("datacluster/s3worker"),
+            installationId: () => env.InstallationId);
 
     /// <summary>Засев GUID-изоляции: спец-пара и валидный клиентский серт CN s3worker
     /// с EKU clientAuth (TestPki.IssueCertificate EKU не ставит и был бы перевыпущен
@@ -149,6 +150,8 @@ public sealed class S3WorkerImplementerLiveTests(EtcdNodeServicesEnvironment env
         scope.TrackExactKey(CountKey);
         scope.TrackExactKey(SettingsKeys.S3WorkerEtcdBackupAccessKey);
         scope.TrackExactKey(SettingsKeys.S3WorkerEtcdBackupSecretKey);
+        var ownApiKey = EtcdDomainKeys.ApiPrefix + "it-" + guid;
+        scope.TrackExactKey(ownApiKey);
         try
         {
             if (pauseFixtureAgents)
@@ -157,6 +160,8 @@ public sealed class S3WorkerImplementerLiveTests(EtcdNodeServicesEnvironment env
             await PutAsync(SettingsKeys.S3WorkerEtcdBackupAccessKey, accessKey, ct);
             await PutAsync(SettingsKeys.S3WorkerEtcdBackupSecretKey, secretKey, ct);
             await PutAsync(ClientCertKey, seededClientJson, ct);
+            await PutAsync(ownApiKey,
+                $$"""{"url":"https://{{env.NodeName(1)}}:8080","instance":"it-{{guid}}"}""", ct);
         }
         catch
         {
@@ -259,12 +264,12 @@ public sealed class S3WorkerImplementerLiveTests(EtcdNodeServicesEnvironment env
             .ToDictionary(parts => parts[0], parts => parts[1], StringComparer.Ordinal);
         // Базовый образ dotnet/runtime задаёт свои ENV (PATH, DOTNET_RUNNING_IN_CONTAINER,
         // APP_UID): docker inspect возвращает объединение, поэтому фильтруем только
-        // канонические префиксы s3worker перед проверкой ровно пяти ключей.
+        // канонические префиксы s3worker перед проверкой ровно восьми ключей.
         var canonicalEnv = containerEnv
             .Where(p => p.Key.StartsWith("S3WORKER_", StringComparison.Ordinal)
                         || p.Key.StartsWith("S3W_", StringComparison.Ordinal))
             .ToDictionary(p => p.Key, p => p.Value, StringComparer.Ordinal);
-        canonicalEnv.Should().HaveCount(5, "exactly five canonical env keys");
+        canonicalEnv.Should().HaveCount(8, "exactly eight canonical env keys");
         string.Equals(canonicalEnv.GetValueOrDefault(S3WorkerSpecBuilder.ClientCertEnv), certPem, StringComparison.Ordinal)
             .Should().BeTrue("client cert env must match the seeded client cert");
         string.Equals(canonicalEnv.GetValueOrDefault(S3WorkerSpecBuilder.ClientKeyEnv), keyPem, StringComparison.Ordinal)
@@ -275,6 +280,12 @@ public sealed class S3WorkerImplementerLiveTests(EtcdNodeServicesEnvironment env
             .Should().BeTrue("access key env must match the seeded value");
         string.Equals(canonicalEnv.GetValueOrDefault(S3WorkerSpecBuilder.SecretKeyEnv), secretKey, StringComparison.Ordinal)
             .Should().BeTrue("secret key env must match the seeded value");
+        canonicalEnv[S3WorkerSpecBuilder.InstanceEnv].Should().Be(containerName);
+        canonicalEnv[S3WorkerSpecBuilder.AdvertiseUrlEnv].Should().Be($"https://{containerName}:8080");
+        canonicalEnv[S3WorkerSpecBuilder.EtcdNodesEnv].Split(';', StringSplitOptions.RemoveEmptyEntries)
+            .Should().BeEquivalentTo(
+                Enumerable.Range(1, 3).Select(i => $"https://{env.NodeName(i)}:8080"),
+                "all current EtcdNode API URLs must be injected");
         canonicalEnv.Keys.Should().NotContain(
             k => k.StartsWith("S3WORKER_API__TLS__SERVER", StringComparison.Ordinal),
             "server cert must not be injected into env");

@@ -39,10 +39,19 @@ public sealed class LiveEtcdNodeFixture : IAsyncLifetime
 
     private readonly INetwork _network;
     private readonly IContainer _container;
+    private readonly bool _withDockerSocket;
     private bool _failed;
 
-    public LiveEtcdNodeFixture()
+    public LiveEtcdNodeFixture() : this(false)
     {
+    }
+
+    /// <summary>withDockerSocket — только для сценариев с атрибутированным
+    /// контейнером воркера (process K проверяет docker-факт перед выдачей
+    /// серверного серта); стандартные сценарии docker.sock не монтируют.</summary>
+    internal LiveEtcdNodeFixture(bool withDockerSocket)
+    {
+        _withDockerSocket = withDockerSocket;
         RunTag = "dcadm-" + Guid.NewGuid().ToString("N")[..12];
         ContainerName = RunTag + "-node";
         NetworkName = "datacluster-test-" + RunTag;
@@ -76,7 +85,7 @@ public sealed class LiveEtcdNodeFixture : IAsyncLifetime
         Gateway = new EtcdGateway(new HttpClient { Timeout = TimeSpan.FromSeconds(10) }, credentials);
 
         _network = new NetworkBuilder().WithName(NetworkName).Build();
-        _container = new ContainerBuilder(BranchImageTag.Image("datacluster/etcdnode"))
+        var builder = new ContainerBuilder(BranchImageTag.Image("datacluster/etcdnode"))
             .WithName(ContainerName)
             .WithNetwork(_network)
             .WithNetworkAliases(NodeName)
@@ -103,7 +112,7 @@ public sealed class LiveEtcdNodeFixture : IAsyncLifetime
             .WithEnvironment("ETCDNODE_API_TLS_CLIENT_KEY", EtcdNodeClientKeyPem)
             .WithEnvironment("ETCDNODE_DOCKER__MODE", "Plain")
             .WithEnvironment("ETCDNODE_DOCKER__HOSTS__0__NAME", "local")
-            .WithEnvironment("ETCDNODE_DOCKER__HOSTS__0__ENDPOINT", "unix:///run/etcdnode-no-docker.sock")
+            .WithEnvironment("ETCDNODE_DOCKER__HOSTS__0__ENDPOINT", DockerSocketEndpoint)
             .WithEnvironment("ETCDNODE_DOCKER__NETWORK", NetworkName)
             .WithEnvironment("ETCDNODE_DOCKER__IMAGES__ETCD_NODE", BranchImageTag.Image("datacluster/etcdnode"))
             .WithEnvironment("ETCDNODE_THRESHOLDS__NODE_BOOT_SEC", "60")
@@ -120,9 +129,15 @@ public sealed class LiveEtcdNodeFixture : IAsyncLifetime
             .WithEnvironment("ETCDNODE_SNAPSHOTS__TIMEOUT_SEC", "10")
             .WithEnvironment("ETCDNODE_SNAPSHOTS__RETENTION_FILES", "3")
             .WithEnvironment("ETCDNODE_SNAPSHOTS__RETENTION_OBJECTS", "3")
-            .WithEnvironment("ETCDNODE_SNAPSHOTS__MAINTENANCE_INTERVAL_MIN", "60")
-            .Build();
+            .WithEnvironment("ETCDNODE_SNAPSHOTS__MAINTENANCE_INTERVAL_MIN", "60");
+        if (withDockerSocket)
+            builder = builder.WithBindMount("/var/run/docker.sock", "/var/run/docker.sock");
+        _container = builder.Build();
     }
+
+    public string DockerSocketEndpoint => _withDockerSocket
+        ? "unix:///var/run/docker.sock"
+        : "unix:///run/etcdnode-no-docker.sock";
 
     public string RunTag { get; }
     public string ContainerName { get; }
@@ -315,7 +330,7 @@ public sealed class LiveEtcdNodeFixture : IAsyncLifetime
 
         await put("/settings/mode", "docker");
         await put("/settings/docker/hosts/0/name", "local");
-        await put("/settings/docker/hosts/0/endpoint", "unix:///run/etcdnode-no-docker.sock");
+        await put("/settings/docker/hosts/0/endpoint", DockerSocketEndpoint);
         await put("/settings/docker/network", NetworkName);
         await put("/settings/docker/image", BranchImageTag.Image("datacluster/etcdnode"));
         await put("/settings/etcdnode/installationId", InstallationId);
@@ -443,7 +458,7 @@ public sealed class LiveEtcdNodeFixture : IAsyncLifetime
         await File.WriteAllTextAsync(Path.Combine(ArtifactsDir, "environment.txt"),
             $"runTag={RunTag}\ncontainer={ContainerName}\nnetwork={NetworkName}\n"
             + $"node={NodeName}\netcdPort={EtcdPort}\napiPort={ApiPort}\n"
-            + "dockerSockMounted=false\n"
+                + $"dockerSockMounted={_withDockerSocket.ToString().ToLowerInvariant()}\n"
             + "envNames=ETCD_ARGS,ETCDNODE_ROLE,ETCDNODE_NODE_NAME,ETCDNODE_API_ADVERTISE_URL,"
             + "ETCDNODE_API_TLS_CERT,ETCDNODE_API_TLS_KEY,ETCDNODE_API_TLS_CLIENT_CA,"
             + "ETCDNODE_API_TLS_CLIENT_CERT,ETCDNODE_API_TLS_CLIENT_KEY,"

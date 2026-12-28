@@ -94,6 +94,14 @@ public sealed class FakeEtcdNodeMtlsServer : IAsyncDisposable
         get { lock (_state.Sync) return _state.Revision; }
     }
 
+    /// <summary>Засев ключа, записанного EtcdNode до старта воркера (имя бакета).</summary>
+    public void SeedSetting(string key, string value)
+    {
+        lock (_state.Sync)
+            _state.Settings[key] = (
+                Convert.ToBase64String(Encoding.UTF8.GetBytes(value)), ++_state.Revision, 1);
+    }
+
     /// <summary>Аварийное внедрение: отклонять все записи настроек кодом 503.</summary>
     public void SetRejectAllWrites(bool value)
     {
@@ -358,7 +366,7 @@ public sealed class FakeEtcdNodeMtlsServer : IAsyncDisposable
                 {
                     return Results.StatusCode(StatusCodes.Status400BadRequest);
                 }
-                if (prefixes.Length == 0 || prefixes.Any(p => !IsDomainPrefix(p)))
+                if (prefixes.Length == 0 || prefixes.Any(p => !InDomain(p, out _)))
                     return Results.StatusCode(StatusCodes.Status400BadRequest);
                 lock (state.Sync)
                 {
@@ -442,7 +450,9 @@ public sealed class FakeEtcdNodeMtlsServer : IAsyncDisposable
         => key is not null && InDomain(key, out var prefix) && key.Length > prefix.Length;
 
     private static bool IsDomainPrefix(string? prefix)
-        => prefix is not null && InDomain(prefix, out _);
+        => prefix is not null
+           && (InDomain(prefix, out _)
+               || string.Equals(prefix, "/settings/s3worker/bucket", StringComparison.Ordinal));
 
     // Строгий base64 без пробелов (по образцу S3WorkerSettingsKeys.IsValidBase64).
     private static bool IsValidBase64(string? value)

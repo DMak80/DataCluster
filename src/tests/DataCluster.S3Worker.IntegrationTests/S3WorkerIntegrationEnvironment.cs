@@ -85,6 +85,7 @@ public sealed class S3WorkerIntegrationEnvironment : IAsyncDisposable
         Fake = await FakeEtcdNodeMtlsServer.StartAsync(
             fakeServerCertPem, fakeServerKeyPem, CaPem,
             ContainerName, workerServerCertPem, workerServerKeyPem, CaPem);
+        Fake.SeedSetting("/settings/s3worker/bucket", BucketName);
 
         _networkId = (await DockerAsync(false,
             "network", "create", "--label", $"{LabelKey}={RunTag}", NetworkName)).Trim();
@@ -104,7 +105,6 @@ public sealed class S3WorkerIntegrationEnvironment : IAsyncDisposable
             ("S3WORKER_DOCKER__IMAGES__OWNS3", OwnS3BaseImage),
             ("S3WORKER_DOCKER__TESTLABELKEY", LabelKey),
             ("S3WORKER_DOCKER__TESTLABELVALUE", RunTag),
-            ("S3Worker__Bucket", BucketName),
             ("S3WORKER_OWNS3__REPLICATIONRECONCILEINTERVALSEC", "0"),
             // Тестовый env: budgets кода не меняются, интервал зонда ускорен
             // только для этого интеграционного контура (plan.md §4 Task 9).

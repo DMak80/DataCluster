@@ -70,6 +70,7 @@ P2.5 ждать health всех инстансов (бюджет NodeBootSec, т
    не готово — journal waiting-nodes, InProgress, следующий тик)
 P3 bucket'ы на каждом инстансе — идемпотентно (exists → пропуск;
    CreateBucket root-кредом из secrets-ключа): пер-инстал S3Worker:Bucket
+   (имя из /settings/s3worker/bucket, прочитанного воркером через канал 3)
    на каждом инстансе и для etcd-backup кластера дополнительно
    фиксированный etcd-слепковый etcd-backups
    ([жизненный цикл кластера](../02-cluster-lifecycle.md) §5);

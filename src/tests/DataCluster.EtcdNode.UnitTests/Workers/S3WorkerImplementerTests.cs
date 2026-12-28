@@ -27,19 +27,28 @@ public class S3WorkerImplementerTests
     private const string ClientCaPem = "CLIENT-CA-PEM";
     private const string OldName = "s3worker-0000000000000001";
     private const string SecondName = "s3worker-0000000000000002";
+    private const ushort InstallationId = 0xea29;
+    private const string EtcdNodes = "https://etcd-node-ea29-0000000000000001:8080;https://etcd-node-ea29-0000000000000002:8080";
 
-    private static Dictionary<string, string> CanonicalEnv() => new(StringComparer.Ordinal)
+    private static Dictionary<string, string> CanonicalEnv(string instance = OldName) => new(StringComparer.Ordinal)
     {
         [S3WorkerSpecBuilder.ClientCertEnv] = ClientCertPem,
         [S3WorkerSpecBuilder.ClientKeyEnv] = ClientKeyPem,
         [S3WorkerSpecBuilder.ClientCaPemEnv] = ClientCaPem,
         [S3WorkerSpecBuilder.AccessKeyEnv] = AccessKey,
         [S3WorkerSpecBuilder.SecretKeyEnv] = SecretKey,
+        [S3WorkerSpecBuilder.EtcdNodesEnv] = EtcdNodes,
+        [S3WorkerSpecBuilder.InstanceEnv] = instance,
+        [S3WorkerSpecBuilder.AdvertiseUrlEnv] = $"https://{instance}:8080",
     };
 
     private static void SeedSpecMaterial(FakeEtcdGateway gateway)
     {
         gateway.Store[SettingsKeys.DockerNetwork] = Network;
+        gateway.Store[EtcdDomainKeys.ApiPrefix + "etcd-node-ea29-0000000000000002"] =
+            """{"url":"https://etcd-node-ea29-0000000000000002:8080","instance":"etcd-node-ea29-0000000000000002"}""";
+        gateway.Store[EtcdDomainKeys.ApiPrefix + "etcd-node-ea29-0000000000000001"] =
+            """{"url":"https://etcd-node-ea29-0000000000000001:8080","instance":"etcd-node-ea29-0000000000000001"}""";
         gateway.Store[EtcdDomainKeys.S3WorkerClientCertKey] =
             ApiTlsJson.SerializeClient(new ApiTlsClientMaterial(ClientCertPem, ClientKeyPem, 42, "etcdnode"));
         gateway.Store[EtcdDomainKeys.CertKey] =
@@ -65,7 +74,7 @@ public class S3WorkerImplementerTests
             "id-" + name,
             name,
             [name],
-            (env ?? CanonicalEnv()).Select(p => p.Key + "=" + p.Value).ToArray(),
+            (env ?? CanonicalEnv(name)).Select(p => p.Key + "=" + p.Value).ToArray(),
             [],
             Running: true,
             Networks: [Network],
@@ -85,7 +94,8 @@ public class S3WorkerImplementerTests
             new FakeTimeProvider(DateTimeOffset.FromUnixTimeSeconds(1000)),
             logger ?? new CapturingLogger<S3WorkerImplementer>(),
             Image,
-            network: network);
+            network: network,
+            installationId: () => InstallationId);
 
     [Fact]
     public void Type_IsS3Worker()
@@ -259,7 +269,7 @@ public class S3WorkerImplementerTests
         var created = docker.CreateCalls[0];
         created.Name.Should().MatchRegex("^s3worker-[0-9a-f]{16}$");
         created.Name.Should().NotBe(OldName);
-        created.Spec.Env.Should().BeEquivalentTo(CanonicalEnv());
+        created.Spec.Env.Should().BeEquivalentTo(CanonicalEnv(created.Name));
         docker.StartCalls.Should().Equal(created.Name);
         budget.IsConsumed("s3worker").Should().BeTrue();
 
@@ -366,13 +376,48 @@ public class S3WorkerImplementerTests
         spec.Hostname.Should().Be(name);
         spec.NetworkAliases.Should().Equal(name);
         spec.Network.Should().Be(Network);
-        spec.Env.Should().BeEquivalentTo(CanonicalEnv());
+        spec.Env.Should().BeEquivalentTo(CanonicalEnv(name));
         spec.Env.Keys.Should().NotContain(k => k.Contains("SERVER", StringComparison.Ordinal));
         spec.Labels.Should().HaveCount(3);
         WorkerAttribution.IsAttributed(spec.Labels, "s3worker", name).Should().BeTrue();
         spec.Binds.Should().Equal(S3WorkerSpecBuilder.DockerSocketBind);
         spec.RestartPolicy.Should().Be("no");
         docker.StartCalls.Should().Equal(name);
+    }
+
+    [Fact]
+    public async Task StartOneAsync_WritesBucketSettingPutIfAbsent_WithInstallationId()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var gateway = new FakeEtcdGateway(new Dictionary<string, string>());
+        SeedSpecMaterial(gateway);
+        var docker = new FakeS3WorkerDockerEngine();
+        docker.Images[Image] = ImageId;
+        var impl = NewImplementer(gateway, docker, new WorkerReconcileBudget());
+
+        (await impl.StartOneAsync(ct)).IsSuccess.Should().BeTrue();
+        gateway.Store[SettingsKeys.S3WorkerBucket].Should().Be("etcd-ea29");
+
+        // Повторное создание не перезаписывает уже прописанное имя бакета.
+        gateway.Store[SettingsKeys.S3WorkerBucket] = "custom-bucket";
+        (await NewImplementer(gateway, docker, new WorkerReconcileBudget()).StartOneAsync(ct))
+            .IsSuccess.Should().BeTrue();
+        gateway.Store[SettingsKeys.S3WorkerBucket].Should().Be("custom-bucket");
+    }
+
+    [Fact]
+    public async Task StartOneAsync_WithoutEtcdNodeApiUrls_FailsWithoutCreate()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var gateway = new FakeEtcdGateway(new Dictionary<string, string>());
+        SeedSpecMaterial(gateway);
+        gateway.Store.Remove(EtcdDomainKeys.ApiPrefix + "etcd-node-ea29-0000000000000001");
+        gateway.Store.Remove(EtcdDomainKeys.ApiPrefix + "etcd-node-ea29-0000000000000002");
+        var docker = new FakeS3WorkerDockerEngine();
+        var impl = NewImplementer(gateway, docker, new WorkerReconcileBudget());
+
+        (await impl.StartOneAsync(ct)).IsSuccess.Should().BeFalse();
+        docker.CreateCalls.Should().BeEmpty();
     }
 
     [Fact]

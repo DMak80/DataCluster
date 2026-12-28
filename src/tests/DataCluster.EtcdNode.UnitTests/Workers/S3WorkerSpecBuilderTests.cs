@@ -15,6 +15,7 @@ public class S3WorkerSpecBuilderTests
     private const string ClientCertPem = "CLIENT-CERT-PEM";
     private const string ClientKeyPem = "CLIENT-KEY-PEM";
     private const string ClientCaPem = "CLIENT-CA-PEM";
+    private const string EtcdNodes = "https://etcd-node-ea29-0000000000000001:8080;https://etcd-node-ea29-0000000000000002:8080";
 
     private static S3WorkerContainerSpec Build(
         string imageTag = Tag,
@@ -24,10 +25,11 @@ public class S3WorkerSpecBuilderTests
         string clientCertPem = ClientCertPem,
         string clientKeyPem = ClientKeyPem,
         string clientCaPem = ClientCaPem,
+        string etcdNodes = EtcdNodes,
         Func<string, bool>? nameExists = null)
         => S3WorkerSpecBuilder.Build(
             imageTag, network, accessKey, secretKey,
-            clientCertPem, clientKeyPem, clientCaPem, nameExists);
+            clientCertPem, clientKeyPem, clientCaPem, etcdNodes, nameExists);
 
     [Fact]
     public void Build_GeneratesSixteenLowerHexName_AndHostnameEqualsName()
@@ -107,11 +109,11 @@ public class S3WorkerSpecBuilderTests
     }
 
     [Fact]
-    public void Build_EnvContainsExactlyFiveCanonicalKeysWithExactValues()
+    public void Build_EnvContainsExactlyEightCanonicalKeysWithExactValues()
     {
         var spec = Build();
 
-        spec.Env.Should().HaveCount(5);
+        spec.Env.Should().HaveCount(8);
         spec.Env.Should().BeEquivalentTo(new Dictionary<string, string>(StringComparer.Ordinal)
         {
             ["S3WORKER_API__TLS__CLIENT_CERT"] = ClientCertPem,
@@ -119,10 +121,25 @@ public class S3WorkerSpecBuilderTests
             ["S3WORKER_API__TLS__CLIENT_CA_PEM"] = ClientCaPem,
             ["S3W_ETCD_BACKUP_ACCESSKEY"] = AccessKey,
             ["S3W_ETCD_BACKUP_SECRETKEY"] = SecretKey,
+            ["S3WORKER_API__ETCD_NODES"] = EtcdNodes,
+            ["S3WORKER_API__INSTANCE"] = spec.Name,
+            ["S3WORKER_API__ADVERTISE_URL"] = $"https://{spec.Name}:8080",
         });
         SettingsKeys.S3WorkerEtcdBackupAccessKey.Should().Be("/settings/s3worker/etcd-backup/accesskey");
         SettingsKeys.S3WorkerEtcdBackupSecretKey.Should().Be("/settings/s3worker/etcd-backup/secretkey");
         EtcdDomainKeys.S3WorkerClientCertKey.Should().Be("/workers/api_tls/clients/s3worker");
+    }
+
+    [Fact]
+    public void Build_RequiresCurrentEtcdNodeUrls_WithoutSeedFallback()
+    {
+        foreach (var invalid in new[] { "", " ", "http://etcd-seed:8080", "https://etcd-seed:8080;bad" })
+        {
+            var act = () => Build(etcdNodes: invalid);
+            act.Should().Throw<InvalidOperationException>()
+                .WithMessage("current EtcdNode API URLs are required")
+                .Where(e => !e.Message.Contains(AccessKey) && !e.Message.Contains(ClientKeyPem));
+        }
     }
 
     [Fact]

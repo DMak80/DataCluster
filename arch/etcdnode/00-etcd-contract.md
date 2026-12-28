@@ -42,6 +42,7 @@
 | `/workers/api_tls/servers/etcdnode/<name>` | JSON `{"cert_pem":"<PEM>","key_pem":"<PEM>","updated_unix":<int>,"updated_by":"etcdnode"}`; `<name>` — имя managed-узла ([04-placement.md](04-placement.md) §2.1) | только лидер EtcdNode под `/etcd/leader` (процесс [L](processes/l-etcdnode-server-cert.md); публичная инициация K для `type=etcdnode` запрещена — [07-api.md](07-api.md) §2) | сам агент этого узла (полный материал, только из локального etcd; [01-agent.md](01-agent.md) §4); API-обработчик `admin-panel` — только метаданные и redacted-значение в `POST /api/admin-panel/keys` (redaction — [09-api-sections.md](09-api-sections.md) §5); `GET /api/workers` — метаданные целевого серта без закрытого ключа | серверный серт managed-узла `etcdnode`, частный случай общего пути `/workers/api_tls/servers/<type>/<instance>` для `type=etcdnode` с отдельным писателем и параметрами выпуска, дочерний от главного CA; параметры выпуска — ниже в §1, состояния и переходы — [processes/l-etcdnode-server-cert.md](processes/l-etcdnode-server-cert.md) |
 | `/settings/s3worker/etcd-backup/accesskey` | строка-секрет | seed на bootstrap (txn «ключа нет», перезаписи нет, оператор не управляет) | только лидер EtcdNode (имплементер `s3worker` инжектирует `S3W_ETCD_BACKUP_ACCESSKEY`) | спец-пара для ключа `backups` etcd-backup кластера, панели не отдаётся (redaction — [09-api-sections.md](09-api-sections.md) §5) |
 | `/settings/s3worker/etcd-backup/secretkey` | строка-секрет | seed на bootstrap (txn «ключа нет», перезаписи нет, оператор не управляет) | только лидер EtcdNode (имплементер `s3worker` инжектирует `S3W_ETCD_BACKUP_SECRETKEY`) | спец-пара для ключа `backups` etcd-backup кластера, панели не отдаётся (redaction — [09-api-sections.md](09-api-sections.md) §5) |
+| `/settings/s3worker/bucket` | строка `etcd-<installationId>` (4 строчных hex) | лидер EtcdNode при создании S3Worker (txn «ключа нет», без перезаписи; [11-workers.md](11-workers.md) §5) | S3Worker через канал 3 `POST /api/s3worker/settings/read` ([07-api.md](07-api.md) §2) | источник имени per-install бакета `S3Worker:Bucket`, который воркер идемпотентно создаёт для приёма бэкапов от EtcdNode; в канал 3 доступен только этот точный ключ `/settings/**` |
 
 Единственный клиент etcd — агенты EtcdNode; панель и прочие клиенты
 ходят только через API ([09-api-sections.md](09-api-sections.md),
@@ -219,6 +220,9 @@ bootstrap — `etcdnode-seed`; лидер при перевыпуске серв
   ключи — обычные, без lease.
 - **Спец-пара etcd-backup** — seed пишет только отсутствующие
   `/settings/s3worker/etcd-backup/**` (txn «ключа нет», без перезаписи).
+- **Имя бакета S3Worker** — лидер EtcdNode пишет только отсутствующий
+  `/settings/s3worker/bucket` = `etcd-<installationId>` при создании S3Worker
+  (txn «ключа нет», без перезаписи; [11-workers.md](11-workers.md) §5).
 
 ## 3. Статус DR-выгрузки
 

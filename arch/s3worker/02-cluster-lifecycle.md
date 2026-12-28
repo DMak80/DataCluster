@@ -119,6 +119,9 @@ per-cluster секретов и репликационного PKI, создан
 ## 5. Bucket'ы инстансов
 
 На каждом инстансе воркер поддерживает bucket per-install `S3Worker:Bucket`
+— имя берётся из `/settings/s3worker/bucket` (`etcd-<installationId>`,
+записанного EtcdNode при создании воркера и прочитанного через канал 3;
+файл `arch/etcdnode/11-workers.md` §5 упоминается именем без ссылки),
 и — у etcd-backup кластера — фиксированный etcd-слепковый bucket
 `etcd-backups` (имя-константа, одинаковое на всех установках; потребитель —
 агент EtcdNode `EtcdBackupTargetResolver`, файл

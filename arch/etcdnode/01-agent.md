@@ -133,6 +133,10 @@ Env контейнера — минимальный старт и фоллбек
 
 - **managed-узел** — env РОВНО из переменных: `ETCD_ARGS` (флаги etcd,
   [04-placement.md](04-placement.md) §2), `ETCDNODE_ROLE=managed`,
+  `DC_IMAGE_TAG` (тег локальных образов ветки, который seed/лидер передаёт
+  managed-узлу; [processes/m-branch-image-tag.md](processes/m-branch-image-tag.md) §1;
+  агент managed-узла использует его для образа `datacluster/s3worker` —
+  [11-workers.md](11-workers.md) §5, и образов сервисов),
   `ETCDNODE_API_TLS_CERT`, `ETCDNODE_API_TLS_KEY`, `ETCDNODE_API_TLS_CLIENT_CA`,
   `ETCDNODE_API_TLS_CLIENT_CERT`, `ETCDNODE_API_TLS_CLIENT_KEY`:
   `ETCDNODE_API_TLS_{CERT,KEY}` — временный серт
@@ -173,6 +177,8 @@ Env-фоллбек действует при ОТСУТСТВИИ ключа в 
 ETCD_ARGS=<флаги etcd: --name, --data-dir, peer/client URLs, ...>
 ETCDNODE_ROLE=managed|seed|external
                                     # роль узла; значения — processes/enums.md
+DC_IMAGE_TAG=<тег локальных образов ветки; дефолт dev при отсутствии env>
+                                    # передаётся compose/seed/лидером
 ```
 
 Полный env seed/external-контейнеров (панель/поставка) — те же секции

@@ -40,6 +40,7 @@ public sealed class EtcdChannel3ClientTests
             ["S3WORKER_API__TLS__CLIENT_CERT"] = certPem,
             ["S3WORKER_API__TLS__CLIENT_KEY"] = keyPem,
             ["S3WORKER_API__TLS__CLIENT_CA_PEM"] = caPem,
+            ["S3WORKER_API__ETCD_NODES"] = "https://etcd-node-1:8080;https://etcd-node-2:8080",
         };
 
     [Fact]

@@ -30,7 +30,11 @@
   канонический дефолт `:dev`. Compose подставляет
   `${DC_IMAGE_TAG:-dev}` и передаёт `DC_IMAGE_TAG` в контейнеры панели и
   seed-узла: панель старта передаёт тег seed-узлу через
-  `ETCDNODE_DOCKER__IMAGES__ETCD_NODE`, seed/агент — managed-узлам,
+  `ETCDNODE_DOCKER__IMAGES__ETCD_NODE` и env `DC_IMAGE_TAG`, seed/лидер
+  инжектирует `DC_IMAGE_TAG` в env managed-узлов EtcdNode ([01-agent.md](../01-agent.md)
+  §3, [04-placement.md](../04-placement.md) §2), а агент managed-узла читает
+  этот env и поднимает `datacluster/s3worker` с тем же тегом
+  ([11-workers.md](../11-workers.md) §5). Один и тот же тег переходит в
   `/settings/docker/image` и `/settings/services/adminpanel/image`. При
   приёмке панели `DC_IMAGE_TAG` обязан совпадать с тегом git-ветки
   (`DataCluster.E2ePrepare` всегда выводит тег из ветки, а не из env).

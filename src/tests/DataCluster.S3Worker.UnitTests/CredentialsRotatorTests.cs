@@ -34,7 +34,7 @@ public sealed class CredentialsRotatorTests
                 "OldPanelSecret00000000000000000000", "read-only"),
         ]);
 
-    private static string JsonString(string value) => $"\"{value}\"";
+    private static string PlainScalar(string value) => value;
 
     private static string RotationRequestJson()
         => $$"""{"requested_unix":{{Now.ToUnixTimeSeconds()}},"requested_by":"panel"}""";
@@ -95,8 +95,8 @@ public sealed class CredentialsRotatorTests
             rig.Store.Values[$"/s3/clusters/demo/nodes/{instance}/placement"] = """{"docker_host":"local"}""";
             rig.Store.Values[$"/s3/clusters/demo/nodes/{instance}/resources"] =
                 """{"cpu":"2","mem":"4Gi","disk":"20Gi"}""";
-            rig.Store.Values[NodeStateKey(instance)] = JsonString("RUNNING");
-            rig.Store.Values[$"/s3/clusters/demo/nodes/{instance}/placed_on"] = JsonString("local");
+            rig.Store.Values[NodeStateKey(instance)] = PlainScalar("RUNNING");
+            rig.Store.Values[$"/s3/clusters/demo/nodes/{instance}/placed_on"] = PlainScalar("local");
             alloc[instance] = new { dns, s3 = DockerNodeGateway.S3Port };
             (await rig.Pki.EnsureNodePkiAsync(Cluster, instance, ca, CancellationToken.None)).Throw();
             rig.Engine.Volumes.Add(DockerNodeGateway.VolumeName(Cluster, instance));
@@ -367,7 +367,7 @@ public sealed class CredentialsRotatorTests
         var healthy = await CreateRigAsync(nodes: 2, secrets: rotated, journalPhase: "reissued");
         healthy.Engine.EnvByContainer["s3w-demo-e1"] = CredentialEnv(rotated);
         healthy.Engine.EnvByContainer["s3w-demo-e2"] = CredentialEnv(rotated);
-        healthy.Store.Values[NodeStateKey("e2")] = JsonString("PROVISIONING");
+        healthy.Store.Values[NodeStateKey("e2")] = PlainScalar("PROVISIONING");
         healthy.Health.Status = HttpStatusCode.ServiceUnavailable;
         var waiting = await healthy.Rotator.RunAsync(Cluster, CancellationToken.None);
         waiting.IsSuccess.Should().BeTrue(waiting.Error?.Message);
@@ -380,7 +380,7 @@ public sealed class CredentialsRotatorTests
         healthy.Health.Status = HttpStatusCode.OK;
         var resumed = await healthy.Rotator.RunAsync(Cluster, CancellationToken.None);
         resumed.IsSuccess.Should().BeTrue(resumed.Error?.Message);
-        healthy.Store.Values[NodeStateKey("e2")].Should().Be(JsonString("RUNNING"));
+        healthy.Store.Values[NodeStateKey("e2")].Should().Be(PlainScalar("RUNNING"));
         healthy.Engine.CreateContainerCalls.Should().Be(0);
     }
 
@@ -393,7 +393,7 @@ public sealed class CredentialsRotatorTests
         string? stateBeforeDocker = null;
         rig.Store.OnWrite = (key, value) =>
         {
-            if (key == NodeStateKey("e1") && string.Equals(value, JsonString("PROVISIONING"), StringComparison.Ordinal))
+            if (key == NodeStateKey("e1") && string.Equals(value, PlainScalar("PROVISIONING"), StringComparison.Ordinal))
                 stateBeforeDocker = value;
         };
         rig.Store.OnDelete = prefixes =>
@@ -410,7 +410,7 @@ public sealed class CredentialsRotatorTests
         rig.Engine.RemoveVolumeCalls.Should().Be(0, "volume данных сохраняется");
         rig.Engine.Volumes.Should().Equal(volumesBefore);
         rig.Store.Values[NodePkiKey("e1")].Should().Be(pkiBefore, "PKI переиспользуется из etcd");
-        stateBeforeDocker.Should().Be(JsonString("PROVISIONING"),
+        stateBeforeDocker.Should().Be(PlainScalar("PROVISIONING"),
             "state=PROVISIONING пишется до docker-мутации");
         rig.Engine.LastSpec!.VolumeName.Should().Be("s3w-demo-e1-data");
         rig.Engine.LastSpec.VolumeDest.Should().Be("/data");

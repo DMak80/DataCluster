@@ -187,8 +187,12 @@ public static partial class DomainValidation
     public static Result<WorkJournalRecord> TryParseWorkJournal(string value)
         => DomainJson.TryParse<WorkJournalRecord>(value);
 
+    // Чтение скалярных ключей домена: plain-строка без JSON-квотирования
+    // (arch/s3-clusters/02-keys.md §1–§2); пустое значение невалидно.
     public static Result<string> TryParseString(string value)
-        => DomainJson.TryParse<string>(value);
+        => string.IsNullOrWhiteSpace(value)
+            ? Result<string>.Failed(new ApplicationException("scalar string is empty"))
+            : Result<string>.Success(value);
 
     // Толерантные парсеры этапа 11: граф репликации, denylist (массив имён),
     // статусы наблюдения и метки заявок (arch/s3-clusters/02-keys.md §1–§2,

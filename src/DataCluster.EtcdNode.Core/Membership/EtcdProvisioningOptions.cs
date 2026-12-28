@@ -1,8 +1,12 @@
+using DataCluster.Shared.Core.Docker;
+
 namespace DataCluster.EtcdNode.Core.Membership;
 
 /// <summary>Провижининг-параметры состава (arch/etcdnode/04-placement.md §2) для процессов
 /// DataCluster.EtcdNode.Core.Provisioning. AgentEnv — минимальный шаблон env
-/// managed-узла (ETCD_ARGS добавляет EtcdNodeSpecBuilder; arch/etcdnode/01-agent.md §3).
+/// managed-узла (ETCD_ARGS добавляет EtcdNodeSpecBuilder; arch/etcdnode/01-agent.md §3);
+/// ImageTag — тег локальных образов ветки для env DC_IMAGE_TAG managed-узла
+/// (arch/etcdnode/processes/m-branch-image-tag.md §1).
 /// Параметры мутабельны: live-обновление настроек (/settings/**) применяется
 /// при следующей операции транспортировки (апплайер снапшота обновляет
 /// значения; arch/etcdnode/01-agent.md §3).</summary>
@@ -10,11 +14,13 @@ public sealed class EtcdProvisioningOptions(
     string mode, string network, string image, string plainHost,
     int nodeBootSec, int nodeDeadSec, int healthIntervalSec,
     IReadOnlyDictionary<string, string> agentEnv,
-    ApiTlsMaterial? apiTlsMaterial = null)
+    ApiTlsMaterial? apiTlsMaterial = null,
+    string imageTag = BranchImageName.DefaultTag)
 {
     public string Mode { get; set; } = mode;
     public string Network { get; set; } = network;
     public string Image { get; set; } = image;
+    public string ImageTag { get; set; } = imageTag;
     public string PlainHost { get; set; } = plainHost;
     public int NodeBootSec { get; set; } = nodeBootSec;
     public int NodeDeadSec { get; set; } = nodeDeadSec;

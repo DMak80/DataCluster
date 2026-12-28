@@ -19,6 +19,7 @@ public sealed class S3WorkerEnvTests
         ["S3WORKER_API__TLS__CLIENT_CA_PEM"] = Ca.CaPem,
         ["S3W_ETCD_BACKUP_ACCESSKEY"] = "access-key",
         ["S3W_ETCD_BACKUP_SECRETKEY"] = "secret-key",
+        ["S3WORKER_API__ETCD_NODES"] = "https://etcd-node-ea29-0000000000000001:8080;https://etcd-node-ea29-0000000000000002:8080",
     };
 
     private static Func<string, string?> Lookup(Dictionary<string, string?> env)
@@ -95,7 +96,9 @@ public sealed class S3WorkerEnvTests
         result.Value.ClientCertPem.Should().Be(Client.CertPem);
         result.Value.ClientKeyPem.Should().Be(Client.KeyPem);
         result.Value.ClientCaPem.Should().Be(Ca.CaPem);
-        result.Value.EtcdNodes.Should().Equal(["https://etcd-seed:8080"]);
+        result.Value.EtcdNodes.Should().Equal([
+            "https://etcd-node-ea29-0000000000000001:8080",
+            "https://etcd-node-ea29-0000000000000002:8080"]);
         result.Value.Instance.Should().NotBeNullOrWhiteSpace();
         result.Value.AdvertiseUrl.Should().Be($"https://{result.Value.Instance}:8080");
     }
@@ -104,8 +107,22 @@ public sealed class S3WorkerEnvTests
     public void InvalidEtcdNodes_FailsFast()
     {
         var env = ValidEnv();
-        env["S3WORKER_API__ETCD_NODES"] = "http://etcd-seed:8080";
+        foreach (var invalid in new[] { "", " ", "http://etcd-node-1:8080", "https://etcd-node-1:8080;bad" })
+        {
+            env["S3WORKER_API__ETCD_NODES"] = invalid;
+            var result = S3WorkerEnv.Load(Lookup(env));
+            result.IsSuccess.Should().BeFalse();
+            result.Error!.Message.Should().Contain("S3WORKER_API__ETCD_NODES");
+        }
+    }
+
+    [Fact]
+    public void MissingEtcdNodes_FailsFast_WithoutSeedFallback()
+    {
+        var env = ValidEnv();
+        env.Remove("S3WORKER_API__ETCD_NODES");
         var result = S3WorkerEnv.Load(Lookup(env));
+
         result.IsSuccess.Should().BeFalse();
         result.Error!.Message.Should().Contain("S3WORKER_API__ETCD_NODES");
     }

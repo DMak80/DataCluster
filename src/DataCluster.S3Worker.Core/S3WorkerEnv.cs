@@ -40,7 +40,6 @@ public static class S3WorkerEnv
     public const string EtcdNodesEnv = "S3WORKER_API__ETCD_NODES";
     public const string InstanceEnv = "S3WORKER_API__INSTANCE";
     public const string AdvertiseUrlEnv = "S3WORKER_API__ADVERTISE_URL";
-    public const string DefaultEtcdNode = "https://etcd-seed:8080";
 
     public static Result<S3WorkerOptions> Load(Func<string, string?> getenv)
     {
@@ -64,9 +63,8 @@ public static class S3WorkerEnv
         }
 
         var nodesRaw = Trimmed(getenv(EtcdNodesEnv));
-        string[] nodes = nodesRaw is null
-            ? [DefaultEtcdNode]
-            : nodesRaw.Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        string[] nodes = nodesRaw?.Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+                         ?? [];
         if (nodes.Length == 0 || nodes.Any(n => !IsHttpsUrl(n)))
         {
             return Result<S3WorkerOptions>.Failed(new ApplicationException(

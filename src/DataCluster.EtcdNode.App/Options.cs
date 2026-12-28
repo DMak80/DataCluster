@@ -34,6 +34,10 @@ public sealed class EtcdNodeOptions
     public SnapshotOptions Snapshots { get; set; } = new();
     public WorkerLivenessOptions Workers { get; set; } = new();
     public DockerOptions Docker { get; set; } = new();
+    /// <summary>Тег локальных образов ветки из env DC_IMAGE_TAG (дефолт dev):
+    /// передаётся managed-узлам EtcdNode и читается их агентом для образов
+    /// воркеров (arch/etcdnode/processes/m-branch-image-tag.md §1).</summary>
+    public string ImageTag { get; set; } = BranchImageName.DefaultTag;
     public ServiceCatalog Services { get; set; } = ServiceCatalogParser.Parse(SettingsDocument.Empty);
     public ApiOptions Api { get; set; } = new();
     public AdminPanelOptions AdminPanel { get; set; } = new();
@@ -134,7 +138,7 @@ public static class EtcdNodeEnv
     }
 
     // Разбор env БЕЗ валидации: env агента managed-узла — только
-    // ETCDNODE_ROLE; ETCD_ARGS — флаги etcd-процесса (добавляет
+    // ETCDNODE_ROLE и DC_IMAGE_TAG; ETCD_ARGS — флаги etcd-процесса (добавляет
     // EtcdNodeSpecBuilder); топология и конфигурация агента — /settings/**
     // и валидируются после merge.
     private static EtcdNodeOptions LoadRaw(Func<string, string?>? getenv = null, string? s3CaPemPath = null)
@@ -158,6 +162,7 @@ public static class EtcdNodeEnv
             NodeName = nodeName,
             S3CaPemPath = s3CaPemPath,
             S3CaPem = getenv("ETCDNODE_S3_CA_PEM"),
+            ImageTag = BranchImageName.FromEnvironment(getenv(BranchImageName.TagEnvVar)),
             Thresholds = new ThresholdsOptions
             {
                 NodeBootSec = Int(getenv, "ETCDNODE_THRESHOLDS__NODE_BOOT_SEC", 100),
@@ -236,16 +241,21 @@ public static class EtcdNodeEnv
     }
 
     // Шаблон env агента managed-узла (arch/etcdnode/01-agent.md §3): РОВНО
-    // ETCDNODE_ROLE; ETCD_ARGS — флаги etcd-процесса, добавляет
-    // EtcdNodeSpecBuilder; имя узла/advertise-URL агент вычисляет из
-    // hostname, топология и остальная конфигурация агента — /settings/**.
-    public static IReadOnlyDictionary<string, string> RenderManagedEnv()
-        => new Dictionary<string, string> { ["ETCDNODE_ROLE"] = "managed" };
+    // ETCDNODE_ROLE и DC_IMAGE_TAG (тег ветки от seed/лидера, дефолт dev);
+    // ETCD_ARGS — флаги etcd-процесса, добавляет EtcdNodeSpecBuilder; имя
+    // узла/advertise-URL агент вычисляет из hostname, топология и остальная
+    // конфигурация агента — /settings/**.
+    public static IReadOnlyDictionary<string, string> RenderManagedEnv(string? imageTag = null)
+        => new Dictionary<string, string>
+        {
+            ["ETCDNODE_ROLE"] = "managed",
+            [BranchImageName.TagEnvVar] = BranchImageName.FromEnvironment(imageTag),
+        };
 
     // Шаблон env контейнера-лидера/seed (панель/поставка): все секции +
     // секреты; без ETCD_ARGS. Для managed-узла — минимальный шаблон (§3).
     public static IReadOnlyDictionary<string, string> RenderAgentEnv(EtcdNodeOptions o)
-        => o.Role == EtcdNodeRole.Managed ? RenderManagedEnv() : RenderFullEnv(o);
+        => o.Role == EtcdNodeRole.Managed ? RenderManagedEnv(o.ImageTag) : RenderFullEnv(o);
 
     internal static IReadOnlyDictionary<string, string> RenderFullEnv(EtcdNodeOptions o)
     {
@@ -253,6 +263,7 @@ public static class EtcdNodeEnv
         {
             ["ETCDNODE_ROLE"] = o.Role.ToEnvValue(),
             ["ETCDNODE_NODE_NAME"] = o.NodeName,
+            [BranchImageName.TagEnvVar] = o.ImageTag,
             ["ETCDNODE_API_ADVERTISE_URL"] = o.Api.AdvertiseUrl,
             ["ETCDNODE_DOCKER__MODE"] = o.Docker.Mode,
             ["ETCDNODE_DOCKER__NETWORK"] = o.Docker.Network,
@@ -507,6 +518,7 @@ public static class EtcdNodeEnv
     {
         Role = o.Role,
         NodeName = o.NodeName,
+        ImageTag = o.ImageTag,
         ConfigSource = o.ConfigSource,
         InstallationId = o.InstallationId,
         S3CaPemPath = o.S3CaPemPath,

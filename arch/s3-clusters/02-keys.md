@@ -26,15 +26,15 @@
 | `secrets` | JSON `{"root_user","root_password","access_keys":[{"name","access_key","secret_key","policy"}…]}` — формат §2 | воркер через `/api/s3worker/settings` (лениво при provisioning, put-if-absent; ротация — замена целиком, RMW по `mod_revision`) | клиентские креды кластера ([06-secrets.md](06-secrets.md) §1): root-пара админ-грани + статические access keys (`backups` read-write, `panel` read-only; для etcd-backup кластера ключ `backups` подставляется из спец-пары env воркера); читатели — воркер (env инстансов, root админ-граней), `EtcdBackupTargetResolver` агента EtcdNode (ключ `backups`), панель (ключ `panel`); удаляется демонтажем кластера; значения — только env контейнеров и S3-клиенты процессов, никогда журнал/логи/API/UI |
 | `nodes/<I>/placement` | JSON-селектор атрибутов хоста: `{"docker_host":"h1"}` (Plain) \| `{"swarm_node":"n1"}` \| `{"swarm_labels":{"geo":"dc1",...}}` \| комбинация атрибутов | воркер через `/api/s3worker/settings` (по заявке панели) | явная привязка инстанса; модель «хост = набор атрибутов» ([04-placement.md](04-placement.md)); привязка = предикат равенства по всем указанным атрибутам; изменение привязки живого инстанса — только выводом/добавлением инстанса (перепривязка на месте не допускается: данные тома привязаны к хосту) |
 | `nodes/<I>/resources` | JSON `{"cpu":"2","mem":"4Gi","disk":"200Gi"}` | воркер через `/api/s3worker/settings` (по заявке панели на мутацию ресурсов) | cpu — десятичные ядра 0.01..64, mem/disk — целые GiB, в etcd `"<n>Gi"`; cpu/mem — лимиты контейнера; `disk` — целевой объём volume данных инстанса (декларация: создание volume и операционная квота-наблюдение; жёсткого enforcement-примитива у docker-volume нет — занятость наблюдается `usage` и алертами панели) |
-| `nodes/<I>/state` | строка `NOT_INITIALIZED\|PROVISIONING\|RUNNING\|UNREACHABLE\|REMOVING\|TO_REMOVE` (полная таблица всех значений — `s3worker/processes/enums.md` §1) | воркер через `/api/s3worker/settings`: `NOT_INITIALIZED`/`TO_REMOVE` — по заявке панели, остальные — в ходе provisioning/надзора/демонтажа | жизненный цикл инстанса; `UNREACHABLE` ставит надзор по health-пробам (платформенные health-грани — [05-platform.md](05-platform.md) §1) |
-| `nodes/<I>/placed_on` | строка — имя docker-хоста `"h1"` | воркер через `/api/s3worker/settings` (при резолюции placement) | фактическое размещение после резолва селектора ([04-placement.md](04-placement.md) §3); переживает rebuild (том инстанса живёт на этом хосте) |
+| `nodes/<I>/state` | plain-строка без JSON-квотирования `NOT_INITIALIZED\|PROVISIONING\|RUNNING\|UNREACHABLE\|REMOVING\|TO_REMOVE` (полная таблица всех значений — `s3worker/processes/enums.md` §1) | воркер через `/api/s3worker/settings`: `NOT_INITIALIZED`/`TO_REMOVE` — по заявке панели, остальные — в ходе provisioning/надзора/демонтажа | жизненный цикл инстанса; `UNREACHABLE` ставит надзор по health-пробам (платформенные health-грани — [05-platform.md](05-platform.md) §1) |
+| `nodes/<I>/placed_on` | plain-строка без JSON-квотирования — имя docker-хоста `h1` | воркер через `/api/s3worker/settings` (при резолюции placement) | фактическое размещение после резолва селектора ([04-placement.md](04-placement.md) §3); переживает rebuild (том инстанса живёт на этом хосте) |
 | `nodes/<I>/usage` | JSON `{"used_bytes":N,"total_bytes":N,"updated_unix":T}` | воркер через `/api/s3worker/settings` (надзор, периодически) | занятость диска инстанса из платформенной админ-грани/метрик; питает квота-наблюдение `resources.disk` и панельные алерты |
 | `nodes/<I>/pki` | JSON `{"certificate":"<PeerCertificate JSON>","private_key_pem":"-----BEGIN PRIVATE KEY-----…"}` | воркер через `/api/s3worker/settings` (ленивый выпуск, put-if-absent) | материал инстанса репликационного PKI ([06-secrets.md](06-secrets.md) §2): сертификат выпущен CA кластера, имя = `<I>`; **переживает provision/переезд контейнера** (контейнер пересоздаётся с тем же сертификатом); удаляется вместе с инстансом |
 | `links` | JSON `[{"a":"<I1>","b":"<I2>"},…]` | воркер через `/api/s3worker/settings` (по заявке панели на замену целиком) | **граф репликации** — произвольный набор пар между инстансами; full-mesh не инвариант (частичный/незеркальный состав нормален: полнота и симметричность соседей не контролируются — настройка состава зона оркестратора, зонд сверяет только настроенные линки); связь пары реализуется join-механикой двусторонне; применяет воркер (`s3worker/05-mesh-governance.md`): join недостающих пар, снос лишних target-записей; валидация API: имена существуют, `a≠b`, уникальность пар |
 | `denylist` | JSON `["<I1>",…]` | воркер через `/api/s3worker/settings` (по заявке панели deny/allow) | **отзыв ключей** кластера — источник истины в etcd; «инстанс в deny-list» = отзыв его ключа: join с ним невозможен, существующие связи с ним сносятся воркером; список доводится воркером до всех RUNNING-инстансов, КРОМЕ DenyList-имён (отозванному собственный список отзывов не нужен — изоляцию обеспечивают записи у соседей и запрет будущих join его сертификата); валидация API: имена существуют |
 | `pki/ca` | JSON `{"name":"<C>","publicKeyPem":"-----BEGIN PUBLIC KEY-----…","private_key_pem":"-----BEGIN PRIVATE KEY-----…"}` | воркер через `/api/s3worker/settings` (ленивый выпуск при первом инстансе/deny, put-if-absent) | **CA кластера** репликации — ECDSA P-256; `publicKeyPem` — trust-anchor, передаётся каждому инстансу (`OWNS3_REPLICATION_TRUST_CA`); приватный ключ CA — только воркеру (выпуск сертификатов); ротация CA — вне текущего контракта |
 | `pki/orchestrator` | JSON `{"certificate":"<PeerCertificate JSON>","private_key_pem":"…"}` | воркер через `/api/s3worker/settings` (ленивый выпуск вместе с CA) | сертификат оркестратора (имя `orchestrator`, CA кластера) — подпись до-join запросов воркера |
-| `endpoints` | строка `"<dns-имя>:9000,<dns-имя>:9000,…"` | воркер через `/api/s3worker/settings` (после подъёма; RMW при изменении состава) | клиентские адреса пула — **точка дискавери клиентов**; DNS-имена инстансов в единой сети `/settings/docker/network` с контейнерным S3-портом `9000` (без хостовых публикаций); существует ⟺ ≥1 инстанс |
+| `endpoints` | plain-строка без JSON-квотирования `<dns-имя>:9000,<dns-имя>:9000,…` | воркер через `/api/s3worker/settings` (после подъёма; RMW при изменении состава) | клиентские адреса пула — **точка дискавери клиентов**; DNS-имена инстансов в единой сети `/settings/docker/network` с контейнерным S3-портом `9000` (без хостовых публикаций); существует ⟺ ≥1 инстанс |
 
 ## 2. Канонические примеры значений (критерий приёмки парсеров)
 
@@ -88,7 +88,8 @@
 
 `resources`: `{"cpu":"2","mem":"4Gi","disk":"200Gi"}`.
 
-`state`: `"RUNNING"`; `placed_on`: `"h1"`.
+`state`: `RUNNING`; `placed_on`: `h1` (plain-строки без кавычек; кавычки в
+JSON-объектах выше — часть синтаксиса JSON, а не значение ключа).
 
 `nodes/<I>/pki` (значение — сертификат как экранированная JSON-строка):
 
@@ -125,7 +126,7 @@ east2↔west1 нет):
 `9000`):
 
 ```text
-"s3w-backups-east1:9000,s3w-backups-east2:9000"
+s3w-backups-east1:9000,s3w-backups-east2:9000
 ```
 
 ## 3. Толерантность парсеров

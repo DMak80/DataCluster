@@ -77,7 +77,7 @@ public sealed class S3WorkerLifecycleIntegrationTests
     private static async Task WaitActiveAsync(
         S3WorkerIntegrationEnvironment env, string cluster, string? expectedEndpoints, CancellationToken ct)
     {
-        var expectedRaw = expectedEndpoints is null ? null : DomainJson.Canonical(expectedEndpoints);
+        var expectedRaw = expectedEndpoints is null ? null : expectedEndpoints;
         await WaitUntilAsync(async () =>
         {
             var config = Value(env, $"/s3/clusters/{cluster}/config");
@@ -116,7 +116,7 @@ public sealed class S3WorkerLifecycleIntegrationTests
                 var parsed = DomainValidation.TryParseConfig(config);
                 return parsed.IsSuccess && parsed.Value.State is null
                        && Value(env, $"/s3/clusters/{cluster}/endpoints")
-                       == DomainJson.Canonical($"{dns}:9000");
+                       == $"{dns}:9000";
             }, 60, "provisioning phases and endpoints", ct);
 
             // RMW config в P5: mod_revision и version монотонно растут.
@@ -129,7 +129,7 @@ public sealed class S3WorkerLifecycleIntegrationTests
                 new[] { "started", "planned", "node-e1-ready", "done" });
 
             // Домен: размещение, portalloc, канонические secrets и пер-кластерное PKI.
-            Value(env, $"/s3/clusters/{cluster}/nodes/e1/placed_on").Should().Be("\"local\"");
+            Value(env, $"/s3/clusters/{cluster}/nodes/e1/placed_on").Should().Be("local");
             Value(env, "/s3worker/portalloc/" + cluster).Should().Be(
                 "{\"e1\":{\"dns\":\"" + dns + "\",\"s3\":9000}}");
             var secrets = S3WorkerIntegrationEnvironment.ParseCanonicalSecrets(
@@ -150,7 +150,7 @@ public sealed class S3WorkerLifecycleIntegrationTests
                 .And.Contain("OWNS3_REPLICATION_TRUST_CA=");
 
             await WaitUntilAsync(
-                () => Task.FromResult(Value(env, $"/s3/clusters/{cluster}/nodes/e1/state") == "\"RUNNING\""),
+                () => Task.FromResult(Value(env, $"/s3/clusters/{cluster}/nodes/e1/state") == "RUNNING"),
                 30, "node state RUNNING", ct);
 
             // Реальный docker-факт: контейнер с каноническими метками, без host-портов,
@@ -419,7 +419,7 @@ public sealed class S3WorkerLifecycleIntegrationTests
             await WaitActiveAsync(env, cluster, $"{dns}:9000", ct);
             var stateKey = $"/s3/clusters/{cluster}/nodes/e1/state";
             await WaitUntilAsync(
-                () => Task.FromResult(Value(env, stateKey) == "\"RUNNING\""),
+                () => Task.FromResult(Value(env, stateKey) == "RUNNING"),
                 30, "node state RUNNING before removal", ct);
 
             var secretsRaw = Value(env, secretsKey);
@@ -431,7 +431,7 @@ public sealed class S3WorkerLifecycleIntegrationTests
             var oldContainerId = await DockerInspectAsync("{{.Id}}", dns);
             var volumeId = await DockerVolumeInspectAsync("{{.Id}}", volume);
             var placedOn = Value(env, $"/s3/clusters/{cluster}/nodes/e1/placed_on");
-            placedOn.Should().Be("\"local\"");
+            placedOn.Should().Be("local");
 
             // Маркер на томе: доказательство сохранения данных volume после пересоздания.
             await S3WorkerIntegrationEnvironment.DockerAsync(false, "run", "--rm", "--network", "none", "--entrypoint", "sh",
@@ -468,9 +468,9 @@ public sealed class S3WorkerLifecycleIntegrationTests
 
             // Собственный надзор воркера по зрячей health-пробе переводит инстанс в RUNNING.
             await WaitUntilAsync(
-                () => Task.FromResult(Value(env, stateKey) == "\"RUNNING\""),
+                () => Task.FromResult(Value(env, stateKey) == "RUNNING"),
                 30, "worker promotes recreated node to RUNNING", ct);
-            Value(env, $"/s3/clusters/{cluster}/endpoints").Should().Be(DomainJson.Canonical($"{dns}:9000"));
+            Value(env, $"/s3/clusters/{cluster}/endpoints").Should().Be($"{dns}:9000");
         }
         catch
         {

@@ -19,7 +19,7 @@ public sealed class NodeSupervisorTests
     private const string PortAllocKey = "/s3worker/portalloc/demo";
     private const string SecretsKey = "/s3/clusters/demo/secrets";
 
-    private static string JsonString(string value) => $"\"{value}\"";
+    private static string PlainScalar(string value) => value;
 
     private static Stage5Rig CreateRig(
         int instances = 1,
@@ -46,8 +46,8 @@ public sealed class NodeSupervisorTests
             var prefix = $"/s3/clusters/demo/nodes/{instance}/";
             rig.Store.Values[prefix + "placement"] = """{"docker_host":"local"}""";
             rig.Store.Values[prefix + "resources"] = """{"cpu":"2","mem":"4Gi","disk":"20Gi"}""";
-            rig.Store.Values[prefix + "state"] = JsonString(instanceState!);
-            rig.Store.Values[prefix + "placed_on"] = JsonString("local");
+            rig.Store.Values[prefix + "state"] = PlainScalar(instanceState!);
+            rig.Store.Values[prefix + "placed_on"] = PlainScalar("local");
             var dns = DockerNodeGateway.DnsName(Cluster, instance);
             if (withPortAlloc && instances > 1)
                 rig.Store.Values[PortAllocKey] = "{" + string.Join(",",
@@ -84,7 +84,7 @@ public sealed class NodeSupervisorTests
         rig.Secrets = new FixedSecretsProvider();
         rig.Store.OnWrite = (key, value) =>
         {
-            if (key == "/s3/clusters/demo/nodes/e1/state" && value == JsonString("PROVISIONING"))
+            if (key == "/s3/clusters/demo/nodes/e1/state" && value == PlainScalar("PROVISIONING"))
                 rig.Engine.CreateContainerCalls.Should().Be(0, "state пишется до docker-мутации");
         };
 
@@ -94,8 +94,8 @@ public sealed class NodeSupervisorTests
         rig.Engine.RemoveContainerCalls.Should().Be(1);
         rig.Engine.CreateContainerCalls.Should().Be(1);
         rig.Engine.LastCreatedName.Should().Be("s3w-demo-e1");
-        rig.Store.Values["/s3/clusters/demo/nodes/e1/state"].Should().Be(JsonString("PROVISIONING"));
-        rig.Store.Values["/s3/clusters/demo/nodes/e2/state"].Should().Be(JsonString("RUNNING"));
+        rig.Store.Values["/s3/clusters/demo/nodes/e1/state"].Should().Be(PlainScalar("PROVISIONING"));
+        rig.Store.Values["/s3/clusters/demo/nodes/e2/state"].Should().Be(PlainScalar("RUNNING"));
         Journal(rig).Op.Should().Be("supervise");
         Journal(rig).Phase.Should().Be("recreated-e1");
         rig.Supervisor.PhaseCounts["recreated"].Should().Be(1);
@@ -121,7 +121,7 @@ public sealed class NodeSupervisorTests
         rig.Engine.LastSpec.Env.Should().ContainKey("OWNS3_DATA_DIR").WhoseValue.Should().Be("/data");
         rig.Engine.LastSpec.Env.Should().ContainKey("OWNS3_REPLICATION_ADVERTISED_ENDPOINT")
             .WhoseValue.Should().Be("http://s3w-demo-e1:9000");
-        rig.Store.Values["/s3/clusters/demo/nodes/e1/placed_on"].Should().Be(JsonString("local"));
+        rig.Store.Values["/s3/clusters/demo/nodes/e1/placed_on"].Should().Be(PlainScalar("local"));
     }
 
     [Fact]
@@ -138,7 +138,7 @@ public sealed class NodeSupervisorTests
         rig.EngineHook.InspectResourcesCalls.Should().Be(1);
         rig.Engine.RemoveContainerCalls.Should().Be(1);
         rig.Engine.CreateContainerCalls.Should().Be(1);
-        rig.Store.Values["/s3/clusters/demo/nodes/e1/state"].Should().Be(JsonString("PROVISIONING"));
+        rig.Store.Values["/s3/clusters/demo/nodes/e1/state"].Should().Be(PlainScalar("PROVISIONING"));
         Journal(rig).Phase.Should().Be("recreated-e1");
 
         // При исчерпанном бюджете тика расхождение откладывается warning-ом без пересоздания.
@@ -151,7 +151,7 @@ public sealed class NodeSupervisorTests
         deferredResult.IsSuccess.Should().BeTrue(deferredResult.Error?.Message);
         deferred.Engine.CreateContainerCalls.Should().Be(0);
         Journal(deferred).Phase.Should().Be("recreate-deferred");
-        deferred.Store.Values["/s3/clusters/demo/nodes/e1/state"].Should().Be(JsonString("RUNNING"));
+        deferred.Store.Values["/s3/clusters/demo/nodes/e1/state"].Should().Be(PlainScalar("RUNNING"));
     }
 
     [Fact]
@@ -162,7 +162,7 @@ public sealed class NodeSupervisorTests
 
         var first = await rig.Supervisor.RunAsync(Cluster, CancellationToken.None);
         first.IsSuccess.Should().BeTrue(first.Error?.Message);
-        rig.Store.Values["/s3/clusters/demo/nodes/e1/state"].Should().Be(JsonString("RUNNING"));
+        rig.Store.Values["/s3/clusters/demo/nodes/e1/state"].Should().Be(PlainScalar("RUNNING"));
         rig.Engine.RemoveContainerCalls.Should().Be(0);
         rig.Engine.CreateContainerCalls.Should().Be(0);
         Journal(rig).Phase.Should().Be("silence-track");
@@ -173,7 +173,7 @@ public sealed class NodeSupervisorTests
         rig.RenewClaim();
         var boundary = await rig.Supervisor.RunAsync(Cluster, CancellationToken.None);
         boundary.IsSuccess.Should().BeTrue(boundary.Error?.Message);
-        rig.Store.Values["/s3/clusters/demo/nodes/e1/state"].Should().Be(JsonString("RUNNING"));
+        rig.Store.Values["/s3/clusters/demo/nodes/e1/state"].Should().Be(PlainScalar("RUNNING"));
         Journal(rig).Phase.Should().Be("silence-track");
         Journal(rig).UpdatedUnix.Should().Be(rig.NowUnix - 90);
 
@@ -181,7 +181,7 @@ public sealed class NodeSupervisorTests
         rig.RenewClaim();
         var dead = await rig.Supervisor.RunAsync(Cluster, CancellationToken.None);
         dead.IsSuccess.Should().BeTrue(dead.Error?.Message);
-        rig.Store.Values["/s3/clusters/demo/nodes/e1/state"].Should().Be(JsonString("UNREACHABLE"));
+        rig.Store.Values["/s3/clusters/demo/nodes/e1/state"].Should().Be(PlainScalar("UNREACHABLE"));
         Journal(rig).Phase.Should().Be("unreachable-e1");
         Journal(rig).UpdatedUnix.Should().Be(rig.NowUnix - 91);
         rig.Engine.RemoveContainerCalls.Should().Be(0);
@@ -191,7 +191,7 @@ public sealed class NodeSupervisorTests
         rig.RenewClaim();
         var recovered = await rig.Supervisor.RunAsync(Cluster, CancellationToken.None);
         recovered.IsSuccess.Should().BeTrue(recovered.Error?.Message);
-        rig.Store.Values["/s3/clusters/demo/nodes/e1/state"].Should().Be(JsonString("RUNNING"));
+        rig.Store.Values["/s3/clusters/demo/nodes/e1/state"].Should().Be(PlainScalar("RUNNING"));
         Journal(rig).Phase.Should().Be("running-e1");
 
         // Стационарный трек first_seen не сбрасывается warning-ом другого инстанса:
@@ -212,7 +212,7 @@ public sealed class NodeSupervisorTests
         mixed.RenewClaim();
         var mixedDead = await mixed.Supervisor.RunAsync(Cluster, CancellationToken.None);
         mixedDead.IsSuccess.Should().BeTrue(mixedDead.Error?.Message);
-        mixed.Store.Values["/s3/clusters/demo/nodes/e1/state"].Should().Be(JsonString("UNREACHABLE"));
+        mixed.Store.Values["/s3/clusters/demo/nodes/e1/state"].Should().Be(PlainScalar("UNREACHABLE"));
         Journal(mixed).UpdatedUnix.Should().Be(firstSeen, "first_seen сохраняется при warning-фазах тика");
         mixed.Engine.RemoveContainerCalls.Should().Be(0);
         mixed.Engine.CreateContainerCalls.Should().Be(0);
@@ -232,7 +232,7 @@ public sealed class NodeSupervisorTests
         result.IsSuccess.Should().BeFalse("слепая инспекция — ошибка тика");
         rig.Engine.CreateContainerCalls.Should().Be(0);
         rig.Engine.RemoveContainerCalls.Should().Be(0);
-        rig.Store.Values["/s3/clusters/demo/nodes/e1/state"].Should().Be(JsonString("RUNNING"));
+        rig.Store.Values["/s3/clusters/demo/nodes/e1/state"].Should().Be(PlainScalar("RUNNING"));
         Journal(rig).Phase.Should().Be("blind-inspect");
         Journal(rig).LastError.Should().Contain("docker host silent");
         rig.Supervisor.PhaseCounts["blind"].Should().Be(1);
@@ -248,7 +248,7 @@ public sealed class NodeSupervisorTests
 
         result.IsSuccess.Should().BeTrue(result.Error?.Message);
         rig.Engine.CreateContainerCalls.Should().Be(0);
-        rig.Store.Values["/s3/clusters/demo/nodes/e1/state"].Should().Be(JsonString("RUNNING"));
+        rig.Store.Values["/s3/clusters/demo/nodes/e1/state"].Should().Be(PlainScalar("RUNNING"));
         Journal(rig).Phase.Should().Be("secrets-deferred");
         Journal(rig).LastError.Should().NotContain("secret-value");
         rig.Supervisor.PhaseCounts["secrets-deferred"].Should().Be(1);
@@ -307,7 +307,7 @@ public sealed class NodeSupervisorTests
         var result = await rig.Supervisor.RunAsync(Cluster, CancellationToken.None);
 
         result.IsSuccess.Should().BeTrue(result.Error?.Message);
-        rig.Store.Values["/s3/clusters/demo/nodes/e1/state"].Should().Be(JsonString("RUNNING"));
+        rig.Store.Values["/s3/clusters/demo/nodes/e1/state"].Should().Be(PlainScalar("RUNNING"));
         rig.Engine.RemoveContainerCalls.Should().Be(0);
         rig.Engine.CreateContainerCalls.Should().Be(0);
         Journal(rig).Phase.Should().Be("running-e1");
@@ -319,7 +319,7 @@ public sealed class NodeSupervisorTests
         var absentResult = await absent.Supervisor.RunAsync(Cluster, CancellationToken.None);
         absentResult.IsSuccess.Should().BeTrue(absentResult.Error?.Message);
         absent.Engine.CreateContainerCalls.Should().Be(0);
-        absent.Store.Values["/s3/clusters/demo/nodes/e1/state"].Should().Be(JsonString("RUNNING"));
+        absent.Store.Values["/s3/clusters/demo/nodes/e1/state"].Should().Be(PlainScalar("RUNNING"));
     }
 
     [Fact]

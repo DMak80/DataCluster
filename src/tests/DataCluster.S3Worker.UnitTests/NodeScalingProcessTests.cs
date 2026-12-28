@@ -26,7 +26,7 @@ public sealed class NodeScalingProcessTests
     private const string PortAllocKey = "/s3worker/portalloc/demo";
     private static readonly DateTimeOffset Now = new(2026, 12, 20, 12, 0, 0, TimeSpan.Zero);
 
-    private static string JsonString(string value) => $"\"{value}\"";
+    private static string PlainScalar(string value) => value;
 
     private static string ConfigJson(int nodes, bool etcdBackup = false)
         => $$"""{"platform":"owns3","nodes":{{nodes}},"created_unix":1000{{(etcdBackup ? ",\"etcd_backup\":true" : "")}}}""";
@@ -49,8 +49,8 @@ public sealed class NodeScalingProcessTests
         rig.Store.Values[PortAllocKey] = JsonSerializer.Serialize(portalloc);
         if (running > 0)
         {
-            rig.Store.Values[EndpointsKey] = JsonSerializer.Serialize(string.Join(",",
-                Enumerable.Range(1, running).Select(i => $"s3w-demo-e{i}:{DockerNodeGateway.S3Port}")));
+            rig.Store.Values[EndpointsKey] = string.Join(",",
+                Enumerable.Range(1, running).Select(i => $"s3w-demo-e{i}:{DockerNodeGateway.S3Port}"));
         }
         return rig;
     }
@@ -61,11 +61,11 @@ public sealed class NodeScalingProcessTests
         rig.Store.Values[$"/s3/clusters/demo/nodes/{instance}/placement"] = """{"docker_host":"local"}""";
         rig.Store.Values[$"/s3/clusters/demo/nodes/{instance}/resources"] =
             """{"cpu":"2","mem":"4Gi","disk":"20Gi"}""";
-        rig.Store.Values[$"/s3/clusters/demo/nodes/{instance}/state"] = JsonString(state);
+        rig.Store.Values[$"/s3/clusters/demo/nodes/{instance}/state"] = PlainScalar(state);
         if (state is "RUNNING" or "PROVISIONING")
             portalloc[instance] = new { dns = $"s3w-demo-{instance}", s3 = DockerNodeGateway.S3Port };
         if (state == "RUNNING")
-            rig.Store.Values[$"/s3/clusters/demo/nodes/{instance}/placed_on"] = JsonString("local");
+            rig.Store.Values[$"/s3/clusters/demo/nodes/{instance}/placed_on"] = PlainScalar("local");
     }
 
     private static WorkJournalRecord Journal(ScalingRig rig)
@@ -167,7 +167,7 @@ public sealed class NodeScalingProcessTests
         rig.Store.OnWrite = (key, value) =>
         {
             if (key != "/s3/clusters/demo/nodes/n1/state"
-                || !string.Equals(value, JsonString("PROVISIONING"), StringComparison.Ordinal))
+                || !string.Equals(value, PlainScalar("PROVISIONING"), StringComparison.Ordinal))
                 return;
             rig.Engine.CreateContainerCalls.Should().Be(0, "state пишется до docker-мутации");
             rig.Store.Values.Should().ContainKey("/s3/clusters/demo/nodes/n1/pki",
@@ -181,7 +181,7 @@ public sealed class NodeScalingProcessTests
         Journal(rig).Phase.Should().Be("done");
         rig.Engine.CreateContainerCalls.Should().Be(1);
         rig.Store.Values.Should().ContainKey("/s3/clusters/demo/nodes/n1/pki");
-        rig.Store.Values["/s3/clusters/demo/nodes/n1/placed_on"].Should().Be(JsonString("local"));
+        rig.Store.Values["/s3/clusters/demo/nodes/n1/placed_on"].Should().Be(PlainScalar("local"));
         rig.Store.Values[PortAllocKey].Should().Be(
             """{"e1":{"dns":"s3w-demo-e1","s3":9000},"n1":{"dns":"s3w-demo-n1","s3":9000}}""");
 
@@ -350,7 +350,7 @@ public sealed class NodeScalingProcessTests
         // PROVISIONING → RUNNING раньше D: только финализатор, без docker-мутаций.
         var resumed = CreateRig(running: 2);
         resumed.Store.Values[ConfigKey] = ConfigJson(1);
-        resumed.Store.Values[EndpointsKey] = JsonString("s3w-demo-e1:9000");
+        resumed.Store.Values[EndpointsKey] = PlainScalar("s3w-demo-e1:9000");
         resumed.Store.Values[WorkKey] =
             $$"""{"op":"add-node","phase":"started","updated_unix":{{Now.ToUnixTimeSeconds()}},"instance":"e2"}""";
         var resumedResult = await resumed.Add.RunAsync(Cluster, CancellationToken.None);
@@ -375,8 +375,8 @@ public sealed class NodeScalingProcessTests
         rig.Store.OnWrite = (key, value) =>
         {
             if (key == "/s3/clusters/demo/nodes/n1/state"
-                && string.Equals(value, JsonString("PROVISIONING"), StringComparison.Ordinal))
-                rig.Store.Values[key] = JsonString("TO_REMOVE");
+                && string.Equals(value, PlainScalar("PROVISIONING"), StringComparison.Ordinal))
+                rig.Store.Values[key] = PlainScalar("TO_REMOVE");
         };
 
         var result = await rig.Add.RunAsync(Cluster, CancellationToken.None);
@@ -393,8 +393,8 @@ public sealed class NodeScalingProcessTests
         afterDocker.Store.OnWrite = (key, value) =>
         {
             if (key == "/s3/clusters/demo/nodes/n1/state"
-                && string.Equals(value, JsonString("RUNNING"), StringComparison.Ordinal))
-                afterDocker.Store.Values[key] = JsonString("TO_REMOVE");
+                && string.Equals(value, PlainScalar("RUNNING"), StringComparison.Ordinal))
+                afterDocker.Store.Values[key] = PlainScalar("TO_REMOVE");
         };
         var late = await afterDocker.Add.RunAsync(Cluster, CancellationToken.None);
         late.IsSuccess.Should().BeFalse("маркер TO_REMOVE появился после docker-мутации");
@@ -411,7 +411,7 @@ public sealed class NodeScalingProcessTests
     public async Task E1_LastNodeGuardRejects()
     {
         var rig = CreateRig(running: 1);
-        rig.Store.Values["/s3/clusters/demo/nodes/e1/state"] = JsonString("TO_REMOVE");
+        rig.Store.Values["/s3/clusters/demo/nodes/e1/state"] = PlainScalar("TO_REMOVE");
 
         var result = await rig.Remove.RunAsync(Cluster, CancellationToken.None);
 
@@ -429,8 +429,8 @@ public sealed class NodeScalingProcessTests
     public async Task E1_NoOtherRunningNodeGuardRejects()
     {
         var rig = CreateRig(running: 2);
-        rig.Store.Values["/s3/clusters/demo/nodes/e1/state"] = JsonString("UNREACHABLE");
-        rig.Store.Values["/s3/clusters/demo/nodes/e2/state"] = JsonString("TO_REMOVE");
+        rig.Store.Values["/s3/clusters/demo/nodes/e1/state"] = PlainScalar("UNREACHABLE");
+        rig.Store.Values["/s3/clusters/demo/nodes/e2/state"] = PlainScalar("TO_REMOVE");
 
         var result = await rig.Remove.RunAsync(Cluster, CancellationToken.None);
 
@@ -445,7 +445,7 @@ public sealed class NodeScalingProcessTests
         var evolving = CreateRig(running: 2);
         evolving.Store.Values[ConfigKey] =
             """{"platform":"owns3","nodes":2,"created_unix":1000,"state":"EVOLVING"}""";
-        evolving.Store.Values["/s3/clusters/demo/nodes/e2/state"] = JsonString("TO_REMOVE");
+        evolving.Store.Values["/s3/clusters/demo/nodes/e2/state"] = PlainScalar("TO_REMOVE");
         var evolved = await evolving.Remove.RunAsync(Cluster, CancellationToken.None);
         evolved.IsSuccess.Should().BeTrue(evolved.Error?.Message);
         evolving.Store.Values[ConfigKey].Should().Be(
@@ -456,13 +456,13 @@ public sealed class NodeScalingProcessTests
     public async Task E2_E6_DockerThenPrefixDeleteDenylistPortallocEndpoints()
     {
         var rig = CreateRig(running: 2);
-        rig.Store.Values["/s3/clusters/demo/nodes/e2/state"] = JsonString("TO_REMOVE");
+        rig.Store.Values["/s3/clusters/demo/nodes/e2/state"] = PlainScalar("TO_REMOVE");
         rig.Store.Values[DenylistKey] = """["e1","e2"]""";
         string? removingState = null;
         rig.Store.OnWrite = (key, value) =>
         {
             if (key == "/s3/clusters/demo/nodes/e2/state"
-                && string.Equals(value, JsonString("REMOVING"), StringComparison.Ordinal))
+                && string.Equals(value, PlainScalar("REMOVING"), StringComparison.Ordinal))
                 removingState = value;
         };
         rig.Store.OnDelete = prefixes =>
@@ -472,7 +472,7 @@ public sealed class NodeScalingProcessTests
             rig.Engine.RemoveContainerCalls.Should().BeGreaterThan(0,
                 "сначала снос docker-объектов, потом удаление доменных ключей");
             rig.Engine.RemoveVolumeCalls.Should().BeGreaterThan(0);
-            removingState.Should().Be(JsonString("REMOVING"),
+            removingState.Should().Be(PlainScalar("REMOVING"),
                 "state=REMOVING пишется до docker-мутаций");
         };
 
@@ -495,7 +495,7 @@ public sealed class NodeScalingProcessTests
 
         // Конфликт RMW denylist в E5: конкурентная deny-запись не теряется.
         var conflict = CreateRig(running: 2);
-        conflict.Store.Values["/s3/clusters/demo/nodes/e2/state"] = JsonString("TO_REMOVE");
+        conflict.Store.Values["/s3/clusters/demo/nodes/e2/state"] = PlainScalar("TO_REMOVE");
         conflict.Store.Values[DenylistKey] = """["e1","e2"]""";
         var denyReads = 0;
         conflict.Store.BeforeRead = (_, prefix) =>

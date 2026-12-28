@@ -131,7 +131,7 @@ public sealed class MeshGovernorTests
         foreach (var name in instances)
         {
             var state = states is not null && states.TryGetValue(name, out var s) ? s : "RUNNING";
-            store.Values[$"/s3/clusters/demo/nodes/{name}/state"] = JsonSerializer.Serialize(state);
+            store.Values[$"/s3/clusters/demo/nodes/{name}/state"] = state;
             portalloc[name] = new { dns = $"s3w-demo-{name}", s3 = 9000 };
         }
         store.Values[PortAllocKey] = JsonSerializer.Serialize(portalloc);
@@ -510,7 +510,7 @@ public sealed class MeshGovernorTests
         Journal(rig).Op.Should().Be("mesh-governance");
         Journal(rig).Phase.Should().Be("waiting-join");
 
-        rig.Store.Values["/s3/clusters/demo/nodes/e2/state"] = "\"RUNNING\"";
+        rig.Store.Values["/s3/clusters/demo/nodes/e2/state"] = "RUNNING";
         for (var i = 0; i < 3; i++)
             (await rig.Governor.ConvergeActiveAsync(Cluster, CancellationToken.None))
                 .IsSuccess.Should().BeTrue();

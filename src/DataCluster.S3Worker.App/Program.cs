@@ -14,6 +14,8 @@ var payload = (await WorkerStartup.AcquireServerCertAsync(
     options, channel3, TimeProvider.System, CancellationToken.None).Throw()).Value;
 var serverCert = TlsMaterial.LoadPemPair(payload.CertPem, payload.KeyPem);
 var clientCa = TlsMaterial.LoadPem(payload.CaPem);
+var bucketName = (await WorkerStartup.ReadBucketNameAsync(
+    options, channel3, CancellationToken.None)).Throw().Value;
 
 // Контент-корень = каталог сборки (/opt/s3worker в образе без WORKDIR):
 // appsettings.json загружается и без ASPNETCORE_CONTENTROOT в env контейнера.
@@ -32,10 +34,6 @@ var loops = (loopsSection.Get<S3WorkerLoops>()
     with { Watchdog = loopsSection.GetSection("Watchdog").Get<S3WorkerWatchdog>() ?? watchdog };
 var parallelism = builder.Configuration.GetSection("S3Worker:Parallelism").Get<S3WorkerParallelism>()
     ?? new S3WorkerParallelism(4);
-var bucketName = builder.Configuration["S3Worker:Bucket"] ?? "";
-if (!DomainValidation.IsValidBucketName(bucketName))
-    throw new InvalidOperationException(
-        "S3Worker:Bucket is required (env S3Worker__Bucket) and must match S3 bucket name pattern");
 var defaultResources = builder.Configuration.GetSection("S3Worker:DefaultResources").Get<NodeResources>();
 if (!DomainValidation.IsValidResources(defaultResources))
     throw new InvalidOperationException(

@@ -500,7 +500,7 @@ internal static class NodeScalingFinalizer
         {
             try
             {
-                currentEndpoints = DomainJson.TryParse<string>(
+                currentEndpoints = DomainValidation.TryParseString(
                     DomainJson.Decode(endpointsItem.Value.ValueB64)).Throw().Value;
             }
             catch (Exception)

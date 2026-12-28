@@ -29,10 +29,10 @@ public sealed class DeprovisioningProcessTests
         var store = new Stage4SettingsStore(new Dictionary<string, string?>
         {
             [ConfigKey] = """{"platform":"owns3","nodes":1,"created_unix":1000,"state":"TO_REMOVE"}""",
-            ["/s3/clusters/demo/endpoints"] = "\"s3w-demo-e1:9000\"",
+            ["/s3/clusters/demo/endpoints"] = "s3w-demo-e1:9000",
             ["/s3/clusters/demo/nodes/e1/placement"] = """{"docker_host":"local"}""",
             ["/s3/clusters/demo/nodes/e1/resources"] = """{"cpu":"2","mem":"4Gi","disk":"20Gi"}""",
-            ["/s3/clusters/demo/nodes/e1/state"] = "\"RUNNING\"",
+            ["/s3/clusters/demo/nodes/e1/state"] = "RUNNING",
             ["/s3/clusters/demo/nodes/e1/placed_on"] = "local",
             [PortAllocKey] = """{"e1":{"dns":"s3w-demo-e1","s3":9000}}""",
             ["/s3worker/rotations/demo/active"] = """{"phase":"requested"}""",
@@ -74,7 +74,7 @@ public sealed class DeprovisioningProcessTests
 
         result.IsSuccess.Should().BeTrue(result.Error?.Message);
         rig.Engine.RemoveContainerCalls.Should().Be(1);
-        rig.Store.WriteHistory.Should().Contain("\"REMOVING\"");
+        rig.Store.WriteHistory.Should().Contain("REMOVING");
         rig.Store.WriteHistory.Should().Contain(v => v.Contains("\"op\":\"deprovision\"")
                                                      && v.Contains("\"phase\":\"started\""));
 

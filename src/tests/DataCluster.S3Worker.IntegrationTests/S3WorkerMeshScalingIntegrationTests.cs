@@ -76,7 +76,7 @@ public sealed class S3WorkerMeshScalingIntegrationTests
         var expectedEndpoints = string.Join(",", instances
             .OrderBy(n => n, StringComparer.Ordinal)
             .Select(n => $"s3w-{cluster}-{n}:9000"));
-        var expectedRaw = DomainJson.Canonical(expectedEndpoints);
+        var expectedRaw = expectedEndpoints;
         await WaitUntilAsync(async () =>
         {
             var config = Value(env, $"/s3/clusters/{cluster}/config");
@@ -87,7 +87,7 @@ public sealed class S3WorkerMeshScalingIntegrationTests
         }, activeSeconds, $"provisioning of {cluster} to Active", ct);
         foreach (var name in instances)
             await WaitUntilAsync(
-                () => Task.FromResult(Value(env, $"/s3/clusters/{cluster}/nodes/{name}/state") == "\"RUNNING\""),
+                () => Task.FromResult(Value(env, $"/s3/clusters/{cluster}/nodes/{name}/state") == "RUNNING"),
                 30, $"node {cluster}/{name} state RUNNING", ct);
     }
 
@@ -312,10 +312,10 @@ public sealed class S3WorkerMeshScalingIntegrationTests
             (await AdminAsync(env, HttpMethod.Post, $"/api/s3/clusters/{cluster}/nodes", body, ct))
                 .Should().Be(HttpStatusCode.Created);
             Value(env, $"/s3/clusters/{cluster}/nodes/e2/state")
-                .Should().Be(DomainJson.Canonical(ClusterConfig.StateNotInitialized));
+                .Should().Be(ClusterConfig.StateNotInitialized);
 
             await WaitUntilAsync(
-                () => Task.FromResult(Value(env, $"/s3/clusters/{cluster}/nodes/e2/state") == "\"RUNNING\""),
+                () => Task.FromResult(Value(env, $"/s3/clusters/{cluster}/nodes/e2/state") == "RUNNING"),
                 60, "added node e2 RUNNING", ct);
 
             var ca = S3WorkerIntegrationEnvironment.ParseClusterCa(
@@ -323,7 +323,7 @@ public sealed class S3WorkerMeshScalingIntegrationTests
             S3WorkerIntegrationEnvironment.ParseIssuedPki(
                 Value(env, $"/s3/clusters/{cluster}/nodes/e2/pki"), "e2", ca)
                 .Name.Should().Be("e2");
-            Value(env, $"/s3/clusters/{cluster}/nodes/e2/placed_on").Should().Be("\"local\"");
+            Value(env, $"/s3/clusters/{cluster}/nodes/e2/placed_on").Should().Be("local");
             DomainValidation.TryParseResources(Value(env, $"/s3/clusters/{cluster}/nodes/e2/resources"))
                 .Throw().Value.Should().Be(new NodeResources("1", "1Gi", "10Gi"));
 
@@ -336,7 +336,7 @@ public sealed class S3WorkerMeshScalingIntegrationTests
             }
 
             Value(env, $"/s3/clusters/{cluster}/endpoints").Should().Be(
-                DomainJson.Canonical($"s3w-{cluster}-e1:9000,s3w-{cluster}-e2:9000"));
+                $"s3w-{cluster}-e1:9000,s3w-{cluster}-e2:9000");
             DomainValidation.TryParseConfig(Value(env, $"/s3/clusters/{cluster}/config"))
                 .Throw().Value.Nodes.Should().Be(2);
             env.Fake!.JournalPhases(cluster).Should().Contain("done");
@@ -380,7 +380,7 @@ public sealed class S3WorkerMeshScalingIntegrationTests
             alloc.Value.Should().ContainKey("e1").And.NotContainKey("e2");
             Denylist(env, cluster).Should().NotContain("e2");
             Value(env, $"/s3/clusters/{cluster}/endpoints").Should().Be(
-                DomainJson.Canonical($"s3w-{cluster}-e1:9000"));
+                $"s3w-{cluster}-e1:9000");
             DomainValidation.TryParseConfig(Value(env, $"/s3/clusters/{cluster}/config"))
                 .Throw().Value.Nodes.Should().Be(1);
             env.Fake.JournalPhases(cluster).Should().Contain("done");
@@ -406,7 +406,7 @@ public sealed class S3WorkerMeshScalingIntegrationTests
                 await CreateAndWaitAsync(env, cluster, ["e1"], ct);
                 (await AdminAsync(env, HttpMethod.Delete, $"/api/s3/clusters/{cluster}/nodes/e1", null, ct))
                     .Should().Be(HttpStatusCode.Conflict);
-                Value(env, $"/s3/clusters/{cluster}/nodes/e1/state").Should().Be("\"RUNNING\"");
+                Value(env, $"/s3/clusters/{cluster}/nodes/e1/state").Should().Be("RUNNING");
                 (await DockerInspectAsync("{{.State.Running}}", $"s3w-{cluster}-e1", ct))
                     .Should().Be("true", "409 must happen before any destructive action");
             }
@@ -529,7 +529,7 @@ public sealed class S3WorkerMeshScalingIntegrationTests
                     "rolling rotation must reuse issued node PKI");
             }
             await WaitUntilAsync(() => Task.FromResult(
-                new[] { "e1", "e2" }.All(n => Value(env, $"/s3/clusters/{cluster}/nodes/{n}/state") == "\"RUNNING\"")),
+                new[] { "e1", "e2" }.All(n => Value(env, $"/s3/clusters/{cluster}/nodes/{n}/state") == "RUNNING")),
                 30, "both nodes RUNNING after rotation", ct);
             Value(env, $"/s3/clusters/{cluster}/pki/ca").Should().Be(oldCa);
             Value(env, $"/s3/clusters/{cluster}/pki/orchestrator").Should().Be(oldOrch);

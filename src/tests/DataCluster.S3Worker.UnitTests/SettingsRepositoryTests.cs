@@ -189,11 +189,10 @@ public sealed class SettingsRepositoryTests
             [
                 ("/s3/clusters/demo/config", "{not-json"),
                 ("/s3/clusters/demo/secrets", "{not-json"),
-                ("/s3/clusters/demo/endpoints", "{not-json"),
                 ("/s3/clusters/demo/nodes/east1/resources", "{not-json"),
                 ("/s3/clusters/demo/nodes/east1/pki", "{not-json"),
                 ("/s3/clusters/demo/nodes/east1/placement", """{"docker_host":"h1"}"""),
-            ], CancellationToken.None)).Throw().Value.Should().Be(6);
+            ], CancellationToken.None)).Throw().Value.Should().Be(5);
 
         var brokenDomain = (await repo.ReadDomainAsync("demo", CancellationToken.None)).Throw().Value;
         brokenDomain.Config.Should().BeNull();
@@ -201,9 +200,7 @@ public sealed class SettingsRepositoryTests
         brokenDomain.ConfigItem.Should().NotBeNull();
         brokenDomain.Secrets.Should().BeNull();
         brokenDomain.SecretsError.Should().NotBeNullOrWhiteSpace();
-        brokenDomain.Endpoints.Should().BeNull();
-        brokenDomain.EndpointsError.Should().NotBeNullOrWhiteSpace();
-        brokenDomain.Items.Should().HaveCount(6);
+        brokenDomain.Items.Should().HaveCount(5);
         brokenDomain.UnknownKeys.Should().BeEmpty();
         brokenDomain.Nodes.Should().ContainKey("east1");
         var brokenNode = brokenDomain.Nodes["east1"];
@@ -213,11 +210,57 @@ public sealed class SettingsRepositoryTests
         brokenNode.PkiError.Should().NotBeNullOrWhiteSpace();
         brokenNode.Placement.Should().Be(new PlacementSelector(DockerHost: "h1"));
 
+        // Скалярные ключи домена — plain-строки без JSON-квотирования
+        // (arch/s3-clusters/02-keys.md §1–§2): пустая строка — ошибка парса.
+        (await repo.WriteBatchAsync(
+            [("/s3/clusters/demo/endpoints", ""), ("/s3/clusters/demo/nodes/east1/state", "  ")],
+            CancellationToken.None)).Throw().Value.Should().Be(2);
+        var emptyScalars = (await repo.ReadDomainAsync("demo", CancellationToken.None)).Throw().Value;
+        emptyScalars.Endpoints.Should().BeNull();
+        emptyScalars.EndpointsError.Should().NotBeNullOrWhiteSpace();
+        emptyScalars.Nodes["east1"].State.Should().BeNull();
+        emptyScalars.Nodes["east1"].StateError.Should().NotBeNullOrWhiteSpace();
+
         (await repo.ReadModRevisionAsync("/s3/clusters/missing/config", CancellationToken.None))
             .Throw().Value.Should().BeNull();
 
         handler.Unavailable = true;
         (await repo.ReadModRevisionAsync(key, CancellationToken.None)).IsSuccess.Should().BeFalse();
         (await repo.WriteBatchAsync([(key, "{}")], CancellationToken.None)).IsSuccess.Should().BeFalse();
+    }
+
+    [Fact]
+    public async Task SettingsRepository_WriteObjectsAsync_ScalarsPlain_StructuresJson()
+    {
+        var handler = new InMemorySettingsHandler();
+        using var http = new HttpClient(handler);
+        var repo = new SettingsRepository(http, BaseUrl);
+
+        (string Key, object? Value)[] items =
+        [
+            ("/s3/clusters/demo/config", new ClusterConfig("owns3", 1, 1760156800, EtcdBackup: true)),
+            ("/s3/clusters/demo/endpoints", "s3w-demo-e1:9000"),
+            ("/s3/clusters/demo/nodes/e1/state", "RUNNING"),
+            ("/s3/clusters/demo/nodes/e1/placed_on", "local"),
+            ("/s3/clusters/demo/nodes/e1/placement", new PlacementSelector(DockerHost: "local")),
+        ];
+        (await repo.WriteObjectsAsync(items, CancellationToken.None)).Throw().Value.Should().Be(5);
+
+        var raw = (await repo.ReadRawAsync(["/s3/clusters/demo/"], CancellationToken.None)).Throw().Value;
+        DomainJson.Decode(raw["/s3/clusters/demo/endpoints"].ValueB64).Should().Be("s3w-demo-e1:9000");
+        DomainJson.Decode(raw["/s3/clusters/demo/nodes/e1/state"].ValueB64).Should().Be("RUNNING");
+        DomainJson.Decode(raw["/s3/clusters/demo/nodes/e1/placed_on"].ValueB64).Should().Be("local");
+        DomainJson.Decode(raw["/s3/clusters/demo/config"].ValueB64).Should()
+            .Be(DomainJson.Canonical(new ClusterConfig("owns3", 1, 1760156800, EtcdBackup: true)));
+        DomainJson.Decode(raw["/s3/clusters/demo/nodes/e1/placement"].ValueB64).Should()
+            .Be("""{"docker_host":"local"}""");
+
+        var domain = (await repo.ReadDomainAsync("demo", CancellationToken.None)).Throw().Value;
+        domain.Endpoints.Should().Be("s3w-demo-e1:9000");
+        domain.EndpointsError.Should().BeNull();
+        domain.Nodes["e1"].State.Should().Be("RUNNING");
+        domain.Nodes["e1"].StateError.Should().BeNull();
+        domain.Nodes["e1"].PlacedOn.Should().Be("local");
+        domain.Nodes["e1"].PlacedOnError.Should().BeNull();
     }
 }

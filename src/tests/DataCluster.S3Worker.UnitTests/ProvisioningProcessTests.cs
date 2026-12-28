@@ -24,7 +24,7 @@ public sealed class ProvisioningProcessTests
             ? $$"""{"platform":"owns3","nodes":{{nodes}},"created_unix":1000{{(etcdBackup ? ",\"etcd_backup\":true" : "")}}}"""
             : $$"""{"platform":"owns3","nodes":{{nodes}},"created_unix":1000,"state":"{{state}}"{{(etcdBackup ? ",\"etcd_backup\":true" : "")}}}""";
 
-    private static string JsonString(string value) => $"\"{value}\"";
+    private static string PlainScalar(string value) => value;
 
     private static Stage4Rig CreateRig(
         string? state = "NOT_INITIALIZED",
@@ -40,7 +40,7 @@ public sealed class ProvisioningProcessTests
             var instance = $"e{i}";
             rig.Store.Values[$"/s3/clusters/demo/nodes/{instance}/placement"] = """{"docker_host":"local"}""";
             rig.Store.Values[$"/s3/clusters/demo/nodes/{instance}/resources"] = """{"cpu":"2","mem":"4Gi","disk":"20Gi"}""";
-            rig.Store.Values[$"/s3/clusters/demo/nodes/{instance}/state"] = JsonString("NOT_INITIALIZED");
+            rig.Store.Values[$"/s3/clusters/demo/nodes/{instance}/state"] = PlainScalar("NOT_INITIALIZED");
         }
         return rig;
     }
@@ -81,7 +81,7 @@ public sealed class ProvisioningProcessTests
         var result = await rig.Process.RunAsync(Cluster, CancellationToken.None);
 
         result.IsSuccess.Should().BeTrue(result.Error?.Message);
-        rig.Store.Values["/s3/clusters/demo/nodes/e1/placed_on"].Should().Be(JsonString("local"));
+        rig.Store.Values["/s3/clusters/demo/nodes/e1/placed_on"].Should().Be(PlainScalar("local"));
         rig.Store.Values[PortAllocKey].Should().Be(
             """{"e1":{"dns":"s3w-demo-e1","s3":9000}}""");
         rig.Store.Values.Should().NotContainKey(PortAllocLockKey);
@@ -156,7 +156,7 @@ public sealed class ProvisioningProcessTests
         rig.Store.OnWrite = (key, _) =>
         {
             if (key == "/s3/clusters/demo/nodes/e1/state"
-                && string.Equals(rig.Store.Values[key], JsonString("PROVISIONING"), StringComparison.Ordinal))
+                && string.Equals(rig.Store.Values[key], PlainScalar("PROVISIONING"), StringComparison.Ordinal))
                 rig.Engine.CreateContainerCalls.Should().Be(0, "state пишется до docker-мутации");
         };
 
@@ -164,7 +164,7 @@ public sealed class ProvisioningProcessTests
 
         result.IsSuccess.Should().BeTrue(result.Error?.Message);
         rig.Engine.CreateContainerCalls.Should().Be(1);
-        rig.Store.WriteHistory.Should().Contain("\"PROVISIONING\"");
+        rig.Store.WriteHistory.Should().Contain("PROVISIONING");
         rig.Store.Values[ConfigKey].Should().Be(ConfigJson(null));
 
         // Re-run: Existing docker-факт сверяется, контейнер не пересоздаётся.
@@ -184,7 +184,7 @@ public sealed class ProvisioningProcessTests
         lostResult.IsSuccess.Should().BeFalse();
         lostResult.Error!.Message.Should().Contain("cluster claim lost");
         lost.Engine.CreateContainerCalls.Should().Be(0);
-        lost.Store.Values["/s3/clusters/demo/nodes/e1/state"].Should().Be(JsonString("NOT_INITIALIZED"));
+        lost.Store.Values["/s3/clusters/demo/nodes/e1/state"].Should().Be(PlainScalar("NOT_INITIALIZED"));
         lost.Store.Values[ClaimKey].Should().Contain("worker-b");
     }
 
@@ -284,7 +284,7 @@ public sealed class ProvisioningProcessTests
         rig.Store.WriteHistory.Should().Contain(v => v.Contains("\"phase\":\"buckets-deferred\""));
         rig.Store.WriteHistory.Should().Contain(v => v.Contains("\"phase\":\"mesh-deferred\""));
         rig.Store.Values.Should().NotContainKey("/s3/clusters/demo/secrets", "этап 9 не генерирует секреты");
-        rig.Store.Values["/s3/clusters/demo/endpoints"].Should().Be("\"s3w-demo-e1:9000\"");
+        rig.Store.Values["/s3/clusters/demo/endpoints"].Should().Be("s3w-demo-e1:9000");
         Journal(rig).Phase.Should().Be("done");
     }
 
@@ -316,7 +316,7 @@ public sealed class ProvisioningProcessTests
         var result = await clean.Process.RunAsync(Cluster, CancellationToken.None);
         result.IsSuccess.Should().BeTrue(result.Error?.Message);
         clean.Store.Values["/s3/clusters/demo/endpoints"].Should().Be(
-            "\"s3w-demo-e1:9000,s3w-demo-e2:9000\"");
+            "s3w-demo-e1:9000,s3w-demo-e2:9000");
         clean.Store.Values[ConfigKey].Should().Be(ConfigJson(null, nodes: 2));
         using var doc = JsonDocument.Parse(clean.Store.Values[ConfigKey]!);
         doc.RootElement.TryGetProperty("state", out _).Should().BeFalse();

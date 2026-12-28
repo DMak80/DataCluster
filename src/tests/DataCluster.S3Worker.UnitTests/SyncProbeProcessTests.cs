@@ -264,7 +264,7 @@ public sealed class SyncProbeProcessTests
         foreach (var name in instances)
         {
             var dns = $"s3w-demo-{name}";
-            store.Values[$"/s3/clusters/demo/nodes/{name}/state"] = "\"RUNNING\"";
+            store.Values[$"/s3/clusters/demo/nodes/{name}/state"] = "RUNNING";
             portalloc[name] = new { dns, s3 = 9000 };
             admin.Probes[dns] = new ProbeReport(true, instances
                 .Where(other => !string.Equals(other, name, StringComparison.Ordinal))

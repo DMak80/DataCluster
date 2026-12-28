@@ -5,8 +5,9 @@ namespace DataCluster.EtcdNode.UnitTests.Core;
 // Сборка спецификации managed-узла etcd (EtcdNodeSpecBuilder.Build): контейнер
 // образа EtcdNode (etcd + supervisord + агент) — флаги etcd уходят env
 // ETCD_ARGS одной строкой (Cmd пуст: контейнер стартует CMD образа). Env —
-// РОВНО 7 ключей 01-agent.md §3 при ПОЛНОМ TLS-материале (ETCD_ARGS,
-// ETCDNODE_ROLE, ETCDNODE_API_TLS_{CERT,KEY,CLIENT_CA,CLIENT_CERT,CLIENT_KEY});
+// РОВНО 8 ключей 01-agent.md §3 при ПОЛНОМ TLS-материале (ETCD_ARGS,
+// ETCDNODE_ROLE, DC_IMAGE_TAG,
+// ETCDNODE_API_TLS_{CERT,KEY,CLIENT_CA,CLIENT_CERT,CLIENT_KEY});
 // PutIf: пустое/null значение — ключ не пишется (частичный материал — только
 // заполненные ключи). Материал полностью отсутствует (все поля null) —
 // HasMaterial=false: вызывающий (тик доводки) отклоняет тик.
@@ -89,9 +90,9 @@ public class EtcdNodeSpecBuilderTests
         cmd.Should().BeEmpty();
     }
 
-    // Задача 7: при ПОЛНОМ материале env managed-узла — РОВНО 7 ключей 01 §3.
+    // Задача 7 + Д1: при ПОЛНОМ материале env managed-узла — РОВНО 8 ключей 01 §3.
     [Fact]
-    public void ManagedEnv_FullMaterial_Exactly7Keys()
+    public void ManagedEnv_FullMaterial_Exactly8Keys()
     {
         var (hasMaterial, _, env) = Build(Name2, FullMaterial());
 
@@ -101,14 +102,29 @@ public class EtcdNodeSpecBuilderTests
         [
             "ETCD_ARGS",
             "ETCDNODE_ROLE",
+            "DC_IMAGE_TAG",
             "ETCDNODE_API_TLS_CERT",
             "ETCDNODE_API_TLS_KEY",
             "ETCDNODE_API_TLS_CLIENT_CA",
             "ETCDNODE_API_TLS_CLIENT_CERT",
             "ETCDNODE_API_TLS_CLIENT_KEY",
         ]);
+        env["DC_IMAGE_TAG"].Should().Be("dev");
         env["ETCDNODE_API_TLS_CERT"].Should().Be("SERVER-CERT");
         env["ETCDNODE_API_TLS_CLIENT_KEY"].Should().Be("CLIENT-KEY");
+    }
+
+    [Fact]
+    public void ManagedEnv_CarriesBranchImageTag()
+    {
+        var opts = new EtcdProvisioningOptions(
+            "Plain", "pgw-contour-test", "img", "local", 100, 300, 15, Template(),
+            FullMaterial(), imageTag: "feat-s3worker");
+
+        var (_, _, env) = EtcdNodeSpecBuilder.Build(Name2, opts);
+
+        env["DC_IMAGE_TAG"].Should().Be("feat-s3worker",
+            "агент managed-узла поднимает datacluster/s3worker с тегом ветки");
     }
 
     // Задача 7: частичный материал — только заполненные ключи (PutIf).
@@ -147,7 +163,7 @@ public class EtcdNodeSpecBuilderTests
         var (hasMaterial, _, env) = Build(Name2); // material = null
 
         hasMaterial.Should().BeFalse("все поля null — Build отклоняет тик");
-        env.Keys.Should().BeEquivalentTo(["ETCD_ARGS", "ETCDNODE_ROLE"]);
+        env.Keys.Should().BeEquivalentTo(["ETCD_ARGS", "ETCDNODE_ROLE", "DC_IMAGE_TAG"]);
         env.Should().NotContainKey("ETCDNODE_API_TLS_CERT");
     }
 
