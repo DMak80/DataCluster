@@ -1,4 +1,5 @@
 using DataCluster.Shared.Core;
+using DataCluster.Shared.Docker;
 using DataCluster.Shared.Tls;
 using DataCluster.S3Worker.App;
 using DataCluster.S3Worker.Core;
@@ -14,11 +15,68 @@ var payload = (await WorkerStartup.AcquireServerCertAsync(
 var serverCert = TlsMaterial.LoadPemPair(payload.CertPem, payload.KeyPem);
 var clientCa = TlsMaterial.LoadPem(payload.CaPem);
 
-var builder = WebApplication.CreateBuilder(args);
+// Контент-корень = каталог сборки (/opt/s3worker в образе без WORKDIR):
+// appsettings.json загружается и без ASPNETCORE_CONTENTROOT в env контейнера.
+var builder = WebApplication.CreateBuilder(new WebApplicationOptions
+{
+    Args = args,
+    ContentRootPath = AppContext.BaseDirectory,
+});
+var thresholds = builder.Configuration.GetSection("S3Worker:Thresholds").Get<S3WorkerThresholds>()
+    ?? new S3WorkerThresholds(100, 90, 15, 60, 20);
+var watchdog = builder.Configuration.GetSection("S3Worker:Loops:Watchdog").Get<S3WorkerWatchdog>()
+    ?? new S3WorkerWatchdog(true, 2, 15, 1);
+var loopsSection = builder.Configuration.GetSection("S3Worker:Loops");
+var loops = (loopsSection.Get<S3WorkerLoops>()
+    ?? new S3WorkerLoops(5, 5, 2000, 360, watchdog))
+    with { Watchdog = loopsSection.GetSection("Watchdog").Get<S3WorkerWatchdog>() ?? watchdog };
+var parallelism = builder.Configuration.GetSection("S3Worker:Parallelism").Get<S3WorkerParallelism>()
+    ?? new S3WorkerParallelism(4);
+
 builder.Services.AddSingleton(new ClientCertAuthOptions(true, clientCa));
 builder.Services.AddSingleton(TimeProvider.System);
 builder.Services.AddSingleton(options);
 builder.Services.AddSingleton(channel3);
+var dockerOptions = builder.Configuration.GetSection("S3Worker:Docker").Get<S3WorkerDockerOptions>()
+    ?? new S3WorkerDockerOptions();
+builder.Services.AddSingleton(dockerOptions);
+var repository = new SettingsRepository(channel3, options.EtcdNodes);
+builder.Services.AddSingleton(repository);
+var claims = new ClusterClaims(repository);
+builder.Services.AddSingleton(claims);
+var portAlloc = new PortAlloc(repository, options.Instance, claims);
+builder.Services.AddSingleton(portAlloc);
+var dockerFactory = new DockerEngineFactory();
+builder.Services.AddSingleton(dockerFactory);
+var gateway = new DockerNodeGateway(dockerOptions, dockerFactory, new BaseInstanceEnvComposer());
+builder.Services.AddSingleton(gateway);
+var secretsProvider = new DeferredSecretsProvider(claims, options.Instance, NodeSupervisor.Op,
+    TimeProvider.System, repository);
+var buckets = new DeferredBucketProvisioner(claims, options.Instance, TimeProvider.System);
+var mesh = new DeferredMeshGovernor(claims, options.Instance, TimeProvider.System);
+builder.Services.AddSingleton<IClusterSecretsProvider>(secretsProvider);
+builder.Services.AddSingleton<IBucketProvisioner>(buckets);
+builder.Services.AddSingleton<IMeshGovernor>(mesh);
+var placement = new PlacementResolver(dockerOptions, gateway);
+builder.Services.AddSingleton(new ProvisioningProcess(
+    repository, claims, gateway, placement, portAlloc,
+    secretsProvider, buckets, mesh, thresholds, options.Instance));
+builder.Services.AddSingleton(new DeprovisioningProcess(
+    repository, claims, gateway, portAlloc, options.Instance));
+builder.Services.AddSingleton(new NodeSupervisor(
+    repository, claims, gateway, portAlloc, secretsProvider, thresholds, options.Instance));
+builder.Services.AddSingleton(sp => ReconcileLoop.Create(
+    repository,
+    claims,
+    gateway,
+    sp.GetRequiredService<ProvisioningProcess>(),
+    sp.GetRequiredService<DeprovisioningProcess>(),
+    sp.GetRequiredService<NodeSupervisor>(),
+    options.Instance,
+    TimeProvider.System,
+    sp.GetRequiredService<ILogger<ReconcileLoop>>(),
+    sp.GetRequiredService<WorkerMetrics>(),
+    sp.GetRequiredService<HealthState>()));
 builder.Services.AddSingleton<HealthState>();
 builder.Services.AddSingleton<WorkerMetrics>();
 builder.Services.AddHostedService<WorkerLoopsHostedService>();
@@ -37,17 +95,6 @@ var app = builder.Build();
 app.UseMiddleware<ClientCertAuthMiddleware>();
 app.UseMiddleware<AdminPanelCnMiddleware>();
 
-var thresholds = builder.Configuration.GetSection("S3Worker:Thresholds").Get<S3WorkerThresholds>()
-    ?? new S3WorkerThresholds(100, 90, 15, 60, 20);
-var watchdog = builder.Configuration.GetSection("S3Worker:Loops:Watchdog").Get<S3WorkerWatchdog>()
-    ?? new S3WorkerWatchdog(true, 2, 15, 1);
-var loopsSection = builder.Configuration.GetSection("S3Worker:Loops");
-var loops = (loopsSection.Get<S3WorkerLoops>()
-    ?? new S3WorkerLoops(5, 5, 2000, 360, watchdog))
-    with { Watchdog = loopsSection.GetSection("Watchdog").Get<S3WorkerWatchdog>() ?? watchdog };
-var parallelism = builder.Configuration.GetSection("S3Worker:Parallelism").Get<S3WorkerParallelism>()
-    ?? new S3WorkerParallelism(4);
-
 app.MapGet("/healthz", (HealthState health) =>
 {
     try
@@ -65,6 +112,8 @@ app.MapGet("/healthz", (HealthState health) =>
                 ["mtls"] = new("Degraded"),
                 ["leader"] = new("Degraded"),
                 ["loops-alive"] = new("Degraded"),
+                ["docker-hosts"] = new("Degraded"),
+                ["claims"] = new("Degraded"),
             }),
             new JsonSerializerOptions(JsonSerializerDefaults.Web));
     }
@@ -74,4 +123,15 @@ app.MapGet("/metrics", (WorkerMetrics metrics) =>
 app.MapGet("/api/config", () => Results.Json(
     new { source = "env", thresholds, loops, parallelism },
     new JsonSerializerOptions(JsonSerializerDefaults.Web)));
+app.MapPost("/api/s3/clusters", async (CreateClusterRequest request, SettingsRepository repo, CancellationToken ct)
+    => (await ClusterApiRoutes.CreateAsync(
+        request, repo, (options.EtcdBackupAccessKey, options.EtcdBackupSecretKey), ct)).ToResult());
+app.MapDelete("/api/s3/clusters/{c}", async (string c, SettingsRepository repo, CancellationToken ct)
+    => (await ClusterApiRoutes.DeleteAsync(c, repo, ct)).ToResult());
+app.MapPost("/api/seed/demo", async (SettingsRepository repo, IConfiguration cfg, CancellationToken ct) =>
+{
+    if (!cfg.GetValue<bool>("S3Worker:Api:EnableSeedEndpoint"))
+        return Results.StatusCode(StatusCodes.Status404NotFound);
+    return (await ClusterApiRoutes.SeedDemoAsync(cfg, repo, ct)).ToResult();
+});
 await app.RunAsync();

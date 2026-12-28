@@ -28,4 +28,13 @@
         <ProjectReference Include="..\..\DataCluster.Shared.Tls\DataCluster.Shared.Tls.csproj" />
     </ItemGroup>
 
+    <ItemGroup Condition="'$(ExpectedBranch)' != ''">
+        <AssemblyMetadata Include="ExpectedBranch" Value="$(ExpectedBranch)" />
+    </ItemGroup>
+
+    <Target Name="RequireExpectedBranch" BeforeTargets="PrepareForBuild">
+        <Error Condition="'$(ExpectedBranch)' == ''"
+               Text="ExpectedBranch is required: pass -p:ExpectedBranch=&lt;branch-name&gt; to dotnet build." />
+    </Target>
+
 </Project>

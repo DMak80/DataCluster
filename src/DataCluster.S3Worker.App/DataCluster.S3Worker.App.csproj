@@ -6,6 +6,7 @@
     <ItemGroup>
         <ProjectReference Include="..\DataCluster.S3Worker.Core\DataCluster.S3Worker.Core.csproj" />
         <ProjectReference Include="..\DataCluster.Shared.Core\DataCluster.Shared.Core.csproj" />
+        <ProjectReference Include="..\DataCluster.Shared.Docker\DataCluster.Shared.Docker.csproj" />
         <ProjectReference Include="..\DataCluster.Shared.Metrics\DataCluster.Shared.Metrics.csproj" />
         <ProjectReference Include="..\DataCluster.Shared.Tls\DataCluster.Shared.Tls.csproj" />
     </ItemGroup>

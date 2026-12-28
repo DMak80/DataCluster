@@ -94,7 +94,7 @@ DataCluster — агент EtcdNode `EtcdBackupTargetResolver` (файл
 ## 4. Взаимодействие
 
 Три канала взаимодействия ([../s3-clusters/README.md](../s3-clusters/README.md)
-§3, спека `643d388` §3.1, именем и разделом в тексте без ссылки):
+§3, спека `docs/superpowers/2026-12-20-datacluster-s3worker/spec.md` §3.1, именем и разделом в тексте без ссылки):
 
 1. **AdminPanel → EtcdNode** (`/api/admin-panel/*`, mTLS, CN `adminpanel`):
    задаётся только количество воркеров по типам

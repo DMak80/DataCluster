@@ -125,6 +125,23 @@ public class ApiTlsMaterialTests
     }
 
     [Fact]
+    public void IssueClient_WithNowBeforeCaNotBefore_ClampsNotBeforeToIssuer()
+    {
+        // Дата-зависимый отказ: createdUnix из сида может быть раньше NotBefore CA.
+        var now = DateTimeOffset.FromUnixTimeSeconds(1756500000);
+        var ca = TestPki.GenerateCa("api-tls-unit");
+        var material = new ApiTlsCaMaterial(ca.CaPem, ca.CaKeyPem);
+
+        var (certPem, keyPem) = ApiTlsCertificateFactory.IssueClient(material, "etcdnode", now);
+        using var cert = X509Certificate2.CreateFromPem(certPem, keyPem);
+        using var caCert = X509Certificate2.CreateFromPem(ca.CaPem);
+
+        cert.NotBefore.Should().BeOnOrAfter(caCert.NotBefore);
+        cert.NotAfter.Should().BeOnOrAfter(cert.NotBefore);
+        cert.NotAfter.Should().BeOnOrBefore(caCert.NotAfter);
+    }
+
+    [Fact]
     public void Certificate_AfterNotAfter_IsInvalid()
     {
         var (certPem, keyPem) = ApiTlsCertificateFactory.IssueClient(CaMaterial, "app", Now);
