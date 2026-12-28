@@ -26,6 +26,7 @@ export function OverviewPage() {
             <Card withBorder><Text size="xs" c="dimmed">Managed</Text><Text>{data.managedNodes}</Text></Card>
             <Card withBorder><Text size="xs" c="dimmed">Лидер</Text><Text>{data.leader ?? '—'}</Text></Card>
             <Card withBorder><Text size="xs" c="dimmed">Алерты</Text><Text>{data.alertsCritical} critical / {data.alertsWarning} warning</Text></Card>
+            <Card withBorder><Text size="xs" c="dimmed">S3</Text><Text>{data.s3.clustersTotal} кластеров, {data.s3.nodesRunning}/{data.s3.nodesTotal} нод</Text><Text size="xs" c="dimmed">{data.s3.alertsCritical} critical / {data.s3.alertsWarning} warning</Text></Card>
             <Card withBorder><Text size="xs" c="dimmed">DR-выгрузка</Text><Text>{data.snapshots?.state ?? '—'}</Text><Text size="xs" c="dimmed">{formatUnix(data.snapshots?.lastUploadedUnix ?? null)}</Text></Card>
           </SimpleGrid>
           <Title order={5}>Агенты etcdnode</Title>

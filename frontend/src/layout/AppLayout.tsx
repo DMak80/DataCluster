@@ -9,6 +9,7 @@ const navItems = [
   { to: '/', label: 'Обзор' },
   { to: '/etcd', label: 'etcd' },
   { to: '/workers', label: 'Воркеры' },
+  { to: '/s3', label: 'S3' },
   { to: '/alerts', label: 'Алерты' },
 ];
 
@@ -52,7 +53,7 @@ export function AppLayout() {
             label={item.label}
             component={Link}
             to={item.to}
-            active={location.pathname === item.to}
+            active={item.to === '/' ? location.pathname === '/' : location.pathname.startsWith(item.to)}
           />
         ))}
       </AppShell.Navbar>

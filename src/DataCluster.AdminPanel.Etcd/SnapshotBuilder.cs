@@ -18,6 +18,9 @@ public static class SnapshotBuilder
         string? serverClientCaPem,
         IReadOnlyList<WorkerEndpoint> workerEndpoints,
         IReadOnlyList<WorkerHealth> workerHealth,
+        IReadOnlyList<S3ClusterInfo> s3Clusters,
+        IReadOnlyList<ActiveWorkerAddress> s3WorkerActiveAddresses,
+        bool s3WorkerAddressesKnown,
         IReadOnlyList<KeyParseError> parseErrors)
         => new(
             builtAtUtc,
@@ -30,5 +33,8 @@ public static class SnapshotBuilder
             workerEndpoints,
             workerHealth,
             [],
-            parseErrors);
+            parseErrors,
+            s3Clusters,
+            s3WorkerActiveAddresses,
+            s3WorkerAddressesKnown);
 }
