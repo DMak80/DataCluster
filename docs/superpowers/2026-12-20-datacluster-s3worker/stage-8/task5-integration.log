@@ -1,0 +1,81 @@
+# Task 5: Интеграционная серия DataCluster.S3Worker.IntegrationTests
+
+Worktree: `/Users/demakaev/ZCodeProject/DataCluster/.worktrees/feat-s3worker-stage-8`, ветка `feat-s3worker-stage-8`.
+План: `docs/superpowers/2026-12-20-datacluster-s3worker/stage-8/plan.md` (§3.1, §4 Task 5, §5, §6).
+Полный вывод команд: `/tmp/datacluster-stage8-checks/`.
+Тяжёлые прогоны: слот подтверждён лидом задачи; внутри этапа строго по одной тяжёлой команде в момент времени.
+
+## Чек-лист
+
+- [x] Предпроверка окружения (DOCKER_HOST, docker, NuGet, git status)
+- [x] Шаг 0: `DataCluster.E2ePrepare` → 4 образа, `datacluster/s3worker:feat-s3worker-stage-8` с Label `dc.image.inputs`
+- [x] Шаг 1 (красная фаза): csproj + slnx + `S3WorkerStartupMtlsTests.cs` без `S3WorkerIntegrationEnvironment.cs` → CS0246
+- [x] Шаг 2: `FakeEtcdNodeMtlsServer`, `S3WorkerIntegrationEnvironment`, 6 сценариев
+- [x] Шаг 3: сборка solution (`0 Warning(s), 0 Error(s)`), тесты `--no-build` (`Passed: 6, Failed: 0, Skipped: 0, Total: 6`), grep Skip пусто, own-only зачистка и телеметрия (3×DIFF глобальных списков содержат только удаления чужих объектов параллельным этапом — см. ниже)
+- [x] `git diff --check` чисто
+
+## Предпроверка окружения
+
+- `DOCKER_HOST` не задан; проверен `DOCKER_HOST=unix:///Users/demakaev/.docker/run/docker.sock` → Docker Desktop 29.10.2, linux/arm64, daemon доступен.
+- Базовый FROM-образ `192.168.0.1:5000/mcr.microsoft.com/dotnet/runtime:11.0` локально есть (`sha256:1799541d…`); `api.nuget.org` → HTTP 200.
+- `git branch --show-current` = `feat-s3worker-stage-8`; статус — непроверенные/изменённые файлы Tasks 1–4 + `stage-8/` ( screenshots: `t5-env.log`).
+- Обход `/tmp` (правки репозитория нет): при первом запуске `E2ePrepare` publish упал `Access to the path '/Users/demakaev/.nuget/packages/microsoft.aspnetcore.app.runtime.linux-arm64/11.0.0' is denied` (запись в глобальный кэш NuGet вне рабочего контура). Причина — права на системный/пользовательский каталог кэша; использован уже подготовленный writable-клон кэша `/tmp/datacluster-stage8-checks/nuget-packages` через `NUGET_PACKAGES` в env-префиксе при самой команде. Полный вывод: `t5-e2eprepare.log`, `t5-nuget-workaround.log`, `/tmp/datacluster-e2e-static-process-feat-s3worker-stage-8-52631-etcdnode-publish.log`.
+
+## Шаг 0: E2ePrepare (4 образа)
+
+- Команда: `DOTNET_CLI_UI_LANGUAGE=en NUGET_PACKAGES=… DOCKER_CONFIG=… DOCKER_HOST=unix:///Users/demakaev/.docker/run/docker.sock dotnet run --project src/tests/DataCluster.E2ePrepare -c Release` (job `bash-c194cade21cf4bf7`).
+- `EXIT=0`, `[PHASE] e2e-prepare: done in 51 s — tests can be run`, `preparing 4 local images`; 4 × REBUILD:
+  - `datacluster/etcdnode:feat-s3worker-stage-8` label `dc.image.inputs=61749a32254207fc`
+  - `datacluster/startup-panel:feat-s3worker-stage-8` label `965f7c53efe33114`
+  - `datacluster/adminpanel:feat-s3worker-stage-8` label `69989dc2d0a5c32b`
+  - `datacluster/s3worker:feat-s3worker-stage-8` label `b2595d7b6b6b252c` (`t5-e2eprepare.log`, `t5-e2eprepare-labels.log`).
+- Образ готов ДО сценариев;publish на хосте, без `COPY src/` и без push в registry.
+
+## Шаг 1: красная фаза
+
+- Созданы `DataCluster.S3Worker.IntegrationTests.csproj`, аддитивно добавлен проект в `src/DataCluster.slnx`, создан `S3WorkerStartupMtlsTests.cs` с `await using var env = new S3WorkerIntegrationEnvironment();` и тестом `Startup_RequestsServerCert_AndServesHealthz` (без `S3WorkerIntegrationEnvironment.cs`).
+- Команда: `dotnet build src/tests/DataCluster.S3Worker.IntegrationTests -c Release --nologo` → `EXIT=1`, `error CS0246: The type or namespace name 'S3WorkerIntegrationEnvironment' could not be found` в `S3WorkerStartupMtlsTests.cs(10,35)`, `0 Warning(s), 1 Error(s)` (`t5-red-build.log`).
+
+## Шаг 2: харнесс и 6 сценариев
+
+- `FakeEtcdNodeMtlsServer.cs`: Kestrel `ListenAnyIP(0, …)` + динамический порт из `app.Urls.First()`, `HttpsConnectionAdapterOptions` с `ClientCertificateMode.AllowCertificate` и 3-параметровой `ClientCertificateValidation` через `TlsChain.ValidateChain`; 6 маршрутов (`GET /api/discovery/nodes`, `POST /api/s3worker/{server-cert,settings,settings/read,settings/delete,heartbeat}`); CN `s3worker` проверяется в обработчиках; состояние в телеметрии.
+- `S3WorkerIntegrationEnvironment.cs`: `IAsyncDisposable`, GUID 8 hex, `TestPki` (CA + `s3worker`/`adminpanel`/`intruder` + серверный серт `s3worker-<guid>` + серт фейка `host.docker.internal`), `docker run -d --name s3worker-<guid> --label datacluster.test.run=<guid> --add-host=host.docker.internal:host-gateway -p 127.0.0.1::8080`, все env клиентского серта/ETCD_NODES/INSTANCE/ADVERTISE_URL/бэкап-пары, динамический порт из `docker port`, `/healthz` 200 ≤ 30 с (poll 250 мс); в teardown ДО удаления `docker logs`/`inspect`/`port` + состояние фейка в `/tmp/datacluster-s3worker-it-<guid>/`, own-only удаление по имени и метке, ассерт чистоты, при падении контейнер сохраняется.
+- `S3WorkerStartupMtlsTests.cs`: 6 сценариев по плану (`Startup_RequestsServerCert_AndServesHealthz`, `Metrics_IsOpenAndContainsWorkerCounters`, `ApiWithoutClientCert_Returns401`, `ApiWithAdminpanelCn_Returns200`, `ApiWithForeignCn_Returns403`, `HeartbeatAndLeaderClaim_WriteThroughChannel3`).
+
+## Шаг 3: зелёная фаза, зачистка и телеметрия
+
+- Сборка solution (отдельная команда, job `bash-3d63f3e23ceb4a81`) → `EXIT=0`, `Build succeeded. 0 Warning(s), 0 Error(s)` (`t5-build.log`). Промежуточные сборки до исправления компиляционных ошибок в новом харнесс (`CS1988`, `CS0103`, `CS1061`, `CS1503`) — полные выводы в том же `t5-build.log` (перезаписан финальным зелёным прогоном), правки только в новых файлах Task 5.
+- Тесты (отдельная команда, `--no-build`, job `bash-ac5569c4d07f4f0d`) → `EXIT=0`, `Passed! - Failed: 0, Passed: 6, Skipped: 0, Total: 6, Duration: 19 s - DataCluster.S3Worker.IntegrationTests.dll (net11.0)` (`t5-test.log`). Фаза 19 с < 60 с → `[PHASE]`-метка для неё не требуется; `[PHASE]`-метки с таймингом есть в `t5-e2eprepare.log`.
+- `grep -rn 'Skip =\|\[Skip\]\|\[Ignore\]' src/tests/DataCluster.S3Worker.IntegrationTests/` → пусто (`GREP_SKIP_EXIT=1`); `DllImport`/`LibraryImport` в `*.cs` → пусто (`EXIT=1`); `Shared.Etcd`/`IEtcdGateway` → пусто (`EXIT=1`); `git diff --check` → пусто (`EXIT=0`) (`t5-final-checks.log`, `t5-static.log`).
+- Телеметрия: 6 каталогов `/tmp/datacluster-s3worker-it-<guid>/` (`s3worker.log`, `inspect.json`, `port.txt`, `fake-state.txt`) сняты ДО удаления; в `fake-state.txt` зафиксированы `serverCertInstances=[s3worker-<guid>]`, `settings=[/s3worker/leader]`, `heartbeats=[s3worker-<guid>:https://s3worker-<guid>:8080:True:…]`, `settingsWrites=2 settingsReads=4 settingsDeletes=1 deniedCalls=2` для сценария канала 3.
+- Зачистка own-only: все 6 контейнеров `s3worker-<guid>` удалены по имени и метке `datacluster.test.run`, `docker ps -aq --filter label=datacluster.test.run` → 0, ассерт чистоты в `DisposeAsync` пройден во всех 6 сценариях.
+- 3×DIFF глобальных списков `docker ps -aq` / `volume ls -q` / `network ls -q` до/после серии (`t5-before-*.txt` → `t5-after-*.txt`, `t5-final-checks.log`) содержат ТОЛЬКО удаления чужих объектов, сделанные параллельным этапом до удаления наших контейнеров: `node1/2/3-1bcf009d`, `testcontainers-ryuk-769722b0…`, тома `etcdl-1bcf009d-net-node*-…`, сеть `9696c1de8ff6` (`t5-docker-events.log`, таймстемпы 1798317430–1798317496 против наших 1798317517–1798317534). Добавлений нет, наши объекты не затрагивались; own-only diff пуст.
+
+## Итог
+
+- Шаг 0: `EXIT=0`, 4 образа, `datacluster/s3worker:feat-s3worker-stage-8` с Label `dc.image.inputs=b2595d7b6b6b252c` готов до сценариев.
+- Красная фаза: `EXIT=1`, 1×`CS0246` на `S3WorkerIntegrationEnvironment`, 0 Warning(s).
+- Зелёная фаза: сборка `EXIT=0` (`0 Warning(s), 0 Error(s)`), тесты `EXIT=0` (`Passed: 6, Failed: 0, Skipped: 0, Total: 6`), скипов нет, `git diff --check` чисто, own-only зачистка и телеметрия выполнены.
+- Обход `/tmp`: `NUGET_PACKAGES=/tmp/datacluster-stage8-checks/nuget-packages` (права записи в `~/.nuget/packages`), `DOCKER_HOST=unix:///Users/demakaev/.docker/run/docker.sock` (уточнён до тяжёлого прогона), `DOCKER_CONFIG=/tmp/datacluster-stage8-checks/docker-config`; файлы репозитория для обхода не менялись.
+- Не проверено в этой задаче: Task 6 (финальные гейты: 8 юнит-серий и две другие интеграционные серии). Состояние `dc.image.inputs` у 4-х образов обновлено после правок по ревью (см. ниже).
+
+## Правки по ревью (N1–N5) и повторные прогоны
+
+Отчёт ревью: `stage-8/review.md` («правки нужны, блокеров нет», 2 Средние, 2 Низкие, 1 NIT); файл ревью не трогался. Исправлены все 5 пунктов:
+
+- **N1 (Средняя):** `FakeEtcdNodeMtlsServer.cs` — добавлен `IsValidBase64` (строго без пробелов, `Convert.TryFromBase64String`, по образцу `S3WorkerSettingsKeys.IsValidBase64`); домены и base64 всех элементов проверяются в предварительной валидации ДО блока мутации `state.Settings`, батч `[валидный, невалидный]` отклоняется целиком (400) без частичной записи.
+- **N2 (Средняя):** `S3WorkerIntegrationEnvironment.cs` — в `DockerAsync` текст исключения формируется через `SafeCommandDescription(args)`: значения аргументов после `-e` маскируются как `<redacted>` (PEM и секреты в сообщение и логи не попадают), `stderr` сохраняется полностью.
+- **N3 (Низкая):** `EnsureS3WorkerImageAsync` сверит `BranchImageTag.ReadInputsLabel(image)` с `BranchImageTag.InputsFingerprint(BranchImageTag.Root, "s3worker")`; при расхождении или `null` — fail-fast с командой `DataCluster.E2ePrepare`.
+- **N4 (Низкая):** в teardown оба вызова `docker ps -aq --filter label=datacluster.test.run=<guid>` переведены на `DockerAsync(false, ...)`; `okWhenMissing=true` оставлен только для best-effort сбора телеметрии (`logs`, `inspect`, `port`).
+- **N5 (NIT):** из `DataCluster.S3Worker.IntegrationTests.csproj` удалён неиспользуемый `<PackageReference Include="Testcontainers"/>`.
+
+Повторные прогоны строго по одной тяжёлой команде в момент времени (env-префикс с `NUGET_PACKAGES`, `DOCKER_HOST`, `DOCKER_CONFIG`):
+
+1. `DataCluster.E2ePrepare` (`t5-fix-e2eprepare.log`, job `bash-15754f0f4def474d`): `EXIT=0`, `[PHASE] e2e-prepare: done in 30 s — tests can be run`, 4 × REBUILD с актуальными отпечатками: etcdnode `7679c59d4dce5fa7`, startup-panel `c99b813064a6ddad`, adminpanel `04c3b92e49e338ae`, s3worker `33ae4a86d4f78d1a` (подтверждено `docker image inspect`, `t5-fix-final-checks.log:4`).
+2. Сборка solution отдельной командой (`t5-fix-build.log`, job `bash-61540c7163864833`): `EXIT=0`, `Build succeeded. 0 Warning(s), 0 Error(s)`.
+3. Тесты отдельной командой `--no-build` (`t5-fix-test.log`, job `bash-1fe42bf1704d45c7`): `EXIT=0`, `Passed! - Failed: 0, Passed: 6, Skipped: 0, Total: 6, Duration: 19 s - DataCluster.S3Worker.IntegrationTests.dll (net11.0)`.
+4. `git diff --check` → пусто (`GIT_DIFF_CHECK_EXIT=0`); `grep Skip/Ignore` → пусто (`GREP_SKIP_EXIT=1`); `docker ps -aq --filter label=datacluster.test.run` → 0.
+   - Телеметрия: 6 новых каталогов `/tmp/datacluster-s3worker-it-<guid>/` (23:45) с `s3worker.log`, `inspect.json`, `port.txt`, `fake-state.txt`, сняты ДО удаления; все 6 контейнеров `s3worker-<guid>` созданы и удалены own-only (`t5-fix-docker-events.log`, 1798317919–1798317937).
+   - 3×DIFF глобальных списков (`t5-fix-before-*` → `t5-fix-after-*`, `t5-fix-final-checks.log`) отражают только параллельную активность других этапов: контейнеры `etcd-node-5a96-*` и безымянные контейнеры, сети `etcdm-bd64f7a7-net` → `etcdn-81a38fa2-net`, тома `etcd-node-5a96-*` / `etcdn-81a38fa2-net-*`; наши объекты в diff не присутствуют (созданы и удалены в пределах серии), own-only diff пуст.
+
+Итог после правок: красная фаза `EXIT=1` (1×`CS0246`), зелёная фаза `E2ePrepare EXIT=0` (4 образа, актуальный отпечаток `33ae4a86d4f78d1a`), сборка `0 Warning(s), 0 Error(s)`, тесты `Passed: 6, Failed: 0, Skipped: 0, Total: 6`, зачистка own-only и телеметрия выполнены, `git diff --check` чисто. Не проверено: Task 6 (8 юнит-серий и 2 другие интеграционные серии).

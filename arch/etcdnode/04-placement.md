@@ -100,7 +100,9 @@ move-leader, порядок endpoint-декларации) — минималь�
   | `--auto-compaction-retention` | `1` |
   | `--quota-backend-bytes` | `8589934592` (8 GiB) |
 
-  Кроме `ETCD_ARGS`, контейнер получает `ETCDNODE_ROLE=managed` и env
+  Кроме `ETCD_ARGS`, контейнер получает `ETCDNODE_ROLE=managed`,
+  `DC_IMAGE_TAG` (тег ветки от seed/лидера,
+  [processes/m-branch-image-tag.md](processes/m-branch-image-tag.md) §1) и env
   `ETCDNODE_API_TLS_CERT`, `ETCDNODE_API_TLS_KEY`,
   `ETCDNODE_API_TLS_CLIENT_CA`, `ETCDNODE_API_TLS_CLIENT_CERT`,
   `ETCDNODE_API_TLS_CLIENT_KEY` ([01-agent.md](01-agent.md) §3); имя узла —

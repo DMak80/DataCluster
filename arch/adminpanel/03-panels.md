@@ -24,12 +24,32 @@
 | `POST /api/workers/{type}/server-cert` | генерация серверных сертов воркеров по контейнерам; прокси канала 1 — `POST /api/admin-panel/workers/{type}/server-cert`; для `type=etcdnode` → 404 (процесс K для `etcdnode` не применяется, [../etcdnode/07-api.md](../etcdnode/07-api.md) §2) | 404 (`etcdnode`); 200 / 404 / 503 (`s3worker`) |
 | `GET /api/workers/{type}/server-cert` | проверка серверных сертов воркеров по контейнерам; прокси канала 1 — `GET /api/admin-panel/workers/{type}/server-cert`; для `type=etcdnode` → 404 (процесс K для `etcdnode` не применяется, [../etcdnode/07-api.md](../etcdnode/07-api.md) §2) | 404 (`etcdnode`); 200 / 404 / 503 (`s3worker`) |
 | `GET /api/workers/{type}/active-addresses` | только `ACTIVE` для канала 2; прокси канала 1 — `GET /api/admin-panel/workers/{type}` ([../etcdnode/07-api.md](../etcdnode/07-api.md) §2) | 200 / 404 / 503 |
+| `GET /api/s3/clusters` | список S3-кластеров из `EtcdSnapshot.S3Clusters` | 200 / 503 |
+| `GET /api/s3/clusters/{cluster}` | детали S3-кластера из `EtcdSnapshot.S3Clusters` | 200 / 404 / 503 |
+| `POST /api/s3/clusters` | заявка создания кластера; прокси канала 2 — `POST /api/s3/clusters`, добавляет `platform:"owns3"` | 201 / 400 / 409 / 422 / 503 |
+| `DELETE /api/s3/clusters/{cluster}` | заявка удаления (`TO_REMOVE`); прокси канала 2 — `DELETE /api/s3/clusters/{c}` | 202 / 204 / 404 / 503 |
+| `POST /api/s3/clusters/{cluster}/nodes` | добавление инстанса; прокси канала 2 — `POST /api/s3/clusters/{c}/nodes` | 201 / 400 / 404 / 409 / 503 |
+| `DELETE /api/s3/clusters/{cluster}/nodes/{node}` | демонтаж инстанса; прокси канала 2 — `DELETE /api/s3/clusters/{c}/nodes/{n}` | 202 / 204 / 404 / 409 / 503 |
+| `PUT /api/s3/clusters/{cluster}/nodes/{node}/resources` | мутация ресурсов инстанса; прокси канала 2 — `PUT /api/s3/clusters/{c}/nodes/{n}/resources` | 200 / 400 / 404 / 503 |
+| `PUT /api/s3/clusters/{cluster}/links` | замена графа репликации целиком; прокси канала 2 — `PUT /api/s3/clusters/{c}/links` | 202 / 400 / 404 / 503 |
+| `POST /api/s3/clusters/{cluster}/nodes/{node}/deny` | отзыв ключа инстанса; прокси канала 2 — `POST /api/s3/clusters/{c}/nodes/{n}/deny` | 202 / 204 / 404 / 409 / 503 |
+| `POST /api/s3/clusters/{cluster}/nodes/{node}/allow` | снятие отзыва; прокси канала 2 — `POST /api/s3/clusters/{c}/nodes/{n}/allow` | 202 / 204 / 404 / 409 / 503 |
+| `POST /api/s3/clusters/{cluster}/rotations` | заявка ротации кредов кластера; прокси канала 2 — `POST /api/s3/clusters/{c}/rotations` | 200 / 201 / 404 / 503 |
+| `POST /api/s3/clusters/{cluster}/sync-probe` | внеплановый зонд синхронности/связности; прокси канала 2 — `POST /api/s3/clusters/{c}/sync-probe` | 202 / 404 / 409 / 503 |
 
 Все эндпоинты, кроме `login` и `healthz`, требуют cookie-сессию и без неё
 возвращают 401. Проверка сертов клиентов/целевых сертов — поле `certs` ответа
 `GET /api/workers`: отдельного эндпоинта проверки сертов клиентов/целевых
 сертов по `keys` нет; проверка серверных сертов воркеров —
 `GET /api/workers/{type}/server-cert`.
+
+Все 12 эндпоинтов `/api/s3/*` требуют cookie-сессию (401 без неё): `GET`
+читают `EtcdSnapshot.S3Clusters` (503 без снапшота); мутации идут по каналам
+1+2 и отдают 503 при недоступности канала 1 или отсутствии `ACTIVE`-адресов
+канала 2. Коды 201/202/204/400/404/409/422/503 пробрасываются от S3Worker
+без подмены; пути и валидация воркера — `arch/s3worker/07-api.md` §1, §3
+(именем файла в тексте без ссылки; тела здесь не дублируются). Процесс канала
+2 — [processes/o-s3-worker-channel2.md](processes/o-s3-worker-channel2.md).
 
 ## 2. DTO
 
@@ -48,9 +68,33 @@
 | `WorkerServerCertItem` | `instance`, `generated`, `updated_unix` (отсутствует при `generated=false` в GET) |
 | `WorkerServerCertBatch` | `type`, `generated`, `items` (по контейнерам) |
 | `ActiveWorkerAddressItem` | `instance`, `address` |
+| `S3ClusterSummaryDto` | `name`, `state`, `nodesTotal`, `nodesRunning`, `endpoints`, `connectivityState`, `syncState`, `etcdBackup` |
+| `S3ClusterDto` | `name`, `state`, `platform`, `nodesDeclared`, `etcdBackup`, `rootUser?`, `accessKeys[S3AccessKeyMetaDto]?`, `createdUnix`, `endpoints`, `nodes[S3NodeDto]`, `links[S3ReplicationLinkDto]`, `denylist[string]`, `connectivity[S3ConnectivityDto]?`, `sync[S3SyncDto]?` |
+| `S3NodeDto` | `name`, `state`, `placedOn`, `placement[S3PlacementDto]?`, `resources[S3ResourcesDto]?`, `usage[S3UsageDto]?`, `denied` |
+| `S3PlacementDto` | `dockerHost?`, `swarmNode?`, `swarmLabels?` |
+| `S3ResourcesDto` | `cpu?`, `memGi?`, `diskGi?` |
+| `S3UsageDto` | `usedBytes`, `totalBytes`, `updatedUnix` |
+| `S3AccessKeyMetaDto` | `name`, `policy` |
+| `S3ReplicationLinkDto` | `a`, `b` |
+| `S3ConnectivityDto` | `state`, `checkedUnix`, `links<map<string,map<string,string>>>`, `probeError?` |
+| `S3SyncPairDto` | `from`, `to`, `missing`, `extra`, `lagBytes?`, `lagObjects?` |
+| `S3SyncDto` | `state`, `checkedUnix`, `pairs[S3SyncPairDto]`, `lastError?` |
+| `OverviewS3Dto` | `clustersTotal`, `nodesRunning`, `nodesTotal`, `alertsCritical`, `alertsWarning`; счётчики `alertsCritical`/`alertsWarning` считаются по алертам снапшота с `Kind.StartsWith("s3-", StringComparison.Ordinal) \|\| Target == "s3worker"`, включая `worker-api-unreachable:s3worker` |
+| `CreateS3ClusterPanelRequest` | `name`, `etcdBackup?`, `instances[{name, placement, resources?}]` |
+| `AddS3NodePanelRequest` | `name`, `placement`, `resources` |
+| `UpdateS3ResourcesPanelRequest` | `cpu?`, `memGi?`, `diskGi?` |
+| `PutS3LinksPanelRequest` | `links[{a,b}]` |
 
 Тип `WorkJournalInfo` не входит: ключ `/etcd/work` вне панельного контракта
 ([02-etcd-contract.md](02-etcd-contract.md) §4).
+
+Все ответные поля панели — camelCase, по стилю `OverviewDto` /
+`WorkerManagementDtos`; `snake_case` используется только в request-полях
+воркера `docker_host`/`swarm_node`/`swarm_labels` и в канонических ключах
+etcd. Значения секретов (`root_password`, `access_key`, `secret_key`,
+`key_pem`, `client_ca_key_pem`, `client_ca_pem`, `pki/**`,
+`nodes/<I>/pki`) ни в одном DTO не присутствуют: из `secrets` извлекаются
+только `rootUser` и `accessKeys[].{name,policy}`.
 
 ## 3. Панели
 
@@ -60,7 +104,9 @@
 | Обзор | здоровье etcd (reachable/endpoints), N, лидер, состояние DR-выгрузки, алерты, здоровье агентов `etcdnode` |
 | etcd | endpoints, member list и лидер, managed-узлы, снапшоты, alarms; форма «Поддерживать N узлов» |
 | Воркеры | карточки только `etcdnode`: instances/URL/uptime/health; метаданные целевого серта; эффективный конфиг read-only; список проверки сертов |
-| Алерты | таблица правил etcd-контура с фильтрами severity/kind |
+| S3Clusters (`/s3`) | список кластеров из `EtcdSnapshot.S3Clusters` (`S3ClusterSummaryDto`) со сводкой по составу, статусам связности и синхронности и признаком `etcdBackup`; форма создания кластера (`POST /api/s3/clusters`, ручной заказ etcd-backup через `etcdBackup` → 422 без спец-пары); confirm на удаление кластера; переход на детали; `canMutate` = Active |
+| S3ClusterDetails (`/s3/:cluster`) | детали кластера (`S3ClusterDto`): `rootUser`, `accessKeys[].{name,policy}` без значений секретов, состав нод (placement, resources, usage, denied), `links`, `denylist`, `connectivity`, `sync`; мутации добавления/демонтажа ноды, ресурсов, `links`, deny/allow, ротации и внепланового зонда; confirm на удаление кластера/ноды/deny; `canMutate` = Active |
+| Алерты | таблица всех алертов снапшота (etcd-контур, S3-домен и канал 2) с фильтрами severity/kind |
 
 Карточка «Воркеры»:
 - инстансы — URL, uptime (`since_unix`), health-бейдж;
@@ -130,15 +176,20 @@
 | `etcd-snapshot-export-stale` | warning | `last_uploaded_unix` отсутствует или старше одного `interval_min` |
 | `worker-api-unreachable` | critical | список discovery пуст: все входные точки не отвечают; target `etcdnode` |
 | `worker-unhealthy` | warning | живой endpoint, но `/healthz` агента не отвечает 200; target `etcdnode` |
+| `worker-api-unreachable` | critical | нет `ACTIVE`-адресов `s3worker` при успешном ответе канала 1 (`S3WorkerAddressesKnown && S3WorkerActiveAddresses.Count == 0`), мутации канала 2 отдают 503; target `s3worker`, `id = worker-api-unreachable:s3worker` ([processes/q-s3-alerts.md](processes/q-s3-alerts.md) §2) |
 
 Каждый алерт несёт `remedy`: автоматика/оператор через API/оператор в
-runbook; тексты — в `message`/`details`. Других правил в этом контуре нет.
+runbook; тексты — в `message`/`details`. Таблица §4 охватывает только
+etcd-контур и строку алерта канала 2; каталог S3-домена (13 алертов `s3-*`) и
+условие алерта канала 2 — [processes/q-s3-alerts.md](processes/q-s3-alerts.md).
 
 Тревога расхождения серта managed-узла `etcdnode` (`R8`,
 `etcdnode-cert-mismatch`) определена в
 [../etcdnode/08-operability.md](../etcdnode/08-operability.md) §3, §6;
 в интерфейсе панели она отражается предупреждением страницы «Воркеров» (§3).
-Новых правил каталога алертов, счётчиков и изменений бюджетов нет.
+Каталог алертов S3-домена и алерта канала 2 (`s3-*`,
+`worker-api-unreachable:s3worker`) — [processes/q-s3-alerts.md](processes/q-s3-alerts.md),
+изменений бюджетов нет.
 
 ## 5. UI
 
@@ -149,3 +200,11 @@ runbook; тексты — в `message`/`details`. Других правил в �
   клиентского серта красная, мутации недоступны.
 - Выпуск серверных сертов воркеров — по контейнерам, из панели; закрытый
   ключ и главный CA не отдаются.
+- После успешной мутации `/api/s3/*` (2xx) инвалидируются queries `/api/s3/*`,
+  `/api/overview` и `/api/alerts`; проекция обновляется следующим тиком
+  refresher. Ошибки 400/404/409/422/503 пробрасываются без подмены,
+  cookie-сессия сохраняется.
+- Проекция S3-домена и `unknownKeys`/`parseError` —
+  [processes/p-s3-domain-projection.md](processes/p-s3-domain-projection.md);
+  каталог алертов S3-домена и канала 2 —
+  [processes/q-s3-alerts.md](processes/q-s3-alerts.md).

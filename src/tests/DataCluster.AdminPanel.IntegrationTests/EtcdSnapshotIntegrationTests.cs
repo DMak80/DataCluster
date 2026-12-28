@@ -1,3 +1,4 @@
+using System.Text.Json;
 using DataCluster.AdminPanel.Core;
 using DataCluster.AdminPanel.Core.Alerting;
 using DataCluster.AdminPanel.Etcd;
@@ -51,6 +52,62 @@ public class EtcdSnapshotIntegrationTests(EtcdContainerFixture fixture)
             snapshot.SnapshotExport!.State.Should().Be("OK");
             snapshot.ServerClientCaPem.Should().Be(fixture.CaPem);
             snapshot.ParseErrors.Should().BeEmpty();
+        }
+        catch
+        {
+            fixture.MarkFailed();
+            throw;
+        }
+    }
+
+    [Fact]
+    public async Task S3ProjectionKeys_AreReadWithoutSecretExposure()
+    {
+        try
+        {
+            var keys = new Dictionary<string, string>(fixture.Keys)
+            {
+                ["/s3/clusters/backups/config"] = """{"platform":"owns3","nodes":2,"created_unix":100}""",
+                ["/s3/clusters/backups/secrets"] =
+                    """{"root_user":"s3w-backups-root","root_password":"it-secret-pw","access_key":"it-access-key","secret_key":"it-secret-key"}""",
+                ["/s3/clusters/backups/pki/ca_key_pem"] = "it-pki-secret",
+            };
+            await using var agent = await FakeEtcdNodeAgent.StartAsync(
+                fixture.ServerCertPem, fixture.ServerKeyPem, fixture.CaPem,
+                new FakeAdminPanelBackend(keys));
+            var store = new SnapshotStore();
+            var discovery = new DiscoveryStore();
+            discovery.Replace([new WorkerEndpoint(EtcdContainerFixture.ManagedNodeName, agent.Url, 1)]);
+            using var provider = PanelApiTestKit.Provider(fixture.ClientCertPem, fixture.ClientKeyPem, fixture.CaPem);
+            var gateway = PanelApiTestKit.Gateway(discovery, provider);
+            var refresher = new SnapshotRefresher(
+                new AdminPanelDataGateway(gateway),
+                new AlertEngine([]),
+                store,
+                new EtcdNodeHealthStore(),
+                discovery,
+                Options.Create(new EtcdOptions { RefreshIntervalSeconds = 1 }),
+                TimeProvider.System,
+                NullLogger<SnapshotRefresher>.Instance,
+                new Channel1WorkerClient(gateway),
+                new WorkerAddressSelector());
+
+            var result = await refresher.RefreshOnceAsync(TestContext.Current.CancellationToken);
+
+            result.IsSuccess.Should().BeTrue(result.Error?.Message);
+            agent.AdminPanel.KeyRequests.Should().Contain(r =>
+                r.Any(p => p.Contains("/s3/clusters/", StringComparison.Ordinal)));
+            agent.AdminPanel.KeyRequests.Should().NotContain(r => r.Any(p =>
+                p.StartsWith("/workers/coordination/", StringComparison.Ordinal)
+                || p.StartsWith("/workers/counts/", StringComparison.Ordinal)));
+            var snapshot = store.Current!;
+            snapshot.S3Clusters.Should().ContainSingle(c => c.Name == "backups"
+                && c.RootUser == "s3w-backups-root");
+            var serialized = JsonSerializer.Serialize(snapshot);
+            serialized.Should().NotContain("it-secret-pw")
+                .And.NotContain("it-access-key")
+                .And.NotContain("it-secret-key")
+                .And.NotContain("it-pki-secret");
         }
         catch
         {

@@ -1,0 +1,58 @@
+# Этап 6 / Task 5: Реестр имплементеров `s3worker` и связка с `ReconcileLoop`
+
+Ветка: `feat-s3worker-stage-6`; worktree: `/Users/demakaev/ZCodeProject/DataCluster/.worktrees/feat-s3worker-stage-6`; база: `f9f0ed7` + незакоммиченные канон Task 1 и код/тесты Tasks 2–4 (не трогаются).
+План: `docs/superpowers/2026-12-20-datacluster-s3worker/stage-6/plan.md` §3 Task 5 (строки 283–315), §0, §1, §2, §5.
+
+## План шагов
+
+1. Прочтение обязательных документов и актуального кода (выполнено).
+2. Шаг 0: preflight состояния worktree.
+3. Шаг 1 (красная фаза): создать `src/tests/DataCluster.EtcdNode.UnitTests/App/WorkerReconcileS3WorkerTests.cs` (5 юнитов), сборка Release → ожидаемо `EXIT=0`, тесты → ожидаемо `EXIT=1`, `Failed: 1, Passed: 4, Skipped: 0, Total: 5` (падает ровно тест (5) `Program_RegistersS3WorkerImplementerInReconcileRegistry`).
+4. Шаг 2 (зелёная фаза, аддитивная правка `Program.cs`): регистрация `DockerEngine`, три явных биндинга Docker-интерфейсов на тот же синглтон, явная фабрика `AddSingleton(sp => new S3WorkerImplementer(...))` с `localEndpoints` и `image: S3WorkerSpecBuilder.ResolveImage(Environment.GetEnvironmentVariable("DC_IMAGE_TAG") ?? string.Empty)`, запись `["s3worker"] = sp.GetRequiredService<S3WorkerImplementer>()` в словарь реестра; существующие строки не переставлять и не удалять.
+5. Шаг 3 (зелёная фаза проверка): сборка Release (`0 Warning(s), 0 Error(s)`), тесты `WorkerReconcileS3WorkerTests` (5/5), grep-гейты Task 5 Шага 3, регрессионная полная серия `DataCluster.EtcdNode.UnitTests` (ожидаемо 733/733).
+6. Итог, непроверенное.
+
+## Шаг 0. Исходное состояние и прочтение документов
+
+Прочитано до начала: `AGENTS.base.md`, `TASKS.md`, `REVIEW.md`, `TESTS.md`, `AGENTS.md` worktree, `spec.md` (§4.2–§4.3, §8 этап 6), `arch/etcdnode/11-workers.md` §1–§2, `arch/etcdnode/processes/i-worker-reconcile.md` §1/§3, `stage-6/plan.md` (§0, §1, §2, Task 5, §5), `Program.cs` (строки 36, 262–275, 315–329), `WorkerReconcileProcess.cs`, `WorkerReconcileBudget.cs`, `IWorkerImplementer.cs`, `S3WorkerImplementer.cs`, `S3WorkerSpecBuilder.cs`, `IDockerEngine.cs` (`DockerEngine`, `IDockerVolumeInspector`, `IDockerImageInspector`), `task4-app.log`, `WorkerReconcileProcessTests.cs`.
+
+Preflight: `/tmp/datacluster-stage6-checks/t5-preflight.log` — `EXIT=0`, ветка `feat-s3worker-stage-6`, HEAD `f9f0ed7`, в рабочем дереве файлы Tasks 1–4 (не трогаются).
+
+Обход инфраструктуры (факт и причина, как в `task2-core.log`–`task4-app.log`): штатный `dotnet build` блокируется правами на `~/.local/share/NuGet/http-cache` (`NU1900`); обход только через `/tmp` без правок репозитория: env-префикс `NUGET_HTTP_CACHE_PATH=/tmp/datacluster-stage6-checks/nuget-http-cache NUGET_PLUGINS_CACHE_PATH=/tmp/datacluster-stage6-checks/nuget-plugins-cache NUGET_SCRATCH=/tmp/datacluster-stage6-checks/nuget-scratch` + `-p:NuGetAudit=false` при сборке.
+
+## Шаг 1. Красная фаза — 5 юнитов `WorkerReconcileS3WorkerTests`
+
+Создан `src/tests/DataCluster.EtcdNode.UnitTests/App/WorkerReconcileS3WorkerTests.cs`: 5 юнитов на реальный `WorkerReconcileProcess` + пару `FactImplementer` (`"etcdnode"` и `"s3worker"`, каждый списывает `WorkerReconcileBudget.TryConsume(Type)` в `StartOneAsync`/`StopOneAsync`, как реальные имплементеры; решение по общему свежему факту без локального кэша):
+1. `Tick_TwoRegisteredTypes_OneStartPerTypeInOneTick` — два типа в одном тике → по одному `START_ONE` на каждый, обход по `Ordinal` при обратном порядке в словаре.
+2. `Tick_S3WorkerCountZero_StopsOnePerTickUntilZero` — `count=0`, `actual=2` → `STOP_ONE` до нуля (3 тика: 2 остановки + финальный `IN_SYNC`).
+3. `Tick_EtcdnodeBudgetConsumed_OnlyS3WorkerActs` — `etcdnode` уже списал бюджет, `s3worker` не списал → в том же тике выполняется только `s3worker`.
+4. `Takeover_NewProcessWithSameBudgetAndFreshFact_FinishesWithoutLocalCache` — новый процесс с тем же бюджетом и свежим фактом доигрывает действие без локального кэша.
+5. `Program_RegistersS3WorkerImplementerInReconcileRegistry` — от `AppContext.BaseDirectory` поднимается до корня с `src/DataCluster.EtcdNode.App/Program.cs`, читает файл и требует `["s3worker"] = sp.GetRequiredService<S3WorkerImplementer>()`.
+
+- Сборка (job `bash-abaef28cec4f4458`, отдельная команда, обход NuGet как в Шаге 0): `/tmp/datacluster-stage6-checks/t5-red-build.log` → `EXIT=0`, `Build succeeded. 0 Warning(s), 0 Error(s)` (тесты используют только существующие типы).
+- Тест (job `bash-d00be0fa9ffb47ac`, `--no-build`, отдельная команда): `/tmp/datacluster-stage6-checks/t5-red-test.log` → `EXIT=1`, `Failed: 1, Passed: 4, Skipped: 0, Total: 5` (старт подтверждён по логам: `Test run for ...`, длительность 69 мс). Падает ровно тест (5) `Program_RegistersS3WorkerImplementerInReconcileRegistry` с сообщением `to contain "[\"s3worker\"] = sp.GetRequiredService<S3WorkerImplementer>()" because Program.cs:325-329 должен регистрировать имплементер s3worker для ReconcileLoop`; причина: в словаре `Program.cs:325–329` зарегистрирован только `"etcdnode"`. Тесты (1)–(4) прошли (`Passed: 4`). Красная фаза подтверждена.
+
+## Шаг 2. Зелёная фаза — аддитивная правка `Program.cs`
+
+Аддитивная правка `src/DataCluster.EtcdNode.App/Program.cs` после регистрации `EtcdNodeWorkerImplementer` (бывшая строка 324), существующие строки не переставлены и не удалены (дифф: `/tmp/datacluster-stage6-checks/t5-program-diff.log`; все добавленные строки с `+`, единственная изменённая существующая строка — добавлена запятая к `["etcdnode"]`):
+- `builder.Services.AddSingleton(sp => ... (DockerEngine)factory.Create(host.Endpoint, host.Name))` по образцу строк 262–275 (`provider.Current.Docker`, `DockerEngineFactory`, `docker.Hosts.First()`).
+- Три явных биндинга на тот же синглтон: `AddSingleton<IDockerEngine>`, `AddSingleton<IDockerVolumeInspector>`, `AddSingleton<IDockerImageInspector>` → `sp.GetRequiredService<DockerEngine>()`.
+- Явная фабрика `AddSingleton(sp => new S3WorkerImplementer(...))` с `localEndpoints`, `WorkerReconcileBudget`, `WorkerCoordinationStore`, порогами живости из `EtcdNodeOptionsProvider.Current.Workers`, `TimeProvider`, `ILoggerFactory.CreateLogger<S3WorkerImplementer>()` и `image: S3WorkerSpecBuilder.ResolveImage(Environment.GetEnvironmentVariable("DC_IMAGE_TAG") ?? string.Empty)` (без `:dev`).
+- В словаре `IReadOnlyDictionary<string, IWorkerImplementer>` добавлено `["s3worker"] = sp.GetRequiredService<S3WorkerImplementer>()` после `["etcdnode"]`.
+
+## Шаг 3. Зелёная фаза проверка
+
+- Сборка Release (job `bash-fad5ab642f1c44d1`, отдельная команда, обход NuGet как в Шаге 0): `/tmp/datacluster-stage6-checks/t5-green-build.log` → `EXIT=0`, `Build succeeded. 0 Warning(s), 0 Error(s)`.
+- Тест `--filter "FullyQualifiedName~WorkerReconcileS3WorkerTests"` (job `bash-fd0eec3b8a8744a5`, `--no-build`, отдельная команда): `/tmp/datacluster-stage6-checks/t5-green-test.log` → `EXIT=0`, `Failed: 0, Passed: 5, Skipped: 0, Total: 5` (старт подтверждён по логам, длительность 27 мс).
+- Grep-гейты Task 5 Шага 3 + гигиена (job `bash-222098ab86894276`): `/tmp/datacluster-stage6-checks/t5-green-gates.log` → `["s3worker"] = ...` = `1`, `["etcdnode"] = ...` = `1`, `AddSingleton<IDockerEngine|IDockerVolumeInspector|IDockerImageInspector>` = `3`, `AddSingleton(sp => new S3WorkerImplementer(` = `1`, `S3WorkerSpecBuilder.ResolveImage` = `1`, `datacluster/s3worker:dev` = `0` (`EXIT=1`), `git diff --check` `EXIT=0`; в `git status --porcelain` только файлы карты §2.1–§2.2 Tasks 1–5 и артефакты `stage-6/`.
+- Регрессионная полная серия `DataCluster.EtcdNode.UnitTests` (job `bash-0cf1c945adad4ba0`, `--no-build`, отдельная команда): `/tmp/datacluster-stage6-checks/t5-green-unit-full.log` → `EXIT=0`, `Failed: 0, Passed: 733, Skipped: 0, Total: 733` (база 728 + 5 новых; старт подтверждён по логам, длительность 29 с).
+
+## Итог и непроверенное
+
+**Итог:** Task 5 выполнен полностью по плану. Красная фаза: `EXIT=1`, `Failed: 1, Passed: 4, Skipped: 0, Total: 5`, падает ровно `Program_RegistersS3WorkerImplementerInReconcileRegistry` (`t5-red-test.log`). Зелёная фаза: Release `0 Warning(s), 0 Error(s)`; `WorkerReconcileS3WorkerTests` `Failed: 0, Passed: 5, Skipped: 0, Total: 5`; grep-гейты Шага 3 пройдены; полная серия `DataCluster.EtcdNode.UnitTests` `Failed: 0, Passed: 733, Skipped: 0, Total: 733`.
+**Файлы задачи (2):** `src/DataCluster.EtcdNode.App/Program.cs` (аддитивно), `src/tests/DataCluster.EtcdNode.UnitTests/App/WorkerReconcileS3WorkerTests.cs` (создан). Файлы Tasks 1–4, 6–7, спеку, канон, планы/логи других этапов и `AGENTS.md` не трогались; коммит не создавался.
+
+**Не проверено (вне объёма Task 5):**
+- Tasks 6–7 плана этапа 6 (6 живых интеграций, гейт из трёх серий), повторная подтяжка этапа 8 (`git merge --no-ff feat-s3worker`).
+- Фактическое разрешение DI-графа при старте агента в контейнере (создание `DockerEngine`, `S3WorkerImplementer` и вызов `["s3worker"]` из реестра `ReconcileLoop` на живом контуре) — подтверждается Task 6; в юнитах проверяется только регистрация в исходнике `Program.cs` и связка `WorkerReconcileProcess` с дублями.
+- Сборка/тесты без обхода NuGet: штатный `dotnet build` блокируется правами на `~/.local/share/NuGet/http-cache` (`NU1900`); обход через `/tmp` с `-p:NuGetAudit=false` применён ко всем сборкам Task 5, результат гейта не подменён.

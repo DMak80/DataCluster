@@ -11,13 +11,21 @@ public static class S3WorkerSettingsKeys
 {
     public const string ClustersPrefix = "/s3/clusters/";
     public const string WorkerPrefix = "/s3worker/";
+    public const string BucketKey = "/settings/s3worker/bucket";
 
     // Ключ ЗАПИСИ: внутри одного из доменов и с непустым хвостом после префикса.
     public static bool IsDomainKey(string? key)
         => key is not null && InDomain(key, out var prefix) && key.Length > prefix.Length;
 
-    // Префикс ЧТЕНИЯ/УДАЛЕНИЯ: внутри одного из доменов, корень домена допустим.
+    // Префикс ЧТЕНИЯ: внутри одного из доменов (корень допустим), либо точный
+    // ключ /settings/s3worker/bucket, записанный EtcdNode для имени бакета.
     public static bool IsDomainPrefix(string? prefix)
+        => prefix is not null
+           && (InDomain(prefix, out _)
+               || string.Equals(prefix, BucketKey, StringComparison.Ordinal));
+
+    // Префикс УДАЛЕНИЯ: только внутри доменов воркера, /settings/** не затрагивается.
+    public static bool IsDeletePrefix(string? prefix)
         => prefix is not null && InDomain(prefix, out _);
 
     // Строгий base64 без пробелов (07-api.md §2).

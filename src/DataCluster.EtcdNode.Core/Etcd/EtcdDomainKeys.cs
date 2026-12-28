@@ -23,6 +23,10 @@ public static class EtcdDomainKeys
     /// 09-api-sections.md §3): лидер EtcdNode; seed — на бутстрапе, если ключа
     /// нет. Формат JSON: {"cert_pem","key_pem","updated_unix","updated_by"}.</summary>
     public const string ClientCertKey = "/workers/api_tls/clients/etcdnode";
+
+    /// <summary>Клиентский серт CN s3worker, инжектируемый в env контейнера
+    /// (arch/etcdnode/00-etcd-contract.md §1, 09-api-sections.md §3).</summary>
+    public const string S3WorkerClientCertKey = "/workers/api_tls/clients/s3worker";
     public const string LocalEndpoint = "http://localhost:2379";
 
     /// <summary>Текущий реестр выданных имён (значение — &lt;n&gt;, 16 hex);

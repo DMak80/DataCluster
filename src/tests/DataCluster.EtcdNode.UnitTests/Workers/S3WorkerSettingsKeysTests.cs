@@ -85,6 +85,17 @@ public class S3WorkerSettingsKeysTests
     }
 
     [Fact]
+    public void BucketKey_IsReadOnlyForChannel3_AndNotWritableOrDeletable()
+    {
+        S3WorkerSettingsKeys.BucketKey.Should().Be("/settings/s3worker/bucket");
+        S3WorkerSettingsKeys.IsDomainPrefix(S3WorkerSettingsKeys.BucketKey).Should().BeTrue();
+        S3WorkerSettingsKeys.IsDomainKey(S3WorkerSettingsKeys.BucketKey).Should().BeFalse();
+        S3WorkerSettingsKeys.IsDeletePrefix(S3WorkerSettingsKeys.BucketKey).Should().BeFalse();
+        S3WorkerSettingsKeys.IsDomainPrefix("/settings/s3worker/").Should().BeFalse();
+        S3WorkerSettingsKeys.IsDomainPrefix("/settings/s3worker/etcd-backup/accesskey").Should().BeFalse();
+    }
+
+    [Fact]
     public void ValidationException_IsPublic()
     {
         typeof(S3WorkerValidationException).IsPublic.Should().BeTrue();

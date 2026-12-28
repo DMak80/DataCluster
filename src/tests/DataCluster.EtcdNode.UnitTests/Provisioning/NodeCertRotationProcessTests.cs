@@ -371,6 +371,29 @@ public class NodeCertRotationProcessTests
     }
 
     [Fact]
+    public async Task TickAsync_ActiveReplacementDone_IsNotBlockedByConsumedBudget()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        using var rig = NewRecoveredRig();
+        const string oldName = "etcd-node-00a3-0000000000000009";
+        const string oldId = "0000000000000009";
+        rig.Gateway.Store[EtcdDomainKeys.UsedNameKey(oldName)] = oldId;
+        rig.Gateway.Store[EtcdDomainKeys.StateKey(oldId)] = $"\"{ManagedNodeStates.Removing}\"";
+        rig.Gateway.Store[EtcdDomainKeys.PlacedOnKey(oldId)] = "\"local\"";
+        rig.Gateway.Store[EtcdDomainKeys.NodeServerCertKey(oldName)] = CertJson(ValidCertPem);
+        // Приоритет (2) (состав/воркеры) уже списал бюджет etcdnode в этом тике.
+        rig.Budget.TryConsume("etcdnode").Should().BeTrue();
+        var phases = new List<(string Op, string Phase)>();
+        rig.Journal.PhaseWritten += e => phases.Add((e.Op, e.Phase));
+
+        var done = await rig.Rotation.TickAsync(ct);
+
+        done.IsSuccess.Should().BeTrue(done.Error?.Message);
+        phases.Should().ContainSingle(p => p.Op == "cert-rotation" && p.Phase == "done");
+        rig.Gateway.MemberRemoveCalls.Should().BeEmpty();
+    }
+
+    [Fact]
     public async Task LeaderCandidate_TransfersLeaderToMinCreatedRevision_WithoutReplacing()
     {
         var ct = TestContext.Current.CancellationToken;
@@ -529,6 +552,71 @@ public class NodeCertRotationProcessTests
             gateway, [SingleActionRig.Endpoint], options, driver, neighbor, membership,
             journal, budget, logger);
         return new RotationRig(gateway, driver, health, neighbor, membership, journal, budget, rotation, logger);
+    }
+
+    // Приоритет (2) над (3) (arch/etcdnode/08-operability.md §1): пока состав
+    // не завершён (config.Nodes != managed.Count, PROVISIONING/REMOVING,
+    // незавершённый /etcd/work), новая ротация не стартует.
+    [Fact]
+    public async Task TickAsync_DefersNewRotationWhileCompositionPending()
+    {
+        var ct = TestContext.Current.CancellationToken;
+
+        // 1. Недобор состава: config.Nodes > managed.Count.
+        using (var rig = NewRecoveredRig())
+        {
+            rig.Gateway.Store[EtcdDomainKeys.ApiPrefix + SingleActionRig.Name(2)] =
+                ApiJson(SingleActionRig.Name(2), "0000111122223333");
+            rig.Gateway.Store[EtcdDomainKeys.ConfigKey] = EtcdConfigJson.Serialize(4, 1);
+            await AssertDeferredAsync(rig, ct);
+        }
+
+        // 2. PROVISIONING узла состава.
+        using (var rig = NewRecoveredRig())
+        {
+            rig.Gateway.Store[EtcdDomainKeys.ApiPrefix + SingleActionRig.Name(2)] =
+                ApiJson(SingleActionRig.Name(2), "0000111122223333");
+            rig.Gateway.Store[EtcdDomainKeys.StateKey(SingleActionRig.NodeId(3))] =
+                $"\"{ManagedNodeStates.Provisioning}\"";
+            await AssertDeferredAsync(rig, ct);
+        }
+
+        // 3. Незавершённая операция состава в /etcd/work.
+        using (var rig = NewRecoveredRig())
+        {
+            rig.Gateway.Store[EtcdDomainKeys.ApiPrefix + SingleActionRig.Name(2)] =
+                ApiJson(SingleActionRig.Name(2), "0000111122223333");
+            rig.Gateway.Store[EtcdWorkJournal.Key] =
+                """{"op":"membership","phase":"add-learner","updated_unix":1,"instance":"unit-rig"}""";
+            await AssertDeferredAsync(rig, ct);
+        }
+
+        // Завершённый /etcd/work (done) и фаза cleanup-orphans (A6 пишется без
+        // последующего done, когда состав уже сошёлся) не блокируют ротацию.
+        foreach (var phase in new[] { "done", "cleanup-orphans" })
+        {
+            using var rig = NewRecoveredRig();
+            rig.Gateway.Store[EtcdDomainKeys.ApiPrefix + SingleActionRig.Name(2)] =
+                ApiJson(SingleActionRig.Name(2), "0000111122223333");
+            rig.Gateway.Store[EtcdWorkJournal.Key] =
+                $$"""{"op":"membership","phase":"{{phase}}","updated_unix":1,"instance":"unit-rig"}""";
+            var tick = await rig.Rotation.TickAsync(ct);
+            tick.IsSuccess.Should().BeTrue(tick.Error?.Message);
+            rig.Gateway.MemberRemoveCalls.Should().ContainSingle();
+        }
+    }
+
+    private static async Task AssertDeferredAsync(RotationRig rig, CancellationToken ct)
+    {
+        var phases = new List<(string Op, string Phase)>();
+        rig.Journal.PhaseWritten += e => phases.Add((e.Op, e.Phase));
+        var tick = await rig.Rotation.TickAsync(ct);
+
+        tick.IsSuccess.Should().BeTrue(tick.Error?.Message);
+        phases.Should().BeEmpty("новая ротация не стартует при незавершённом составе");
+        rig.Budget.IsConsumed("etcdnode").Should().BeFalse();
+        rig.Gateway.MemberRemoveCalls.Should().BeEmpty();
+        rig.Driver.Removed.Should().BeEmpty();
     }
 
     private static async Task AssertNotRecoveredAsync(

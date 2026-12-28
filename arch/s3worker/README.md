@@ -39,8 +39,10 @@ DataCluster — агент EtcdNode `EtcdBackupTargetResolver` (файл
   проверяет только границы префиксов и формат запросов, семантику ключей
   задаёт воркер.
 - **Жизненный цикл контейнера воркера** (`s3worker-<n>`, образ
-  `datacluster/s3worker:dev`, API `:8080` внутри единой сети без
-  host-публикации) задаётся веткой «тип + количество» и управляется EtcdNode:
+   `datacluster/s3worker` с тегом `DC_IMAGE_TAG` (дефолт `:dev` при отсутствии
+   env, `arch/etcdnode/processes/m-branch-image-tag.md` §1, именем файла в
+   тексте без ссылки), API `:8080` внутри единой сети без host-публикации)
+   задаётся веткой «тип + количество» и управляется EtcdNode:
   EtcdNode поднимает и останавливает контейнеры по `/workers/counts/s3worker`,
   монтирует `docker.sock`, доставляет env клиентского серта
   `S3WORKER_API__TLS__CLIENT_*` и спец-пары `S3W_ETCD_BACKUP_*`
@@ -58,13 +60,14 @@ DataCluster — агент EtcdNode `EtcdBackupTargetResolver` (файл
   volume данных, а также выпускает и хранит per-cluster секреты и
   репликационный PKI; фактическое состояние docker сверяет инспекцией,
   состояние системы — в etcd через канал 3.
-- **Несколько инстансов воркера работают одновременно**: координация —
-  lease-клэймы в `/s3worker/**`, смерть контролирующего инстанса не роняет
-  процессы (takeover ≤ TTL 15 с + тик); операции идемпотентны, состояние
-  переживает смерть контроллера (etcd). Статусы воркеров и наблюдение гонки за
-  лидерство ведутся по общему механизму EtcdNode (`arch/etcdnode/12-worker-coordination.md`
-  §2–§3, `arch/etcdnode/processes/enums.md` §10–§11, именами файлов в тексте
-  без ссылок; состав ключей `/s3worker/**` — `arch/etcdnode/12-worker-coordination.md` §4).
+- **Несколько инстансов воркера работают одновременно**: выбор лидерства
+   воркеров и пер-кластерных клэймов описан в единственном месте —
+   `processes/j-worker-leader-election.md` (уровень 4, текстом без ссылки,
+   без копии правила выбора); операции идемпотентны, состояние переживает
+   смерть контроллера (etcd). Статусы воркеров и наблюдение гонки за
+   лидерство ведутся по общему механизму EtcdNode (`arch/etcdnode/12-worker-coordination.md`
+   §2–§3, `arch/etcdnode/processes/enums.md` §10–§11, именами файлов в тексте
+   без ссылок; состав ключей `/s3worker/**` — `arch/etcdnode/12-worker-coordination.md` §4).
 - **Не входит**: механика mesh-репликации ownS3, S3-раздел AdminPanel,
   клиент пула (PgWorker вне объёма), плановая ротация ключей репликации и CA,
   enforcement квот диска (`resources.disk` — инфо-поле).
@@ -76,7 +79,7 @@ DataCluster — агент EtcdNode `EtcdBackupTargetResolver` (файл
 | Модель размещения и инстансы | docker-транспорт `docker.sock`, контейнер ownS3 `s3w-<C>-<I>` и volume данных, контейнерный S3-порт `9000`, placement-селекторы, единая сеть и DNS-адресация, инстансы воркера под управлением EtcdNode | [01-placement.md](01-placement.md) |
 | Жизненный цикл кластера | состояния кластера и инстанса, создание (A), демонтаж (B), надзор инстансов (C), bucket'ы `S3Worker:Bucket` и `etcd-backups`, запись и удаление домена через `/api/s3worker/*` | [02-cluster-lifecycle.md](02-cluster-lifecycle.md) |
 | Масштабирование состава | добавление (D) и вывод (E) инстанса, гварды, применение ресурсов, актуализация `endpoints` и `config.nodes` | [03-node-scaling.md](03-node-scaling.md) |
-| Безопасность и ротации | креды клиентской грани, спец-пара `S3W_ETCD_BACKUP_*`, репликационный PKI, env-доставка, mTLS с сертом из env и по-контейнерным серверным сертом, ротация кредов (H) | [04-security.md](04-security.md) |
+| Безопасность и ротации | креды клиентской грани, спец-пара `S3W_ETCD_BACKUP_*`, репликационный PKI, env-доставка, mTLS с клиентским сертом из env и по-контейнерным серверным сертом, ротация кредов (H) | [04-security.md](04-security.md) |
 | Доводка mesh | приведение графа репликации `links` и deny-list инстансов к декларации (G), изоляция deny-инстанса | [05-mesh-governance.md](05-mesh-governance.md) |
 | Зонд связности и синхронности | периодические и внеплановые пробы (F), статусы `connectivity` и `sync`, заявки зонда | [06-sync-probes.md](06-sync-probes.md) |
 | Внешний HTTP API | приём мутаций панели и сида в секции `/api/admin-panel/*`, mTLS CN `adminpanel`, валидация, дискавери через канал 1, `GET /api/config` | [07-api.md](07-api.md) |
@@ -85,13 +88,13 @@ DataCluster — агент EtcdNode `EtcdBackupTargetResolver` (файл
 Точные автоматы состояний и перечисления — отдельные документы уровня 4 в
 `processes/` (`enums.md`, `a-provisioning.md`, `b-deprovisioning.md`,
 `c-node-supervisor.md`, `d-add-node.md`, `e-remove-node.md`, `f-sync-probe.md`,
-`g-mesh-governance.md`, `h-credentials-rotator.md`); с уровня 2 ссылки на них
-не ставятся.
+`g-mesh-governance.md`, `h-credentials-rotator.md`, `i-worker-startup.md`,
+`j-worker-leader-election.md`); с уровня 2 ссылки на них не ставятся.
 
 ## 4. Взаимодействие
 
 Три канала взаимодействия ([../s3-clusters/README.md](../s3-clusters/README.md)
-§3, спека `643d388` §3.1, именем и разделом в тексте без ссылки):
+§3, спека `docs/superpowers/2026-12-20-datacluster-s3worker/spec.md` §3.1, именем и разделом в тексте без ссылки):
 
 1. **AdminPanel → EtcdNode** (`/api/admin-panel/*`, mTLS, CN `adminpanel`):
    задаётся только количество воркеров по типам

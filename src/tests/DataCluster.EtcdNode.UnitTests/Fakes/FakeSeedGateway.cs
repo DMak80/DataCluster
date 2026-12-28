@@ -18,6 +18,7 @@ internal sealed class FakeSeedGateway : IEtcdGateway
     public int MemberListFailures { get; set; }
     // Хук перед ответом StatusAsync (юнит-тест watchdog: эмуляция медленной пробы).
     public Action<string>? OnStatusCall { get; set; }
+    public List<TxnRequest> TxnRequests { get; } = [];
 
     public Task<Result<Kv?>> GetAsync(string endpoint, string key, CancellationToken ct)
         => Task.FromResult(Result<Kv?>.Success(
@@ -80,6 +81,7 @@ internal sealed class FakeSeedGateway : IEtcdGateway
     // Txn — как FakeEtcdGateway: NotExists/Exists по словарю, put в success-ветке.
     public Task<Result<TxnResult>> TxnAsync(string endpoint, TxnRequest req, CancellationToken ct)
     {
+        TxnRequests.Add(req);
         var succeeded = req.Compare.All(c => c.Target switch
         {
             TxnTarget.Version => c.Pred == TxnPredicate.Equal

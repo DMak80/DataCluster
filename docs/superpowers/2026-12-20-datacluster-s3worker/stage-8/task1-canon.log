@@ -1,0 +1,188 @@
+# Task 1: канон `arch/**` — инкрементальный лог
+
+Рабочий контур: `/Users/demakaev/ZCodeProject/DataCluster/.worktrees/feat-s3worker-stage-8`
+Ветка: `feat-s3worker-stage-8`. Код не трогается.
+Полный вывод команд: `/tmp/datacluster-stage8-checks/`.
+
+## Чек-лист
+
+- [ ] Обязательное прочтение: `AGENTS.base.md`, `TASKS.md`, `REVIEW.md`, `AGENTS.md` worktree, `spec.md`, `arch/s3worker/**`, `arch/s3-clusters/**`, `arch/etcdnode/**`
+- [ ] Шаг 1: красная фаза канона (буквальные команды плана, фактический вывод)
+- [ ] Шаг 2: Решение 1 (4-й образ `datacluster/s3worker` с общим тегом `DC_IMAGE_TAG`)
+- [ ] Шаг 2: Решение 2 (`arch/s3-clusters/{01-transport,08-coordination}.md` под принятую спеку/канон EtcdNode)
+- [ ] Шаг 2: устранение устаревших мест §1.1 плана в `arch/s3worker/**`, env discovery/instance
+- [ ] Шаг 3: `arch/s3worker/processes/i-worker-startup.md` и `j-worker-leader-election.md`
+- [ ] Шаг 4: таблицы §4–§5 в `arch/s3worker/processes/enums.md`, текстовые перечни процессов
+- [ ] Шаг 5: зелёная фаза — буквальные проверки плана, `git diff --check`, иерархия ссылок
+- [ ] Итог: счётчики проверок, что осталось непроверенным
+
+## Шаг 1: красная фаза канона
+
+Команды Шага 1 плана выполнены буквально; полный вывод —
+`/tmp/datacluster-stage8-checks/step1-red.txt` и
+`/tmp/datacluster-stage8-checks/canon-red.log`.
+
+```
+EXIT=0
+       6
+--- grep -c 'Все три образа' ---
+1
+--- grep -c 'put-with-lease' ---
+1
+--- test -f i && test -f j ---
+EXIT=1
+```
+
+`canon-red.log` (6 строк, без обрезки):
+
+```
+arch/s3worker/07-api.md:69:  404/409, воркер повторяет; [04-security.md](04-security.md) §5). Клиентский
+arch/s3worker/07-api.md:75:  пересказываются (канон EtcdNode обновляется этапом 4).
+arch/s3worker/01-placement.md:149:  404/409, воркер повторяет; спека `643d388` §3.3, §5.4, канон EtcdNode
+arch/s3worker/01-placement.md:150:  обновляется этапом 4; [04-security.md](04-security.md) §5).
+arch/s3worker/04-security.md:114:`643d388` §3.2, §5.4 (канон EtcdNode обновляется этапом 4). Основная
+arch/s3worker/04-security.md:133:  каноне EtcdNode (обновляется этапом 4) и здесь не пересказываются.
+```
+
+Совпадение с ожиданием плана: `EXIT=0`, 6 строк, `1`, `1`, `EXIT=1`.
+
+## Шаг 2: зелёная фаза канона — правки ДО кода
+
+- **Решение 1 (4-й локальный образ `datacluster/s3worker`, общий тег `DC_IMAGE_TAG`, дефолт `:dev`):**
+  - `arch/etcdnode/processes/m-branch-image-tag.md` §1–§4: четыре локальных образа,
+    `S3Worker.App` в перечне production-кода, `src/DataCluster.S3Worker.{App,Core}`
+    и `docker/s3worker` в отпечатке `dc.image.inputs`, `TAG_READY`/`TEST_READY` и
+    `[PHASE]`-телеметрия для четырёх образов; дефолт `:dev` при отсутствии env сохранён.
+  - `arch/etcdnode/11-workers.md` §5, `arch/etcdnode/processes/enums.md` §9,
+    `arch/s3worker/01-placement.md` §6, `arch/s3worker/README.md` §2,
+    `arch/s3worker/08-operability.md` §5: тег приведён к формулировке
+    «`datacluster/s3worker` с тегом `DC_IMAGE_TAG` (дефолт `:dev` при отсутствии env,
+    `arch/etcdnode/processes/m-branch-image-tag.md` §1)».
+- **Решение 2 (`arch/s3-clusters/**` под принятую спеку/канон EtcdNode):**
+  - `arch/s3-clusters/01-transport.md` §1: убраны «канон EtcdNode обновляется этапом 4»
+    и «404/409»; даны текстовые ссылки на `arch/etcdnode/07-api.md` §2 и
+    `arch/etcdnode/processes/k-worker-server-cert.md` §1–§3 без пересказа кодов.
+  - `arch/s3-clusters/08-coordination.md` §1: lease-семантика убрана из всех
+    разделов (`lease TTL 15 с`, «держатель lease», «обновление lease»,
+    «освобождение lease», «takeover после истечения TTL», «активный lease»,
+    `put-with-lease`); все четыре бывших lease-ключа — обычные ключи, формат
+    живости приведён к `{"instance":"<id>","since_unix":T}`; TTL 15 с по
+    `since_unix` на обычных ключах через `POST /api/s3worker/settings` зафиксирован
+    со ссылкой текстом на `arch/s3worker/processes/j-worker-leader-election.md`
+    как единственное описание механизма.
+- **Устаревшие места §1.1 плана и env discovery:**
+  - `arch/s3worker/01-placement.md` §6, `04-security.md` §5, `07-api.md` §2:
+    убраны 404/409 и «обновляется этапом 4», оставлены точные имена файлов и
+    разделов принятого канона EtcdNode текстом без markdown-ссылок, без пересказа
+    txn-примитивов и кодов.
+  - `arch/s3worker/README.md` §2: убраны lease-клэймы и копия правила выбора;
+    дана текстовая ссылка на `processes/j-worker-leader-election.md` без копии
+    механизма.
+  - `arch/s3worker/08-operability.md` §5: добавлены
+    `S3Worker:Api:Instance` (`S3WORKER_API__INSTANCE`, дефолт hostname),
+    `AdvertiseUrl` (`S3WORKER_API__ADVERTISE_URL`, `https://<hostname>:8080`),
+    `EtcdNodes` (`S3WORKER_API__ETCD_NODES`, дефолт `https://etcd-seed:8080`).
+
+## Шаг 3: отдельные файлы процессов
+
+- Создан `arch/s3worker/processes/i-worker-startup.md` (уровень 4; родитель
+  `../08-operability.md`, соседи `enums.md`, `h-credentials-rotator.md`,
+  `j-worker-leader-election.md`): `LOAD_CLIENT_ENV` → `DISCOVER_ETCD` →
+  `REQUEST_SERVER_CERT` → `BIND_MTLS` → `READY`, все условия, fail-fast,
+  ретраи и запрет логирования закрытых ключей; канон EtcdNode — текстом без ссылки.
+- Создан `arch/s3worker/processes/j-worker-leader-election.md` (уровень 4):
+  `CANDIDATE`, `CLAIM_READ`, `CLAIM_ACQUIRE`, `CLAIM_RENEW`, `CLAIM_LOST`,
+  `CLAIM_STALE`; TTL 15 с по `since_unix` на обычном `/s3worker/leader` через
+  канал 3, повторная сверка перед действием, `leader_claim=true` только при
+  удержании, наблюдение гонки EtcdNode текстом на `arch/etcdnode/12-worker-coordination.md`
+  §3 без копии правила выбора и без привязки к `/etcd/leader`.
+
+## Шаг 4: таблицы енумов и перечни процессов
+
+- `arch/s3worker/processes/enums.md`: заголовок дополнен ссылками на
+  `[I](i-worker-startup.md)` и `[J](j-worker-leader-election.md)` (соседи того же
+  уровня); добавлены §4 «Состояния старта воркера» (5 значений) и §5 «Состояния
+  выбора лидерства воркера» (6 значений) с подробным описанием каждого.
+- `arch/s3worker/README.md` §3 и `arch/s3worker/08-operability.md` (заголовок и
+  перечень дочернего уровня 4): добавлены имена `i-worker-startup.md` и
+  `j-worker-leader-election.md` текстом без markdown-ссылок.
+
+## Шаг 5: зелёная фаза — буквальные проверки плана
+
+Полный вывод: `/tmp/datacluster-stage8-checks/step5-green.txt`,
+`/tmp/datacluster-stage8-checks/canon-green.log`,
+`/tmp/datacluster-stage8-checks/canon-links.log`.
+
+| # | Проверка | Ожидание плана | Факт |
+|---|---|---|---|
+| 1 | `grep -rn '404/409\|обновляется этапом 4' arch/s3worker/ arch/s3-clusters/` | пусто, `EXIT=1` | `EXIT=1`, 0 строк |
+| 2 | `grep -c 'Все три образа' arch/etcdnode/processes/m-branch-image-tag.md` | `0` | `0` (`EXIT=1`) |
+| 3 | `grep -c 'lease TTL 15 с\|put-with-lease\|обновление lease\|держатель lease' arch/s3-clusters/08-coordination.md` | `0` | `0` (`EXIT=1`) |
+| 4 | `grep -q 'datacluster/s3worker' arch/etcdnode/processes/m-branch-image-tag.md` | `EXIT=0` | `EXIT=0` |
+| 5 | `test -f i-worker-startup.md && test -f j-worker-leader-election.md` | `EXIT=0` | `EXIT=0` |
+| 6 | `grep -c '^## [45]\.' arch/s3worker/processes/enums.md` | `2` | `2` |
+| 7 | `grep -rn '](\.\./etcdnode\|](\.\./adminpanel\|](\.\./\.\./' arch/s3worker/` | пусто (`EXIT=1`) | `EXIT=1`, 0 строк |
+| 8 | `git diff --check` | пусто (`EXIT=0`) | `EXIT=0` |
+
+Дополнительные проверки (полный вывод — `/tmp/datacluster-stage8-checks/link-audit.txt`):
+все 384 markdown-ссылки в 11 изменённых и 2 новых файлах `arch/` разрешаются в
+существующие файлы (`exists=False`: 0); новые ссылки — только родитель
+`../08-operability.md` и соседи того же уровня.
+
+`git diff --stat arch/`: **11 изменённых + 2 новых файла**, правок вне карты §3.2
+нет, код/git-индекс/файлы ревью не трогались.
+
+## Итог и что осталось непроверенным
+
+- Изменено 11 файлов канона + создано 2 файла процессов; все проверки Шага 1
+  (красная фаза, 5 фактических выводов) и Шага 5 (зелёная фаза, 8 проверок)
+  выполнены буквально и совпали с ожиданием плана.
+- **Не проверено:** сборка, юнит- и интеграционные тесты, docker-прогоны и
+  рантайм-поведение описанных автоматов — Task 1 канон-only, проверка идёт в
+  Tasks 2–6. Коммит не создавался; файлы ревью не создавались.
+- **Вне карты §3.2 (не трогалось):** унаследованные от этапа 7 упоминания lease
+  и txn-conditional в `arch/s3worker/processes/a–h`, `01-placement.md` §4 и
+  `08-operability.md` §1–§2; при желании привести их к lease-free канону —
+  отдельное решение лида.
+
+## Расширение по решению лида: унаследованные lease-упоминания в `arch/s3worker/**`
+
+Полный вывод: `/tmp/datacluster-stage8-checks/extension-checks.txt`,
+`/tmp/datacluster-stage8-checks/lease-audit.txt`,
+`/tmp/datacluster-stage8-checks/link-audit.txt`,
+`/tmp/datacluster-stage8-checks/link-audit-j.txt`.
+
+Приведены к lease-free формулировке (обычный ключ через канал 3, TTL 15 с по
+`since_unix`, повторная сверка перед действием; единственное описание механизма —
+`processes/j-worker-leader-election.md`):
+
+- `arch/s3worker/processes/a-provisioning.md`: P0, P5 (явное снятие клэйма через
+  `POST /api/s3worker/settings/delete`), диагностика отказов и потеря владения;
+  добавлены ссылки на соседа `[J](j-worker-leader-election.md)`.
+- `arch/s3worker/processes/b-deprovisioning.md`: X0 и X3 (явное снятие клэйма).
+- `arch/s3worker/processes/d-add-node.md`: D7 (явное снятие клэйма), итоговые
+  переходы (потеря владения и takeover по TTL).
+- `arch/s3worker/processes/e-remove-node.md`: E6 (явное снятие клэйма), ретрай
+  при живом клэйме.
+- `arch/s3worker/processes/f-sync-probe.md`: F1.
+- `arch/s3worker/processes/g-mesh-governance.md`: вклад «Процесс работает под
+  живым клэймом».
+- `arch/s3worker/processes/h-credentials-rotator.md`: «Связи и источники».
+- `arch/s3worker/processes/c-node-supervisor.md`: упоминаний lease нет, правка
+  не потребовалась (только отсылка к `08-operability.md` §1).
+- `arch/s3worker/01-placement.md` §4 (`:90-93`): portalloc-клэйм на обычном
+  ключе, takeover после TTL 15 с по `since_unix`, ссылка текстом на
+  `processes/j-worker-leader-election.md` (уровень 4).
+- `arch/s3worker/08-operability.md` §1–§2 (`:48-49`, `:71-73`, `:81-83`):
+  истечение владения по `since_unix`, потеря владения прерывает тик, takeover
+  после истечения TTL 15 с; ссылки `[J](processes/j-worker-leader-election.md)`
+  (уровень 3 → непосредственный дочерний уровень 4).
+
+Проверки после расширения: `git diff --check` → `EXIT=0`; все 8 проверок Шага 5
+повторены и совпали; `grep -rni 'lease\|TTL 15\|takeover' arch/s3worker/` —
+23 строки, lease упоминается только в явно отрицательных формулировках
+(«без lease», «канал 3 lease не поддерживает», «а не по lease etcd») в
+`j-worker-leader-election.md` и `processes/enums.md` §5; все 516 markdown-ссылок
+разрешаются (`exists=False: 0`), новые ссылки — только соседи уровня 4 и
+непосредственный дочерний уровень 4. Итог: 18 изменённых + 2 новых файла
+`arch/`, код не трогался.

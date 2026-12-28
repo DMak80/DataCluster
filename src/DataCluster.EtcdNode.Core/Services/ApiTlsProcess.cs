@@ -333,19 +333,18 @@ public sealed class ApiTlsProcess(
         var written = 0;
         var failed = false;
         Exception? failure = null;
-        foreach (var service in services().Services.Where(s => s.ApiClient))
+
+        async Task<Result<bool>> ProcessOneClientAsync(string name, CancellationToken ct)
         {
-            var clientKey = $"/workers/api_tls/clients/{service.Name}";
+            var clientKey = $"/workers/api_tls/clients/{name}";
             var read = await ReadAsync(clientKey, ct);
             ct.ThrowIfCancellationRequested();
             if (!read.IsSuccess)
             {
-                failed = true;
-                failure = read.Error!;
                 logger.LogWarning(
                     "service={Name} operation=client-read reason={Message}",
-                    service.Name, read.Error!.Message);
-                continue;
+                    name, read.Error!.Message);
+                return Result<bool>.Failed(read.Error!);
             }
 
             var material = read.Value;
@@ -364,11 +363,11 @@ public sealed class ApiTlsProcess(
             }
 
             if (!needsIssue)
-                continue;
+                return Result<bool>.Success(false);
 
             var (certPem, keyPem) = ApiTlsCertificateFactory.IssueClient(
                 new ApiTlsCaMaterial(ca.ExportCertificatePem(), caKeyPem),
-                service.Name,
+                name,
                 time.GetUtcNow());
             var put = await PutAsync(clientKey, ApiTlsJson.SerializeClient(
                 new ApiTlsClientMaterial(
@@ -376,14 +375,38 @@ public sealed class ApiTlsProcess(
             ct.ThrowIfCancellationRequested();
             if (!put.IsSuccess)
             {
-                failed = true;
-                failure = put.Error!;
                 logger.LogWarning(
                     "service={Name} operation=client-write reason={Message}",
-                    service.Name, put.Error!.Message);
+                    name, put.Error!.Message);
+                return Result<bool>.Failed(put.Error!);
+            }
+
+            return Result<bool>.Success(true);
+        }
+
+        foreach (var service in services().Services.Where(s => s.ApiClient))
+        {
+            var one = await ProcessOneClientAsync(service.Name, ct);
+            if (!one.IsSuccess)
+            {
+                failed = true;
+                failure = one.Error!;
                 continue;
             }
 
+            if (one.Value)
+                written++;
+        }
+
+        // Безусловный клиентский серт s3worker вне деклараций /settings/services/** (f-api-tls.md §4).
+        var s3worker = await ProcessOneClientAsync("s3worker", ct);
+        if (!s3worker.IsSuccess)
+        {
+            failed = true;
+            failure = s3worker.Error!;
+        }
+        else if (s3worker.Value)
+        {
             written++;
         }
 

@@ -27,7 +27,9 @@ public sealed class SnapshotRefresher(
     IDiscoveryStore discovery,
     IOptions<EtcdOptions> options,
     TimeProvider time,
-    ILogger<SnapshotRefresher> logger) : BackgroundService, IHealthCheckService
+    ILogger<SnapshotRefresher> logger,
+    IChannel1WorkerClient? channel1 = null,
+    WorkerAddressSelector? selector = null) : BackgroundService, IHealthCheckService
 {
     private string? _activeEndpoint;
     private bool _inited;
@@ -94,6 +96,29 @@ public sealed class SnapshotRefresher(
             return FailTick(previous, statuses, now,
                 "EtcdNode keys API read failed: " + keys.Error!.Message, discovered);
 
+        // Адреса s3worker берутся только из канала 1 до ветки TickUnchanged:
+        // отказ канала 1 не обнуляет прежние адреса и не поднимает critical-алерт.
+        IReadOnlyList<ActiveWorkerAddress> s3WorkerActiveAddresses = previous?.S3WorkerActiveAddresses ?? [];
+        var s3WorkerAddressesKnown = previous?.S3WorkerAddressesKnown ?? false;
+        if (channel1 is not null && selector is not null)
+        {
+            try
+            {
+                var workers = await channel1.GetWorkersAsync("s3worker", ct);
+                s3WorkerActiveAddresses = selector.Select(workers);
+                s3WorkerAddressesKnown = true;
+            }
+            catch (Exception e) when (e is Channel1AgentException
+                or Channel1ResponseFormatException
+                or WorkerApiUnavailableException)
+            {
+                // Тело ответа и секреты не логируются (arch/adminpanel/processes/m-worker-address-failover.md).
+                s3WorkerActiveAddresses = previous?.S3WorkerActiveAddresses ?? [];
+                s3WorkerAddressesKnown = previous?.S3WorkerAddressesKnown ?? false;
+                logger.LogWarning("AdminPanel:Etcd:S3Worker channel 1 unavailable; keeping previous addresses");
+            }
+        }
+
         IReadOnlyList<PanelMember> appliedMembers = members.IsSuccess ? members.Value : [];
         IReadOnlyList<PanelAlarm> appliedAlarms = alarms.IsSuccess ? alarms.Value : [];
 
@@ -127,6 +152,7 @@ public sealed class SnapshotRefresher(
         var configItems = Prefix(items, "/etcd/config");
         var nodeItems = Prefix(items, "/etcd/nodes/");
         var snapshotItems = Prefix(items, "/etcd/snapshots");
+        var s3Items = Prefix(items, "/s3/clusters/");
         var serverCertItems = Prefix(items, "/workers/api_tls/etcdnode");
         var nodeServerCertItems = Prefix(items, "/workers/api_tls/servers/etcdnode/");
         var clientItems = Prefix(items, "/workers/api_tls/clients/");
@@ -136,6 +162,7 @@ public sealed class SnapshotRefresher(
             ("/etcd/config", configItems),
             ("/etcd/nodes/", nodeItems),
             ("/etcd/snapshots", snapshotItems),
+            ("/s3/clusters/", s3Items),
             ("/workers/api_tls/etcdnode", serverCertItems),
             ("/workers/api_tls/servers/etcdnode/", nodeServerCertItems),
             ("/workers/api_tls/clients/", clientItems),
@@ -152,6 +179,8 @@ public sealed class SnapshotRefresher(
                 EtcdStatus = etcd,
                 WorkerEndpoints = discovered,
                 WorkerHealth = LiveHealth(discovered, healthStore.Current),
+                S3WorkerActiveAddresses = s3WorkerActiveAddresses,
+                S3WorkerAddressesKnown = s3WorkerAddressesKnown,
             };
             store.Replace(refreshed with
             {
@@ -199,6 +228,8 @@ public sealed class SnapshotRefresher(
         parseErrors.AddRange(exportErrors);
         parseErrors.AddRange(servicesParsed.Errors);
         parseErrors.AddRange(certErrors);
+        var s3Projection = S3ProjectionParser.Parse(s3Items);
+        parseErrors.AddRange(s3Projection.Errors);
 
         var built = SnapshotBuilder.Build(
             now,
@@ -210,6 +241,9 @@ public sealed class SnapshotRefresher(
             serverCertParsed.ClientCaPem,
             discovered,
             LiveHealth(discovered, healthStore.Current),
+            s3Projection.Clusters,
+            s3WorkerActiveAddresses,
+            s3WorkerAddressesKnown,
             parseErrors);
         store.Replace(built with
         {
@@ -264,7 +298,10 @@ public sealed class SnapshotRefresher(
             discovered,
             LiveHealth(discovered, healthStore.Current),
             [],
-            previous?.ParseErrors ?? []);
+            previous?.ParseErrors ?? [],
+            previous?.S3Clusters ?? [],
+            previous?.S3WorkerActiveAddresses ?? [],
+            previous?.S3WorkerAddressesKnown ?? false);
         store.Replace(failed with
         {
             Alerts = alertEngine.Evaluate(failed, previous, now, EffectiveIntervalSeconds()),

@@ -17,6 +17,7 @@ using DataCluster.EtcdNode.Core.Provisioning.Processes;
 using DataCluster.EtcdNode.Core.Services;
 using DataCluster.EtcdNode.Core.Tls;
 using DataCluster.EtcdNode.Core.Workers;
+using DataCluster.Shared.Core.Docker;
 using DataCluster.Shared.Core.Hosting;
 using DataCluster.Shared.Core.HealthChecks;
 using DataCluster.Shared.Etcd.Client;
@@ -274,41 +275,31 @@ builder.Services.AddSingleton<IManagedServiceDocker>(sp =>
         provider,
         docker =>
         {
+            if (docker.Hosts.Length == 0)
+                return new UnconfiguredDockerEngine(
+                    loggerFactory.CreateLogger<UnconfiguredDockerEngine>());
             var factory = new DockerEngineFactory(
                 docker.Tls, docker.Ssh,
                 loggerFactory.CreateLogger<DockerEngineFactory>(), loggerFactory);
-            var host = docker.Hosts.First();
+            var host = docker.Hosts[0];
             return new ManagedServiceDockerAdapter((DockerEngine)factory.Create(host.Endpoint, host.Name));
         },
         loggerFactory.CreateLogger<SettingsAwareServiceDocker>());
 });
 // Процесс K (arch/etcdnode/processes/k-worker-server-cert.md §1–§3):
 // перечисление атрибутированных контейнеров по docker-факту, выпуск/проверка
-// серверных сертов и панельный обработчик под /etcd/leader.
-builder.Services.AddSingleton(sp =>
-{
-    var provider = sp.GetRequiredService<EtcdNodeOptionsProvider>();
-    var loggerFactory = sp.GetRequiredService<ILoggerFactory>();
-    var docker = provider.Current.Docker;
-    var factory = new DockerEngineFactory(
-        docker.Tls, docker.Ssh,
-        loggerFactory.CreateLogger<DockerEngineFactory>(), loggerFactory);
-    var host = docker.Hosts.First();
-    return new WorkerContainerLister(
-        (DockerEngine)factory.Create(host.Endpoint, host.Name),
-        docker.Network,
-        loggerFactory.CreateLogger<WorkerContainerLister>());
-});
+// серверных сертов и панельный обработчик любого живого агента (условный txn
+// адресуется клиентскому URL лидера etcd; /etcd/leader не гейт клиентских запросов).
+builder.Services.AddSingleton<SettingsAwareWorkerContainerLister>();
 builder.Services.AddSingleton(sp => new WorkerServerCertIssuer(
     sp.GetRequiredService<IEtcdGateway>(), localEndpoints,
-    sp.GetRequiredService<WorkerContainerLister>().ListByTypeAsync,
+    sp.GetRequiredService<SettingsAwareWorkerContainerLister>().ListByTypeAsync,
     sp.GetRequiredService<TimeProvider>(),
     sp.GetRequiredService<ILoggerFactory>().CreateLogger<WorkerServerCertIssuer>()));
 builder.Services.AddSingleton(sp => new WorkerServerCertHandler(
     sp.GetRequiredService<WorkerServerCertIssuer>(),
-    () => sp.GetRequiredService<ClaimStore>().IsLeader,
     // Для type=etcdnode серт на тип не выпускается: POST/GET .../workers/etcdnode/server-cert
-    // возвращают 404 от маршрутизации без проверки /etcd/leader, серты managed-узлов
+    // возвращают 404 от маршрутизации без гейта лидерства, серты managed-узлов
     // выпускает только процесс L (arch/etcdnode/07-api.md §2, processes/enums.md §13).
     ["s3worker"]));
 
@@ -350,11 +341,34 @@ builder.Services.AddSingleton(sp => new EtcdNodeWorkerImplementer(
     () => (sp.GetRequiredService<EtcdNodeOptionsProvider>().Current.Workers.ActiveSec,
         sp.GetRequiredService<EtcdNodeOptionsProvider>().Current.Workers.UnreachableSec),
     sp.GetRequiredService<TimeProvider>(),
-    sp.GetRequiredService<ILoggerFactory>().CreateLogger<EtcdNodeWorkerImplementer>()));
+    sp.GetRequiredService<ILoggerFactory>().CreateLogger<EtcdNodeWorkerImplementer>(),
+    () => sp.GetRequiredService<EtcdNodeOptionsProvider>().Current.InstallationId,
+    () => sp.GetRequiredService<EtcdNodeOptionsProvider>().Current.Docker.Network));
+// Процесс I (arch/etcdnode/processes/i-worker-reconcile.md §1–§3): общий
+// settings-aware DockerEngine на все три интерфейса инспекции и имплементер
+// s3worker с тегом по M §1; до подхвата /settings/docker/** операции
+// возвращают отказ «docker hosts not configured yet» без падения DI/healthz.
+builder.Services.AddSingleton<SettingsAwareDockerEngine>();
+builder.Services.AddSingleton<IDockerEngine>(sp => sp.GetRequiredService<SettingsAwareDockerEngine>());
+builder.Services.AddSingleton<IDockerVolumeInspector>(sp => sp.GetRequiredService<SettingsAwareDockerEngine>());
+builder.Services.AddSingleton<IDockerImageInspector>(sp => sp.GetRequiredService<SettingsAwareDockerEngine>());
+builder.Services.AddSingleton(sp => new S3WorkerImplementer(
+    sp.GetRequiredService<IEtcdGateway>(), localEndpoints,
+    sp.GetRequiredService<IDockerEngine>(), sp.GetRequiredService<IDockerVolumeInspector>(),
+    sp.GetRequiredService<IDockerImageInspector>(),
+    sp.GetRequiredService<WorkerReconcileBudget>(), sp.GetRequiredService<WorkerCoordinationStore>(),
+    () => (sp.GetRequiredService<EtcdNodeOptionsProvider>().Current.Workers.ActiveSec,
+        sp.GetRequiredService<EtcdNodeOptionsProvider>().Current.Workers.UnreachableSec),
+    sp.GetRequiredService<TimeProvider>(),
+    sp.GetRequiredService<ILoggerFactory>().CreateLogger<S3WorkerImplementer>(),
+    image: S3WorkerSpecBuilder.ResolveImage(BranchImageName.Tag),
+    network: () => sp.GetRequiredService<EtcdNodeOptionsProvider>().Current.Docker.Network,
+    installationId: () => sp.GetRequiredService<EtcdNodeOptionsProvider>().Current.InstallationId));
 builder.Services.AddSingleton<IReadOnlyDictionary<string, IWorkerImplementer>>(sp =>
     new Dictionary<string, IWorkerImplementer>(StringComparer.Ordinal)
     {
-        ["etcdnode"] = sp.GetRequiredService<EtcdNodeWorkerImplementer>()
+        ["etcdnode"] = sp.GetRequiredService<EtcdNodeWorkerImplementer>(),
+        ["s3worker"] = sp.GetRequiredService<S3WorkerImplementer>()
     });
 builder.Services.AddSingleton(sp => new WorkerReconcileProcess(
     sp.GetRequiredService<IReadOnlyDictionary<string, IWorkerImplementer>>(),
@@ -386,7 +400,8 @@ builder.Services.AddSingleton(new EtcdProvisioningOptions(
     // для исходящих вызовов (EtcdNodeNeighborClient); из EtcdNodeOptions.Api.Tls.
     new ApiTlsMaterial(
         options.Api.Tls.ServerCertPem, options.Api.Tls.ServerKeyPem,
-        options.Api.Tls.ClientCaPem, options.Api.Tls.ClientCertPem, options.Api.Tls.ClientKeyPem)));
+        options.Api.Tls.ClientCaPem, options.Api.Tls.ClientCertPem, options.Api.Tls.ClientKeyPem),
+    imageTag: options.ImageTag));
 builder.Services.AddSingleton(sp => new EtcdNodeProvisioner(
     sp.GetRequiredService<IEtcdNodeDriver>(), sp.GetRequiredService<IEtcdGateway>(),
     sp.GetRequiredService<EtcdProvisioningOptions>(), sp.GetRequiredService<ILoopProgress>()));

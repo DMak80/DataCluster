@@ -42,6 +42,7 @@
 | `/workers/api_tls/servers/etcdnode/<name>` | JSON `{"cert_pem":"<PEM>","key_pem":"<PEM>","updated_unix":<int>,"updated_by":"etcdnode"}`; `<name>` — имя managed-узла ([04-placement.md](04-placement.md) §2.1) | только лидер EtcdNode под `/etcd/leader` (процесс [L](processes/l-etcdnode-server-cert.md); публичная инициация K для `type=etcdnode` запрещена — [07-api.md](07-api.md) §2) | сам агент этого узла (полный материал, только из локального etcd; [01-agent.md](01-agent.md) §4); API-обработчик `admin-panel` — только метаданные и redacted-значение в `POST /api/admin-panel/keys` (redaction — [09-api-sections.md](09-api-sections.md) §5); `GET /api/workers` — метаданные целевого серта без закрытого ключа | серверный серт managed-узла `etcdnode`, частный случай общего пути `/workers/api_tls/servers/<type>/<instance>` для `type=etcdnode` с отдельным писателем и параметрами выпуска, дочерний от главного CA; параметры выпуска — ниже в §1, состояния и переходы — [processes/l-etcdnode-server-cert.md](processes/l-etcdnode-server-cert.md) |
 | `/settings/s3worker/etcd-backup/accesskey` | строка-секрет | seed на bootstrap (txn «ключа нет», перезаписи нет, оператор не управляет) | только лидер EtcdNode (имплементер `s3worker` инжектирует `S3W_ETCD_BACKUP_ACCESSKEY`) | спец-пара для ключа `backups` etcd-backup кластера, панели не отдаётся (redaction — [09-api-sections.md](09-api-sections.md) §5) |
 | `/settings/s3worker/etcd-backup/secretkey` | строка-секрет | seed на bootstrap (txn «ключа нет», перезаписи нет, оператор не управляет) | только лидер EtcdNode (имплементер `s3worker` инжектирует `S3W_ETCD_BACKUP_SECRETKEY`) | спец-пара для ключа `backups` etcd-backup кластера, панели не отдаётся (redaction — [09-api-sections.md](09-api-sections.md) §5) |
+| `/settings/s3worker/bucket` | строка `etcd-<installationId>` (4 строчных hex) | лидер EtcdNode при создании S3Worker (txn «ключа нет», без перезаписи; [11-workers.md](11-workers.md) §5) | S3Worker через канал 3 `POST /api/s3worker/settings/read` ([07-api.md](07-api.md) §2) | источник имени per-install бакета `S3Worker:Bucket`, который воркер идемпотентно создаёт для приёма бэкапов от EtcdNode; в канал 3 доступен только этот точный ключ `/settings/**` |
 
 Единственный клиент etcd — агенты EtcdNode; панель и прочие клиенты
 ходят только через API ([09-api-sections.md](09-api-sections.md),
@@ -123,7 +124,9 @@ bootstrap — `etcdnode-seed`; лидер при перевыпуске серв
 
 - **Декларация** — замещается целиком: RMW по `mod_revision` (ключа нет —
   txn `version==0`), `created_unix` исходной декларации сохраняется при
-  каждой замене. Проигранная гонка — транзиент, клиент повторяет. На
+  каждой замене. Проигранная гонка — transient 503; мутация адресуется
+  клиентскому URL лидера etcd, клиент не знает лидера
+  ([07-api.md](07-api.md) §2 «Декларация состава»). На
   бутстрапе seed пишет декларацию единожды — txn-гард `version==0`
   ([§5](#5-ветка-settings--конфигурация-контура)); существующая декларация
   seed-ом не перезаписывается.
@@ -174,15 +177,17 @@ bootstrap — `etcdnode-seed`; лидер при перевыпуске серв
    ([06-node-supervision.md](06-node-supervision.md) §5).
 - **Ветка `/workers/counts/<type>`** лежит вне `/settings/**` и `/etcd/**`;
   запись — RMW по `mod_revision` (ключа нет — txn `version==0`),
-  проигранная гонка — 503 и повтор клиента; для `etcdnode` каноническое
-  хранилище числа — `/etcd/config` (правило §6.2).
+  проигранная гонка — transient 503; мутация адресуется клиентскому URL
+  лидера etcd, клиент не знает лидера
+  ([07-api.md](07-api.md) §2 «Декларация состава»); для `etcdnode`
+  каноническое хранилище числа — `/etcd/config` (правило §6.2).
 - **Серверный серт воркера** `/workers/api_tls/servers/<type>/<instance>`
-  выпускается **по экземпляру** по параметрам §1: панельный POST выполняет
-  лидер под `/etcd/leader`
-  ([processes/k-worker-server-cert.md](processes/k-worker-server-cert.md) §1),
-  выдачу воркеру принимает обработчик любого живого агента EtcdNode и адресует
-  атомарную мутацию клиентскому URL лидера etcd
-  ([07-api.md](07-api.md) §2 «Декларация состава»). Два пути записи:
+  выпускается **по экземпляру** по параметрам §1: и панельный POST, и выдачу
+  воркеру принимает обработчик любого живого агента EtcdNode, который сам
+  адресует атомарную мутацию клиентскому URL лидера etcd
+  ([07-api.md](07-api.md) §2 «Декларация состава»); `/etcd/leader` не гейт
+  клиентских запросов ([processes/k-worker-server-cert.md](processes/k-worker-server-cert.md) §1).
+  Два пути записи:
   (а) ключа нет — `txn version==0` (`NotExists`), не перезаписывая
   параллельный выпуск; (б) ключ существует, но серт `INVALID` — перевыпуск
   с условной заменой по `ModRevisionEqual(key, read.ModRevision)`, не трогая
@@ -215,6 +220,9 @@ bootstrap — `etcdnode-seed`; лидер при перевыпуске серв
   ключи — обычные, без lease.
 - **Спец-пара etcd-backup** — seed пишет только отсутствующие
   `/settings/s3worker/etcd-backup/**` (txn «ключа нет», без перезаписи).
+- **Имя бакета S3Worker** — лидер EtcdNode пишет только отсутствующий
+  `/settings/s3worker/bucket` = `etcd-<installationId>` при создании S3Worker
+  (txn «ключа нет», без перезаписи; [11-workers.md](11-workers.md) §5).
 
 ## 3. Статус DR-выгрузки
 
@@ -310,12 +318,21 @@ etcd-backup кластера: признак `etcd_backup=true`, адреса и
   ДО любых записей и ДО auth — auth включается ДО bootstrap-записей
   ([10-etcd-auth.md](10-etcd-auth.md) §4); если seed в member list не один —
   штатная остановка, ничего не пишется; если один — txn-записи ТОЛЬКО
-  отсутствующих ключей (`/settings/**`, `/workers/api_tls/etcdnode`,
-  `/workers/api_tls/clients/etcdnode`, `/etcd/config`). Существующие ключи не
+   отсутствующих ключей (`/settings/**`, включая генерируемую seed-пару
+   `/settings/s3worker/etcd-backup/{accesskey,secretkey}` —
+   [processes/d-seed-lifecycle.md](processes/d-seed-lifecycle.md) §0,
+   `/workers/api_tls/etcdnode`, `/workers/api_tls/clients/etcdnode`,
+   `/etcd/config`). Существующие ключи не
   перезаписываются — повторный seed НЕ затирает ручные/продовые настройки.
   Частичный успех допустим: каждый ключ — независимое txn-условие
   отсутствия. `/etcd/config` — txn-гард `version==0` (единственная запись
   декларации, см. §2).
+- **Маршрутизация клиентских мутаций**: обработчик любого живого агента
+  принимает клиентскую мутацию, сам резолвит клиентский URL лидера etcd и
+  адресует ему условный txn (`NotExists` / `ModRevisionEqual` / `version==0`);
+  чтения — к локальному etcd; лидер не определён/недоступен — transient 503
+  ([07-api.md](07-api.md) §2 «Декларация состава»). Клиент не знает лидера
+  etcd, не читает `/etcd/leader` и не ретраит по 503 «не-лидер».
 - **Fail-fast инварианты конфигурации применяются и к значениям из etcd**:
   пороги (`NodeBootSec` ≤ 100 и > 0; `NodeDeadSec` > 0;
    `HealthIntervalSec` > 0), параметры слепков (`RetentionFiles` ≥ 3 и

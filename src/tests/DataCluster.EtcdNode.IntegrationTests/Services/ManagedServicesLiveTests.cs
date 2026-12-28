@@ -190,6 +190,7 @@ public sealed class ManagedServicesLiveTests(EtcdNodeServicesEnvironment env)
         await env.ResetScenarioAsync("takeover");
         var name = env.ServiceName("takeover");
         var containerName = env.ServiceContainerName("takeover");
+        int? stoppedNodeIndex = null;
         try
         {
             var previousClaim = await env.LeaderClaimAsync();
@@ -205,9 +206,9 @@ public sealed class ManagedServicesLiveTests(EtcdNodeServicesEnvironment env)
 
             var leaderInstance = JsonSerializer.Deserialize<LeaderClaim>(previousClaim)!.Instance;
             leaderInstance.Should().NotBeNull("leader claim identifies the current leader");
-            var leaderName = Enumerable.Range(1, 3)
-                .Select(env.NodeName)
-                .First(n => leaderInstance!.Contains(n, StringComparison.Ordinal));
+            stoppedNodeIndex = Enumerable.Range(1, 3)
+                .First(i => leaderInstance!.Contains(env.NodeName(i), StringComparison.Ordinal));
+            var leaderName = env.NodeName(stoppedNodeIndex.Value);
             await DockerAsync($"stop {leaderName}", okWhenMissing: false);
 
             await env.WaitForNewLeaderAsync(previousClaim);
@@ -220,7 +221,8 @@ public sealed class ManagedServicesLiveTests(EtcdNodeServicesEnvironment env)
         }
         finally
         {
-            await env.RestartNodeAsync(1);
+            if (stoppedNodeIndex is { } index)
+                await env.RestartNodeAsync(index);
             await env.CleanupScenarioAsync("takeover");
         }
     }

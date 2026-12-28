@@ -93,15 +93,24 @@ public class EtcdNodeEnvRenderTests
     }
 
     [Fact]
-    public void RenderManagedEnv_ExactlyRoleVariable()
+    public void RenderManagedEnv_ExactlyRoleAndImageTag()
+    {
+        var env = EtcdNodeEnv.RenderManagedEnv("feat-s3worker");
+
+        // Минимальный шаблон managed-узла (arch/etcdnode/01-agent.md §3):
+        // идентичность (имя/advertise) агент вычисляет из hostname, тег ветки
+        // передаётся для образов воркеров, остальная конфигурация — /settings/**.
+        env.Keys.Should().BeEquivalentTo(["ETCDNODE_ROLE", "DC_IMAGE_TAG"]);
+        env["ETCDNODE_ROLE"].Should().Be("managed");
+        env["DC_IMAGE_TAG"].Should().Be("feat-s3worker");
+    }
+
+    [Fact]
+    public void RenderManagedEnv_DefaultTag_IsDev()
     {
         var env = EtcdNodeEnv.RenderManagedEnv();
 
-        // Минимальный шаблон managed-узла (arch/etcdnode/01-agent.md §3):
-        // идентичность (имя/advertise) агент вычисляет из hostname, остальная
-        // конфигурация — /settings/** в etcd.
-        env.Keys.Should().BeEquivalentTo(["ETCDNODE_ROLE"]);
-        env["ETCDNODE_ROLE"].Should().Be("managed");
+        env["DC_IMAGE_TAG"].Should().Be("dev");
     }
 
     [Fact]
@@ -121,7 +130,9 @@ public class EtcdNodeEnvRenderTests
         };
 
         var env = EtcdNodeEnv.RenderAgentEnv(options);
-        env.Keys.Should().BeEquivalentTo(["ETCDNODE_ROLE"], "managed template carries no full configuration");
+        env.Keys.Should().BeEquivalentTo(["ETCDNODE_ROLE", "DC_IMAGE_TAG"],
+            "managed template carries no full configuration");
+        env["DC_IMAGE_TAG"].Should().Be("dev");
     }
 
     [Fact]
@@ -138,8 +149,29 @@ public class EtcdNodeEnvRenderTests
 
         var env = EtcdNodeEnv.RenderAgentEnv(full);
 
-        env.Keys.Should().BeEquivalentTo(["ETCDNODE_ROLE"],
-            "managed template carries only the role variable");
+        env.Keys.Should().BeEquivalentTo(["ETCDNODE_ROLE", "DC_IMAGE_TAG"],
+            "managed template carries only the role and image tag");
+    }
+
+    [Fact]
+    public void Load_SeedWithBranchTag_RenderAgentEnvForManaged_CarriesTag()
+    {
+        var env = new Dictionary<string, string?>
+        {
+            ["ETCDNODE_ROLE"] = "managed",
+            ["DC_IMAGE_TAG"] = "feat-s3worker",
+            ["ETCDNODE_DOCKER__MODE"] = "Plain",
+            ["ETCDNODE_DOCKER__HOSTS__0__NAME"] = "local",
+            ["ETCDNODE_DOCKER__HOSTS__0__ENDPOINT"] = "unix:///var/run/docker.sock",
+            ["ETCDNODE_DOCKER__NETWORK"] = "contour",
+        };
+
+        var options = EtcdNodeEnv.Load(k => env.TryGetValue(k, out var v) ? v : null);
+        var rendered = EtcdNodeEnv.RenderAgentEnv(options);
+
+        options.ImageTag.Should().Be("feat-s3worker");
+        rendered["ETCDNODE_ROLE"].Should().Be("managed");
+        rendered["DC_IMAGE_TAG"].Should().Be("feat-s3worker");
     }
 
     [Fact]

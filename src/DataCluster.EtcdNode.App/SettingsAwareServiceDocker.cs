@@ -37,7 +37,7 @@ internal sealed class SettingsAwareServiceDocker(
         }
     }
 
-    private static string Signature(DockerOptions d) => string.Join("|",
+    internal static string Signature(DockerOptions d) => string.Join("|",
         d.Mode,
         d.SwarmManager ?? "",
         d.Network,

@@ -43,10 +43,11 @@
 | `/settings/services/**` | проверка сертов | только имена сервисов и `api-client` | [../etcdnode/00-etcd-contract.md](../etcdnode/00-etcd-contract.md) §6 |
 | `/settings/adminpanel/**` | — | входит в точный набор префиксов запроса `keys` ([../etcdnode/07-api.md](../etcdnode/07-api.md) §2); значения панелью не разбираются: хэш пароля и TLS-материал панели приходят из env (`ADMINPANEL_AUTH__PASSWORD_HASH`, `ADMINPANEL_TLS__CERT`, `ADMINPANEL_TLS__KEY`); формат ключей — [../etcdnode/00-etcd-contract.md](../etcdnode/00-etcd-contract.md) §7 | [../etcdnode/00-etcd-contract.md](../etcdnode/00-etcd-contract.md) §7 |
 | `/settings/docker/network` | auth/сеть | имя сети для проверки пароля и отображения | [../etcdnode/00-etcd-contract.md](../etcdnode/00-etcd-contract.md) §5 |
+| `/s3/clusters/` | `S3Clusters` | проекция S3-домена (декларации, факт, статусы наблюдения): из `secrets` только `root_user` и `access_keys[].{name,policy}`; `pki/**` и `nodes/<I>/pki` игнорируются, `root_password`/`access_key`/`secret_key` не разбираются и не сохраняются | `arch/s3-clusters/02-keys.md` §1–§3, `arch/s3-clusters/03-observation-statuses.md` §1, `arch/s3-clusters/06-secrets.md` §1, `arch/s3-clusters/09-panel.md` §1–§2 (именами файлов в тексте без ссылок) |
 
-Панель не пишет etcd: свой `key_pem` живёт только в env контейнера и в API,
-UI и логи панели не отдаётся; чужие `cert_pem` используются только для
-проверки.
+Панель не пишет etcd, в том числе домен S3: свой `key_pem` живёт только в
+env контейнера и в API, UI и логи панели не отдаётся; чужие `cert_pem`
+используются только для проверки.
 
 ## 3. Кластерные метаданные
 
@@ -82,7 +83,28 @@ Immutable records; состав полей:
 | `WorkerEndpoint` | url, instance, sinceUnix, certThumbprint; источник — ответ discovery ([../etcdnode/07-api.md](../etcdnode/07-api.md) §3) |
 | `WorkerHealth` | instanceId, healthy, error, checkedUnix |
 | `Alert` | kind, severity, target, message, details, sinceUnix, remedy |
-| `EtcdSnapshot` | builtAt, etcdStatus, domain, workerCerts, workerEndpoints, workerHealth, alerts |
+| `S3Clusters` | `IReadOnlyList<S3ClusterInfo>` — разобранная проекция `/s3/clusters/**` без секретов и адресов воркеров; состав полей `S3ClusterInfo` и производных — таблица «Модели проекции `S3Clusters`» ниже |
+| `S3WorkerActiveAddresses` | только `ACTIVE`-адреса `s3worker` из канала 1 (`GET /api/workers/s3worker/active-addresses`), источник — только канал 1; для алерта канала 2, не для маршрутизации |
+| `S3WorkerAddressesKnown` | `true` только при успешном ответе канала 1 (включая ответ `{"items":[]}`); источник — только канал 1, для алерта канала 2 (§5, §7) |
+| `EtcdSnapshot` | builtAt, etcdStatus, domain, workerCerts, workerEndpoints, workerHealth, alerts, parseErrors, s3Clusters, s3WorkerActiveAddresses, s3WorkerAddressesKnown |
+
+### Модели проекции `S3Clusters`
+
+| Тип | Поля |
+|---|---|
+| `S3ClusterInfo` | `Name`, `State`, `Platform`, `NodesDeclared`, `EtcdBackup`, `RootUser?`, `AccessKeys` (`IReadOnlyList<S3AccessKeyMeta>`), `CreatedUnix`, `Endpoints`, `Nodes` (`IReadOnlyList<S3NodeInfo>`), `Links` (`IReadOnlyList<S3ReplicationLink>`), `Denylist` (`IReadOnlyList<string>`), `Connectivity` (`S3ConnectivityInfo?`), `Sync` (`S3SyncInfo?`), `UnknownKeys` |
+| `S3NodeInfo` | `Name`, `State`, `PlacedOn`, `Placement` (`S3Placement?`), `Resources` (`S3Resources?`), `Usage` (`S3Usage?`), `Denied` |
+| `S3Placement` | `DockerHost?`, `SwarmNode?`, `SwarmLabels?` |
+| `S3Resources` | `Cpu?`, `Mem?`, `Disk?` |
+| `S3Usage` | `UsedBytes`, `TotalBytes`, `UpdatedUnix` |
+| `S3AccessKeyMeta` | `Name`, `Policy` |
+| `S3ReplicationLink` | `A`, `B` |
+| `S3ConnectivityInfo` | `State`, `CheckedUnix`, `Links` (`IReadOnlyDictionary<string,IReadOnlyDictionary<string,string>>`), `ProbeError?` |
+| `S3SyncPair` | `From`, `To`, `Missing`, `Extra`, `LagBytes?`, `LagObjects?` |
+| `S3SyncInfo` | `State`, `CheckedUnix`, `Pairs` (`IReadOnlyList<S3SyncPair>`), `LastError?` |
+
+Ответные DTO панели (camelCase, без `UnknownKeys`) и request-DTO —
+[03-panels.md](03-panels.md) §2.
 
 Журнал работ `/etcd/work` и тип `WorkJournalInfo` не входят: ключ вне
 панельного контракта
@@ -126,10 +148,13 @@ Immutable records; состав полей:
   читает. Сбой discovery не отменяет использование последнего списка:
   API-вызовы продолжают failover по нему; пустой список — 503 мутаций и
   алерт `worker-api-unreachable` ([03-panels.md](03-panels.md) §4).
-- Запрос `keys` тика панели содержит точные префиксы из
-  [../etcdnode/07-api.md](../etcdnode/07-api.md) §2 («Тела операций»):
+- Запрос `keys` тика панели содержит префиксы из
+  [../etcdnode/07-api.md](../etcdnode/07-api.md) §2 («Тела операций») и
+  дополнительно `/s3/clusters/` (на стороне агента разрешены все ключи,
+  сужение — roadmap `t06`, `arch/etcdnode/07-api.md` не меняется):
   `/etcd/config`, `/etcd/nodes/`, `/etcd/snapshots`, `/settings/services/`,
-  `/settings/adminpanel/`, `/settings/docker/network`, `/workers/api_tls/`;
+  `/settings/adminpanel/`, `/settings/docker/network`, `/workers/api_tls/`,
+  `/s3/clusters/`;
   значения `/settings/adminpanel/**` и `/settings/docker/network` из этого
   ответа снапшот не разбирает (сеть читает тик настроек панели). Ответ
   разбирается в KV-модель панели: элемент с `error` — `KeyParseError`, не
@@ -141,15 +166,29 @@ Immutable records; состав полей:
   отсутствие достижимых членов — отказ тика (`etcd-unreachable`).
   В отказе тика `EtcdSnapshot.WorkerEndpoints` и `WorkerHealth` берутся из
   текущего последнего списка discovery.
+- Проекция `/s3/clusters/**` разбирается толерантно: неизвестные ключи и
+  поля дают счётчик `unknownKeys`, битый JSON — `parseError` в снапшоте без
+  падения тика, отсутствие `config.state` означает Active-кластер, секреты и
+  PKI изолированы ([03-panels.md](03-panels.md) §2, §5).
+- `S3WorkerActiveAddresses` и `S3WorkerAddressesKnown` получаются в тике из
+  канала 1 (`GET /api/workers/s3worker/active-addresses`): `true` только при
+  успешном ответе канала 1; отказ канала 1 (включая первый тик при
+  `previous == null`) сохраняет прежние значения (`[]`/`false` при
+  `previous == null`), алерт канала 2 не поднимается, детали тела не
+  логируются. Успешный ответ с пустым списком `ACTIVE` даёт
+  `S3WorkerAddressesKnown = true` и пустой `S3WorkerActiveAddresses`
+  (critical-алерт `worker-api-unreachable:s3worker`, §7).
 - Замена снапшота в `SnapshotStore` атомарна; сбойный тик ничего не меняет,
   следующий тик и есть ретрай.
 - Канал 1 (§6) не заменяет discovery агентов: `WorkerApiGateway` по-прежнему
   берёт URL агентов из последнего списка discovery, а не из ответа
-  `GET /api/admin-panel/workers/{type}`.
+  `GET /api/admin-panel/workers/{type}`, и не используется для
+  маршрутизации канала 2 (канал 2 перечитывает канал 1 on-demand).
 
 ## 6. Мутации
 
-Панель в etcd не пишет; все изменения идут через живой API EtcdNode.
+Панель в etcd не пишет: изменения etcd-контура идут через живой API EtcdNode,
+изменения S3-домена — через канал 2 к S3Worker (ниже).
 
 | Действие панели | Путь | Прокси на агент (секция `admin-panel`) |
 |---|---|---|
@@ -166,6 +205,28 @@ Immutable records; состав полей:
 Тела запросов, ответы и коды 4 операций канала 1 — единственный источник
 [../etcdnode/07-api.md](../etcdnode/07-api.md) §2 (не дублировать); DTO панели
 и коды её эндпоинтов — [03-panels.md](03-panels.md) §1–§2.
+
+Мутации S3-домена идут по каналам 1+2: адреса — только
+`GET /api/workers/s3worker/active-addresses` (канал 1), вызовы — напрямую на
+`/api/*` S3Worker с mTLS CN `adminpanel` (канал 2).
+
+| Действие панели | Путь `/api/s3/*` | Путь S3Worker |
+|---|---|---|
+| Создание кластера | `POST /api/s3/clusters` | `POST /api/s3/clusters` |
+| Заявка удаления кластера | `DELETE /api/s3/clusters/{cluster}` | `DELETE /api/s3/clusters/{c}` |
+| Добавление инстанса | `POST /api/s3/clusters/{cluster}/nodes` | `POST /api/s3/clusters/{c}/nodes` |
+| Демонтаж инстанса | `DELETE /api/s3/clusters/{cluster}/nodes/{node}` | `DELETE /api/s3/clusters/{c}/nodes/{n}` |
+| Мутация ресурсов инстанса | `PUT /api/s3/clusters/{cluster}/nodes/{node}/resources` | `PUT /api/s3/clusters/{c}/nodes/{n}/resources` |
+| Замена графа репликации | `PUT /api/s3/clusters/{cluster}/links` | `PUT /api/s3/clusters/{c}/links` |
+| Отзыв ключа инстанса | `POST /api/s3/clusters/{cluster}/nodes/{node}/deny` | `POST /api/s3/clusters/{c}/nodes/{n}/deny` |
+| Снятие отзыва | `POST /api/s3/clusters/{cluster}/nodes/{node}/allow` | `POST /api/s3/clusters/{c}/nodes/{n}/allow` |
+| Заявка ротации кредов | `POST /api/s3/clusters/{cluster}/rotations` | `POST /api/s3/clusters/{c}/rotations` |
+| Внеплановый зонд | `POST /api/s3/clusters/{cluster}/sync-probe` | `POST /api/s3/clusters/{c}/sync-probe` |
+
+Пути и валидация воркера — `arch/s3worker/07-api.md` §1, §3 (именем файла в
+тексте без ссылки; тела и коды здесь не дублируются); `POST /api/s3/clusters`
+добавляет `platform:"owns3"` при проксировании. DTO и коды панели —
+[03-panels.md](03-panels.md) §1–§2, §5.
 
 Выпуск серверных сертов воркеров по контейнерам вызывается из панели через
 канал 1; загрузка/удаление сертов в панели нет, выпуск выполняет EtcdNode
@@ -184,4 +245,9 @@ Immutable records; состав полей:
 | невалидный ответ канала 1 | 503 панели без деталей тела; cookie-сессия сохраняется, снапшот не меняется ([01-architecture.md](01-architecture.md) §7) |
 | 404 неизвестный тип | 404 панели (тип не в реестре `etcdnode`, `s3worker`) |
 | 409 гвард кворума | 409 панели (проброс ответа канала 1) |
-| 503 etcd или не-лидер | 503 панели; cookie-сессия сохраняется, алерт `worker-api-unreachable` не меняется |
+| 503 etcd или лидер etcd не определён/недоступен (агент клиентского запроса не знает лидера и не получает 503 «не-лидер») | 503 панели; cookie-сессия сохраняется, алерт `worker-api-unreachable` не меняется |
+| нет `ACTIVE`-адресов `s3worker` при успешном ответе канала 1 | 503 мутаций `/api/s3/*`, cookie-сессия сохраняется, critical-алерт `worker-api-unreachable` target `s3worker` ([03-panels.md](03-panels.md) §4) |
+| отказ канала 1 в тике (включая первый тик при `previous == null`) | прежние `S3WorkerActiveAddresses`/`S3WorkerAddressesKnown` сохраняются (`[]`/`false` при `previous == null`), алерт `worker-api-unreachable:s3worker` не поднимается; при отказе канала 1 on-demand мутации `/api/s3/*` отдают 503 без деталей тела |
+| не-2xx ответ S3Worker (400/404/409/422/503) | код и тело пробрасываются без повтора; failover только на сетевой сбой/таймаут/401/403 ([03-panels.md](03-panels.md) §5) |
+| невалидный JSON проекции `/s3/clusters/**` | `parseError` в снапшоте, тик не падает, значение не подменяется и в etcd домена не пишется ([03-panels.md](03-panels.md) §5) |
+| неизвестные ключи/поля `/s3/clusters/**` | счётчик `unknownKeys`, тик не падает ([03-panels.md](03-panels.md) §5) |

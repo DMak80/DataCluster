@@ -237,51 +237,79 @@ public sealed class NodeCertRotationProcess(
         }
     }
 
-    /// <summary>Один тик ротации: единственное списание бюджета <c>etcdnode</c>.
-    /// Приоритет (1) — начатая замена непрерываема и ожидает полного восстановления
-    /// (при успехе journal cert-rotation/done); приоритет (3) — не более одного
-    /// нового кандидата на тик (journal cert-rotation/start + ReplaceNamedAsync).
-    /// Отсутствие кандидата — Success без мутаций; отказы — Result.Failed.</summary>
+    /// <summary>Один тик ротации: приоритет (1) — начатая замена непрерываема и
+    /// ожидает полного восстановления (при успехе journal cert-rotation/done),
+    /// бюджет <c>etcdnode</c> не списывается; приоритет (3) — не более одного
+    /// нового кандидата на тик (journal cert-rotation/start + ReplaceNamedAsync)
+    /// и только при свободном бюджете <c>etcdnode</c>. Отсутствие кандидата —
+    /// Success без мутаций; отказы — Result.Failed.</summary>
     public async Task<Result> TickAsync(CancellationToken ct)
     {
-        if (!budget.TryConsume(Type))
-            return Result.Success();
-
         try
         {
             var status = await StatusFailoverAsync(ct);
             if (!status.IsSuccess)
+            {
+                logger.LogWarning("cert-rotation: etcd status failed: {Reason}", status.Error!.Message);
                 return Result.Failed(status.Error!);
+            }
             if (status.Value.LeaderMemberId is null)
+            {
+                logger.LogWarning("cert-rotation: etcd leader is not known");
                 return Result.Failed(new ApplicationException("etcd leader is not known"));
+            }
 
             var nodesRange = await RangeFailoverAsync(EtcdDomainKeys.NodesPrefix, ct);
             if (!nodesRange.IsSuccess)
+            {
+                logger.LogWarning("cert-rotation: range /etcd/nodes/ failed: {Reason}", nodesRange.Error!.Message);
                 return Result.Failed(nodesRange.Error!);
+            }
             var nodes = EtcdNodesParser.Parse(nodesRange.Value);
             var used = EtcdNodesParser.ParseUsed(nodesRange.Value);
 
             var certRange = await RangeFailoverAsync(EtcdDomainKeys.EtcdNodeServerCertsPrefix, ct);
             if (!certRange.IsSuccess)
+            {
+                logger.LogWarning("cert-rotation: range /workers/api_tls/servers/etcdnode/ failed: {Reason}",
+                    certRange.Error!.Message);
                 return Result.Failed(certRange.Error!);
+            }
             var apiRange = await RangeFailoverAsync(EtcdDomainKeys.ApiPrefix, ct);
             if (!apiRange.IsSuccess)
+            {
+                logger.LogWarning("cert-rotation: range /etcd/api/ failed: {Reason}", apiRange.Error!.Message);
                 return Result.Failed(apiRange.Error!);
+            }
 
             var active = await membership.HasActiveReplacementAsync(ct);
             if (!active.IsSuccess)
+            {
+                logger.LogWarning("cert-rotation: active replacement probe failed: {Reason}", active.Error!.Message);
                 return Result.Failed(active.Error!);
+            }
 
             var instance = await LeaderInstanceAsync(ct);
+            logger.LogInformation(
+                "cert-rotation: tick leader={Instance} used={Used} nodes={Nodes} api={Api} certs={Certs} active={Active}",
+                instance, used.Count, nodes.Count, apiRange.Value.Count, certRange.Value.Count, active.Value);
 
             if (active.Value)
             {
-                // Начатую замену доводим до конца; новый кандидат не стартует.
+                // Приоритет (1): начатую замену доводим до конца — непрерываема
+                // операциями состава и бюджетом типа etcdnode (08-operability.md §1);
+                // новый кандидат на этом тике не стартует.
                 var recovered = await IsRecoveredAsync(ct);
                 if (!recovered.IsSuccess)
+                {
+                    logger.LogWarning("cert-rotation: recovery probe failed: {Reason}", recovered.Error!.Message);
                     return Result.Failed(recovered.Error!);
+                }
                 if (!recovered.Value)
+                {
+                    logger.LogInformation("cert-rotation: active replacement is not fully recovered yet");
                     return Result.Success();
+                }
                 return await journal.WriteAsync(Op, "done", instance, null, ct);
             }
 
@@ -293,10 +321,30 @@ public sealed class NodeCertRotationProcess(
             var discoveryThumbprints = ParseDiscoveryThumbprints(apiRange.Value);
             var certThumbprints = ParseCertThumbprints(certRange.Value);
 
+            // Приоритет (2) над (3) на всей длительности операции состава
+            // (arch/etcdnode/08-operability.md §1): новая ротация не стартует,
+            // пока декларация не сошлась, есть PROVISIONING/REMOVING или
+            // незавершённая запись /etcd/work.
+            var composition = await HasPendingCompositionAsync(ct);
+            if (!composition.IsSuccess)
+            {
+                logger.LogWarning("cert-rotation: composition probe failed: {Reason}", composition.Error!.Message);
+                return Result.Failed(composition.Error!);
+            }
+            if (composition.Value)
+            {
+                logger.LogInformation("cert-rotation: deferred candidates — composition is in progress");
+                return Result.Success();
+            }
+
             var candidate = SelectCandidates(used, nodeStates, discoveryThumbprints, certThumbprints)
                 .FirstOrDefault();
             if (candidate is null)
+            {
+                logger.LogInformation("cert-rotation: no candidates among {Used} RUNNING managed nodes",
+                    used.Count);
                 return Result.Success();
+            }
 
             // Кандидат-лидер: до начала замены передаём лидерство здоровому голосующему
             // managed-узлу с минимальным CreatedRevision (l-etcdnode-server-cert.md §2,
@@ -305,11 +353,16 @@ public sealed class NodeCertRotationProcess(
             // держатель /etcd/leader на следующем тике по факту ключей.
             var members = await MemberListFailoverAsync(ct);
             if (!members.IsSuccess)
+            {
+                logger.LogWarning("cert-rotation: member list failed: {Reason}", members.Error!.Message);
                 return Result.Failed(members.Error!);
+            }
             var candidateMember = members.Value.FirstOrDefault(
                 m => string.Equals(m.Name, candidate.Name, StringComparison.Ordinal));
             if (candidateMember is not null && candidateMember.Id == status.Value.LeaderMemberId.Value)
             {
+                logger.LogInformation("cert-rotation: candidate {Node} is etcd leader — transfer deferred",
+                    candidate.Name);
                 var target = await PickHealthyLeaderTargetAsync(
                     members.Value, used, nodeStates, status.Value.LeaderMemberId.Value, ct);
                 if (target is not null)
@@ -331,16 +384,35 @@ public sealed class NodeCertRotationProcess(
                 }
 
                 // Нет здорового адресата или неудача move-leader: без мутаций, повтор тиком.
+                logger.LogWarning("cert-rotation: no healthy move-leader target for {Node}", candidate.Name);
+                return Result.Success();
+            }
+
+            // Приоритет (3): новый кандидат стартует только при свободном бюджете
+            // структурных операций типа etcdnode (приоритет (2) важнее).
+            if (!budget.TryConsume(Type))
+            {
+                logger.LogInformation(
+                    "cert-rotation: deferred candidate {Node} — etcdnode reconcile budget already consumed",
+                    candidate.Name);
                 return Result.Success();
             }
 
             var reason = ReasonWithoutSecrets(nodeStates, discoveryThumbprints, certThumbprints, candidate.Name);
             var started = await journal.WriteAsync(Op, "start", instance, reason, ct);
             if (!started.IsSuccess)
+            {
+                logger.LogWarning("cert-rotation: journal start failed for {Node}: {Reason}",
+                    candidate.Name, started.Error!.Message);
                 return Result.Failed(started.Error!);
+            }
             logger.LogWarning("cert-rotation: starting replacement for {Node} ({Reason})",
                 candidate.Name, reason);
-            return await membership.ReplaceNamedAsync(candidate.Name, ct);
+            var replaced = await membership.ReplaceNamedAsync(candidate.Name, ct);
+            if (!replaced.IsSuccess)
+                logger.LogWarning("cert-rotation: replace failed for {Node}: {Reason}",
+                    candidate.Name, replaced.Error!.Message);
+            return replaced;
         }
         catch (Exception e) when (e is not OperationCanceledException)
         {
@@ -373,6 +445,63 @@ public sealed class NodeCertRotationProcess(
         }
 
         return null;
+    }
+
+    /// <summary>Признак незавершённой операции состава (приоритет (2)):
+    /// config.Nodes != managed.Count, PROVISIONING/REMOVING в /etcd/nodes/ или
+    /// /etcd/work с op=membership и незавершённой фазой (не done и не
+    /// cleanup-orphans: последняя пишется A6 без последующего done, когда
+    /// состав уже сошёлся).</summary>
+    private async Task<Result<bool>> HasPendingCompositionAsync(CancellationToken ct)
+    {
+        var configKv = await GetFailoverAsync(EtcdDomainKeys.ConfigKey, ct);
+        if (!configKv.IsSuccess)
+            return Result<bool>.Failed(configKv.Error!);
+        var config = configKv.Value is { } kv ? EtcdConfigJson.Parse(kv.Value) : null;
+
+        var members = await MemberListFailoverAsync(ct);
+        if (!members.IsSuccess)
+            return Result<bool>.Failed(members.Error!);
+
+        var nodesRange = await RangeFailoverAsync(EtcdDomainKeys.NodesPrefix, ct);
+        if (!nodesRange.IsSuccess)
+            return Result<bool>.Failed(nodesRange.Error!);
+        var parsedNodes = EtcdNodesParser.Parse(nodesRange.Value);
+        var used = EtcdNodesParser.ParseUsed(nodesRange.Value);
+
+        var work = await GetFailoverAsync(EtcdWorkJournal.Key, ct);
+        if (!work.IsSuccess)
+            return Result<bool>.Failed(work.Error!);
+
+        var (managed, _) = EtcdContourMembers.Build(members.Value, used, options.InstallationId);
+        if (config is null || config.Nodes != managed.Count)
+            return Result<bool>.Success(true);
+        if (parsedNodes.Any(n => n.State is ManagedNodeStates.Provisioning or ManagedNodeStates.Removing))
+            return Result<bool>.Success(true);
+        return Result<bool>.Success(HasUnfinishedMembershipWork(work.Value?.Value));
+    }
+
+    private static bool HasUnfinishedMembershipWork(string? json)
+    {
+        if (string.IsNullOrWhiteSpace(json))
+            return false;
+        try
+        {
+            using var doc = JsonDocument.Parse(json);
+            return doc.RootElement.ValueKind == JsonValueKind.Object
+                   && doc.RootElement.TryGetProperty("op", out var op)
+                   && op.ValueKind == JsonValueKind.String
+                   && string.Equals(op.GetString(), "membership", StringComparison.Ordinal)
+                   && doc.RootElement.TryGetProperty("phase", out var phase)
+                   && phase.ValueKind == JsonValueKind.String
+                   && phase.GetString() is { } value
+                   && !string.Equals(value, "done", StringComparison.Ordinal)
+                   && !string.Equals(value, "cleanup-orphans", StringComparison.Ordinal);
+        }
+        catch (JsonException)
+        {
+            return false;
+        }
     }
 
     private static bool ApiDiscoveryThumbprintMatches(

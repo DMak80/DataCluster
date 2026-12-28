@@ -63,8 +63,7 @@ public sealed class WorkerServerCertEndpointTests(EtcdApiFixture fx)
                 sp.GetRequiredService<ILoggerFactory>().CreateLogger<WorkerServerCertIssuer>()));
             services.RemoveAll<WorkerServerCertHandler>();
             services.AddSingleton<WorkerServerCertHandler>(sp => new WorkerServerCertHandler(
-                sp.GetRequiredService<WorkerServerCertIssuer>(),
-                isLeader: () => true, ["etcdnode", "s3worker"]));
+                sp.GetRequiredService<WorkerServerCertIssuer>(), ["etcdnode", "s3worker"]));
         }) { EtcdEndpoint = fx.Env.Endpoint };
 
     private async Task<string?> SaveMainCaAsync(CancellationToken ct)

@@ -29,7 +29,8 @@ F0 гейт периодичности: checked_unix ключей connectivity �
    SyncIntervalSec И заявки /s3worker/probes/<C> (внеплановый зонд) нет —
    no-op (journal не пишется); чтение — через /api/s3worker/settings/read.
    Иначе → F1.
-F1 journal(op=sync-probe, phase=started) под клэймом <C> (lease TTL 15 с;
+F1 journal(op=sync-probe, phase=started) под клэймом <C> (обычный ключ,
+   TTL 15 с по since_unix через канал 3, [J](j-worker-leader-election.md);
    [08-operability.md](../08-operability.md) §1); адреса — DNS-имена из
    /s3worker/portalloc/<C> ("<I>":{"dns":"s3w-<C>-<I>","s3":9000}) в единой
    сети /settings/docker/network, контейнерный S3-порт 9000; работают только
@@ -60,9 +61,10 @@ F4 запись обеих половин (connectivity и sync) — ТОЛЬК�
    потеряется; точный префикс, {"deleted":<int>}, томбстоуны не
    применяются); journal фаза probed + счётчики sync_probe_*
    ([08-operability.md](../08-operability.md) §4).
-   При отказе прохода статусы не подменяются выдуманными значениями: в ключ
-   кладётся диагностическое поле probe_error / last_error с сохранением
-   последнего достоверного агрегата; journal фаза probe-failed с last_error;
+   При отказе прохода статусы не подменяются выдуманными значениями: в существующие ключи
+   кладётся диагностическое поле `probe_error` / `last_error`
+   (`arch/s3-clusters/03-observation-statuses.md` §3) с сохранением последнего
+   достоверного агрегата; journal фаза probe-failed с last_error;
    заявка живёт до успешного исполнения (повтор ближайшим тиком).
 ```
 

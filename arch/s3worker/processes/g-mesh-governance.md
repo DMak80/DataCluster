@@ -21,8 +21,10 @@ target-записей). Запись журнала `/s3worker/work/<C>` — ч�
 (форматы канала 3 — `arch/s3-clusters/01-transport.md` §1, именем файла в тексте
 без ссылки).
 
-Процесс работает под живым клэймом `<C>` (lease TTL 15 с, формат
-`arch/s3-clusters/08-coordination.md` §1, именем файла в тексте без ссылки),
+Процесс работает под живым клэймом `<C>` (обычный ключ, TTL 15 с по
+`since_unix` через канал 3, механизм — [J](j-worker-leader-election.md),
+формат `arch/s3-clusters/08-coordination.md` §1, именем файла в тексте без
+ссылки),
 журнал — `op=mesh-governance` ([enums.md](enums.md) §3); та же механика
 используется в фазе P4 provisioning ([A](a-provisioning.md)). Структурные
 операции не пачкой: **один инстанс / одна пара за тик**. Фазовые записи —

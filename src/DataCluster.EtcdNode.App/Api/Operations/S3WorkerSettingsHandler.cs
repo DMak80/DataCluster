@@ -62,7 +62,7 @@ public sealed class S3WorkerSettingsHandler(S3WorkerSettingsStore store)
         var parsed = await ParseBodyAsync(body, "prefixes", ct);
         if (!parsed.IsSuccess)
             return Result<S3WorkerReadResponse>.Failed(parsed.Error!);
-        var prefixes = ParsePrefixes(parsed.Value);
+        var prefixes = ParsePrefixes(parsed.Value, S3WorkerSettingsKeys.IsDomainPrefix);
         if (!prefixes.IsSuccess)
             return Result<S3WorkerReadResponse>.Failed(prefixes.Error!);
 
@@ -77,7 +77,7 @@ public sealed class S3WorkerSettingsHandler(S3WorkerSettingsStore store)
         var parsed = await ParseBodyAsync(body, "prefixes", ct);
         if (!parsed.IsSuccess)
             return Result<S3WorkerDeleteResponse>.Failed(parsed.Error!);
-        var prefixes = ParsePrefixes(parsed.Value);
+        var prefixes = ParsePrefixes(parsed.Value, S3WorkerSettingsKeys.IsDeletePrefix);
         if (!prefixes.IsSuccess)
             return Result<S3WorkerDeleteResponse>.Failed(prefixes.Error!);
 
@@ -121,7 +121,7 @@ public sealed class S3WorkerSettingsHandler(S3WorkerSettingsStore store)
         }
     }
 
-    private static Result<string[]> ParsePrefixes(JsonElement[] elements)
+    private static Result<string[]> ParsePrefixes(JsonElement[] elements, Func<string?, bool> isValid)
     {
         var prefixes = new string[elements.Length];
         for (var i = 0; i < elements.Length; i++)
@@ -130,7 +130,7 @@ public sealed class S3WorkerSettingsHandler(S3WorkerSettingsStore store)
                 return Result<string[]>.Failed(
                     new S3WorkerValidationException("невалидный префикс настроек"));
             var prefix = elements[i].GetString();
-            if (!S3WorkerSettingsKeys.IsDomainPrefix(prefix))
+            if (!isValid(prefix))
                 return Result<string[]>.Failed(
                     new S3WorkerValidationException("префикс вне домена"));
             prefixes[i] = prefix!;

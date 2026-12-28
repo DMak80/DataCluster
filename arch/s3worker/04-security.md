@@ -109,9 +109,9 @@ journal-фазе; инстанс, ещё не пересозданный, раб
 Раздел фиксирует только отличия адаптации от канона EtcdNode. Для неизменной
 части единственные места фактов — `arch/etcdnode/00-etcd-contract.md` §1–§2,
 `arch/etcdnode/07-api.md` §2, `arch/etcdnode/09-api-sections.md` §2/§5,
-`arch/etcdnode/11-workers.md` §5, `arch/etcdnode/processes/k-worker-server-cert.md`
-(именами файлов в тексте без ссылок); для по-контейнерных сертов — спека
-`643d388` §3.2, §5.4 (канон EtcdNode обновляется этапом 4). Основная
+`arch/etcdnode/11-workers.md` §5,
+`arch/etcdnode/processes/k-worker-server-cert.md` §1–§3 (именами файлов в
+тексте без ссылок), включая по-контейнерные серты и их выдачу воркеру. Основная
 авторизация по CN, коды ответов, redaction и параметры выпуска сертов здесь не
 пересказываются.
 
@@ -128,9 +128,11 @@ journal-фазе; инстанс, ещё не пересозданный, раб
   `POST`/`GET /api/admin-panel/workers/{type}/server-cert`, ответ содержит
   `"items"` с фактами генерации и временем по контейнерам (закрытый ключ не
   отдаётся); воркер забирает свой серт по `POST /api/s3worker/server-cert` с
-  телом `{"instance":"<id>"}` по уже установленному mTLS-каналу (до генерации
-  воркер повторяет запрос). Параметры выпуска и SAN-покрытие закреплены в
-  каноне EtcdNode (обновляется этапом 4) и здесь не пересказываются.
+  телом `{"instance":"<id>"}` по уже установленному mTLS-каналу (коды и
+  ретраи — `arch/etcdnode/07-api.md` §2,
+  `arch/etcdnode/processes/k-worker-server-cert.md` §2, именами файлов в
+  тексте без ссылки). Параметры выпуска и SAN-покрытие закреплены в
+  `arch/etcdnode/00-etcd-contract.md` §1–§2 и здесь не пересказываются.
   Механизмы серверного серта из env и бутстрап-фолбека в DataCluster не
   переносятся ([01-placement.md](01-placement.md) §6).
 - **Главный CA** (`client_ca_pem` + `client_ca_key_pem` ключа

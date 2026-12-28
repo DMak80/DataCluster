@@ -12,5 +12,6 @@ public static class PanelKeyPrefixes
         "/settings/adminpanel/",
         "/settings/docker/network",
         "/workers/api_tls/",
+        "/s3/clusters/",
     ];
 }

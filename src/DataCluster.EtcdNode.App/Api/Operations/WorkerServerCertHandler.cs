@@ -5,7 +5,6 @@ using DataCluster.EtcdNode.Core.Tls;
 namespace DataCluster.EtcdNode.App.Api.Operations;
 
 public sealed class WorkerServerCertUnknownTypeException(string message) : Exception(message);
-public sealed class WorkerServerCertNotLeaderException(string message) : Exception(message);
 
 public sealed record WorkerServerCertItemResponse(
     [property: JsonPropertyName("instance")] string Instance,
@@ -20,11 +19,11 @@ public sealed record WorkerServerCertResponse(
 
 /// <summary>Панельные операции POST/GET .../server-cert
 /// (arch/etcdnode/07-api.md §2, processes/k-worker-server-cert.md §1–§3):
-/// проверка типа и лидерства, делегирование ядру issuance, ответ только
-/// фактами по контейнерам без закрытых ключей.</summary>
+/// проверка типа, делегирование ядру issuance (сам резолвит клиентский URL
+/// лидера etcd), ответ только фактами по контейнерам без закрытых ключей.
+/// Клейм /etcd/leader не гейт клиентских запросов.</summary>
 public sealed class WorkerServerCertHandler(
     WorkerServerCertIssuer issuer,
-    Func<bool> isLeader,
     IReadOnlyCollection<string> registeredTypes)
 {
     public async Task<Result<WorkerServerCertResponse>> GenerateAsync(string type, CancellationToken ct)
@@ -32,9 +31,6 @@ public sealed class WorkerServerCertHandler(
         if (!IsRegistered(type))
             return Result<WorkerServerCertResponse>.Failed(
                 new WorkerServerCertUnknownTypeException($"неизвестный тип воркера: {type}"));
-        if (!isLeader())
-            return Result<WorkerServerCertResponse>.Failed(
-                new WorkerServerCertNotLeaderException("генерацию выполняет только лидер под /etcd/leader"));
         return await MapAsync(issuer.GenerateAsync(type, ct));
     }
 

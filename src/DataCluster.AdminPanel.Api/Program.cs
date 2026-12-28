@@ -73,6 +73,15 @@ builder.Services.AddSingleton<Channel1WorkerClient>();
 builder.Services.AddSingleton<IChannel1WorkerClient>(sp => sp.GetRequiredService<Channel1WorkerClient>());
 builder.Services.AddSingleton<WorkerAddressSelector>();
 
+builder.Services
+   .AddHttpClient(Channel2S3WorkerClient.HttpClientName)
+   .ConfigurePrimaryHttpMessageHandler(sp => new WorkerTlsHandler(
+        sp.GetRequiredService<WorkerTlsMaterial>()));
+builder.Services.AddSingleton<Channel2S3WorkerClient>();
+builder.Services.AddSingleton<IChannel2S3WorkerClient>(
+    sp => sp.GetRequiredService<Channel2S3WorkerClient>());
+builder.Services.AddSingleton<S3Commands>();
+
 builder.Services.AddAdminPanelCore();
 
 builder.Services.AddSingleton<IAdminAuthenticator, AdminAuthenticator>();
@@ -113,6 +122,7 @@ app.UseApiAuthorization();
 app.MapAuthApi();
 app.MapInspectionApi();
 app.MapOperationsApi();
+app.MapS3Api();
 
 app.MapHealthChecks(
     "/api/healthz",

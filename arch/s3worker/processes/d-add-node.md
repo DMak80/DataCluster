@@ -79,7 +79,8 @@ D7 завершающее окно: RMW endpoints (строка "<dns-имя>:90
    составу RUNNING-инстансов из portalloc) + актуализация config.nodes до
    фактического состава через /api/s3worker/settings (сверка mod_revision
    прочитанного значения; актуален — no-op; проигрыш RMW → повтор тика);
-   снапшот P12 «после»; journal done; клэйм снимается явно (не ждём TTL)
+   снапшот P12 «после»; journal done; клэйм снимается явно через
+   POST /api/s3worker/settings/delete (не ждём TTL)
 ```
 
 ## Итоговые переходы, резюм и диагностика
@@ -94,8 +95,9 @@ D7 завершающее окно: RMW endpoints (строка "<dns-имя>:90
 `waiting-node`, `done`, `rejected`, `guard-limit`, `invalid-secrets`,
 `aborted-state-changed`; waiting-фазы помечают InProgress и не затирают маркер
 начатой мутации, отказы несут `last_error` без значений секретов. Критические
-шаги исполняются после живой сверки клэйма `<C>` (lease TTL 15 с); потеря lease
-прерывает тик, takeover продолжает по journal-фазе.
+шаги исполняются после живой сверки клэйма `<C>` (обычный ключ, TTL 15 с по
+since_unix через канал 3, [J](j-worker-leader-election.md)); потеря владения
+прерывает тик, takeover после истечения TTL продолжает по journal-фазе.
 
 Включение инстанса в mesh D НЕ выполняет: доводку по `links` подхватывает
 Active-G ([G](g-mesh-governance.md), [доводка mesh](../05-mesh-governance.md)) —

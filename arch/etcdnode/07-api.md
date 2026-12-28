@@ -68,8 +68,8 @@ seed, external) на `:8080`; URL — `https://<имя узла>:8080`
 | `GET /api/admin-panel/cluster/maintenance` | статус обслуживания | 200, 503 |
 | `PUT /api/admin-panel/workers/{type}/count` | `{"count":N}` → `{"type":"<type>","count":N}` | 200, 400, 404, 409, 503 |
 | `GET /api/admin-panel/workers/{type}` | `{"items":[{"instance":"<id>","address":"<url>","status":"<status>","leader":<bool>,"last_seen_unix":<int>}]}` | 200, 404, 503 |
-| `POST /api/admin-panel/workers/{type}/server-cert` | → `{"type":"<type>","generated":<bool>,"items":[{"instance":"<id>","generated":<bool>,"updated_unix":<int>}]}`; для `type=etcdnode` — 404 от маршрутизации без проверки `/etcd/leader`, серты managed-узлов выпускает только процесс [L](processes/l-etcdnode-server-cert.md) | 200, 404, 503 (для `etcdnode` — только 404) |
-| `GET /api/admin-panel/workers/{type}/server-cert` | → `{"type":"<type>","generated":<bool>,"items":[{"instance":"<id>","generated":<bool>,"updated_unix":<int>?}]}`; для `type=etcdnode` — 404 от маршрутизации без проверки `/etcd/leader`, серты managed-узлов выпускает только процесс [L](processes/l-etcdnode-server-cert.md) | 200, 404, 503 (для `etcdnode` — только 404) |
+| `POST /api/admin-panel/workers/{type}/server-cert` | → `{"type":"<type>","generated":<bool>,"items":[{"instance":"<id>","generated":<bool>,"updated_unix":<int>}]}`; для `type=etcdnode` — 404 от маршрутизации без гейта лидерства, серты managed-узлов выпускает только процесс [L](processes/l-etcdnode-server-cert.md) | 200, 404, 503 (для `etcdnode` — только 404) |
+| `GET /api/admin-panel/workers/{type}/server-cert` | → `{"type":"<type>","generated":<bool>,"items":[{"instance":"<id>","generated":<bool>,"updated_unix":<int>?}]}`; для `type=etcdnode` — 404 от маршрутизации без гейта лидерства, серты managed-узлов выпускает только процесс [L](processes/l-etcdnode-server-cert.md) | 200, 404, 503 (для `etcdnode` — только 404) |
 | `POST /api/s3worker/settings` | `{"items":[{"key":"<ключ>","value_b64":"<base64>"}]}` → `{"written":<int>}` | 200, 400, 503 |
 | `POST /api/s3worker/settings/read` | `{"prefixes":["<префикс>",…]}` → `{"items":[{"key":"<ключ>","value_b64":"<base64>","mod_revision":<int>,"version":<int>}]}` | 200, 400, 503 |
 | `POST /api/s3worker/settings/delete` | `{"prefixes":["<префикс>",…]}` → `{"deleted":<int>}` | 200, 400, 503 |
@@ -101,14 +101,32 @@ seed, external) на `:8080`; URL — `https://<имя узла>:8080`
 
 ### Декларация состава
 
+**Маршрутизация клиентских мутаций** (якорь правила): любую из пяти
+клиентских мутаций — `PUT /api/etcd/config`, `PUT /api/admin-panel/config`,
+`PUT /api/admin-panel/workers/{type}/count`,
+`POST /api/admin-panel/workers/{type}/server-cert`,
+`POST /api/s3worker/server-cert` — принимает обработчик ЛЮБОГО живого агента
+EtcdNode; агент сам определяет клиентский URL лидера etcd
+(`/v3/maintenance/status` → `LeaderMemberId` → member list → `ClientUrls[0]`,
+[00-etcd-contract.md](00-etcd-contract.md) §2) и адресует ему условную
+мутацию (txn `NotExists` / `ModRevisionEqual` / `version==0`); чтения — к
+локальному etcd; лидер не определён/недоступен — transient 503 без fallback
+на localhost. Клиент (AdminPanel, S3Worker) не знает, кто лидер etcd и кто
+держит `/etcd/leader`: не читает `/etcd/leader`, не получает 503 по признаку
+«не-лидер» и не повторяет по 503 «не-лидер». `/etcd/leader` остаётся
+внутренним клеймом лидерских циклов EtcdNode, но не гейтом клиентских
+запросов. Обычные KV-записи (`POST /api/s3worker/settings`,
+`POST /api/s3worker/settings/delete`, `POST /api/s3worker/heartbeat`) идут на
+локальный etcd без `/etcd/leader`-гейта.
+
 Тело `PUT /api/etcd/config` и `PUT /api/admin-panel/config` —
 `{"nodes":N}`: put `/etcd/config` (замещение целиком; 0 — managed-узлов нет,
 только наблюдение). Валидация `N` — целое 0..7; гвард кворума — итоговое
 число членов (external + N) ≥ 3; понижение N запускает rolling-вывод
 managed-узлов (по одному за тик, [05-membership.md](05-membership.md) §3).
 Протокол записи: RMW по `mod_revision` (ключа нет — txn `version==0`),
-`created_unix` исходной декларации сохраняется; проигранная гонка — 503,
-клиент повторяет ([00-etcd-contract.md](00-etcd-contract.md) §2). Запись
+`created_unix` исходной декларации сохраняется; проигранная гонка — transient
+503 ([00-etcd-contract.md](00-etcd-contract.md) §2). Запись
    декларации выполняет API-обработчик любого живого агента; сама мутация
    (txn) адресуется клиентскому URL лидера etcd напрямую, чтения — к
    локальному etcd; лидер не определён/недоступен — 503 (без fallback на
@@ -192,9 +210,9 @@ managed-узлов (по одному за тик, [05-membership.md](05-members
   ([processes/enums.md](processes/enums.md) §9); 409 — нарушение гварда
   кворума `0..7` / `external + N ≥ 3` при `type=etcdnode` (по правилу
   «Декларация состава» §2); запись — RMW по `mod_revision` (ключа нет — txn
-  `version==0`), адресуется клиентскому URL лидера etcd напрямую по правилу
-  «Декларация состава» §2, проигранная гонка — 503, клиент повторяет; для
-  `etcdnode` — RMW по `/etcd/config` с сохранением `created_unix` и тем же
+   `version==0`), адресуется клиентскому URL лидера etcd напрямую по правилу
+   «Декларация состава» §2, проигранная гонка — transient 503; для
+   `etcdnode` — RMW по `/etcd/config` с сохранением `created_unix` и тем же
   гвардом кворума ([00-etcd-contract.md](00-etcd-contract.md) §6.2).
 - `GET /api/admin-panel/workers/{type}`: ответ
   `{"items":[{"instance":"<id>","address":"<url>","status":"<status>","leader":<bool>,"last_seen_unix":<int>}]}`;
@@ -204,19 +222,22 @@ managed-узлов (по одному за тик, [05-membership.md](05-members
   поле `address` отметки, `last_seen_unix` = поле `unix` отметки
   ([processes/j-worker-coordination.md](processes/j-worker-coordination.md) §3).
 - `POST /api/admin-panel/workers/{type}/server-cert`: ответ
-  `{"type":"<type>","generated":<bool>,"items":[{"instance":"<id>","generated":<bool>,"updated_unix":<int>}]}`;
-  404 — неизвестный тип; 503 — нет `client_ca_key_pem`, нет docker-факта
-  атрибутированных контейнеров, не-лидер, ошибка etcd. Перебирает ВСЕ
-  атрибутированные контейнеры типа и идемпотентно выпускает серт только тем,
-  у кого нет `VALID` (по экземпляру `(type, instance)`, CN/SAN — DNS-имя
-  именно этого контейнера); `generated` сверху — был ли хотя бы один выпуск,
-  в `items` — был ли выпуск для этого контейнера; `items` сортируются по
-  `instance` (`Ordinal`); закрытый ключ не отдаётся
-  ([09-api-sections.md](09-api-sections.md) §5;
-  [processes/k-worker-server-cert.md](processes/k-worker-server-cert.md) §1–§3).
-  Генерация выполняется только лидером под `/etcd/leader`
-  ([processes/k-worker-server-cert.md](processes/k-worker-server-cert.md) §1):
-  на агенте без клейма `/etcd/leader` возвращается 503 с повтором клиента.
+   `{"type":"<type>","generated":<bool>,"items":[{"instance":"<id>","generated":<bool>,"updated_unix":<int>}]}`;
+   404 — неизвестный тип; 503 — нет `client_ca_key_pem`, нет docker-факта
+   атрибутированных контейнеров, лидер etcd не определён/недоступен, ошибка
+   etcd. Перебирает ВСЕ
+   атрибутированные контейнеры типа и идемпотентно выпускает серт только тем,
+   у кого нет `VALID` (по экземпляру `(type, instance)`, CN/SAN — DNS-имя
+   именно этого контейнера); `generated` сверху — был ли хотя бы один выпуск,
+   в `items` — был ли выпуск для этого контейнера; `items` сортируются по
+   `instance` (`Ordinal`); закрытый ключ не отдаётся
+   ([09-api-sections.md](09-api-sections.md) §5;
+   [processes/k-worker-server-cert.md](processes/k-worker-server-cert.md) §1–§3).
+   Запрос принимает обработчик любого живого агента EtcdNode; агент сам
+   резолвит клиентский URL лидера etcd и адресует ему условную мутацию
+   (txn `NotExists` / `ModRevisionEqual`) по правилу «Декларация состава»
+   настоящего §2, не требуя клейма `/etcd/leader`. Клиент не знает лидера etcd,
+   не читает `/etcd/leader` и не получает 503 по признаку «не-лидер».
 - `GET /api/admin-panel/workers/{type}/server-cert`: ответ
   `{"type":"<type>","generated":<bool>,"items":[{"instance":"<id>","generated":<bool>,"updated_unix":<int>?}]}`;
   `generated` сверху — все ли контейнеры обеспечены валидным сертом (`true`
@@ -229,10 +250,10 @@ managed-узлов (по одному за тик, [05-membership.md](05-members
   возвращают 404 для обоих методов: серт на тип для `etcdnode` не выпускается,
   маршрут/обработчик для этого типа не регистрируется
   ([processes/enums.md](processes/enums.md) §13,
-  [processes/k-worker-server-cert.md](processes/k-worker-server-cert.md) §1–§2),
-  поэтому 404 отдаётся от маршрутизации, без проверки `/etcd/leader` (не 503
-  при отсутствии лидера); серты managed-узлов выпускает только автоматически
-  процесс [L](processes/l-etcdnode-server-cert.md), без инициации панелью.
+   [processes/k-worker-server-cert.md](processes/k-worker-server-cert.md) §1–§2),
+   поэтому 404 отдаётся от маршрутизации, без проверки лидерства агента (не
+   503 при отсутствии `/etcd/leader`); серты managed-узлов выпускает только автоматически
+   процесс [L](processes/l-etcdnode-server-cert.md), без инициации панелью.
   `GET /api/admin-panel/workers/etcdnode` (координация) и
   `PUT /api/admin-panel/workers/etcdnode/count` (отображение на `/etcd/config`)
   сохраняются без изменений ([processes/enums.md](processes/enums.md) §9,
@@ -247,7 +268,10 @@ managed-узлов (по одному за тик, [05-membership.md](05-members
   семантику значений определяет воркер, EtcdNode её не проверяет.
 - `POST /api/s3worker/settings/read`: тело
   `{"prefixes":["<префикс>",…]}`; непустой массив непустых строк с ведущим
-  `/` в пределах `/s3/clusters/` и `/s3worker/`; ответ
+  `/` в пределах `/s3/clusters/` и `/s3worker/`, а также точный ключ
+  `/settings/s3worker/bucket` (имя per-install бакета, записанное EtcdNode);
+  `/settings/s3worker/etcd-backup/**` и прочие `/settings/**` чтению запрещены;
+  ответ
   `{"items":[{"key":"<ключ>","value_b64":"<base64>","mod_revision":<int>,"version":<int>}]}`;
   порядок по ключу (`Ordinal`), пересечения не дублируются; пустой результат —
   200 `{"items":[]}`; невалидное тело/префикс — 400; ошибка etcd — 503.
@@ -281,11 +305,12 @@ managed-узлов (по одному за тик, [05-membership.md](05-members
   валидный параллельный выпуск; после чего отдаёт сертификат,
   **прочитанный из etcd и провалидированный** (при невозможности получить
   валидный серт — 503, невалидный серт не выдаётся). Запрос принимает
-  обработчик любого живого агента EtcdNode, сам адресующий мутацию
-  клиентскому URL лидера etcd по правилу «Декларация состава» настоящего §2;
-  400 — невалидное тело; 503 — недоступность/ошибка etcd (в т. ч. нет
-  `client_ca_key_pem` в etcd), воркер повторяет (коды 404 и 409 не
-  используются); полный автомат —
+   обработчик любого живого агента EtcdNode, сам адресующий мутацию
+   клиентскому URL лидера etcd по правилу «Декларация состава» настоящего §2;
+   400 — невалидное тело; 503 — недоступность/ошибка etcd (в т. ч. нет
+   `client_ca_key_pem` в etcd, лидер etcd не определён/недоступен), воркер
+   повторяет при transient-отказе, но не по признаку «не-лидер» (коды 404 и
+   409 не используются); полный автомат —
   [processes/k-worker-server-cert.md](processes/k-worker-server-cert.md).
 
 ## 3. Серверный серт, клиентские серты и дискавери
@@ -373,12 +398,19 @@ discovery. Конкретика клиента — его контракт (па
   состава, чтение конфига, чтение ключей, кластерные метаданные плюс 4 новые
   операции воркеров (`count`, `GET /workers/{type}`, генерация и проверка
   серверного серта воркера, §2;
-  [09-api-sections.md](09-api-sections.md) §2). Панель etcd не читает и
+  [09-api-sections.md](09-api-sections.md) §2). Панель etcd не читает, не
+  знает, кто лидер etcd и кто держит `/etcd/leader`, не читает `/etcd/leader`
+  и не ретраит по 503 «не-лидер»: она обращается к любому живому агенту
+  (failover только по сетевому сбою/mTLS), а агент сам адресует условную
+  мутацию клиентскому URL лидера etcd (§2 «Декларация состава»). Панель
   рестарт не вызывает; источник живых узлов — discovery
   (`GET /api/discovery/nodes`, §3), адресов и статусов воркеров — канал 1
   (`GET /api/admin-panel/workers/{type}`).
 - **EtcdNode-сосед** — клиент секции `/api/etcd/*`: config, stop, password
    ([09-api-sections.md](09-api-sections.md) §2).
 - **S3Worker** — активный клиент секции `/api/s3worker/*`: 5 операций §2
-   ([09-api-sections.md](09-api-sections.md) §2).
+   ([09-api-sections.md](09-api-sections.md) §2); не знает, кто лидер etcd и
+   кто держит `/etcd/leader`, не читает `/etcd/leader` и не ретраит по 503
+   «не-лидер»: серт воркеру выдаёт обработчик любого живого агента, сам
+   адресующий условную мутацию клиентскому URL лидера etcd (§2).
 - **Приложения** в API не ходят.

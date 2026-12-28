@@ -89,8 +89,8 @@ managed-узла `etcdnode` — [l-etcdnode-server-cert.md](l-etcdnode-server-ce
 выполняет только лидер и ставит `updated_by:"etcdnode"`. Удаление сервиса из
 декларации ключ не удаляет; перестройка клиентского сервиса происходит по
 изменению `updated_unix` (пересоздание контейнера с новым инжектом
-выполняет `e-services` по несовпадению инжектированного env — §5
-[e-services.md](e-services.md)).
+по несовпадению инжектированного env выполняет имплементер `s3worker` по
+[../11-workers.md](../11-workers.md) §5 и [i-worker-reconcile.md](i-worker-reconcile.md) §2).
 
 ## 5. Нет ключа CA
 

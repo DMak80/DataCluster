@@ -78,6 +78,7 @@ public sealed class EtcdNodeSettingsApplier(
         provisioning.Mode = candidate.Docker.Mode;
         provisioning.Network = candidate.Docker.Network;
         provisioning.Image = candidate.Docker.Images.EtcdNode;
+        provisioning.ImageTag = candidate.ImageTag;
         provisioning.PlainHost = candidate.Docker.Hosts.Length > 0 ? candidate.Docker.Hosts[0].Name : provisioning.PlainHost;
         provisioning.NodeBootSec = candidate.Thresholds.NodeBootSec;
         provisioning.NodeDeadSec = candidate.Thresholds.NodeDeadSec;

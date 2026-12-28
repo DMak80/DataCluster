@@ -1,8 +1,10 @@
 using DataCluster.EtcdNode.Core.Etcd;
+using DataCluster.EtcdNode.Core.Membership;
 using DataCluster.EtcdNode.Core.Provisioning.Processes;
 using DataCluster.EtcdNode.Core.Services;
 using DataCluster.EtcdNode.Core.Workers;
 using DataCluster.Shared.Core;
+using DataCluster.Shared.Docker;
 using DataCluster.Shared.Etcd.Client;
 using Microsoft.Extensions.Logging;
 
@@ -10,10 +12,12 @@ namespace DataCluster.EtcdNode.App.Workers;
 
 /// <summary>Имплементер воркера типа <c>etcdnode</c> (arch/etcdnode/11-workers.md §2/§3/§4,
 /// processes/i-worker-reconcile.md §2/§3): желаемое число из /etcd/config, фактическое —
-/// по docker-факту атрибутированных контейнеров (канонические метки либо legacy
-/// etcdnode=member, каждый контейнер считается один раз); добавление/удаление —
-/// ровно одна структурная операция за тик через MembershipProcess под общим
-/// WorkerReconcileBudget; удаление отметки только удалённого экземпляра.</summary>
+/// по docker-факту атрибутированных контейнеров СВОЕГО контура (канонические
+/// метки либо legacy etcdnode=member, сеть контура и &lt;i&gt; из EtcdNodeName;
+/// каждый контейнер считается один раз); добавление/удаление — ровно одна
+/// структурная операция за тик через MembershipProcess под общим
+/// WorkerReconcileBudget (бюджет списывается только при реальной мутации);
+/// удаление отметки только удалённого экземпляра.</summary>
 public sealed class EtcdNodeWorkerImplementer : WorkerImplementerBase
 {
     private readonly IEtcdGateway _gateway;
@@ -23,12 +27,25 @@ public sealed class EtcdNodeWorkerImplementer : WorkerImplementerBase
     private readonly WorkerReconcileBudget _budget;
     private readonly WorkerCoordinationStore _store;
     private readonly ILogger<EtcdNodeWorkerImplementer> _logger;
+    private readonly Func<ushort?>? _installationId;
+    private readonly Func<string>? _network;
 
     public EtcdNodeWorkerImplementer(
         IEtcdGateway gateway, string[] endpoints, IManagedServiceDocker docker,
         MembershipProcess membership, WorkerReconcileBudget budget,
         WorkerCoordinationStore store, Func<(int ActiveSec, int UnreachableSec)> liveness,
         TimeProvider time, ILogger<EtcdNodeWorkerImplementer> logger)
+        : this(gateway, endpoints, docker, membership, budget, store, liveness, time, logger,
+            installationId: null, network: null)
+    {
+    }
+
+    public EtcdNodeWorkerImplementer(
+        IEtcdGateway gateway, string[] endpoints, IManagedServiceDocker docker,
+        MembershipProcess membership, WorkerReconcileBudget budget,
+        WorkerCoordinationStore store, Func<(int ActiveSec, int UnreachableSec)> liveness,
+        TimeProvider time, ILogger<EtcdNodeWorkerImplementer> logger,
+        Func<ushort?>? installationId, Func<string>? network)
         : base(store, endpoints[0], liveness, time)
     {
         _gateway = gateway;
@@ -38,6 +55,8 @@ public sealed class EtcdNodeWorkerImplementer : WorkerImplementerBase
         _budget = budget;
         _store = store;
         _logger = logger;
+        _installationId = installationId;
+        _network = network;
     }
 
     public override string Type => "etcdnode";
@@ -66,9 +85,15 @@ public sealed class EtcdNodeWorkerImplementer : WorkerImplementerBase
         var listed = await _docker.ListContainersAsync("", all: true, ct);
         if (!listed.IsSuccess)
             return Result<WorkerReconcileDecision>.Failed(listed.Error!);
-        var actual = listed.Value.Count(c =>
-            WorkerAttribution.IsAttributed(c.Labels, Type)
-            || WorkerAttribution.IsLegacyEtcdNode(c.Labels));
+        var actual = 0;
+        foreach (var container in listed.Value)
+        {
+            if (!WorkerAttribution.IsAttributed(container.Labels, Type)
+                && !WorkerAttribution.IsLegacyEtcdNode(container.Labels))
+                continue;
+            if (await IsOwnContainerAsync(container, ct))
+                actual++;
+        }
 
         if (!knownDesired)
         {
@@ -96,11 +121,11 @@ public sealed class EtcdNodeWorkerImplementer : WorkerImplementerBase
         if (active.Value)
             return Result.Success();
 
-        // Единственное списание бюджета на тип за тик: процесс I только проверяет
-        // IsConsumed, не вызывая TryConsume повторно.
-        if (!_budget.TryConsume(Type))
+        if (_budget.IsConsumed(Type))
             return Result.Success();
         var added = await _membership.AddOneAsync(ct);
+        if (added.IsSuccess && _membership.LastStructuralOp is not null)
+            _budget.TryConsume(Type);
         return added;
     }
 
@@ -112,7 +137,7 @@ public sealed class EtcdNodeWorkerImplementer : WorkerImplementerBase
         if (active.Value)
             return Result.Success();
 
-        if (!_budget.TryConsume(Type))
+        if (_budget.IsConsumed(Type))
             return Result.Success();
         var removed = await _membership.RemoveOneAsync(ct);
         if (!removed.IsSuccess)
@@ -125,6 +150,38 @@ public sealed class EtcdNodeWorkerImplementer : WorkerImplementerBase
                 return Result.Failed(deleted.Error!);
             }
         }
+        if (_membership.LastStructuralOp is not null)
+            _budget.TryConsume(Type);
         return Result.Success();
+    }
+
+    /// <summary>Фильтр docker-факта своего контура: контейнер в сети контура и
+    /// с &lt;i&gt; своего installation ID в имени или метке instance
+    /// (11-workers.md §3, i-worker-reconcile.md §2, A6).</summary>
+    private async Task<bool> IsOwnContainerAsync(DockerContainer container, CancellationToken ct)
+    {
+        if (_installationId?.Invoke() is { } installationId)
+        {
+            var name = container.Names.FirstOrDefault()?.TrimStart('/') ?? container.Id;
+            var instance = container.Labels is not null
+                           && container.Labels.TryGetValue(WorkerAttribution.InstanceKey, out var labelInstance)
+                ? labelInstance
+                : name;
+            if (!EtcdNodeName.TryParse(name, out var parts)
+                && !EtcdNodeName.TryParse(instance, out parts))
+                return false;
+            if (parts.InstallationId != installationId)
+                return false;
+        }
+
+        if (_network?.Invoke() is { Length: > 0 } network)
+        {
+            var inspect = await _docker.InspectContainerAsync(container.Id, ct);
+            if (!inspect.IsSuccess
+                || inspect.Value.Networks?.Contains(network, StringComparer.Ordinal) != true)
+                return false;
+        }
+
+        return true;
     }
 }
