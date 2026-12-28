@@ -1,13 +1,14 @@
 // Чистые функции валидации и состояния S3-раздела; зеркало arch/s3worker/07-api.md §3.
-import type { CreateS3ClusterPanelRequest, CreateS3InstancePanelRequest, S3UsageDto } from '../api/dto';
+import type { CreateS3ClusterPanelRequest, S3ResourcesDto, S3UsageDto } from '../api/dto';
 
 export type S3ClusterStateName = 'ACTIVE' | 'NOT_INITIALIZED' | 'TO_REMOVE';
 
 const NAME_PATTERN = /^[a-z][a-z0-9_]{0,62}$/;
 const CPU_PATTERN = /^\d+(\.\d+)?$/;
 
-function validateResources(
-  resources: CreateS3InstancePanelRequest['resources'],
+// Границы cpu/mem/disk по arch/s3worker/07-api.md §3; общая проверка для всех форм S3-раздела.
+export function validateResources(
+  resources: S3ResourcesDto | undefined,
   instanceName: string,
 ): string | null {
   if (!resources) return null;

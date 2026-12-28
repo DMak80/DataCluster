@@ -33,7 +33,7 @@ import {
 } from '../api/queries';
 import { LoadState } from '../components/LoadState';
 import { formatBytes, formatUnix } from '../utils/format';
-import { clusterState, diskUsagePercent } from '../utils/s3Validation';
+import { clusterState, diskUsagePercent, validateResources } from '../utils/s3Validation';
 import { s3ErrorMessage, stateBadge } from './S3ClustersPage';
 
 function placementSummary(node: S3NodeDto): string {
@@ -120,6 +120,11 @@ export function S3ClusterDetailsPage() {
         ...(newDiskGi !== '' ? { diskGi: Number(newDiskGi) } : {}),
       },
     };
+    const resourceError = validateResources(request.resources, request.name);
+    if (resourceError) {
+      setError(resourceError);
+      return;
+    }
     await runMutation(async () => {
       await addS3Node(clusterName, request);
       setAddOpened(false);
@@ -141,6 +146,11 @@ export function S3ClusterDetailsPage() {
       ...(resMemGi !== '' ? { memGi: Number(resMemGi) } : {}),
       ...(resDiskGi !== '' ? { diskGi: Number(resDiskGi) } : {}),
     };
+    const resourceError = validateResources(request, node);
+    if (resourceError) {
+      setError(resourceError);
+      return;
+    }
     await runMutation(async () => {
       await updateS3Resources(clusterName, node, request);
       setResourceNode(null);
@@ -374,9 +384,9 @@ export function S3ClusterDetailsPage() {
                 onChange={(event) => setNewDockerHost(event.currentTarget.value)} />
               <TextInput label="cpu" value={newCpu} placeholder="2"
                 onChange={(event) => setNewCpu(event.currentTarget.value)} />
-              <NumberInput label="memGi" min={1} value={newMemGi}
+              <NumberInput label="memGi" min={1} max={65536} allowDecimal={false} value={newMemGi}
                 onChange={(value) => setNewMemGi(typeof value === 'number' && Number.isFinite(value) ? value : '')} />
-              <NumberInput label="diskGi" min={1} value={newDiskGi}
+              <NumberInput label="diskGi" min={1} max={65536} allowDecimal={false} value={newDiskGi}
                 onChange={(value) => setNewDiskGi(typeof value === 'number' && Number.isFinite(value) ? value : '')} />
               <Group justify="flex-end">
                 <Button variant="light" onClick={() => setAddOpened(false)}>Отмена</Button>
@@ -389,9 +399,9 @@ export function S3ClusterDetailsPage() {
             <Stack>
               <TextInput label="cpu" value={resCpu}
                 onChange={(event) => setResCpu(event.currentTarget.value)} />
-              <NumberInput label="memGi" min={1} value={resMemGi}
+              <NumberInput label="memGi" min={1} max={65536} allowDecimal={false} value={resMemGi}
                 onChange={(value) => setResMemGi(typeof value === 'number' && Number.isFinite(value) ? value : '')} />
-              <NumberInput label="diskGi" min={1} value={resDiskGi}
+              <NumberInput label="diskGi" min={1} max={65536} allowDecimal={false} value={resDiskGi}
                 onChange={(value) => setResDiskGi(typeof value === 'number' && Number.isFinite(value) ? value : '')} />
               <Group justify="flex-end">
                 <Button variant="light" onClick={() => setResourceNode(null)}>Отмена</Button>

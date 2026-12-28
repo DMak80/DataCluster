@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { CreateS3ClusterPanelRequest, CreateS3InstancePanelRequest, S3UsageDto } from '../api/dto';
-import { clusterState, diskUsagePercent, validateCreateRequest } from './s3Validation';
+import { clusterState, diskUsagePercent, validateCreateRequest, validateResources } from './s3Validation';
 
 describe('s3Validation', () => {
   it('clusterState: отсутствие state означает ACTIVE, заявки сохраняют своё состояние', () => {
@@ -53,7 +53,10 @@ describe('s3Validation', () => {
       { diskGi: 2.5 },
     ]) {
       expect(validateCreateRequest({ name: 'backups', instances: [instance(resources)] })).not.toBeNull();
+      expect(validateResources(resources, 'east1')).not.toBeNull();
     }
+    expect(validateResources({ cpu: '0.01', memGi: 1, diskGi: 65536 }, 'east1')).toBeNull();
+    expect(validateResources(undefined, 'east1')).toBeNull();
   });
 
   it('validateCreateRequest отклоняет больше 9 инстансов', () => {
