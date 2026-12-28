@@ -106,7 +106,7 @@ etcd. Значения секретов (`root_password`, `access_key`, `secret_
 | Воркеры | карточки только `etcdnode`: instances/URL/uptime/health; метаданные целевого серта; эффективный конфиг read-only; список проверки сертов |
 | S3Clusters (`/s3`) | список кластеров из `EtcdSnapshot.S3Clusters` (`S3ClusterSummaryDto`) со сводкой по составу, статусам связности и синхронности и признаком `etcdBackup`; форма создания кластера (`POST /api/s3/clusters`, ручной заказ etcd-backup через `etcdBackup` → 422 без спец-пары); confirm на удаление кластера; переход на детали; `canMutate` = Active |
 | S3ClusterDetails (`/s3/:cluster`) | детали кластера (`S3ClusterDto`): `rootUser`, `accessKeys[].{name,policy}` без значений секретов, состав нод (placement, resources, usage, denied), `links`, `denylist`, `connectivity`, `sync`; мутации добавления/демонтажа ноды, ресурсов, `links`, deny/allow, ротации и внепланового зонда; confirm на удаление кластера/ноды/deny; `canMutate` = Active |
-| Алерты | таблица правил etcd-контура с фильтрами severity/kind |
+| Алерты | таблица всех алертов снапшота (etcd-контур, S3-домен и канал 2) с фильтрами severity/kind |
 
 Карточка «Воркеры»:
 - инстансы — URL, uptime (`since_unix`), health-бейдж;

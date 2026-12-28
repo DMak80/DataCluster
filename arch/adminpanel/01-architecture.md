@@ -155,6 +155,7 @@
 | `AdminPanel:Etcd:RefreshIntervalSeconds` | 3 c | тик опроса EtcdNode API |
 | `AdminPanel:Workers:HealthIntervalSec` | 15 c | тик `/healthz` агентов |
 | `AdminPanel:Auth:SessionHours` | 8 | срок cookie |
+| `AdminPanel:S3Alerts` | `SyncStaleSec=300`, `DiskUsagePercent=85`, `ProvisioningGraceSec=60` | пороги алертов S3-домена — `processes/q-s3-alerts.md` §1 (именем файла в тексте без ссылки; прямая ссылка из §8 на процесс соседнего документа нарушила бы иерархию) |
 
 Секции новых параметров панели: `AdminPanel:Api` (`ApiOptions.Endpoints`)
 и `AdminPanel:Api:Tls` (`ApiTlsOptions.ClientCert`, `ClientKey`,

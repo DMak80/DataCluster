@@ -83,10 +83,28 @@ Immutable records; состав полей:
 | `WorkerEndpoint` | url, instance, sinceUnix, certThumbprint; источник — ответ discovery ([../etcdnode/07-api.md](../etcdnode/07-api.md) §3) |
 | `WorkerHealth` | instanceId, healthy, error, checkedUnix |
 | `Alert` | kind, severity, target, message, details, sinceUnix, remedy |
-| `S3Clusters` | `IReadOnlyList<S3ClusterInfo>` — разобранная проекция `/s3/clusters/**` без секретов и адресов воркеров; состав полей `S3ClusterInfo` — [03-panels.md](03-panels.md) §2 |
+| `S3Clusters` | `IReadOnlyList<S3ClusterInfo>` — разобранная проекция `/s3/clusters/**` без секретов и адресов воркеров; состав полей `S3ClusterInfo` и производных — таблица «Модели проекции `S3Clusters`» ниже |
 | `S3WorkerActiveAddresses` | только `ACTIVE`-адреса `s3worker` из канала 1 (`GET /api/workers/s3worker/active-addresses`), источник — только канал 1; для алерта канала 2, не для маршрутизации |
 | `S3WorkerAddressesKnown` | `true` только при успешном ответе канала 1 (включая ответ `{"items":[]}`); источник — только канал 1, для алерта канала 2 (§5, §7) |
 | `EtcdSnapshot` | builtAt, etcdStatus, domain, workerCerts, workerEndpoints, workerHealth, alerts, parseErrors, s3Clusters, s3WorkerActiveAddresses, s3WorkerAddressesKnown |
+
+### Модели проекции `S3Clusters`
+
+| Тип | Поля |
+|---|---|
+| `S3ClusterInfo` | `Name`, `State`, `Platform`, `NodesDeclared`, `EtcdBackup`, `RootUser?`, `AccessKeys` (`IReadOnlyList<S3AccessKeyMeta>`), `CreatedUnix`, `Endpoints`, `Nodes` (`IReadOnlyList<S3NodeInfo>`), `Links` (`IReadOnlyList<S3ReplicationLink>`), `Denylist` (`IReadOnlyList<string>`), `Connectivity` (`S3ConnectivityInfo?`), `Sync` (`S3SyncInfo?`), `UnknownKeys` |
+| `S3NodeInfo` | `Name`, `State`, `PlacedOn`, `Placement` (`S3Placement?`), `Resources` (`S3Resources?`), `Usage` (`S3Usage?`), `Denied` |
+| `S3Placement` | `DockerHost?`, `SwarmNode?`, `SwarmLabels?` |
+| `S3Resources` | `Cpu?`, `Mem?`, `Disk?` |
+| `S3Usage` | `UsedBytes`, `TotalBytes`, `UpdatedUnix` |
+| `S3AccessKeyMeta` | `Name`, `Policy` |
+| `S3ReplicationLink` | `A`, `B` |
+| `S3ConnectivityInfo` | `State`, `CheckedUnix`, `Links` (`IReadOnlyDictionary<string,IReadOnlyDictionary<string,string>>`), `ProbeError?` |
+| `S3SyncPair` | `From`, `To`, `Missing`, `Extra`, `LagBytes?`, `LagObjects?` |
+| `S3SyncInfo` | `State`, `CheckedUnix`, `Pairs` (`IReadOnlyList<S3SyncPair>`), `LastError?` |
+
+Ответные DTO панели (camelCase, без `UnknownKeys`) и request-DTO —
+[03-panels.md](03-panels.md) §2.
 
 Журнал работ `/etcd/work` и тип `WorkJournalInfo` не входят: ключ вне
 панельного контракта
@@ -130,8 +148,10 @@ Immutable records; состав полей:
   читает. Сбой discovery не отменяет использование последнего списка:
   API-вызовы продолжают failover по нему; пустой список — 503 мутаций и
   алерт `worker-api-unreachable` ([03-panels.md](03-panels.md) §4).
-- Запрос `keys` тика панели содержит точные префиксы из
-  [../etcdnode/07-api.md](../etcdnode/07-api.md) §2 («Тела операций»):
+- Запрос `keys` тика панели содержит префиксы из
+  [../etcdnode/07-api.md](../etcdnode/07-api.md) §2 («Тела операций») и
+  дополнительно `/s3/clusters/` (на стороне агента разрешены все ключи,
+  сужение — roadmap `t06`, `arch/etcdnode/07-api.md` не меняется):
   `/etcd/config`, `/etcd/nodes/`, `/etcd/snapshots`, `/settings/services/`,
   `/settings/adminpanel/`, `/settings/docker/network`, `/workers/api_tls/`,
   `/s3/clusters/`;
